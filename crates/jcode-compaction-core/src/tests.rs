@@ -199,6 +199,29 @@ fn effective_context_split_accounting_adds_cache_counters() {
 
 #[test]
 fn effective_context_subset_accounting_does_not_double_count() {
+    for name in [
+        "OpenRouter",
+        "openai-compatible:anthropic",
+        "Azure OpenAI",
+        "opencode-go",
+    ] {
+        assert_eq!(
+            effective_context_tokens_from_usage(name, 100, Some(40), Some(25)),
+            100
+        );
+        assert_eq!(
+            reusable_cache_tokens_from_usage(name, 100, Some(40), Some(25)),
+            100
+        );
+    }
+    assert_eq!(
+        effective_context_tokens_from_usage("AWS Bedrock", 100, Some(40), None),
+        140
+    );
+    assert_eq!(
+        reusable_cache_tokens_from_usage("bedrock", 100, Some(40), None),
+        40
+    );
     // OpenAI-style: prompt_tokens already includes cached tokens.
     assert_eq!(
         effective_context_tokens_from_usage("openai", 400_000, Some(390_000), None),

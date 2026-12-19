@@ -27,6 +27,7 @@ pub use account_routing::{
 };
 
 pub use jcode_message_types::ServingAuth;
+pub use jcode_message_types::cache::input_includes_cache;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 

@@ -414,17 +414,11 @@ pub fn effective_context_tokens_from_usage(
 ) -> u64 {
     let cache_read = cache_read_input_tokens.unwrap_or(0);
     let cache_creation = cache_creation_input_tokens.unwrap_or(0);
-    let provider_name = provider_name.to_lowercase();
-
-    // OpenAI cache writes, like reads, are subsets of the inclusive input count.
-    if provider_name.contains("openai") || provider_name.contains("codex") {
-        return input_tokens;
-    }
-
-    let split_cache_accounting = provider_name.contains("anthropic")
-        || provider_name.contains("claude")
-        || cache_creation > 0
-        || cache_read > input_tokens;
+    let split_cache_accounting =
+        match jcode_message_types::cache::input_includes_cache(provider_name) {
+            Some(inclusive) => !inclusive,
+            None => cache_creation > 0 || cache_read > input_tokens,
+        };
 
     if split_cache_accounting {
         input_tokens
@@ -450,11 +444,9 @@ pub fn reusable_cache_tokens_from_usage(
         cache_read_input_tokens,
         cache_creation_input_tokens,
     );
-    let provider = provider_name.to_lowercase();
-    if provider.contains("openai") || provider.contains("codex") {
-        return input_tokens;
-    }
-    if provider.contains("anthropic") || provider.contains("claude") || effective > input_tokens {
+    if jcode_message_types::cache::input_includes_cache(provider_name) == Some(false)
+        || effective > input_tokens
+    {
         cache_read_input_tokens
             .unwrap_or(0)
             .saturating_add(cache_creation_input_tokens.unwrap_or(0))

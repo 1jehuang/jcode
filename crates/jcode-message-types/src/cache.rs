@@ -2,6 +2,27 @@
 //! was retired cross the daemon boundary, never prompt hashes or socket IDs.
 use serde::{Deserialize, Serialize};
 
+/// Whether native input already includes both cache categories. Only pass
+/// transport names or source keys, not the underlying model or vendor.
+/// Unknown providers retain the caller's legacy fallback convention.
+pub fn input_includes_cache(transport: &str) -> Option<bool> {
+    let key = transport.trim().to_ascii_lowercase();
+    if key.contains("openai")
+        || key.contains("codex")
+        || key.contains("openrouter")
+        || key.contains("chatgpt")
+        || key.contains("copilot")
+        || key.contains("gemini")
+        || matches!(key.as_str(), "antigravity" | "opencode-go" | "jcode")
+    {
+        Some(true)
+    } else if key.contains("anthropic") || key.contains("claude") || key.contains("bedrock") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireInput {
     pub system: Option<u64>,

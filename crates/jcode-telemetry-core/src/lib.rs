@@ -2199,10 +2199,7 @@ impl ProviderUsage {
     /// Anthropic and Bedrock report uncached input separately. Key on transport,
     /// not model name: OpenRouter can serve Anthropic with inclusive counters.
     fn normalized(self, provider: &str) -> Self {
-        if matches!(
-            provider.trim().to_ascii_lowercase().as_str(),
-            "openai" | "openrouter" | "gemini" | "antigravity" | "copilot"
-        ) {
+        if jcode_provider_core::input_includes_cache(provider) == Some(true) {
             Self {
                 input_tokens: self
                     .input_tokens
@@ -2363,7 +2360,11 @@ pub fn record_simple_completion_failure_usage(
     }
 }
 
-pub fn record_token_usage(
+/// Session and turn input fields retain their provider-native legacy shape.
+/// Only the total is disjoint. Use the actual transport for each call rather
+/// than assuming the starting or final provider served the entire session.
+pub fn record_token_usage_for_provider(
+    provider: &str,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_input_tokens: Option<u64>,
@@ -2374,7 +2375,15 @@ pub fn record_token_usage(
     {
         let cache_read = cache_read_input_tokens.unwrap_or(0);
         let cache_creation = cache_creation_input_tokens.unwrap_or(0);
-        let total = input_tokens
+        let usage = ProviderUsage {
+            input_tokens,
+            output_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+        };
+        let total = usage
+            .normalized(provider)
+            .input_tokens
             .saturating_add(output_tokens)
             .saturating_add(cache_read)
             .saturating_add(cache_creation);
@@ -2399,6 +2408,12 @@ pub fn record_token_usage(
         }
     }
     maybe_emit_session_start();
+}
+
+/// Compatibility entry point for callers without per-response transport metadata.
+pub fn record_token_usage(input: u64, output: u64, read: Option<u64>, write: Option<u64>) {
+    let (provider, _) = current_provider_model().unwrap_or_default();
+    record_token_usage_for_provider(&provider, input, output, read, write);
 }
 
 pub fn record_error(category: ErrorCategory) {

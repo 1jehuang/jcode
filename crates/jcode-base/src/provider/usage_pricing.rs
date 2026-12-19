@@ -33,7 +33,7 @@ impl UsagePricing {
             completion_price: per_million(price.output_price_per_mtok_micros?),
             cache_read_price: price.cache_read_price_per_mtok_micros.map(per_million),
             cache_write_price,
-            split: anthropic || source == "bedrock",
+            split: jcode_provider_core::input_includes_cache(source) == Some(false),
             anthropic,
             long_context: long_context_rates(source, model, tier),
         })
