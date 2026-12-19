@@ -31,68 +31,15 @@ pub(super) fn observe_call_usage(
     if input.unwrap_or(0) == 0 && output.unwrap_or(0) == 0 && read.is_none() && write.is_none() {
         return false;
     }
-    let old_input = usage.input_tokens.unwrap_or(0);
-    let old_output = usage.output_tokens.unwrap_or(0);
-    let regressed = |n: Option<u64>, old| n.is_some_and(|n| n != 0 && n < old);
-    if input.unwrap_or(0) <= old_input
-        && output.unwrap_or(0) <= old_output
-        && (regressed(input, old_input) || regressed(output, old_output))
-    {
-        return false;
-    }
-    usage.observe(
-        input.map(|n| n.max(old_input)),
-        output.map(|n| n.max(old_output)),
-        read,
-        write,
-    );
-    true
+    usage.observe_cumulative(input, output, read, write)
 }
 
 impl CostState {
-    fn persist(key: &str, amount: Option<f32>) {
-        match amount {
-            Some(usd) => crate::provider_activity::record_spend(key, f64::from(usd)),
-            None => crate::provider_activity::record_unpriced_spend(key),
-        }
-    }
-
-    fn record_spend(&mut self, key: String, amount: Option<f32>) {
-        // Keep disk I/O off the render path, including on tool continuations.
-        self.spend_writes.retain(|write| !write.is_finished());
-        self.spend_writes.push(std::thread::spawn(move || {
-            Self::persist(&key, amount);
-        }));
-    }
-
-    /// The ledger accepts positive charges only. Commit the latest reported
-    /// price once, never an intermediate price or an unreported byte estimate.
+    /// Display only. Each provider records actual attempts even if no client
+    /// is connected. A replay, second window or reconnect must not write again.
     pub(super) fn settle_remote_call(&mut self) {
         self.remote_call.closed = true;
         self.incomplete |= self.remote_call.unpriced;
-        if let Some(key) = self.remote_call.spend_key.take() {
-            self.record_spend(
-                key,
-                (!self.remote_call.unpriced).then_some(self.remote_call.amount),
-            );
-        }
-    }
-}
-
-impl Drop for CostState {
-    fn drop(&mut self) {
-        // /quit, terminal errors and session switches may have no Done event.
-        for write in self.spend_writes.drain(..) {
-            if write.join().is_err() {
-                crate::logging::warn("API spend writer stopped unexpectedly");
-            }
-        }
-        if let Some(key) = self.remote_call.spend_key.take() {
-            Self::persist(
-                &key,
-                (!self.remote_call.unpriced).then_some(self.remote_call.amount),
-            );
-        }
     }
 }
 
@@ -191,15 +138,12 @@ impl App {
         let amount = self
             .token_pricing(&source, &model)
             .and_then(|p| self.current_usage_cost(p));
-        self.accrue_api_cost(&source, amount);
+        self.accrue_api_cost(amount);
     }
 
-    fn accrue_api_cost(&mut self, source: &str, amount: Option<f32>) {
+    fn accrue_api_cost(&mut self, amount: Option<f32>) {
         self.cost.incomplete |= amount.is_none();
         self.cost.total_cost += amount.unwrap_or_default();
-        if let Some(key) = self.api_key_spend_key(source) {
-            self.cost.record_spend(key, amount);
-        }
     }
 
     fn local_route_is_metered(&self, source: &str) -> bool {
@@ -311,7 +255,7 @@ impl App {
             let cost = self
                 .token_pricing(&source, model)
                 .and_then(|p| report_cost(p, usage, self.cost.remote_call.cache_write_ttls));
-            self.accrue_api_cost(&source, cost);
+            self.accrue_api_cost(cost);
         }
     }
 
@@ -340,9 +284,6 @@ impl App {
                 self.cost.remote_call.cache_write_ttls,
             )
         });
-        if self.cost.remote_call.prior_total.is_none() {
-            self.cost.remote_call.spend_key = self.api_key_spend_key(&source);
-        }
         let call = &mut self.cost.remote_call;
         let prior = *call.prior_total.get_or_insert(self.cost.total_cost);
         call.unpriced = amount.is_none();
@@ -382,18 +323,6 @@ impl App {
         });
         self.cost.incomplete = cost.is_none();
         self.cost.total_cost = cost.unwrap_or_default() as f32;
-    }
-
-    /// Native providers persist at the authenticated terminal response, even
-    /// headless. Mirroring that write in each attached client multiplies spend.
-    fn api_key_spend_key(&self, source: &str) -> Option<String> {
-        if self.is_replay
-            || self.is_serverless_session()
-            || matches!(source, "openai:api-key" | "claude:api-key")
-        {
-            return None;
-        }
-        Some(source.to_owned())
     }
 
     /// Resolve the transport's price table and the provider-reported model.

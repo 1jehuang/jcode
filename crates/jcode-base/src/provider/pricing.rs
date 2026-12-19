@@ -221,25 +221,22 @@ pub fn metered_pricing_for_source_with_tier(
         return static_estimate;
     }
 
+    // Standard-only catalogs cannot establish a premium or discounted price.
+    if service_tier.is_some_and(|tier| {
+        !matches!(
+            tier.trim().to_ascii_lowercase().as_str(),
+            "" | "default" | "standard" | "standard_only" | "auto"
+        )
+    }) {
+        return None;
+    }
+
     // 2. OpenRouter's own caches carry per-endpoint pricing, which is more
     // precise than any catalog average for the route actually used.
     if source_key == "openrouter"
         && let Some(estimate) = openrouter_route_pricing(model, "auto")
     {
         return Some(estimate);
-    }
-
-    // A standard-rate catalog cannot supply an unknown model's premium or
-    // discounted rates. In particular, do not silently price it as standard.
-    if matches!(source_key, "openai:api-key" | "claude:api-key")
-        && service_tier.is_some_and(|tier| {
-            !matches!(
-                tier.trim().to_ascii_lowercase().as_str(),
-                "" | "default" | "standard" | "standard_only" | "auto"
-            )
-        })
-    {
-        return None;
     }
 
     // 3. Live models.dev catalog (disk cache; refreshes in the background).

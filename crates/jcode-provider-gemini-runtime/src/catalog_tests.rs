@@ -297,6 +297,11 @@ fn developer_api_streams_thoughts_live_over_sse() {
     let _lock = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    std::fs::create_dir_all(home.path().join("cache")).unwrap();
+    std::fs::write(home.path().join("cache/models_dev_pricing.json"), r#"{
+      "cached_at_unix_secs":2000000000,
+      "providers":{"google":{"actual-version":{"input_usd_per_mtok":2,"output_usd_per_mtok":10,"cache_read_usd_per_mtok":0.5}}}}
+    "#).unwrap();
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "loopback-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "false");
     let _version = EnvVarGuard::set_value("GEMINI_API_VERSION", "v1beta");
@@ -355,7 +360,7 @@ fn developer_api_streams_thoughts_live_over_sse() {
                     .unwrap();
                 stream
                     .write_all(
-                        b"data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"First thought chunk.\",\"thought\":true}]}}]}\r\n\r\n",
+                        b"data: {\"modelVersion\":\"actual-version\",\"usageMetadata\":{\"promptTokenCount\":12,\"cachedContentTokenCount\":8},\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"First thought chunk.\",\"thought\":true}]}}]}\r\n\r\n",
                     )
                     .await
                     .unwrap();
@@ -419,6 +424,10 @@ fn developer_api_streams_thoughts_live_over_sse() {
                     StreamEvent::TextDelta(delta) => texts.push(delta),
                     StreamEvent::MessageEnd { stop_reason } => {
                         assert_eq!(stop_reason.as_deref(), Some("stop"));
+                        let spend = jcode_base::provider_activity::spend_snapshot("gemini").unwrap();
+                        // 4 fresh, 8 cached, 4 answer and 20 thought tokens.
+                        assert!((spend.all_time_usd - 0.000252).abs() < 1e-12, "{spend:?}");
+                        assert_eq!(spend.all_time_unpriced_requests, 0);
                         saw_message_end = true;
                     }
                     _ => {}

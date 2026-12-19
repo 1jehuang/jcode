@@ -114,12 +114,14 @@ impl Snapshot {
 /// A plan's API-equivalent value is not its metered spend. Z.ai exposes
 /// quota windows only for Coding Plan keys, not its pay-as-you-go keys.
 fn metered(source_key: &str, limits: &[UsageLimit]) -> bool {
+    if source_key
+        .strip_prefix("openai-compatible:")
+        .is_some_and(provider_activity::subscription_profile)
+    {
+        return false;
+    }
     match source_key {
-        "jcode"
-        | "antigravity"
-        | "copilot"
-        | "openai-compatible:kimi"
-        | "openai-compatible:muse-subscription" => false,
+        "jcode" | "antigravity" | "copilot" => false,
         "openai-compatible:zai" | "cursor" => limits.is_empty(),
         _ => !source_key.contains(":oauth:"),
     }

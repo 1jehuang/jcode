@@ -385,7 +385,7 @@ fn live_api_cost_reprices_late_cache_and_settles_only_at_request_boundaries() {
         assert_eq!(app.token_accounting.total_output_tokens, 3_000);
         assert_eq!(app.token_accounting.total_cache_read_tokens, 8_000);
         assert!(app.kv_cache.kv_cache_baseline.is_none());
-        assert!(app.cost.spend_writes.is_empty());
+        assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
 
         app.begin_remote_kv_cache_request(App::kv_cache_request_signature(&[], &[], "system", ""));
         // No cache read carried over. Late OpenAI writes replace fresh input

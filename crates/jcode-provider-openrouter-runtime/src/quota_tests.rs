@@ -87,6 +87,7 @@ async fn mock_chat(
                 pin,
                 "test/model".into(),
                 false,
+                &mut AttemptUsage::default(),
             )
             .await
             {
@@ -106,6 +107,7 @@ async fn mock_chat(
                 pin,
                 "test/model".into(),
                 false,
+                None,
             )
             .await;
         }

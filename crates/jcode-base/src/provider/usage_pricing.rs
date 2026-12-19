@@ -205,16 +205,16 @@ mod tests {
                 ),
             ]);
             for source in ["openai:api-key", "openai-compatible:deepseek"] {
+                assert!(
+                    UsagePricing::resolve(source, "future-priced-model", Some("priority"))
+                        .is_none()
+                );
                 let pricing = UsagePricing::resolve(source, "future-priced-model", None).unwrap();
                 assert_eq!(
                     pricing.cost_for_usage(1_000_000, 0, 400_000, 100_000),
                     Some(2.8)
                 );
             }
-            assert!(
-                UsagePricing::resolve("openai:api-key", "future-priced-model", Some("priority"))
-                    .is_none()
-            );
             let pricing = UsagePricing::resolve("openai:api-key", "no-write-price", None).unwrap();
             assert_eq!(pricing.cost_for_usage(100, 0, 0, 1), None);
             assert_eq!(pricing.cost_for_usage(0, 0, 0, 0), Some(0.0));

@@ -955,8 +955,6 @@ struct RemoteCallCost {
     tier: Option<String>,
     cache_write_ttls: Option<crate::message::CacheWriteTtls>,
     unpriced: bool,
-    /// Only transports without their own terminal ledger recorder use this key.
-    spend_key: Option<String>,
     closed: bool,
 }
 
@@ -970,7 +968,6 @@ struct CostState {
     // Total cost in USD (for API-key providers)
     total_cost: f32,
     remote_call: RemoteCallCost,
-    spend_writes: Vec<std::thread::JoinHandle<()>>,
     // A missing price must not leave the widget claiming a complete total.
     incomplete: bool,
     cached_rates: Option<crate::provider::pricing::UsagePricing>,

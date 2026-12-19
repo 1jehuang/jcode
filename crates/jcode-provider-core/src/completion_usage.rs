@@ -30,6 +30,34 @@ pub fn display_response_model(model: &str) -> Option<&str> {
 }
 
 impl SimpleCompletionUsage {
+    /// Merge cumulative reports from one attempt. Old snapshots may not
+    /// reclassify cache tokens. An absent counter or a placeholder zero
+    /// must not rewind a newer input/output count.
+    pub fn observe_cumulative(
+        &mut self,
+        input: Option<u64>,
+        output: Option<u64>,
+        read: Option<u64>,
+        write: Option<u64>,
+    ) -> bool {
+        let old_input = self.input_tokens.unwrap_or(0);
+        let old_output = self.output_tokens.unwrap_or(0);
+        let regressed = |n: Option<u64>, old| n.is_some_and(|n| n != 0 && n < old);
+        if input.unwrap_or(0) <= old_input
+            && output.unwrap_or(0) <= old_output
+            && (regressed(input, old_input) || regressed(output, old_output))
+        {
+            return false;
+        }
+        self.observe(
+            input.map(|n| n.max(old_input)),
+            output.map(|n| n.max(old_output)),
+            read,
+            write,
+        );
+        true
+    }
+
     pub fn observe(
         &mut self,
         input: Option<u64>,

@@ -1491,7 +1491,7 @@ impl NativeProviderKind {
                 std::sync::Arc::new(runtime)
             }
             Self::Bedrock => {
-                std::sync::Arc::new(jcode_base::provider::bedrock::BedrockProvider::new())
+                std::sync::Arc::new(jcode_base::provider::bedrock::metered_provider())
             }
             Self::Jcode => std::sync::Arc::new(jcode_base::provider::jcode::JcodeProvider::new()),
             Self::Azure => {

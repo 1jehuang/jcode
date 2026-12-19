@@ -1,12 +1,35 @@
 use super::*;
 use futures::Stream;
+use jcode_base::provider_activity::{self, AttemptUsage, UsageDestination};
+use jcode_provider_core::ServingAuth;
 use jcode_provider_core::attempt_tracker::while_consumer_open;
 use jcode_provider_openrouter::stream::OpenRouterStream;
 use std::pin::Pin;
 
+impl OpenRouterProvider {
+    pub(crate) fn usage_destination(&self, auth: &ProviderAuth) -> Option<UsageDestination> {
+        let method = access_method(auth, &self.api_base);
+        let id = self.profile_id.as_deref().unwrap_or("openai-compatible");
+        if !matches!(method, ServingAuth::ApiKey | ServingAuth::EntraId)
+            || provider_activity::subscription_profile(id)
+            || (id == "zai" && self.api_base.contains("/coding/"))
+            || jcode_base::model_pricing::api_base_is_local(&self.api_base)
+        {
+            return None;
+        }
+        let key = if self.builtin_azure {
+            "azure-openai".to_owned()
+        } else if self.supports_provider_features && self.profile_id.is_none() {
+            "openrouter".to_owned()
+        } else {
+            provider_activity::profile_source_key(id)
+        };
+        Some(UsageDestination::ApiKey(key))
+    }
+}
+
 fn access_method(auth: &ProviderAuth, api_base: &str) -> jcode_provider_core::ServingAuth {
     use jcode_base::subscription_catalog::{DEFAULT_JCODE_API_BASE, JCODE_API_KEY_ENV};
-    use jcode_provider_core::ServingAuth;
     match auth {
         ProviderAuth::None { .. } => ServingAuth::NoAuth,
         ProviderAuth::GrokCli { .. } => ServingAuth::Oidc,
@@ -159,6 +182,7 @@ pub(super) async fn run_stream_with_retries(
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    destination: Option<UsageDestination>,
 ) {
     let mut last_error = None;
     let mut next_retry_delay = None;
@@ -219,7 +243,12 @@ pub(super) async fn run_stream_with_retries(
             jcode_provider_core::fresh_transport_client()
         };
 
-        match stream_response(
+        let mut spend = AttemptUsage::new(
+            destination.clone(),
+            request["model"].as_str().unwrap_or(&model),
+            request["service_tier"].as_str(),
+        );
+        let result = stream_response(
             attempt_client,
             api_base.clone(),
             auth.clone(),
@@ -232,9 +261,13 @@ pub(super) async fn run_stream_with_retries(
             Arc::clone(&provider_pin),
             model.clone(),
             responses_api,
+            &mut spend,
         )
-        .await
-        {
+        .await;
+        // A stream can end at EOF, on cancellation, or with a retryable
+        // transport error after reporting real usage. Never carry it over.
+        spend.finish().await;
+        match result {
             Ok(()) => {
                 let _ = attempt_guard.finish().await;
                 return;
@@ -311,6 +344,7 @@ async fn stream_response(
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    spend: &mut AttemptUsage,
 ) -> Result<()> {
     use jcode_message_types::ConnectionPhase;
     let _ = tx
@@ -508,6 +542,13 @@ async fn stream_response(
                 );
             }
         };
+        spend.observe(&event);
+        if matches!(
+            event,
+            StreamEvent::MessageEnd { .. } | StreamEvent::Error { .. }
+        ) {
+            spend.finish().await;
+        }
         if azure_responses {
             if let StreamEvent::Error {
                 message,

@@ -49,21 +49,10 @@ use tokio_stream::wrappers::ReceiverStream;
 const DEFAULT_MODEL: &str = "anthropic.claude-opus-5-5";
 const DEFAULT_MAX_OUTPUT_TOKENS: usize = 4096;
 
+mod usage;
+pub use usage::UsageRecorder;
 #[cfg(feature = "aws-sdk")]
-fn bedrock_token_usage(usage: &aws_sdk_bedrockruntime::types::TokenUsage) -> StreamEvent {
-    // Bedrock input is disjoint from the cache counters. Leave normalization
-    // to the usage-report boundary, rather than folding cache tokens in here.
-    StreamEvent::TokenUsage {
-        input_tokens: u64::try_from(usage.input_tokens()).ok(),
-        output_tokens: u64::try_from(usage.output_tokens()).ok(),
-        cache_read_input_tokens: usage
-            .cache_read_input_tokens()
-            .and_then(|v| u64::try_from(v).ok()),
-        cache_creation_input_tokens: usage
-            .cache_write_input_tokens()
-            .and_then(|v| u64::try_from(v).ok()),
-    }
-}
+use usage::{bedrock_token_usage, finish_response};
 pub const ENV_FILE: &str = "bedrock.env";
 pub const API_KEY_ENV: &str = "AWS_BEARER_TOKEN_BEDROCK";
 pub const REGION_ENV: &str = "JCODE_BEDROCK_REGION";
@@ -82,6 +71,7 @@ struct BedrockModelInfo {
 }
 
 pub struct BedrockProvider {
+    usage_recorder: Option<UsageRecorder>,
     model: Arc<RwLock<String>>,
     effort: Arc<RwLock<Option<String>>>,
     fetched_models: Arc<RwLock<Vec<String>>>,
@@ -99,6 +89,7 @@ impl BedrockProvider {
         let model =
             jcode_env::var("JCODE_BEDROCK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
         let provider = Self {
+            usage_recorder: None,
             model: Arc::new(RwLock::new(model)),
             effort: Arc::new(RwLock::new(Self::env_or_config("JCODE_BEDROCK_EFFORT"))),
             fetched_models: Arc::new(RwLock::new(Vec::new())),
@@ -1195,6 +1186,7 @@ impl Provider for BedrockProvider {
             ],
         );
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(64);
+        let recorder = self.usage_recorder;
         tokio::spawn(async move {
             let mut req = client
                 .converse_stream()
@@ -1222,7 +1214,10 @@ impl Provider for BedrockProvider {
                 }
             };
             if tx
-                .send(Ok(StreamEvent::ServingRoute { model, auth_method }))
+                .send(Ok(StreamEvent::ServingRoute {
+                    model: model.clone(),
+                    auth_method,
+                }))
                 .await
                 .is_err()
             {
@@ -1230,6 +1225,10 @@ impl Provider for BedrockProvider {
             }
             let mut stream = resp.stream;
             let mut current_tool: Option<(String, String, String)> = None;
+            // Converse delivers usage metadata *after* MessageStop. A caller
+            // may stop polling at MessageEnd, so defer it until metadata lands.
+            let mut stop_reason = None;
+            let mut usage = None;
             loop {
                 match stream.recv().await {
                     Ok(Some(event)) => match event {
@@ -1275,31 +1274,28 @@ impl Provider for BedrockProvider {
                             }
                         }
                         ConverseStreamOutput::MessageStop(stop) => {
-                            let reason = Some(format!("{:?}", stop.stop_reason()));
-                            let _ = tx
-                                .send(Ok(StreamEvent::MessageEnd {
-                                    stop_reason: reason,
-                                }))
-                                .await;
+                            stop_reason = Some(format!("{:?}", stop.stop_reason()));
                         }
                         ConverseStreamOutput::Metadata(meta) => {
-                            if let Some(usage) = meta.usage() {
-                                let _ = tx.send(Ok(bedrock_token_usage(usage))).await;
+                            if let Some(report) = meta.usage() {
+                                usage = Some(bedrock_token_usage(report));
                             }
                         }
                         _ => {}
                     },
                     Ok(None) => break,
                     Err(err) => {
+                        finish_response(&tx, recorder, model, usage, None).await;
                         let _ = tx
                             .send(Err(anyhow::anyhow!(Self::classify_error_message(
                                 &Self::sdk_error_message(&err)
                             ))))
                             .await;
-                        break;
+                        return;
                     }
                 }
             }
+            finish_response(&tx, recorder, model, usage, stop_reason).await;
         });
         Ok(Box::pin(ReceiverStream::new(rx))
             as Pin<
@@ -1491,6 +1487,7 @@ impl Provider for BedrockProvider {
 
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
+            usage_recorder: self.usage_recorder,
             model: Arc::new(RwLock::new(self.model())),
             effort: Arc::new(RwLock::new(
                 self.effort

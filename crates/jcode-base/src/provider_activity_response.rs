@@ -3,7 +3,7 @@
 use crate::{
     auth,
     auth::codex::{CodexCredentials, OpenAiAccount},
-    message::CacheWriteTtls,
+    message::{CacheWriteTtls, StreamEvent},
     provider::pricing::UsagePricing,
 };
 
@@ -109,7 +109,9 @@ impl UsageDestination {
             write,
             ttls,
         } = usage;
-        if [input, output, read, write].iter().all(Option::is_none) {
+        if !matches!(&self, Self::ApiKey(_))
+            && [input, output, read, write].iter().all(Option::is_none)
+        {
             return;
         }
         let model = model.to_owned();
@@ -155,6 +157,92 @@ impl UsageDestination {
         {
             crate::logging::warn(&format!("Provider usage recorder task failed: {error}"));
         }
+    }
+}
+
+use jcode_provider_core::SimpleCompletionUsage;
+
+/// Snapshot collector for streams that can report partial or repeated usage.
+/// A retry starts a new instance, even if its assistant output is rolled back.
+#[derive(Default)]
+pub struct AttemptUsage {
+    destination: Option<UsageDestination>,
+    model: String,
+    tier: Option<String>,
+    upstream: Option<String>,
+    usage: SimpleCompletionUsage,
+    completed: bool,
+}
+
+impl AttemptUsage {
+    pub fn new(destination: Option<UsageDestination>, model: &str, tier: Option<&str>) -> Self {
+        Self {
+            destination,
+            model: model.to_owned(),
+            tier: tier.map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    pub fn observe(&mut self, event: &StreamEvent) {
+        if self.destination.is_none() {
+            return;
+        }
+        match event {
+            StreamEvent::ResolvedModel { model } if !model.trim().is_empty() => {
+                self.model.clone_from(model)
+            }
+            StreamEvent::ServiceTier { tier, .. } if !tier.trim().is_empty() && tier != "auto" => {
+                self.tier = Some(tier.clone())
+            }
+            StreamEvent::UpstreamProvider { provider } if !provider.trim().is_empty() => {
+                self.upstream = Some(provider.clone())
+            }
+            StreamEvent::TokenUsage {
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens,
+                cache_creation_input_tokens,
+            } => {
+                self.usage.observe_cumulative(
+                    *input_tokens,
+                    *output_tokens,
+                    *cache_read_input_tokens,
+                    *cache_creation_input_tokens,
+                );
+            }
+            StreamEvent::MessageEnd { .. } => self.completed = true,
+            _ => {}
+        }
+    }
+
+    pub async fn finish(&mut self) {
+        let Some(destination) = self.destination.take() else {
+            return;
+        };
+        // A rejected POST did not report a billable request. A completed
+        // answer missing one or both counters has unknown cost, not $0.
+        if !self.completed && self.usage.is_empty() {
+            return;
+        }
+        if matches!(&destination, UsageDestination::ApiKey(key) if key == "openrouter")
+            && let Some(upstream) = self.upstream.take()
+        {
+            self.model = format!("{}@{upstream}", self.model);
+        }
+        destination
+            .record(
+                &self.model,
+                self.tier.as_deref(),
+                ResponseUsage {
+                    input: self.usage.input_tokens,
+                    output: self.usage.output_tokens,
+                    read: self.usage.cache_read_input_tokens,
+                    write: self.usage.cache_creation_input_tokens,
+                    ttls: None,
+                },
+            )
+            .await;
     }
 }
 
