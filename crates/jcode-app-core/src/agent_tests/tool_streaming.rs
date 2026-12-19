@@ -240,8 +240,8 @@ async fn both_agent_loops_preserve_absent_partial_and_zero_usage() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {
         for (input, output, read, receipt, snapshots) in [
-            (None, None, None, None, 0),
-            (None, None, None, Some(123), 0),
+            (None, None, None, None, 1),
+            (None, None, None, Some(123), 1),
             (None, Some(9), None, Some(123), 1),
             (Some(12), None, None, Some(123), 2),
             (None, None, Some(4), Some(123), 1),
@@ -268,7 +268,11 @@ async fn both_agent_loops_preserve_absent_partial_and_zero_usage() {
             assert_eq!(reports.len(), if streaming { snapshots } else { 0 });
             if input.is_none() && output.is_none() && read.is_none() {
                 assert!(stored.is_none());
-                assert!(reports.is_empty());
+                if streaming {
+                    let last = &reports[0];
+                    assert_eq!((last.input, last.output, last.prompt_tokens), (0, 0, None));
+                    assert_eq!(last.pricing, Some(UsagePricingStatus::Partial));
+                }
                 continue;
             }
             let usage = stored.unwrap();
@@ -393,6 +397,48 @@ async fn both_agent_loops_clear_receipts_and_counters_on_retry() {
             assert_eq!((reports[1].input, reports[1].output), (0, 0));
         }
     }
+}
+
+#[tokio::test]
+async fn live_api_cost_clears_silent_retry_and_corrects_late_ttls() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let ttls = CacheWriteTtls {
+        five_minutes: 1,
+        one_hour: 2,
+    };
+    let initial = || {
+        [
+            StreamEvent::MeteredCost(Some(8)),
+            token_report(Some(10), Some(2), Some(4), Some(3)),
+        ]
+    };
+    let (stored, reports) = usage_round(
+        true,
+        initial()
+            .into_iter()
+            .chain([StreamEvent::RetryRollback { attempt: 2, max: 2 }]),
+        &[],
+    )
+    .await;
+    assert!(stored.is_none());
+    assert_eq!(reports.len(), 2);
+    assert_eq!(
+        reports[0].pricing,
+        Some(UsagePricingStatus::Metered { nanos: 8 })
+    );
+    assert_eq!(reports[1].pricing, Some(UsagePricingStatus::Partial));
+    assert_eq!(reports[1].prompt_tokens, None);
+    let (_, reports) = usage_round(
+        true,
+        initial()
+            .into_iter()
+            .chain([StreamEvent::CacheWriteTtls(ttls)]),
+        &[],
+    )
+    .await;
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0].pricing, reports[1].pricing);
+    assert_eq!(reports[1].ttls, Some(ttls));
 }
 
 #[tokio::test]

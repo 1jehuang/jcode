@@ -1303,6 +1303,19 @@ impl Agent {
                 ],
             );
 
+            // Even a silent accepted response supersedes the previous request.
+            // Numeric placeholders are tagged Partial, never a free receipt.
+            let final_usage = match last_published_usage {
+                Some((pricing, budget, ttls)) => (pricing != usage.pricing()
+                    || ttls != cache_write_ttls)
+                    .then(|| usage.live_event(budget, cache_write_ttls)),
+                None => {
+                    Some(usage.live_event(self.effective_context_budget().await, cache_write_ttls))
+                }
+            };
+            if let Some(event) = final_usage {
+                let _ = event_tx.send(event);
+            }
             if !usage.is_empty() {
                 crate::telemetry::record_token_usage_for_provider(
                     provider.name(),
@@ -1333,19 +1346,6 @@ impl Agent {
                     );
                 }
 
-                // Flush input-only usage once. If a receipt followed the last
-                // output, correct just its pricing, not the budget or TTLs.
-                let final_usage = match last_published_usage {
-                    Some((pricing, budget, ttls)) => {
-                        (pricing != usage.pricing()).then(|| usage.live_event(budget, ttls))
-                    }
-                    None => Some(
-                        usage.live_event(self.effective_context_budget().await, cache_write_ttls),
-                    ),
-                };
-                if let Some(event) = final_usage {
-                    let _ = event_tx.send(event);
-                }
                 // Native compaction is applied and announced below, after
                 // usage. Attribute this response's cache refresh now using
                 // evidence from the completed stream, not the later event or
