@@ -408,6 +408,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         working_dir: Some("/tmp/project".to_string()),
         selfdev: Some(true),
         target_session_id: Some("sess_target".to_string()),
+        require_live: true,
         client_instance_id: Some("client-123".to_string()),
         client_has_local_history: true,
         history_base: None,
@@ -419,6 +420,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"subscribe\""));
+    assert!(json.contains("\"require_live\":true"));
     let decoded = parse_request_json(&json)?;
     let Request::Subscribe {
         system_prompt: _,
@@ -431,6 +433,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         working_dir,
         selfdev,
         target_session_id,
+        require_live,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -449,6 +452,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     assert_eq!(working_dir.as_deref(), Some("/tmp/project"));
     assert_eq!(selfdev, Some(true));
     assert_eq!(target_session_id.as_deref(), Some("sess_target"));
+    assert!(require_live);
     assert_eq!(client_instance_id.as_deref(), Some("client-123"));
     assert!(client_has_local_history);
     assert!(allow_session_takeover);
@@ -465,6 +469,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
 fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     let json = r#"{"type":"subscribe","id":91}"#;
     let decoded = parse_request_json(json)?;
+    assert!(!serde_json::to_string(&decoded)?.contains("require_live"));
     let Request::Subscribe {
         system_prompt: _,
         tool_allowlist: _,
@@ -476,6 +481,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
         working_dir,
         selfdev,
         target_session_id,
+        require_live,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -494,6 +500,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     assert_eq!(working_dir, None);
     assert_eq!(selfdev, None);
     assert_eq!(target_session_id, None);
+    assert!(!require_live);
     assert_eq!(client_instance_id, None);
     assert!(!client_has_local_history);
     assert!(!allow_session_takeover);

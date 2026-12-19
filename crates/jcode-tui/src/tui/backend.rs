@@ -377,6 +377,7 @@ impl RemoteConnection {
             working_dir,
             selfdev,
             target_session_id: resume_target.clone(),
+            require_live: false,
             client_instance_id: conn.client_instance_id.clone(),
             client_has_local_history: client_has_local_history && !super::is_ssh_remote(),
             history_base: subscribe_history_base(history_base, super::is_ssh_remote()),

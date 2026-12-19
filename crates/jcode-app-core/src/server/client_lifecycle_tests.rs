@@ -310,6 +310,7 @@ fn subscribe_request(working_dir: Option<&str>) -> Request {
         working_dir: working_dir.map(str::to_string),
         selfdev: None,
         target_session_id: None,
+        require_live: false,
         client_instance_id: None,
         client_has_local_history: false,
         history_base: None,
