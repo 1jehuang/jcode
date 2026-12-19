@@ -6,6 +6,7 @@ use crate::external_auth::{
     parse_external_auth_review_selection, pending_external_auth_review_candidates,
 };
 use crate::provider_catalog::{self, resolve_login_selection, resolve_openai_compatible_profile};
+use clap::ValueEnum;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use tempfile::TempDir;
@@ -541,6 +542,18 @@ fn choice_for_login_provider_round_trips_openai_compatible_profiles() {
     assert_eq!(
         login_provider_for_choice(&ProviderChoice::MuseSubscription).map(|p| p.id),
         Some("muse-subscription")
+    );
+}
+
+#[test]
+fn rapid_mlx_provider_choice_round_trips() {
+    let choice = ProviderChoice::RapidMlx;
+    assert_eq!(choice.as_arg_value(), "rapid-mlx");
+    assert_eq!(ProviderChoice::from_str("rapid-mlx", false), Ok(choice));
+    assert_eq!(ProviderChoice::from_str("rapidmlx", false), Ok(choice));
+    assert_eq!(
+        choice_for_login_provider(provider_catalog::RAPIDMLX_LOGIN_PROVIDER),
+        Some(choice)
     );
 }
 
