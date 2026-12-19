@@ -105,13 +105,20 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
         }
         assert!(!body.contains('…'), "width {width}: {body}");
         // The pill stays in the header: in the border when it fits, otherwise
-        // wrapped below the title rows but before the first gauge.
-        let first_gauge = rows
-            .iter()
-            .position(|row| row.contains('▰'))
-            .unwrap_or(rows.len());
-        let header = rows[..first_gauge].join(" ");
-        assert!(header.contains('●'), "width {width}: {header}");
+        // wrapped below the title rows but before the first gauge. Require the
+        // gauges to render so the check cannot pass vacuously, and require the
+        // pill to sit in the header rows rather than merely somewhere earlier
+        // than a gauge: a pill moved below the account details fails.
+        let first_gauge = rows.iter().position(|row| row.contains('▰'));
+        let first_gauge = first_gauge
+            .unwrap_or_else(|| panic!("width {width}: no gauge row rendered: {rows:#?}"));
+        let pill_row = rows.iter().position(|row| row.contains('●'));
+        let pill_row =
+            pill_row.unwrap_or_else(|| panic!("width {width}: status pill missing: {rows:#?}"));
+        assert!(
+            pill_row < first_gauge && pill_row <= 2,
+            "width {width}: pill on row {pill_row}, first gauge on row {first_gauge}: {rows:#?}"
+        );
     }
 }
 
