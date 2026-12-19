@@ -11,6 +11,14 @@ use jcode_message_types::ContentBlock;
 use serde_json::Value;
 use std::collections::HashMap;
 
+// The transport caps the entire JSON envelope at 32 MiB.
+const HISTORY_BYTES: usize = 30 * 1024 * 1024;
+const SUMMARY_PREFIX: &str = "## Previous Conversation Summary\n\n";
+
+pub(super) fn visible_prompt(text: &str) -> Option<&str> {
+    user_prompt_text(text).filter(|text| !text.starts_with(SUMMARY_PREFIX))
+}
+
 struct Row {
     message: HistoryMessage,
     media: Vec<(String, String)>,
@@ -30,9 +38,10 @@ impl Row {
     }
 }
 
-fn native_rows(history: Vec<Value>) -> Vec<Row> {
+fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
     let mut rows = Vec::new();
     let mut calls = HashMap::new();
+    let mut compacted = false;
     for mut message in history {
         let user = match message["role"].as_str() {
             Some("user") => true,
@@ -49,7 +58,7 @@ fn native_rows(history: Vec<Value>) -> Vec<Row> {
         };
         let mut text = Vec::new();
         let mut media = Vec::new();
-        let mut result = false;
+        let mut result = None;
         for block in blocks.drain(..) {
             // Skip unknown provider blocks individually. Never render a whole
             // native message or a tool-use block's private signature as text.
@@ -57,7 +66,8 @@ fn native_rows(history: Vec<Value>) -> Vec<Row> {
                 continue;
             };
             match block {
-                ContentBlock::Text { text: part, .. } if !result => text.push(part),
+                ContentBlock::OpenAICompaction { .. } => compacted = true,
+                ContentBlock::Text { text: part, .. } if result.is_none() => text.push(part),
                 ContentBlock::ToolUse {
                     id,
                     name,
@@ -72,17 +82,17 @@ fn native_rows(history: Vec<Value>) -> Vec<Row> {
                     content,
                     ..
                 } if user => {
-                    result = true;
+                    result = Some(rows.len());
                     if let Some(tool) = calls.remove(&tool_use_id) {
                         rows.push(Row::new("tool", content, Some(tool)));
                     }
                 }
                 ContentBlock::Image { media_type, data }
                 | ContentBlock::Video { media_type, data }
-                    if user && valid_media(&media_type, &data) =>
+                    if user =>
                 {
-                    if result {
-                        if let Some(row) = rows.last_mut().filter(|r| r.message.tool.is_some()) {
+                    if let Some(index) = result {
+                        if let Some(row) = rows.get_mut(index) {
                             row.media.push((media_type, data));
                         }
                     } else {
@@ -92,12 +102,13 @@ fn native_rows(history: Vec<Value>) -> Vec<Row> {
                 _ => {}
             }
         }
-        if result {
+        if result.is_some() {
             continue;
         }
         let text = text.join("\n");
         if user {
-            let Some(text) = user_prompt_text(&text) else {
+            compacted |= text.starts_with(SUMMARY_PREFIX);
+            let Some(text) = visible_prompt(&text) else {
                 continue;
             };
             if text
@@ -125,33 +136,86 @@ fn native_rows(history: Vec<Value>) -> Vec<Row> {
             rows.push(Row::new("assistant", text, None));
         }
     }
-    rows
+    (rows, compacted)
 }
 
-pub(super) fn event(session_id: String, saved: StoredTranscript, limit: usize) -> ApiEvent {
+fn display_rows(saved: StoredTranscript) -> Vec<Row> {
     let native = saved
         .context
         .map(|c| c.history)
         .filter(|h| !h.is_empty())
         .or(saved.relay_history.filter(|h| !h.is_empty()));
-    let mut rows = if let Some(history) = native {
-        native_rows(history)
+    let legacy = native.is_none();
+    let (tail, compacted) = native.map(native_rows).unwrap_or_default();
+    // Compaction replaces the prefix with a private model summary. Recover
+    // preceding display pairs only where the retained tail has a clear start.
+    let prefix = if legacy || (compacted && tail.is_empty()) {
+        saved.turns.len()
+    } else if compacted && let Some(first) = tail.first().filter(|row| row.message.role == "user") {
+        saved
+            .turns
+            .iter()
+            .position(|t| visible_prompt(&t.prompt) == Some(first.message.content.as_str()))
+            .unwrap_or(0)
     } else {
-        // Older gateway clients stored just the prompt/reply pairs.
-        let mut rows = Vec::new();
-        for turn in saved.turns {
-            if let Some(prompt) = user_prompt_text(&turn.prompt).filter(|s| !s.trim().is_empty()) {
-                rows.push(Row::new("user", prompt.to_owned(), None));
-            }
-            if !turn.response.trim().is_empty() {
-                rows.push(Row::new("assistant", turn.response, None));
-            }
-        }
-        rows
+        0
     };
+    if prefix == 0 {
+        return tail;
+    }
+    let mut rows = Vec::new();
+    for turn in saved.turns.into_iter().take(prefix) {
+        if let Some(prompt) = visible_prompt(&turn.prompt).filter(|s| !s.trim().is_empty()) {
+            rows.push(Row::new("user", prompt.to_owned(), None));
+        }
+        if !turn.response.trim().is_empty() {
+            rows.push(Row::new("assistant", turn.response, None));
+        }
+    }
+    rows.extend(tail);
+    rows
+}
+
+fn window(rows: &mut Vec<Row>, limit: usize, mut budget: usize) {
+    // Bill the actual escaped JSON for text and tool arguments. Only decode
+    // media inside the visible window, preferring the most recent prompts.
+    let mut first = rows.len();
+    let mut remaining_images = 128;
+    for row in rows.iter_mut().rev().take(limit) {
+        let Ok(message) = serde_json::to_vec(&row.message) else {
+            break;
+        };
+        if message.len() >= budget {
+            break;
+        }
+        budget -= message.len() + 1;
+        first -= 1;
+        // Base64 is JSON-safe. Allow for the image fields and worst-case
+        // escaping of a repeated tool name and call ID on each image.
+        let overhead = 512
+            + row
+                .message
+                .tool
+                .as_ref()
+                .map_or(0, |t| 6 * (t.name.len() + t.id.len()));
+        row.media.retain(|(kind, data)| {
+            let bytes = overhead + data.len();
+            if remaining_images == 0 || bytes > budget || !valid_media(kind, data) {
+                return false;
+            }
+            remaining_images -= 1;
+            budget -= bytes;
+            true
+        });
+    }
+    rows.drain(..first);
+}
+
+pub(super) fn event(session_id: String, saved: StoredTranscript, limit: usize) -> ApiEvent {
+    let mut rows = display_rows(saved);
     // Apply the window before assigning zero-based prompt ordinals and tool
     // boundaries so a peek cannot attach a photo to a different message.
-    rows.drain(..rows.len().saturating_sub(limit));
+    window(&mut rows, limit, HISTORY_BYTES);
     let mut messages = Vec::with_capacity(rows.len());
     let mut images = Vec::new();
     let mut ordinal = 0;
@@ -191,4 +255,17 @@ pub(super) fn event(session_id: String, saved: StoredTranscript, limit: usize) -
         messages,
         images,
     }
+}
+
+#[test]
+fn history_budget_counts_escaped_json_and_keeps_newest_media() {
+    let mut latest = Row::new("user", "tail".into(), None);
+    latest.media.push(("image/png".into(), "AQID".into()));
+    let mut rows = vec![Row::new("assistant", "\0".repeat(128), None), latest];
+    window(&mut rows, 10, 800);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].media.len(), 1);
+    window(&mut rows, 10, 100);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].media.is_empty());
 }

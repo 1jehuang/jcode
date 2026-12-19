@@ -156,7 +156,11 @@ pub(super) fn request(
     )
     .then(|| Settings::lock(ctx))
     .transpose()?;
-    let mut settings = Settings::load(ctx, &id, provider)?;
+    let mut settings = if matches!(input, A::AttachSession { .. }) {
+        Settings::attach(ctx, &id, provider)?
+    } else {
+        Settings::load(ctx, &id, provider)?
+    };
     let active_id = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
         .then(|| active.active_turn_id(ctx.tenant_id().as_key(), &id))
         .flatten();

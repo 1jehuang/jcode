@@ -76,6 +76,85 @@ fn prior(prompt: &str) -> Value {
 }
 
 #[test]
+fn list_bounds_work_and_recovers_first_turn_without_disclosing_its_checkpoint() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    for n in 0..105 {
+        let id = format!("session_exec-old_{n}");
+        client.save(&id, prior("old"));
+        client
+            .ctx
+            .store()
+            .scoped_lock_file(format!("sessions/{id}.json"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1000 + n))
+            .unwrap();
+    }
+    client.save(
+        "session_exec-blank",
+        json!({"turns":[{"prompt":"  ","response":""}]}),
+    );
+    client.save(
+        "session_exec-invalid",
+        json!({"turns":[{"prompt":"bad","response":"x"}],"context":{"history":"invalid"}}),
+    );
+    let id = client.create();
+    client.save(&format!("{id}.checkpoint"), json!({"prompt":"private"}));
+    let list =
+        |limit| client.event(json!({"req":"list_sessions", "limit":limit}))["sessions"].take();
+    assert_eq!(list(0), json!([]));
+    assert_eq!(list(500).as_array().unwrap().len(), 100);
+    assert_eq!(list(1)[0]["session_id"], "session_exec-old_104");
+    let _turn = client.active.register("a", &id, "private-token").unwrap();
+    let running = list(1);
+    assert_eq!(running[0]["session_id"], id);
+    assert_eq!(running[0]["status"], "running");
+    assert!(!running.to_string().contains("private"));
+}
+
+#[test]
+fn compacted_history_uses_display_pairs_not_private_summary_and_binds_legacy_provider() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    client.save(OLD, json!({"turns":[{"prompt":"old","response":"first"},{"prompt":"new","response":"last"}],
+        "context":{"history":[
+            {"role":"user","content":[{"type":"text","text":"## Previous Conversation Summary\n\nprivate\n\n---\n\n"}]},
+            {"role":"user","content":[{"type":"text","text":"new"}]},
+            {"role":"assistant","content":[{"type":"text","text":"last"}]}
+        ]}}));
+    client.event(json!({"req":"attach_session", "session_id":OLD}));
+    let history = client.event(json!({"req":"get_history", "session_id":OLD}));
+    assert!(!history.to_string().contains("private"));
+    assert_eq!(history["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(history["messages"][0]["content"], "old");
+    assert_eq!(history["messages"][3]["content"], "last");
+    let input =
+        serde_json::from_value(json!({"req":"send_message", "session_id":OLD, "content":"next"}))
+            .unwrap();
+    assert!(prepare_turn(&client.ctx, "openai", input).is_err());
+}
+
+#[test]
+fn parallel_preferences_do_not_clobber_each_other() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            client.event(json!({"req":"set_reasoning_effort", "session_id":id, "effort":"high"}));
+        });
+        start.wait();
+        client.event(json!({"req":"rename_session", "session_id":id, "title":"kept"}));
+    });
+    let settings = Settings::load(&client.ctx, &id, "anthropic").unwrap();
+    assert_eq!(settings.title.as_deref(), Some("kept"));
+    assert_eq!(settings.reasoning_effort.as_deref(), Some("high"));
+}
+
+#[test]
 fn create_attach_and_ping_do_not_materialize_a_workspace_or_fake_a_conversation() {
     let root = tempfile::tempdir().unwrap();
     let client = Client::new(root.path(), "a");
