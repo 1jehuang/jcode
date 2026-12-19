@@ -39,6 +39,9 @@ pub enum ApiRequest {
         /// Opt in only when this client renders user_response tool calls.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_user_response: bool,
+        /// Opt in only when this client can sandbox inline_html previews.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_inline_html: bool,
     },
 
     /// List sessions visible to this client.

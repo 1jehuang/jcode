@@ -39,6 +39,8 @@ pub struct SshConnectOptions {
     pub client_name: String,
     /// Desktop inline response rendering capability, false for other clients.
     pub supports_user_response: bool,
+    /// Opt in only with an isolated inline HTML renderer.
+    pub supports_inline_html: bool,
     pub request_timeout: Option<Duration>,
     /// Private key used exclusively for this connection (`IdentitiesOnly`).
     /// Managed hosts authorize a fresh key per connection, so agent and
@@ -63,6 +65,7 @@ impl Default for SshConnectOptions {
             connect_timeout: Duration::from_secs(30),
             client_name: defaults.client_name,
             supports_user_response: false,
+            supports_inline_html: false,
             request_timeout: defaults.request_timeout,
             identity_file: None,
             known_hosts_file: None,

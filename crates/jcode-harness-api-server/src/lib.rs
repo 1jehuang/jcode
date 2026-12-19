@@ -453,7 +453,7 @@ where
         translate::BridgeState::with_crash_on_disconnect(client_name.starts_with("jcode-desktop-"));
     state.session_tools_supported = session_tools_supported;
     state.supports_user_response = hello["supports_user_response"].as_bool().unwrap_or(false);
-    state.client_name = Some(client_name.to_string()).filter(|n| !n.is_empty());
+    state.client_name = daemon_client_name(&hello);
     state.runtime_commands_supported = runtime_commands_supported;
     state.soft_interrupt_ids_supported = soft_interrupt_ids_supported;
 
@@ -992,4 +992,36 @@ mod fragmented_reply_tests {
             std::fs::remove_file(path).unwrap();
         }).await.expect("fragmented history requests must all receive correlated replies");
     }
+}
+
+// Use the existing daemon client_name extension mechanism. Older daemons
+// simply ignore this segment and older clients remain opted out.
+fn daemon_client_name(hello: &serde_json::Value) -> Option<String> {
+    const TOKEN: &str = "inline_html_v1";
+    // The public API requires explicit consent, even for a client whose
+    // version string happens to contain the private daemon marker.
+    let mut parts: Vec<_> = hello["client"]
+        .as_str()
+        .unwrap_or_default()
+        .split('/')
+        .filter(|part| *part != TOKEN)
+        .collect();
+    if hello["supports_inline_html"] == true {
+        parts.push(TOKEN);
+    }
+    let name = parts.join("/");
+    (!name.is_empty()).then_some(name)
+}
+
+#[test]
+fn inline_html_hello_opt_in() {
+    let mut hello = serde_json::json!({"client":"jcode-ios/2"});
+    assert_eq!(daemon_client_name(&hello).as_deref(), Some("jcode-ios/2"));
+    hello["client"] = "jcode-ios/2/inline_html_v1".into();
+    assert_eq!(daemon_client_name(&hello).as_deref(), Some("jcode-ios/2"));
+    hello["supports_inline_html"] = true.into();
+    assert_eq!(
+        daemon_client_name(&hello).as_deref(),
+        Some("jcode-ios/2/inline_html_v1")
+    );
 }
