@@ -74,6 +74,7 @@ impl Agent {
         let stored_len = targets[message_index - 1] + 1;
 
         let removed = message_count - message_index;
+        self.invalidate_rewind_observation()?;
         self.rewind_undo_snapshot = Some(RewindUndoSnapshot {
             messages: self.session.messages.clone(),
             provider_session_id: self.provider_session_id.clone(),
@@ -93,6 +94,10 @@ impl Agent {
         let Some(snapshot) = self.rewind_undo_snapshot.take() else {
             return Err("No rewind to undo.".to_string());
         };
+        if let Err(error) = self.invalidate_rewind_observation() {
+            self.rewind_undo_snapshot = Some(snapshot);
+            return Err(error);
+        }
 
         let current_count = self.session.rewind_target_count();
         let restored = snapshot.visible_message_count.saturating_sub(current_count);
@@ -103,6 +108,17 @@ impl Agent {
         self.reset_after_rewind();
         self.persist_session_best_effort("conversation rewind undo");
         Ok(restored)
+    }
+
+    // A synchronous rewind must not block the runtime or silently retain a
+    // prompt from the old transcript. Fail before modifying history or undo.
+    fn invalidate_rewind_observation(&self) -> Result<(), String> {
+        let compaction = self.registry.compaction();
+        let mut manager = compaction
+            .try_write()
+            .map_err(|_| "Compaction is busy. Retry the rewind when it finishes.".to_string())?;
+        manager.clear_observed_input_tokens();
+        Ok(())
     }
 
     fn reset_after_rewind(&mut self) {

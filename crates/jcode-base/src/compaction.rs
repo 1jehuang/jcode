@@ -889,6 +889,12 @@ impl CompactionManager {
         self.observed_input_tokens = Some(tokens);
     }
 
+    /// The active transcript no longer has a provider measurement. Keep the
+    /// estimator and its calibration, but do not use the old prompt as a floor.
+    pub fn clear_observed_input_tokens(&mut self) {
+        self.observed_input_tokens = None;
+    }
+
     /// Best-effort current token count using the caller's messages.
     pub fn effective_token_count_with(&self, all_messages: &[Message]) -> usize {
         let observed = self

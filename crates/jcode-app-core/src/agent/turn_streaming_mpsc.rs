@@ -970,7 +970,6 @@ impl Agent {
                         cache_creation_input_tokens,
                     } => {
                         let accepted = usage.observe(
-                            self,
                             &mut usage_recorder,
                             input_tokens,
                             output_tokens,
@@ -1307,18 +1306,13 @@ impl Agent {
                 let _ = event_tx.send(event);
             }
             self.record_attempt_metrics(&usage).await;
-            if !usage.is_empty() {
-                // Native compaction is applied and announced below, after
-                // usage. Attribute this response's cache refresh now using
-                // evidence from the completed stream, not the later event or
-                // a heuristic based on a smaller prompt. RetryRollback clears
-                // this item, so discarded attempts cannot explain a real miss.
-                if openai_native_compaction.is_some() {
-                    self.kv_cache_monitor.note_provider_compaction();
-                }
-                if let Some(miss) = self.finish_kv_cache_monitor_request(&usage) {
-                    let _ = event_tx.send(miss);
-                }
+            // Attribute a refresh to this stream's native compaction before
+            // applying it below. Even a silent completion retires the prefix.
+            if openai_native_compaction.is_some() {
+                self.kv_cache_monitor.note_provider_compaction();
+            }
+            if let Some(miss) = self.finish_kv_cache_monitor_request(&usage) {
+                let _ = event_tx.send(miss);
             }
 
             self.last_usage = usage.snapshot();

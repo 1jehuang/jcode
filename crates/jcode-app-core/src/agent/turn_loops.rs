@@ -632,7 +632,6 @@ impl Agent {
                         cache_creation_input_tokens,
                     } => {
                         let accepted = usage.observe(
-                            self,
                             &mut usage_recorder,
                             input_tokens,
                             output_tokens,

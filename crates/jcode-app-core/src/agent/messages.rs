@@ -42,7 +42,6 @@ impl AttemptUsage {
 
     pub(super) fn observe(
         &mut self,
-        agent: &mut Agent,
         recorder: &mut super::streaming::StreamUsageRecorder,
         input: Option<u64>,
         output: Option<u64>,
@@ -63,10 +62,10 @@ impl AttemptUsage {
                 self.counters.input_includes_cache,
             );
         }
-        if let Some(prompt) = self.counters.prompt(provider) {
-            self.prompt_tokens = prompt.checked_tokens();
-            agent.update_compaction_usage_from_stream(prompt.context());
-        }
+        self.prompt_tokens = self
+            .counters
+            .prompt(provider)
+            .and_then(|p| p.checked_tokens());
         true
     }
 
@@ -164,6 +163,12 @@ impl Agent {
             usage.counters.output_tokens,
             usage.mirror,
         );
+        // A stream may emit many cumulative reports or roll back. Sample once
+        // after validation, keeping legacy estimates out of measured sidecars.
+        self.update_compaction_usage_from_stream(
+            usage.counters.prompt(&usage.provider).map(|p| p.context()),
+        )
+        .await;
         if let Some(context) = usage.prompt_tokens {
             crate::session_telemetry::save_context(
                 &self.session,

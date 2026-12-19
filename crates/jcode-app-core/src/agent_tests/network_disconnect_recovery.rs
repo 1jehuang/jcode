@@ -181,13 +181,113 @@ async fn receipt_history_rewind_drops_context_not_lifetime_output() -> Result<()
     );
     assert!(agent.rewind_to_message(0).is_err());
     assert!(crate::session_telemetry::load_context(&agent.session).is_some());
+    let compaction = agent.registry.compaction();
+    compaction.write().await.update_observed_input_tokens(9_999);
+    {
+        let lock = compaction.read().await;
+        assert!(agent.rewind_to_message(1).is_err());
+        assert_eq!(lock.stats().observed_input_tokens, Some(9_999));
+        assert!(crate::session_telemetry::load_context(&agent.session).is_some());
+    }
     assert_eq!(agent.rewind_to_message(1).unwrap(), 1);
+    assert_eq!(compaction.read().await.stats().observed_input_tokens, None);
     assert!(crate::session_telemetry::load_context(&agent.session).is_none());
     assert_eq!(crate::session_metrics::token_totals(&id), (None, Some(2)));
     crate::session_telemetry::save_context(&agent.session, 9, None, "mock-network", None, None);
+    {
+        let mut lock = compaction.write().await;
+        lock.update_observed_input_tokens(9);
+        assert!(agent.undo_rewind().is_err());
+        assert!(crate::session_telemetry::load_context(&agent.session).is_some());
+    }
     assert_eq!(agent.undo_rewind().unwrap(), 1);
+    assert_eq!(compaction.read().await.stats().observed_input_tokens, None);
     assert!(crate::session_telemetry::load_context(&agent.session).is_none());
     assert_eq!(agent.session.token_usage_totals().output_tokens, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_agent_loops_forget_stale_compaction_input_on_accepted_missing_prompt() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for streaming in [false, true] {
+        for input in [None, Some(0)] {
+            let provider = ScriptedNetworkProvider::new(vec![MockCallScript::Events(vec![
+                StreamEvent::TokenUsage {
+                    input_tokens: input,
+                    output_tokens: Some(10),
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                },
+                StreamEvent::TextDelta("answer".into()),
+                StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                },
+            ])]);
+            let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+            let compaction = agent.registry.compaction();
+            compaction.write().await.update_observed_input_tokens(9_999);
+            if streaming {
+                agent.add_message(Role::User, Message::user("check").content);
+                let (tx, _rx) = tokio_mpsc::unbounded_channel();
+                agent.run_turn_streaming_mpsc(tx).await?;
+            } else {
+                agent
+                    .run_once_capture_with_attachments("check", vec![])
+                    .await?;
+            }
+            assert_eq!(compaction.read().await.stats().observed_input_tokens, input);
+            assert_eq!(
+                crate::session_telemetry::load_context(&agent.session).map(|v| v.context_tokens),
+                input
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_agent_loops_keep_previous_observation_on_rejected_tool_stream() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for streaming in [false, true] {
+        let provider = ScriptedNetworkProvider::new(vec![MockCallScript::Events(vec![
+            StreamEvent::TokenUsage {
+                input_tokens: Some(1234),
+                output_tokens: Some(1),
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            },
+            StreamEvent::ToolUseStart {
+                id: "x".into(),
+                name: "read".into(),
+            },
+            StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            },
+        ])]);
+        let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+        let compaction = agent.registry.compaction();
+        compaction.write().await.update_observed_input_tokens(999);
+        crate::session_telemetry::save_context(
+            &agent.session,
+            999,
+            None,
+            "mock-network",
+            None,
+            None,
+        );
+        assert!(run_script(&mut agent, streaming).await.is_err());
+        assert_eq!(
+            compaction.read().await.stats().observed_input_tokens,
+            Some(999)
+        );
+        assert_eq!(
+            crate::session_telemetry::load_context(&agent.session)
+                .unwrap()
+                .context_tokens,
+            999
+        );
+    }
     Ok(())
 }
 

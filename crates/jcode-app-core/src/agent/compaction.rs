@@ -430,17 +430,19 @@ impl Agent {
 
     /// The caller resolves the context with the same transport convention
     /// used by token reports, before the active route can change.
-    pub(super) fn update_compaction_usage_from_stream(&mut self, observed: u64) {
-        if observed == 0
-            || (!self.provider.uses_jcode_compaction() && self.provider.name() != "serverless")
-        {
-            return;
-        }
+    pub(super) async fn update_compaction_usage_from_stream(&self, observed: Option<u64>) {
         let compaction = self.registry.compaction();
-        if let Ok(mut manager) = compaction.try_write() {
+        let mut manager = compaction.write().await;
+        if let Some(observed) = observed
+            && (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
+        {
             manager.update_observed_input_tokens(observed);
-            manager.push_token_snapshot(observed);
-        };
+            if observed > 0 {
+                manager.push_token_snapshot(observed);
+            }
+        } else {
+            manager.clear_observed_input_tokens();
+        }
     }
 
     /// Push an embedding snapshot for the semantic compaction mode.
