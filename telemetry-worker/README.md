@@ -472,6 +472,14 @@ totals to `model-usage` or union their rows with response usage**, even during a
 rollout with mixed client versions. Keep the series separately labeled rather
 than guessing a cutover or deduplicating unrelated granularities.
 
+Lifecycle token fields are optional. A client that saw only a remote agent's
+last response cannot supply complete turn or session counts. D1 preserves
+absent or invalid counters as SQL `NULL` in `events` and `turn_details`, not
+as measured zeros. Older rows written with zero defaults cannot be repaired
+from those values. The main Analytics Engine firehose has numeric-only slots
+for input, output and total, with zero placeholders and no cache buckets.
+Do not use that stream as evidence of token coverage or as a second ledger.
+
 Setup:
 
 ```bash
