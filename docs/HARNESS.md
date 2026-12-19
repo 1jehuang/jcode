@@ -145,6 +145,13 @@ running turn total. One turn can make several requests as it uses tools. Replace
 live counters rather than summing events: providers may revise their counts while
 streaming. Older daemons may also repeat the last snapshot at completion.
 
+Cache counters are provider-specific. OpenAI includes cache reads in `input`,
+while Anthropic reports reads and writes separately. `cache_write_ttls`, when
+present, splits `cache_creation_input` into `five_minutes` and `one_hour` token
+counts. Do not add those counts to the write total. Missing counters are unknown,
+not zero. If write prices differ by TTL, an aggregate alone is not enough to
+price those writes.
+
 By default v1 uses numeric `input` and `output` on `token_usage`, whereas
 `tool_done.output` is text. Dispatch on `ev` before decoding event-specific
 fields. Raw JSON clients that need distinct field names can send

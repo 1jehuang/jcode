@@ -1464,6 +1464,15 @@ export class JcodeClient extends EventEmitter {
             cacheReadInput: event.cache_read_input,
             effectiveBudget: event.effective_budget,
           };
+          if (event.cache_creation_input !== undefined) {
+            result.usage.cacheCreationInput = event.cache_creation_input;
+          }
+          if (event.cache_write_ttls) {
+            result.usage.cacheWriteTtls = {
+              fiveMinutes: event.cache_write_ttls.five_minutes,
+              oneHour: event.cache_write_ttls.one_hour,
+            };
+          }
           break;
         case "permission_request":
           if (options.autoApprove) {
@@ -1547,7 +1556,16 @@ export interface TurnResult {
   messages: AssistantTextMessage[];
   reasoning: string;
   toolCalls: Array<{ callId: string; name: string; output: string; error?: string }>;
-  usage?: { input: number; output: number; cacheReadInput?: number; effectiveBudget?: number };
+  /** Latest provider request in this turn, not a sum of calls. Missing counts are unknown. */
+  usage?: {
+    input: number;
+    output: number;
+    cacheReadInput?: number;
+    cacheCreationInput?: number;
+    /** Parts of cacheCreationInput, not additional tokens. */
+    cacheWriteTtls?: { fiveMinutes: number; oneHour: number };
+    effectiveBudget?: number;
+  };
 }
 
 export interface AssistantTextMessage {

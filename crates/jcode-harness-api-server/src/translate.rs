@@ -14,7 +14,8 @@ mod turn_identity_tests;
 use crate::background_progress::parse_background_notification;
 use control_replies::SimpleKind;
 use jcode_harness_api::{
-    ApiEvent, ErrorCode, HistoryMessage, ModelRouteInfo, ServerFrame, SessionInfo, TextMatch,
+    ApiEvent, CacheWriteTtls, ErrorCode, HistoryMessage, ModelRouteInfo, ServerFrame, SessionInfo,
+    TextMatch,
 };
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -1981,6 +1982,9 @@ impl BridgeState {
                 output: event["output"].as_u64().unwrap_or(0),
                 cache_read_input: event["cache_read_input"].as_u64(),
                 cache_creation_input: event["cache_creation_input"].as_u64(),
+                cache_write_ttls: event
+                    .get("cache_write_ttls")
+                    .and_then(|value| CacheWriteTtls::deserialize(value).ok()),
                 effective_budget: event["effective_budget"]
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok()),

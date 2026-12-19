@@ -172,6 +172,9 @@ pub enum ApiEvent {
         cache_read_input: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_creation_input: Option<u64>,
+        /// Breakdown of `cache_creation_input`. Absent when the split is unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write_ttls: Option<CacheWriteTtls>,
         /// Authoritative effective context budget, when supplied by the daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
@@ -586,6 +589,13 @@ pub struct TextMatch {
     pub line: u32,
     pub column: u32,
     pub preview: String,
+}
+
+/// Provider-reported portions of the cache write total, not additional tokens.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheWriteTtls {
+    pub five_minutes: u64,
+    pub one_hour: u64,
 }
 
 /// Durable usage for one user turn, summed across its assistant/tool rounds.

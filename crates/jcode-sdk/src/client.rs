@@ -1665,6 +1665,7 @@ impl JcodeClient {
                     output,
                     cache_read_input,
                     cache_creation_input,
+                    cache_write_ttls,
                     effective_budget,
                     ..
                 } => {
@@ -1673,6 +1674,7 @@ impl JcodeClient {
                         output,
                         cache_read_input,
                         cache_creation_input,
+                        cache_write_ttls,
                         effective_budget,
                     })
                 }

@@ -106,5 +106,7 @@ pub struct Usage {
     pub output: u64,
     pub cache_read_input: Option<u64>,
     pub cache_creation_input: Option<u64>,
+    /// Parts of `cache_creation_input`, not additional tokens. `None` means unknown.
+    pub cache_write_ttls: Option<jcode_harness_api::CacheWriteTtls>,
     pub effective_budget: Option<usize>,
 }

@@ -12,7 +12,7 @@ use jcode_harness_api::{
     API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, ModelRouteInfo, ServerFrame, SessionInfo,
     TextMatch, read_frame, write_frame,
 };
-use jcode_sdk::{ConnectOptions, JcodeClient, SearchTextOptions, Transport};
+use jcode_sdk::{CacheWriteTtls, ConnectOptions, JcodeClient, SearchTextOptions, Transport};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::channel;
@@ -366,6 +366,10 @@ fn run_sends_mixed_image_and_video_attachments() {
 /// on `turn_done` rather than on the stream closing.
 #[test]
 fn run_collects_one_turn() {
+    const WRITES: CacheWriteTtls = CacheWriteTtls {
+        five_minutes: 1,
+        one_hour: 2,
+    };
     let client = fake_harness(|frame, writer| {
         if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
             let s = session_id.clone();
@@ -415,6 +419,7 @@ fn run_collects_one_turn() {
                     output: 5,
                     cache_read_input: Some(2),
                     cache_creation_input: Some(3),
+                    cache_write_ttls: Some(WRITES),
                     effective_budget: None,
                 },
                 writer,
@@ -445,6 +450,7 @@ fn run_collects_one_turn() {
     assert_eq!(usage.output, 5);
     assert_eq!(usage.cache_read_input, Some(2));
     assert_eq!(usage.cache_creation_input, Some(3));
+    assert_eq!(usage.cache_write_ttls, Some(WRITES));
 }
 
 #[test]
@@ -461,6 +467,10 @@ fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
                         output: 5,
                         cache_read_input,
                         cache_creation_input,
+                        cache_write_ttls: cache_creation_input.map(|five_minutes| CacheWriteTtls {
+                            five_minutes,
+                            one_hour: 0,
+                        }),
                         effective_budget: None,
                     },
                     writer,
@@ -486,6 +496,7 @@ fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
     assert_eq!(usage.output, 5);
     assert_eq!(usage.cache_read_input, None);
     assert_eq!(usage.cache_creation_input, None);
+    assert_eq!(usage.cache_write_ttls, None);
 }
 
 /// An error mid-turn fails `run` rather than hanging: the harness sends `error`

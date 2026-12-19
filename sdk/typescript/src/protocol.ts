@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 15;
+export const API_VERSION_MINOR = 16;
 
 export type RuntimeCommand = "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout";
 
@@ -100,6 +100,12 @@ export interface TodoSnapshot {
 export interface TodoEffects {
   clear_gate_observations?: boolean;
   mark_long_session_review_delivered?: boolean;
+}
+
+/** Provider-reported portions of cache_creation_input, not additional tokens. */
+export interface CacheWriteTtls {
+  five_minutes: number;
+  one_hour: number;
 }
 
 /** Durable raw provider counts summed over all assistant rounds in one user turn.
@@ -319,6 +325,7 @@ export type ApiEvent =
   | { ev: "side_panel_state"; session_id: string; snapshot: SidePanelSnapshot }
   | { ev: "applet_state"; session_id: string; snapshot: AgentApplets }
   | { ev: "side_pane_images"; session_id: string; images: RenderedImage[] }
+  /** Latest provider request snapshot. Replace previous counts rather than summing events. */
   | {
       ev: "token_usage";
       session_id: string;
@@ -326,6 +333,7 @@ export type ApiEvent =
       output: number;
       cache_read_input?: number;
       cache_creation_input?: number;
+      cache_write_ttls?: CacheWriteTtls;
       effective_budget?: number;
     }
   | { ev: "context_cap_changed"; session_id: string; max_context_tokens: number | null; effective_budget: number }

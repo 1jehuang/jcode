@@ -242,6 +242,28 @@ async fn session_tools_negotiation_and_stream_translation() {
                 ..
             }
         ));
+        // The public breakdown must match a real daemon snapshot in both naming modes.
+        let snapshot = jcode_base::protocol::ServerEvent::TokenUsage {
+            input: 10,
+            output: 3,
+            cache_read_input: Some(2),
+            cache_creation_input: Some(42),
+            cache_write_ttls: Some(jcode_base::message::CacheWriteTtls {
+                five_minutes: 12,
+                one_hour: 30,
+            }),
+            effective_budget: None,
+        };
+        write_json_line(&mut daemon_write, &snapshot).await.unwrap();
+        read_frame(&mut read, &mut line).await.unwrap();
+        let wire: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(wire[input], 10);
+        assert_eq!(wire[output], 3);
+        assert_eq!(wire["cache_creation_input"], 42);
+        assert_eq!(
+            wire["cache_write_ttls"],
+            json!({"five_minutes":12,"one_hour":30})
+        );
         // A local rejection must not poison the old daemon session transport.
         write_json_line(&mut write, &json!({"v":1,"id":4,"req":"ping"}))
             .await

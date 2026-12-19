@@ -108,7 +108,7 @@ const turn = await client.run(session.session_id, "What files are in src/?", {
 });
 
 console.log("\ntools:", turn.toolCalls.map((call) => call.name));
-console.log("tokens:", turn.usage);
+console.log("latest request tokens:", turn.usage);
 client.close();
 ```
 
@@ -373,6 +373,18 @@ for await (const event of client.events(session.session_id)) {
 ```
 
 Per-kind listeners work too: `client.on("token_usage", handler)`.
+
+`token_usage` is a snapshot of one provider request. `turn.usage` holds the
+latest snapshot, not a total across tool rounds. Don't sum streaming events:
+providers can revise or repeat them. For persisted turn totals, see the final
+assistant history row's `response_stats` when available.
+
+Cache counts depend on the provider. OpenAI includes cache reads in `input`,
+while Anthropic reports `cacheReadInput` and `cacheCreationInput` separately.
+`cacheWriteTtls`, when present, splits `cacheCreationInput` into `fiveMinutes`
+and `oneHour` token counts. These are not extra tokens. Missing counts are
+unknown, not zero. Raw events use `cache_write_ttls.five_minutes` and
+`cache_write_ttls.one_hour`.
 
 Protocol `error` frames arrive on the `harness_error` channel, not `error`.
 Node treats an unlistened `error` event as a fatal throw, so the plain channel

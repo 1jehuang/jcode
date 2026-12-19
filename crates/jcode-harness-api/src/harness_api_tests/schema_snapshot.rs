@@ -28,6 +28,7 @@ fn token_usage_preserves_cache_creation_and_accepts_legacy_frames() {
         &legacy_frame.event,
         ApiEvent::TokenUsage {
             cache_creation_input: None,
+            cache_write_ttls: None,
             ..
         }
     ));
@@ -40,13 +41,25 @@ fn token_usage_preserves_cache_creation_and_accepts_legacy_frames() {
             output: 5,
             cache_read_input: Some(2),
             cache_creation_input,
+            cache_write_ttls: None,
             effective_budget: None,
         });
         let wire = serde_json::to_value(&frame).unwrap();
         assert_eq!(wire["cache_creation_input"], cache_creation_input.unwrap());
+        assert!(wire.get("cache_write_ttls").is_none());
         let decoded: ServerFrame = serde_json::from_value(wire).unwrap();
         assert_eq!(decoded.event, frame.event);
     }
+}
+
+#[test]
+fn token_usage_roundtrips_cache_write_ttls_without_changing_the_total() {
+    let wire = serde_json::json!({
+        "v": 1, "ev": "token_usage", "session_id": "s1", "input": 10, "output": 5,
+        "cache_creation_input": 42, "cache_write_ttls": {"five_minutes": 0, "one_hour": 42}
+    });
+    let frame: ServerFrame = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), wire);
 }
 
 #[test]

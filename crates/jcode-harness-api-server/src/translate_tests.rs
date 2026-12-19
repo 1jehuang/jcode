@@ -223,6 +223,7 @@ fn token_usage_preserves_cache_creation_and_missing_counters() {
                 output: 5,
                 cache_read_input: Some(2),
                 cache_creation_input,
+                cache_write_ttls: None,
                 effective_budget: None,
             }
         );
