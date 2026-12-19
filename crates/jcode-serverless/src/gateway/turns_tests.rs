@@ -716,6 +716,7 @@ async fn late_vault_conflicts_preserve_completed_tools_and_do_not_masquerade_as_
     for streaming in [false, true] {
         for fault in [
             VaultRouteError::Missing,
+            VaultRouteError::RenewalUnavailable,
             VaultRouteError::Exhausted,
             VaultRouteError::CoolingDown,
             VaultRouteError::PoolUnavailable,

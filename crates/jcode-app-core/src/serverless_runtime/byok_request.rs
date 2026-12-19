@@ -73,20 +73,35 @@ impl ByokTenantProvider {
             .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            // A concurrent snapshot can remove this slot entirely. Unlike a
-            // successful lookup the 404 carries no revision, so prove that
-            // the manifest advanced before treating this as a reorder.
-            if status == reqwest::StatusCode::NOT_FOUND
+            // This is the proxy's fixed credential GET response, not an
+            // upstream error. Never infer a login failure from a generic 503.
+            const RENEWAL_FAILED: &str = "credential refresh unavailable";
+            let renewal_failed = status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                && rejected_secret.is_none()
+                && oauth_hint == Some(true)
+                && resp.content_length() == Some(RENEWAL_FAILED.len() as u64)
+                && resp.bytes().await.is_ok_and(|body| body == RENEWAL_FAILED);
+            // Neither error carries a revision. A concurrent upload can move
+            // a different login into this slot. Re-resolve before requesting
+            // any write, and only repair a confirmed, unchanged snapshot.
+            if (status == reqwest::StatusCode::NOT_FOUND || renewal_failed)
                 && let Some(old) = revision
                 && let Ok(Some(fresh)) = self.fetch_routing().await
-                && fresh.routing_revision > old
                 && fresh.routing.is_some_and(|m| {
                     m.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
                 })
             {
-                return Err(VaultRouteError::RevisionChanged.into());
+                if fresh.routing_revision > old {
+                    return Err(VaultRouteError::RevisionChanged.into());
+                }
+                if renewal_failed && fresh.routing_revision == old {
+                    return Err(VaultRouteError::RenewalUnavailable.into());
+                }
             }
-            anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
+            if status == reqwest::StatusCode::NOT_FOUND {
+                anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
+            }
+            anyhow::bail!("auth proxy credential unavailable ({status})");
         }
         let val: serde_json::Value = resp
             .json()

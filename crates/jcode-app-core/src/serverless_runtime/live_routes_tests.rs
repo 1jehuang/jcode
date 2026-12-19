@@ -199,6 +199,131 @@ fn isolated_gateway_test(name: &str) -> Result<bool> {
 }
 
 #[tokio::test]
+async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<()> {
+    use jcode_serverless::{
+        auth_proxy::GRANT_HEADER,
+        gateway::{CAPABILITIES_HEADER, LiveVaultSync, STREAM_TURN_HEADER, TURN_ID_HEADER},
+    };
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test("byok_gateway_renews_claude_in_place_before_first_inference")? {
+        return Ok(());
+    }
+    for repaired in [true, false] {
+        let storage = tempfile::tempdir()?;
+        let mut fresh: Value = serde_json::from_str(&routing_response())?;
+        fresh["routing_revision"] = 2.into();
+        // The old slot now belongs to another account. Even an automatic
+        // selection must resume the interrupted lookup by stable identity.
+        fresh["routing"]["routes"][0]["account_key"] = "claude:b".into();
+        fresh["routing"]["routes"][1]["account_key"] = "claude:a".into();
+        let mut steps = vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                503,
+                "credential refresh unavailable".into(),
+            ),
+            // Confirm this slot still belongs to the requested login, then
+            // simulate one poll before the client's sync is visible.
+            ("get /v1/vault/routing ", 200, routing_response()),
+            ("get /v1/vault/routing ", 200, routing_response()),
+            ("get /v1/vault/routing ", 200, fresh.to_string()),
+        ];
+        if repaired {
+            steps.extend([
+                (
+                    "x-jcode-provider: anthropic#2\r\n",
+                    200,
+                    json!({"secret": PRIMARY_SECRET, "routing_revision": 2}).to_string(),
+                ),
+                (
+                    "sk-primary-regression-secret|model|claude-opus-5-5",
+                    200,
+                    json!({"content":[{"type":"text","text":"continued"}]}).to_string(),
+                ),
+            ]);
+        } else {
+            steps.push((
+                "x-jcode-provider: anthropic#2\r\n",
+                503,
+                "credential refresh unavailable".into(),
+            ));
+            steps.push(("get /v1/vault/routing ", 200, fresh.to_string()));
+        }
+        let (provider, server) = byok_mock(steps).await;
+        let endpoint = provider.proxy_endpoint.clone();
+        let provider = std::sync::Mutex::new(Some(provider));
+        let signer = TenantGrantSigner::new(SecretString::new("renewal-test-key"));
+        let grant = signer.issue(&TenantId::remote("renewal-test")?, "anthropic", 60);
+        let gateway = start_agent_gateway(
+            "127.0.0.1:0".parse()?,
+            storage.path().to_owned(),
+            endpoint,
+            signer,
+            Arc::new(move |ctx, _| {
+                let mut provider = provider.lock().unwrap().take().expect("only one turn");
+                provider.vault_sync = LiveVaultSync::capture();
+                provider.vault_routes = ctx.vault_routes().clone();
+                Ok(Arc::new(provider))
+            }),
+        )
+        .await?;
+        let reply = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(6))
+            .build()?
+            .post(format!(
+                "http://{}/v1/sessions/renewal/turn",
+                gateway.addr()
+            ))
+            .header(GRANT_HEADER, grant.expose())
+            .header(STREAM_TURN_HEADER, "1")
+            .header(TURN_ID_HEADER, uuid::Uuid::new_v4().to_string())
+            .header(CAPABILITIES_HEADER, "turns.v1,turns.recovery.v1")
+            .header("x-jcode-handoff", "v1")
+            .json(
+                &json!({"provider":"anthropic", "prompt":"continue", "context": {
+                    "route": {"model":"claude-opus-5-5", "api_method":"claude-oauth@a"},
+                    "allow_account_failover":repaired
+                }}),
+            )
+            .send()
+            .await?
+            .text()
+            .await?;
+        let events: Vec<Value> = reply
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        let syncs: Vec<_> = events
+            .iter()
+            .filter(|e| e["vault_sync_requested"] == true)
+            .collect();
+        assert_eq!(syncs.len(), 1, "{reply}");
+        assert_eq!(syncs[0]["committed"], true);
+        let end = events.last().unwrap();
+        let body = end["body"].as_str().unwrap();
+        if repaired {
+            assert_eq!(end["status"], "200 OK", "{reply}");
+            let result: Value = serde_json::from_str(body)?;
+            assert_eq!(result["served_account"], "claude:a");
+            assert_eq!(result["response"], "continued");
+        } else {
+            assert_eq!(end["status"], "409 Conflict", "{reply}");
+            assert!(
+                body.contains("hosted turn not replayable") && body.contains("/login"),
+                "{body}"
+            );
+        }
+        assert!(!reply.contains(PRIMARY_SECRET));
+        server.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_gateway_onboarding_model_intent() -> Result<()> {
     use jcode_serverless::auth_proxy::GRANT_HEADER;
     use serde_json::{Value, json};

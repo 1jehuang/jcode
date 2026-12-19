@@ -11,6 +11,9 @@ pub(super) struct LiveProgress {
     data: StdMutex<LiveTurnProgress>,
     pub(super) changed: Notify,
     inbox_ready: Notify,
+    /// The submitting relay can only resync its own named login. Never put
+    /// this authorization in a serializable progress or recovery snapshot.
+    pub(super) renewal_account: std::sync::OnceLock<String>,
 }
 
 impl LiveProgress {
@@ -104,8 +107,8 @@ pub struct LiveTurnProgress {
     /// This is per-leg transport state, not work or client-visible progress.
     #[serde(skip)]
     pub delivery_lost: bool,
-    /// A durable worker assignment or an admitted handoff can predate any
-    /// model output on the current SSE connection.
+    /// A durable worker assignment, an admitted handoff or a requested vault
+    /// write can predate any model output on the current SSE connection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub committed: bool,
 }
@@ -231,6 +234,27 @@ impl LiveVaultSync {
                 p.seq += 1;
             });
         }
+    }
+
+    /// A local OAuth refresh may already have superseded the proxy's login.
+    /// Asking for a vault write is itself a side effect. Commit to this turn
+    /// before emitting the request, even if inference hasn't started yet.
+    pub fn request_renewal(&self, account_key: &str) -> bool {
+        let Some(progress) = self.0.upgrade() else {
+            return false;
+        };
+        if progress.renewal_account.get().map(String::as_str) != Some(account_key) {
+            return false;
+        }
+        progress.update(|p| {
+            if p.delivery_lost || p.vault_sync_requested {
+                return false;
+            }
+            p.committed = true;
+            p.vault_sync_requested = true;
+            p.seq += 1;
+            true
+        })
     }
 
     pub fn request(&self) -> bool {
@@ -934,6 +958,27 @@ mod tests {
             assert_eq!(p.seq as usize, p.events.len());
             assert!(p.observed_work());
         }
+    }
+
+    #[tokio::test]
+    async fn renewal_is_once_for_the_submitting_account_and_only_on_a_live_stream() {
+        let root = Arc::new(LiveProgress::default());
+        let sync = with_live_progress(root.clone(), async { LiveVaultSync::capture() }).await;
+        assert!(!sync.request_renewal("claude:a"));
+        root.renewal_account.set("claude:a".into()).unwrap();
+        assert!(!sync.request_renewal("claude:b"));
+        assert!(!sync.request_renewal("openai:a"));
+        root.snapshot().delivery_lost = true;
+        assert!(!sync.request_renewal("claude:a"));
+        assert!(!root.snapshot().observed_work());
+        root.snapshot().delivery_lost = false;
+        assert!(sync.request_renewal("claude:a"));
+        assert!(!sync.clone().request_renewal("claude:a"));
+        let p = root.snapshot();
+        assert!(p.committed && p.vault_sync_requested);
+        assert_eq!(p.seq, 1);
+        let encoded = serde_json::to_string(&*p).unwrap();
+        assert!(!encoded.contains("claude:a") && !encoded.contains("vault_sync_requested"));
     }
 
     #[tokio::test]

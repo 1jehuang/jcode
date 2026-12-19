@@ -1,6 +1,55 @@
 use super::*;
 
 #[tokio::test]
+async fn byok_only_explicit_oauth_get_renewal_failure_can_request_sync() {
+    let renewal = "credential refresh unavailable";
+    for (status, body, oauth, rejected, repair) in [
+        (503, renewal, Some(true), None, true),
+        (503, renewal, Some(true), Some("old"), false),
+        (503, renewal, Some(false), None, false),
+        (503, renewal, None, None, false),
+        (503, "proxy down sk-private", Some(true), None, false),
+        (403, renewal, Some(true), None, false),
+        (502, renewal, Some(true), None, false),
+        (404, renewal, Some(true), None, false),
+    ] {
+        let mut steps = vec![("x-jcode-provider: anthropic\r\n", status, body.into())];
+        if repair || status == 404 {
+            steps.push(("get /v1/vault/routing ", 200, routing_response()));
+        }
+        let (provider, server) = byok_mock(steps).await;
+        let err = provider
+            .fetch_secret_slot_with("anthropic", Some(1), oauth, rejected)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            err.downcast_ref::<VaultRouteError>(),
+            repair.then_some(&VaultRouteError::RenewalUnavailable)
+        );
+        assert_eq!(
+            err.to_string().contains("no BYOK credential"),
+            status == 404
+        );
+        assert!(!err.to_string().contains("sk-private"));
+        server.await.unwrap();
+    }
+
+    let (provider, server) = byok_mock(vec![
+        ("x-jcode-provider: anthropic\r\n", 503, renewal.into()),
+        ("get /v1/vault/routing ", 200, routing_response()),
+    ])
+    .await;
+    let err = provider
+        .fetch_secret_slot_with("anthropic", Some(0), Some(true), None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.downcast_ref(), Some(&VaultRouteError::RevisionChanged));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn byok_mid_turn_sync_rechecks_the_original_account_not_the_old_slot() {
     use futures::StreamExt;
     for automatic in [false, true] {
