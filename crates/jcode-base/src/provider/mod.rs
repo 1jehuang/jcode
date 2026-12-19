@@ -2234,6 +2234,33 @@ impl Provider for MultiProvider {
         self.set_model(&selection.routed_model_spec())
     }
 
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        if selection.runtime_key != RuntimeKey::Copilot {
+            return self.set_route_selection(selection);
+        }
+        self.reconcile_auth_if_provider_missing(ActiveProvider::Copilot);
+        self.copilot_provider()
+            .context("GitHub Copilot is not available. Run `/login copilot`.")?
+            .set_onboarding_route(selection)?;
+        self.set_active_provider(ActiveProvider::Copilot);
+        Ok(())
+    }
+
+    fn automatic_model_fallback(&self) -> bool {
+        self.active_provider() == ActiveProvider::Copilot
+            && self
+                .copilot_provider()
+                .is_some_and(|p| p.automatic_model_fallback())
+    }
+
+    fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+        if self.active_provider() == ActiveProvider::Copilot
+            && let Some(p) = self.copilot_provider()
+        {
+            p.set_automatic_model_fallback_for(model, method);
+        }
+    }
+
     fn available_models(&self) -> Vec<&'static str> {
         let mut models = Vec::new();
         models.extend_from_slice(ALL_CLAUDE_MODELS);
@@ -2820,11 +2847,7 @@ impl Provider for MultiProvider {
             None
         };
         mark("openai", &mut laps);
-        let copilot_api = self
-            .copilot_api
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let copilot_api = self.copilot_provider().map(|p| p.fork());
         let antigravity_provider = self
             .antigravity
             .read()
@@ -2891,8 +2914,12 @@ impl Provider for MultiProvider {
         provider.spawn_openai_catalog_refresh_if_needed();
         let catalog_ms = catalog_start.elapsed().as_millis();
         let set_model_start = std::time::Instant::now();
-        let switch_request = self.fork_model_switch_request(active, &current_model);
-        let _ = provider.set_model(&switch_request);
+        // Copilot's fork already copied its pin or automatic selection. Replaying
+        // its current model would turn a temporary offline default into a pin.
+        if active != ActiveProvider::Copilot {
+            let switch_request = self.fork_model_switch_request(active, &current_model);
+            let _ = provider.set_model(&switch_request);
+        }
         crate::logging::info(&format!(
             "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, set_model={}ms, total={}ms",
             runtimes_ms,
@@ -2921,7 +2948,7 @@ impl Provider for MultiProvider {
 
         // An explicit CLI initial provider/model remains the starting selection
         // for new sessions, while each session can switch freely afterward.
-        if self.initial_provider.is_some() {
+        if self.initial_provider.is_some() && !self.automatic_model_fallback() {
             let active = self.active_provider();
             let current_model = self.model();
             let switch_request = self.fork_model_switch_request(active, &current_model);

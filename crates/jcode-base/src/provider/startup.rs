@@ -485,7 +485,7 @@ impl MultiProvider {
         };
         let apply = |memo: FreshRouteMemo| match memo.spec {
             None => true,
-            Some(spec) => self.set_model(&spec).is_ok(),
+            Some(spec) => self.apply_fresh_pool_model(&spec).is_ok(),
         };
         if let Some(memo) = cached()
             && apply(memo)
@@ -508,6 +508,16 @@ impl MultiProvider {
                 spec,
             });
         }
+    }
+
+    fn apply_fresh_pool_model(&self, spec: &str) -> Result<()> {
+        if let Some(id) = spec.strip_prefix("copilot:") {
+            // The pool binds a login, not a model pin. Tier detection may
+            // still be in flight when a fresh worker sees offline routes.
+            let route = build_copilot_route(id, true, "");
+            return self.set_onboarding_route(&RouteSelection::from_model_route(&route));
+        }
+        self.set_model(spec)
     }
 
     /// Bind the first ready pool route and return its spec (None if nothing bound).
@@ -611,7 +621,7 @@ impl MultiProvider {
                     )
                 });
                 for (_, _, spec, _) in candidates {
-                    if self.set_model(spec).is_ok() {
+                    if self.apply_fresh_pool_model(spec).is_ok() {
                         return Some(spec.clone());
                     }
                 }

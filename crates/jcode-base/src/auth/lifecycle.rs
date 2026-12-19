@@ -1,6 +1,6 @@
 use crate::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
-use crate::provider::ModelRoute;
 use crate::provider::activation::{ProviderActivation, RuntimeProviderId};
+use crate::provider::{ModelRoute, copilot::selectable_route};
 use jcode_provider_core::ActiveProvider;
 
 #[path = "model_routing_policy.rs"]
@@ -117,7 +117,7 @@ pub fn validate_catalog_invariants(
 
     let matching_routes = routes
         .iter()
-        .filter(|route| route.available && route_matches_activation(route, activation))
+        .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
     let selected_model_matches_provider_route = selected_model
         .as_ref()
@@ -146,7 +146,7 @@ pub fn provider_model_to_select_after_auth(
 ) -> Option<String> {
     let matching_routes = routes
         .iter()
-        .filter(|route| route.available && route_matches_activation(route, activation))
+        .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
     if matching_routes.is_empty() {
         return None;
@@ -159,7 +159,7 @@ pub fn provider_model_to_select_after_auth(
         && matching_routes.iter().any(|route| route.model == selected)
     {
         let same_model_wrong_route_exists = routes.iter().any(|route| {
-            route.available
+            selectable_route(route)
                 && route.model == selected
                 && !route_matches_activation(route, activation)
         });
@@ -245,7 +245,7 @@ pub fn provider_model_to_select_after_auth_with_configured_default(
     });
     if let Some(configured) = configured_bare
         && routes.iter().any(|route| {
-            route.available
+            selectable_route(route)
                 && route.model == configured
                 && route_matches_activation(route, activation)
         })
@@ -298,6 +298,7 @@ pub fn ranked_flagship_for_provider(provider_id: &str, models: &[&str]) -> Optio
             usage: None,
             cheapness: None,
         })
+        .filter(selectable_route)
         .collect();
     let route_refs: Vec<&ModelRoute> = routes.iter().collect();
     if let Some(newer) = newest_frontier_release(&activation, &route_refs) {
@@ -377,7 +378,7 @@ pub fn globally_preferred_default_route(routes: &[ModelRoute]) -> Option<ModelRo
         .iter()
         .enumerate()
         .filter(|(_, route)| {
-            route.available
+            selectable_route(route)
                 && match route.api_method_kind() {
                     OpenAIApiKey => !openai_login,
                     AnthropicApiKey => !claude_login,

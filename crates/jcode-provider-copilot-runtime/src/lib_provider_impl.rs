@@ -10,6 +10,8 @@ impl Provider for CopilotApiProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         self.wait_for_init().await;
+        let model_for_fingerprint = self.model();
+        validate_copilot_model(&model_for_fingerprint)?;
 
         self.get_bearer_token().await.map_err(|e| {
             jcode_base::logging::warn(&format!(
@@ -24,7 +26,6 @@ impl Provider for CopilotApiProvider {
             self.user_turn_count
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let model_for_fingerprint = self.model();
         let uses_responses_api = copilot_model_uses_responses_api(&model_for_fingerprint);
         let canonical_payload = self.canonical_payload(
             &model_for_fingerprint,
@@ -53,28 +54,12 @@ impl Provider for CopilotApiProvider {
 
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
 
-        let provider = CopilotApiProvider {
-            client: self.client.clone(),
-            model: self.model.clone(),
-            github_token: self.github_token.clone(),
-            bearer_token: self.bearer_token.clone(),
-            fetched_models: self.fetched_models.clone(),
-            catalog_source: self.catalog_source.clone(),
-            session_id: self.session_id.clone(),
-            machine_id: self.machine_id.clone(),
-            init_ready: self.init_ready.clone(),
-            init_done: self.init_done.clone(),
-            premium_mode: self.premium_mode.clone(),
-            user_turn_count: self.user_turn_count.clone(),
-            reasoning_effort: self.reasoning_effort.clone(),
-            model_efforts: self.model_efforts.clone(),
-            created_at: self.created_at,
-        };
+        let provider = self.clone();
 
         tokio::spawn(async move {
             provider
                 .stream_request(
-                    copilot_auth::COPILOT_API_BASE,
+                    &provider.api_base,
                     canonical_payload,
                     uses_responses_api,
                     is_user_initiated,
@@ -91,10 +76,8 @@ impl Provider for CopilotApiProvider {
     }
 
     fn model(&self) -> String {
-        self.model
-            .try_read()
-            .map(|m| m.clone())
-            .unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+        let selection = self.selection.read().unwrap_or_else(|p| p.into_inner());
+        selection.resolve(&self.catalog.read().unwrap_or_else(|p| p.into_inner()))
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
@@ -109,13 +92,47 @@ impl Provider for CopilotApiProvider {
                 "1M context window models are not supported via Copilot. Use the Anthropic API directly."
             );
         }
-        if let Ok(mut current) = self.model.try_write() {
-            *current = trimmed.to_string();
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!(
-                "Cannot change model while a request is in progress"
-            ))
+        validate_copilot_model(trimmed)?;
+        *self.selection.write().unwrap_or_else(|p| p.into_inner()) =
+            ModelSelection::Pinned(trimmed.to_owned());
+        Ok(())
+    }
+
+    fn set_onboarding_route(&self, route: &jcode_provider_core::RouteSelection) -> Result<()> {
+        let mut current = self.selection.write().unwrap_or_else(|p| p.into_inner());
+        if !matches!(*current, ModelSelection::Pinned(_)) {
+            *current = self
+                .catalog
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .onboarding_choice(&route.model);
+        }
+        Ok(())
+    }
+
+    fn automatic_model_fallback(&self) -> bool {
+        !matches!(
+            *self.selection.read().unwrap_or_else(|p| p.into_inner()),
+            ModelSelection::Pinned(_)
+        )
+    }
+
+    fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+        if method.is_some_and(|method| method != "copilot") {
+            return;
+        }
+        let mut current = self.selection.write().unwrap_or_else(|p| p.into_inner());
+        if matches!(&*current, ModelSelection::Pinned(id) if id == model) {
+            // Session restoration sets the model first, then restores its intent.
+            // A current environment pin still wins over a saved automatic choice.
+            *current = match ModelSelection::from_env() {
+                pin @ ModelSelection::Pinned(_) => pin,
+                _ => self
+                    .catalog
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .onboarding_choice(model),
+            };
         }
     }
 
@@ -124,14 +141,18 @@ impl Provider for CopilotApiProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
-        if let Ok(models) = self.fetched_models.read()
-            && !models.is_empty()
-        {
-            return models.clone();
-        }
-        FALLBACK_MODELS
+        self.catalog
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .models
+            .clone()
+    }
+
+    fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
+        let detail = self.model_catalog_detail();
+        self.available_models_display()
             .iter()
-            .map(|model| model.to_string())
+            .map(|model| jcode_base::provider::build_copilot_route(model, true, detail.clone()))
             .collect()
     }
 
@@ -192,22 +213,14 @@ impl Provider for CopilotApiProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
+        let selection = self
+            .selection
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         Arc::new(CopilotApiProvider {
-            client: self.client.clone(),
-            model: Arc::new(RwLock::new(self.model())),
-            github_token: self.github_token.clone(),
-            bearer_token: self.bearer_token.clone(),
-            fetched_models: self.fetched_models.clone(),
-            catalog_source: self.catalog_source.clone(),
-            session_id: self.session_id.clone(),
-            machine_id: self.machine_id.clone(),
-            init_ready: self.init_ready.clone(),
-            init_done: self.init_done.clone(),
-            premium_mode: self.premium_mode.clone(),
-            user_turn_count: self.user_turn_count.clone(),
-            reasoning_effort: self.reasoning_effort.clone(),
-            model_efforts: self.model_efforts.clone(),
-            created_at: self.created_at,
+            selection: Arc::new(RwLock::new(selection)),
+            ..self.clone()
         })
     }
 

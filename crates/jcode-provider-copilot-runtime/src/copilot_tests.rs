@@ -26,7 +26,8 @@ async fn stream_case(responses: bool, reply: &str, cancel: bool) {
         expires_at: i64::MAX,
     });
     let (tx, mut rx) = mpsc::channel(16);
-    let request = provider.stream_request(&base, serde_json::json!({}), responses, true, tx);
+    let payload = serde_json::json!({"model": "fixture"});
+    let request = provider.stream_request(&base, payload.clone(), responses, true, tx);
     let observe = async {
         let mut socket = BufReader::new(listener.accept().await.unwrap().0);
         let mut line = String::new();
@@ -39,9 +40,9 @@ async fn stream_case(responses: bool, reply: &str, cancel: bool) {
                 break;
             }
         }
-        let mut body = [0; 2];
+        let mut body = vec![0; payload.to_string().len()];
         socket.read_exact(&mut body).await.unwrap();
-        assert_eq!(&body, b"{}");
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), payload);
         socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
         if cancel {
             if reply.starts_with("HTTP/1.1 200") {
@@ -55,7 +56,7 @@ async fn stream_case(responses: bool, reply: &str, cancel: bool) {
             let mut stops = Vec::new();
             while let Some(item) = rx.recv().await {
                 match item {
-                    Ok(StreamEvent::ConnectionType { .. }) => (),
+                    Ok(StreamEvent::ConnectionType { .. } | StreamEvent::ServingRoute { .. }) => (),
                     Ok(StreamEvent::Error {
                         message,
                         retry_after_secs: None,
@@ -148,11 +149,13 @@ fn forced_refresh_with_pinned_model_reports_failure_and_keeps_cache() {
 fn make_test_provider(fetched: Vec<String>) -> CopilotApiProvider {
     CopilotApiProvider {
         client: jcode_base::provider::shared_http_client(),
-        model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
+        api_base: copilot_auth::COPILOT_API_BASE.to_owned(),
+        selection: Arc::new(RwLock::new(ModelSelection::Automatic)),
         github_token: "test-token".to_string(),
         bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
-        fetched_models: Arc::new(RwLock::new(fetched)),
-        catalog_source: Arc::new(RwLock::new(CatalogSource::Live)),
+        catalog: Arc::new(RwLock::new(
+            ModelCatalog::from_cache(fetched).unwrap_or_default(),
+        )),
         session_id: "test-session".to_string(),
         machine_id: "test-machine".to_string(),
         init_ready: Arc::new(tokio::sync::Notify::new()),
@@ -168,7 +171,7 @@ fn make_test_provider(fetched: Vec<String>) -> CopilotApiProvider {
 #[test]
 fn available_models_display_returns_fetched_when_populated() {
     let fetched = vec![
-        "claude-opus-4.6".to_string(),
+        "claude-opus-99.7".to_string(),
         "claude-sonnet-4.6".to_string(),
         "gpt-5.3-codex".to_string(),
         "gemini-3-pro-preview".to_string(),
@@ -196,13 +199,18 @@ fn available_models_static_always_returns_fallback() {
 }
 
 #[test]
-fn set_model_accepts_any_model_id() {
+fn set_model_accepts_future_ids_and_rejects_retired_pins_without_switching() {
     let provider = make_test_provider(Vec::new());
-    assert!(provider.set_model("claude-opus-4.6").is_ok());
-    assert_eq!(provider.model(), "claude-opus-4.6");
-
-    assert!(provider.set_model("some-new-model-2026").is_ok());
-    assert_eq!(provider.model(), "some-new-model-2026");
+    provider.set_model("copilot:some-new-model-2099").unwrap();
+    for id in [
+        "copilot:claude-opus-4.6",
+        "claude-opus-4-6",
+        "claude-opus-4.6-fast",
+    ] {
+        let message = provider.set_model(id).unwrap_err().to_string();
+        assert!(message.contains("model_deprecated") && message.contains("/model"));
+        assert_eq!(provider.model(), "some-new-model-2099");
+    }
 }
 
 #[test]
