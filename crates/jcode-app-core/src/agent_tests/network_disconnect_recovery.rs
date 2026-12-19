@@ -116,6 +116,39 @@ async fn run_script(agent: &mut Agent, streaming: bool) -> Result<()> {
 }
 
 #[tokio::test]
+async fn live_status_capture_merges_native_fragments_before_projecting() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let report = |input_tokens, output_tokens, cache_read_input_tokens| StreamEvent::TokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens: None,
+    };
+    let provider = ScriptedNetworkProvider::new(vec![MockCallScript::Events(vec![
+        StreamEvent::InputIncludesCache(false),
+        report(Some(20), None, Some(100)),
+        report(None, Some(3), None),
+        report(Some(0), Some(0), None),
+        report(Some(10), Some(1), Some(0)),
+        StreamEvent::TextDelta("answer".into()),
+        StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".into()),
+        },
+    ])]);
+    let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+    let capture = crate::server::CaptureStatus::new();
+    agent
+        .run_once_capture_observed("prompt", None, Some(&capture))
+        .await?;
+    let status = capture.snapshot();
+    assert_eq!(
+        (status.input_tokens, status.output_tokens),
+        (Some(120), Some(3))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn receipt_history_rewind_drops_context_not_lifetime_output() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let provider = ScriptedNetworkProvider::new(vec![MockCallScript::Events(vec![

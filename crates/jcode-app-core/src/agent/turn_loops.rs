@@ -395,7 +395,9 @@ impl Agent {
                 };
 
                 receipts.observe(&event, saw_message_end)?;
-                if let Some(status) = status {
+                if let Some(status) = status
+                    && !matches!(event, StreamEvent::TokenUsage { .. })
+                {
                     status.observe(&event);
                 }
                 executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
@@ -637,6 +639,16 @@ impl Agent {
                             cache_read_input_tokens,
                             cache_creation_input_tokens,
                         );
+                        if accepted && let Some(status) = status {
+                            let [input, output, ..] = usage.counters();
+                            status.usage(
+                                usage.prompt_tokens.or(input),
+                                output,
+                                usage.pricing()
+                                    == Some(crate::protocol::UsagePricingStatus::Partial),
+                                usage.mirror,
+                            );
+                        }
                         if accepted && trace {
                             let [input, output, read, write] = usage.counter_labels();
                             eprintln!(
