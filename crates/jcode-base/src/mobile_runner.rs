@@ -86,6 +86,9 @@ pub struct MobileCommand {
     pub kind: String,
     pub session_id: Option<String>,
     pub text: String,
+    /// Supplied only by an opted-in phone on a single local message.
+    #[serde(default)]
+    pub supports_inline_html: bool,
     #[serde(default)]
     pub images: Vec<MobileImage>,
     #[serde(default)]

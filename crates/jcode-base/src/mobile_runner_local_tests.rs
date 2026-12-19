@@ -77,6 +77,7 @@ struct FakeHost {
     usage_reads: AtomicUsize,
     fail: Option<&'static str>,
     delivered: Mutex<Vec<(String, String)>>,
+    inline_html: Mutex<Vec<bool>>,
     result_id: Option<&'static str>,
     created: Mutex<Vec<(String, LocalSessionAction)>>,
 }
@@ -113,6 +114,16 @@ impl LocalSessionHost for FakeHost {
     fn cached_account_usage(&self) -> LiveAccountUsage {
         self.usage_reads.fetch_add(1, Ordering::Relaxed);
         self.usage.clone()
+    }
+    fn deliver_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.inline_html.lock().unwrap().push(inline_html);
+        self.deliver_images(session_id, text, images)
     }
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -393,6 +404,30 @@ async fn machine_limits_are_read_once_on_the_first_reported_context_and_delivery
         requests[1].body,
         json!({"status":"done","session_id":"session_080"})
     );
+}
+
+#[tokio::test]
+async fn inline_html_claim_is_scoped_to_one_local_prompt() {
+    let host = FakeHost {
+        live: vec![live("session_a", false)],
+        ..Default::default()
+    };
+    let mut preview = message("session_a", "draw");
+    preview["command"]["supports_inline_html"] = true.into();
+    for claim in [preview, message("session_a", "plain")] {
+        let (base, server) = api(vec![
+            (200, claim),
+            (200, serde_json::json!({"command":{"status":"done"}})),
+        ])
+        .await;
+        assert!(
+            run_local_once(&reqwest::Client::new(), &base, "key", "laptop", &host)
+                .await
+                .unwrap()
+        );
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+    assert_eq!(*host.inline_html.lock().unwrap(), vec![true, false]);
 }
 
 #[tokio::test]

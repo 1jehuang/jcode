@@ -74,6 +74,17 @@ pub trait LocalSessionHost: Send + Sync + 'static {
     /// Hand `text` to a live session as a user message. Returns once the
     /// message was accepted (turn started or queued), not when the turn ends.
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>>;
+    /// A renderer belongs to this prompt, not the live session. Existing hosts
+    /// continue to receive their ordinary text or media delivery by default.
+    fn deliver_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        _inline_html: bool,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.deliver_images(session_id, text, images)
+    }
     /// Deliver validated SDK media tuples without silently discarding attachments.
     fn deliver_images<'a>(
         &'a self,
@@ -303,8 +314,13 @@ pub async fn run_local_once(
         if command.text.trim().is_empty() && images.is_empty() {
             anyhow::bail!("empty message");
         }
-        host.deliver_images(session_id, &command.text, images)
-            .await?;
+        host.deliver_prompt(
+            session_id,
+            &command.text,
+            images,
+            command.supports_inline_html,
+        )
+        .await?;
         Ok(session_id.to_string())
     }
     .await;

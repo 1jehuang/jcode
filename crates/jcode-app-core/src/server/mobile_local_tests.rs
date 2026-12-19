@@ -78,6 +78,45 @@ async fn transcript(agent: &Arc<Mutex<Agent>>) -> String {
 }
 
 #[tokio::test]
+async fn inline_html_from_phone_runs_once_then_disappears_on_the_same_agent() {
+    let mut f = fixture().await;
+    let html = "<button>XPS</button>".repeat(1200);
+    f.provider.queue_response(vec![
+        StreamEvent::ToolUseStart {
+            id: "diagram".into(),
+            name: "inline_html".into(),
+        },
+        StreamEvent::ToolInputDelta(serde_json::json!({"title":"XPS", "html":html}).to_string()),
+        StreamEvent::ToolUseEnd,
+        StreamEvent::MessageEnd {
+            stop_reason: Some("tool_use".into()),
+        },
+    ]);
+    for answer in ["shown", "ordinary"] {
+        f.provider.queue_response(vec![
+            StreamEvent::TextDelta(answer.into()),
+            StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            },
+        ]);
+    }
+    f.host
+        .deliver_prompt(&f.session_id, "diagram", vec![], true)
+        .await
+        .unwrap();
+    until_done(&mut f.events).await;
+    let saved = transcript(&f.agent).await;
+    assert!(saved.contains(jcode_harness_api::inline_html::RECEIPT));
+    assert!(saved.contains(&html));
+    f.host.deliver(&f.session_id, "plain").await.unwrap();
+    until_done(&mut f.events).await;
+    assert_eq!(
+        *f.provider.html_offers.lock().unwrap(),
+        vec![true, true, false]
+    );
+}
+
+#[tokio::test]
 async fn idle_session_is_reported_live_and_a_phone_message_starts_a_turn() {
     let mut f = fixture().await;
     f.provider.queue_response(vec![

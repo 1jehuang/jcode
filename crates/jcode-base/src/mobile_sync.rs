@@ -652,6 +652,7 @@ fn structured_tools(
     let mut has_prose = false;
     let mut calls = Vec::new();
     let mut results = Vec::new();
+    let mut preview_budget = MAX_STRUCTURED_BYTES;
     for block in blocks {
         match block {
             ContentBlock::Text { text, .. }
@@ -679,7 +680,22 @@ fn structured_tools(
                 calls.push(WireToolCall {
                     id: id.clone(),
                     name: name.chars().take(128).collect(),
-                    input: bounded_tool_input(input),
+                    // Generic tools keep their small textual previews. A document
+                    // must reach the phone intact or stay inert. Only copy the two
+                    // public fields and cap the aggregate before allocating.
+                    input: if name == "inline_html" {
+                        let title = input.get("title")?.as_str()?;
+                        let html = input.get("html")?.as_str()?;
+                        if title.trim().is_empty() || html.trim().is_empty() {
+                            return None;
+                        }
+                        preview_budget = preview_budget
+                            .checked_sub(title.len())?
+                            .checked_sub(html.len())?;
+                        serde_json::json!({"title":title, "html":html})
+                    } else {
+                        bounded_tool_input(input)
+                    },
                 });
             }
             ContentBlock::ToolResult {
