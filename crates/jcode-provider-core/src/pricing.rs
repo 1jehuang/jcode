@@ -4,7 +4,7 @@ fn usd_to_micros(usd: f64) -> u64 {
     (usd * 1_000_000.0).round() as u64
 }
 
-fn usd_per_token_str_to_micros_per_mtok(raw: &str) -> Option<u64> {
+pub fn usd_per_token_str_to_micros_per_mtok(raw: &str) -> Option<u64> {
     raw.trim()
         .parse::<f64>()
         .ok()

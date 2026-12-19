@@ -1,5 +1,6 @@
 //! Recorded OAuth usage, deliberately separate from the API-key spend ledger.
 //! A stable sidecar lock serializes read/modify/atomic-replace across processes.
+use crate::provider::pricing::UsagePricing;
 use chrono::{DateTime, Local, Utc};
 use jcode_core::util::format_number_u64;
 use serde::{Deserialize, Serialize};
@@ -64,7 +65,10 @@ impl Totals {
             format!("${:.2} est.", self.known_usd)
         };
         let cost = if self.unpriced_requests == self.requests && self.known_usd == 0.0 {
-            "cost unknown".into()
+            format!(
+                "cost unknown ({} unpriced)",
+                format_number_u64(self.unpriced_requests)
+            )
         } else if self.unpriced_requests > 0 {
             format!(
                 "{} + unknown cost ({} unpriced)",
@@ -161,54 +165,28 @@ fn update(path: &Path, label: &str, totals: &Totals, now: DateTime<Local>) -> an
     Ok(()) // Dropping the stable lock file releases the OS lock.
 }
 
-fn priced_usage(
+fn openai_priced_usage(
     model: &str,
     tier: Option<&str>,
     input: Option<u64>,
     output: Option<u64>,
     cached: Option<u64>,
+    created: Option<u64>,
 ) -> Totals {
     let cached = cached.unwrap_or(0);
-    let complete = input.is_some() && output.is_some() && cached <= input.unwrap_or(0);
-    let cost =
-        jcode_provider_core::pricing::openai_api_pricing_with_tier(model, tier).and_then(|price| {
-            if !complete {
-                return None;
-            }
-            let (input, output) = (input?, output?);
-            let input_price = price.input_price_per_mtok_micros?;
-            let output_price = price.output_price_per_mtok_micros?;
-            let cache_price = if cached > 0 {
-                price.cache_read_price_per_mtok_micros?
-            } else {
-                0
-            };
-            // Published >272K-input surcharges cover the full request, including
-            // cached input. GPT-5.5 documents this for standard/batch/flex only.
-            // https://developers.openai.com/api/docs/models/gpt-6-astra
-            // https://developers.openai.com/api/docs/models/gpt-5.5 (2026-09-07)
-            let base_model = model.strip_suffix("[1m]").unwrap_or(model);
-            let has_context_surcharge = base_model == "gpt-6-astra"
-                || (base_model == "gpt-5.5"
-                    && !tier.is_some_and(|tier| tier.trim().eq_ignore_ascii_case("priority")));
-            let long_context = has_context_surcharge && input > 272_000;
-            let input_multiplier = if long_context { 2.0 } else { 1.0 };
-            let output_multiplier = if long_context { 1.5 } else { 1.0 };
-            // OpenAI input_tokens INCLUDES cached input, output includes reasoning.
-            Some(
-                (((input - cached) as f64 * input_price as f64
-                    + cached as f64 * cache_price as f64)
-                    * input_multiplier
-                    + output as f64 * output_price as f64 * output_multiplier)
-                    / 1_000_000_000_000.0,
-            )
-        });
+    let created = created.unwrap_or(0);
+    let complete = input
+        .zip(output)
+        .is_some_and(|(n, _)| cached.checked_add(created).is_some_and(|c| c <= n));
+    let cost = input.zip(output).and_then(|(i, o)| {
+        UsagePricing::resolve("openai:api-key", model, tier)?.cost_for_usage(i, o, cached, created)
+    });
     Totals {
         requests: 1,
         input: input.unwrap_or(0),
         output: output.unwrap_or(0),
         cached,
-        cache_creation: 0,
+        cache_creation: created,
         known_usd: cost.unwrap_or(0.0),
         unpriced_requests: u64::from(cost.is_none()),
         incomplete_requests: u64::from(!complete),
@@ -227,10 +205,24 @@ pub fn record_openai_oauth_usage(
     output: Option<u64>,
     cached: Option<u64>,
 ) {
-    if label.trim().is_empty() || (input.is_none() && output.is_none() && cached.is_none()) {
+    record_openai_oauth_usage_with_writes(label, model, tier, input, output, cached, None)
+}
+
+/// Responses reports cache reads and writes *inside* input. Never infer writes
+/// from uncached tokens or add reasoning tokens to the output a second time.
+pub fn record_openai_oauth_usage_with_writes(
+    label: &str,
+    model: &str,
+    tier: Option<&str>,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
+    created: Option<u64>,
+) {
+    if label.trim().is_empty() || [input, output, cached, created].iter().all(Option::is_none) {
         return;
     }
-    let totals = priced_usage(model, tier, input, output, cached);
+    let totals = openai_priced_usage(model, tier, input, output, cached, created);
     let result = path().and_then(|path| update(&path, label, &totals, Local::now()));
     if let Err(error) = result {
         crate::logging::warn(&format!(
@@ -271,42 +263,20 @@ fn anthropic_priced_usage(
     cache_creation_1h: Option<u64>,
 ) -> Totals {
     let cached = cache_read.unwrap_or(0);
-    let created = cache_creation.unwrap_or(0);
-    let complete = input.is_some() && output.is_some();
-    // Only trust a TTL breakdown that exactly accounts for all cache writes.
-    // Missing or inconsistent breakdowns must not silently get the 5m rate.
-    let writes_known = cache_creation_5m
-        .unwrap_or(0)
-        .checked_add(cache_creation_1h.unwrap_or(0))
-        == Some(created);
-    let cost = jcode_provider_core::pricing::anthropic_api_pricing_with_tier(model, tier).and_then(
-        |price| {
-            if !complete {
-                return None;
-            }
-            let (input, output) = (input?, output?);
-            let input_price = price.input_price_per_mtok_micros?;
-            let output_price = price.output_price_per_mtok_micros?;
-            let read_price = if cached > 0 {
-                price.cache_read_price_per_mtok_micros?
-            } else {
-                0
-            };
-            Some(
-                (input as f64 * input_price as f64
-                    + output as f64 * output_price as f64
-                    + cached as f64 * read_price as f64
-                    + if writes_known {
-                        (cache_creation_5m.unwrap_or(0) as f64 * 1.25
-                            + cache_creation_1h.unwrap_or(0) as f64 * 2.0)
-                            * input_price as f64
-                    } else {
-                        0.0
-                    })
-                    / 1_000_000_000_000.0,
-            )
-        },
-    );
+    let five = cache_creation_5m.unwrap_or(0);
+    let hour = cache_creation_1h.unwrap_or(0);
+    let created = cache_creation
+        .or_else(|| five.checked_add(hour))
+        .unwrap_or(0);
+    let complete = input.zip(output).is_some_and(|(n, _)| {
+        n.checked_add(cached)
+            .and_then(|n| n.checked_add(created))
+            .is_some()
+    });
+    let cost = input.zip(output).and_then(|(i, o)| {
+        UsagePricing::resolve("claude:api-key", model, tier)?
+            .anthropic_cost(i, o, cached, created, five, hour)
+    });
     Totals {
         requests: 1,
         input: input
@@ -316,8 +286,8 @@ fn anthropic_priced_usage(
         output: output.unwrap_or(0),
         cached,
         cache_creation: created,
-        known_usd: cost.unwrap_or(0.0),
-        unpriced_requests: u64::from(cost.is_none() || !writes_known),
+        known_usd: cost.map_or(0.0, |(usd, _)| usd),
+        unpriced_requests: u64::from(!matches!(cost, Some((_, true)))),
         incomplete_requests: u64::from(!complete),
     }
 }
@@ -410,6 +380,47 @@ fn summary(store: &Store, label: &str, now: DateTime<Local>) -> Vec<(String, Str
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    fn priced_usage(
+        model: &str,
+        tier: Option<&str>,
+        input: Option<u64>,
+        output: Option<u64>,
+        cached: Option<u64>,
+    ) -> Totals {
+        openai_priced_usage(model, tier, input, output, cached, None)
+    }
+
+    #[test]
+    fn openai_writes_replace_fresh_input_and_survive_aggregation() {
+        let usage = openai_priced_usage(
+            "gpt-6.3-astra",
+            None,
+            Some(100_000),
+            Some(2_000),
+            Some(80_000),
+            Some(15_000),
+        );
+        assert_eq!(
+            (usage.input, usage.cached, usage.cache_creation),
+            (100_000, 80_000, 15_000)
+        );
+        assert!((usage.known_usd - 0.302).abs() < 1e-10);
+        assert_eq!(usage.unpriced_requests, 0);
+        let invalid = openai_priced_usage(
+            "gpt-6.2-astra",
+            None,
+            Some(100),
+            Some(10),
+            Some(90),
+            Some(11),
+        );
+        assert_eq!(
+            (invalid.unpriced_requests, invalid.incomplete_requests),
+            (1, 1)
+        );
+        assert!(invalid.display().contains("cost unknown (1 unpriced)"));
+    }
 
     #[test]
     fn anthropic_totals_cache_pricing_and_unknown_models() {
