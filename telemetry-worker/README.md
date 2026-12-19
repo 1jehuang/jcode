@@ -477,19 +477,40 @@ Setup:
 ```bash
 npm run migrate:model-prices   # creates model_prices (migration 0023)
 npm run sync:model-prices      # fills it from https://models.dev/api.json
-npm run token-value:fresh      # refresh prices, then run the dashboard (recommended)
+npm run token-value:fresh      # writes prices to D1, then runs the legacy dashboard
 npm run token-value            # dashboard using prices already stored in D1
 npm run token-value:daily      # legacy per-day estimates, in date order
 npm run migrate:model-usage    # legacy response rollup table (migration 0027)
 npx wrangler d1 execute jcode-telemetry --remote --file=migrations/0031_usage_report_receipts.sql
 npx wrangler d1 execute jcode-telemetry --remote --file=migrations/0032_usage_model_attribution.sql
-npm run model-usage            # authoritative v2 response rollup, by month/source
+npm run model-usage            # authoritative v2 response rollup, stored D1 prices
 ```
 
-`npm run token-value:fresh` refreshes remote D1 price mappings before running the
-legacy panels. Refresh prices before quoting either dashboard, but a successful
-sync does not guarantee coverage for response-only labels, private aliases, or
-missing bucket rates. Inspect the coverage columns, not just the command result.
+**Read-only current prices (v2 only).** If D1 is full (error 7500) or a price
+refresh failed, stored `model_prices` may be stale. The ordinary dashboards
+warn on stderr but do not check freshness. From `telemetry-worker/` with Node
+22.13+ (`node:sqlite`) and Wrangler read access, run:
+
+```bash
+npm run model-usage -- --current-prices
+npm run --silent model-usage -- --current-prices --json
+```
+
+This covers **the previous UTC calendar month and the current month through
+today**. One indexed D1 `SELECT` groups non-CI `daily_model_usage_v2` counts by
+month, source, model, provider and which token buckets were used. No raw events,
+session IDs or user records are fetched. The script downloads the models.dev
+catalog without sending any labels, uses the shared resolver (including native
+list rates), and runs `model-usage.sql` in local in-memory SQLite. It neither
+reads nor writes D1 prices. An unavailable or too-small catalog, failed read or
+truncated aggregate (limit 50,000 groups) fails the report instead of falling
+back to stale prices.
+
+These are **current list-price equivalents**, not historical rates or a repair
+of missing usage. A missing rate for a used bucket leaves the whole affected
+rollup row unpriced, without excluding rows that didn't use that bucket.
+Inspect `unpriced_tokens` before quoting `list_usd`, even after a successful
+price sync. The read-only option does not apply to legacy session estimates.
 
 `npm run token-value:daily` is the plain time series when all you want is
 "dollars per day": one row per day with the tokens, sessions, and distinct
