@@ -726,7 +726,9 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
     use futures::{AsyncBufReadExt, TryStreamExt, io::BufReader};
     use jcode_serverless::{
         auth_proxy::GRANT_HEADER,
-        gateway::{SERVING_MODEL_HEADER, STREAM_TURN_HEADER, TURN_ID_HEADER},
+        gateway::{
+            RESPONSE_USAGE_HEADER, SERVING_MODEL_HEADER, STREAM_TURN_HEADER, TURN_ID_HEADER,
+        },
     };
     use serde_json::{Value, json};
 
@@ -757,7 +759,7 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
                     json!({"type":"response.output_text.delta", "delta":"API fallback reply"}),
                     json!({"type":"response.completed", "response":{
                         "id":"response-test", "model":"gpt-actual-2077",
-                        "usage":{"input_tokens":3, "output_tokens":2}
+                        "usage":{"input_tokens":3, "output_tokens":2, "input_tokens_details":{"cached_tokens":2,"cache_write_tokens":0}}
                     }}),
                 ),
             ),
@@ -780,23 +782,30 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
     let session = format!("http://{}/v1/sessions/fallback", gateway.addr());
-    let lookup = async |path: &str, opt_in: Option<&str>, status: u16| -> Result<Value> {
-        let mut request = client
-            .get(format!("{session}/turns/reply/{path}"))
-            .header(GRANT_HEADER, grant.expose());
-        if let Some(value) = opt_in {
-            request = request.header(SERVING_MODEL_HEADER, value);
-        }
-        let response = request.send().await?;
-        assert_eq!(response.status().as_u16(), status);
-        let result: Value = response.json().await?;
-        assert_eq!(result["served_account"], "openai-api");
-        Ok(result)
-    };
+    let measured = json!({"input_tokens":3, "output_tokens":2, "cache_read_input_tokens":2,
+        "cache_creation_input_tokens":0, "input_includes_cache":true});
+    let lookup =
+        async |path: &str, opt_in: Option<&str>, counters: bool, status: u16| -> Result<Value> {
+            let mut request = client
+                .get(format!("{session}/turns/reply/{path}"))
+                .header(GRANT_HEADER, grant.expose());
+            if let Some(value) = opt_in {
+                request = request.header(SERVING_MODEL_HEADER, value);
+            }
+            if counters {
+                request = request.header(RESPONSE_USAGE_HEADER, "1");
+            }
+            let response = request.send().await?;
+            assert_eq!(response.status().as_u16(), status);
+            let result: Value = response.json().await?;
+            assert_eq!(result["served_account"], "openai-api");
+            Ok(result)
+        };
     let response = client
         .post(format!("{session}/turn"))
         .header(GRANT_HEADER, grant.expose())
         .header(TURN_ID_HEADER, "reply")
+        .header(RESPONSE_USAGE_HEADER, "1")
         .header(STREAM_TURN_HEADER, "1")
         .json(&json!({
             "prompt": "reply", "provider": "openai",
@@ -840,6 +849,9 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
             assert_eq!(receipt["response"], "API fallback reply");
             assert_eq!(receipt["served_account"], "openai-api");
             assert_eq!(receipt["served_model"], "gpt-actual-2077");
+            assert_eq!(receipt["response_usage"], measured);
+            assert!(receipt.get("usage").is_none());
+            assert!(receipt.get("api_cost_usd").is_none());
             ended = true;
         } else if let Some(account) = frame.get("served_account") {
             assert_eq!(frame["type"], "progress");
@@ -849,11 +861,14 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
             last_seq = seq;
             models.push(frame["served_model"].as_str().unwrap().to_owned());
             if let Some(release) = release.take() {
-                let poll = lookup("progress", None, 200).await?;
+                assert!(frame.get("response_usage").is_none());
+                let poll = lookup("progress", None, true, 200).await?;
+                assert!(poll.get("response_usage").is_none());
                 assert_eq!(poll["served_model"], "gpt-future-native-2077");
-                let old = lookup("result", None, 202).await?;
+                let old = lookup("result", None, false, 202).await?;
                 assert!(old.get("served_model").is_none());
-                let new = lookup("result", Some("1"), 202).await?;
+                let new = lookup("result", Some("1"), true, 202).await?;
+                assert!(new.get("response_usage").is_none());
                 assert_eq!(new["served_model"], poll["served_model"]);
                 release.send(()).unwrap();
             }
@@ -861,14 +876,22 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
     }
     assert!(ended, "missing terminal response");
     assert_eq!(models, ["gpt-future-native-2077", "gpt-actual-2077"]);
-    for opt_in in [None, Some("0"), Some("1")] {
-        let result = lookup("result", opt_in, 200).await?;
+    for (opt_in, counters) in [
+        (None, false),
+        (Some("0"), false),
+        (Some("1"), false),
+        (Some("1"), true),
+    ] {
+        let result = lookup("result", opt_in, counters, 200).await?;
         let mut expected = json!({
             "session_id":"fallback", "turn_id":"reply", "response":"API fallback reply",
             "served_account":"openai-api"
         });
         if opt_in == Some("1") {
             expected["served_model"] = "gpt-actual-2077".into();
+        }
+        if counters {
+            expected["response_usage"] = measured.clone();
         }
         assert_eq!(result, expected);
     }

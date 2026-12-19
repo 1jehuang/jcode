@@ -3,7 +3,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 struct Fixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     gateway: ServerlessGateway,
     client: reqwest::Client,
     grant: SecretString,
@@ -12,6 +12,39 @@ struct Fixture {
 }
 
 const SNAPSHOT: &str = "handoffs/session.json";
+const TRANSCRIPT: &str = "sessions/session.json";
+
+fn measured_usage(prompt: &str, resumed: bool) -> TurnUsage {
+    let response_usage = match prompt {
+        "missing final counters" if resumed => None,
+        "empty" => Some(ResponseUsage {
+            input_includes_cache: Some(false),
+            ..Default::default()
+        }),
+        _ => Some(ResponseUsage {
+            input_tokens: Some(if resumed { 7 } else { 31 }),
+            output_tokens: Some(0),
+            cache_read_input_tokens: Some(3),
+            input_includes_cache: Some(true),
+            ..Default::default()
+        }),
+    };
+    TurnUsage {
+        response_usage,
+        model: if prompt == "invalid model" {
+            "bad\nmodel"
+        } else {
+            "native"
+        }
+        .into(),
+        tokens: Some(100),
+        input_tokens: Some(80),
+        output_tokens: Some(20),
+        api_cost_usd: Some(0.25),
+        execution_env: Some("private".into()),
+        execution_env_local: Some(false),
+    }
+}
 
 impl Fixture {
     async fn new(ttl: u64) -> Self {
@@ -26,7 +59,9 @@ impl Fixture {
             let gate = gate.clone();
             Box::pin(async move {
                 let context = request.context.unwrap();
-                let response = if let Some(state) = take_resume() {
+                let resume = take_resume();
+                let usage = measured_usage(&request.prompt, resume.is_some());
+                let response = if let Some(state) = resume {
                     assert_eq!(state, json!({"completed": 1}));
                     if request.prompt == "missing after handoff" {
                         assert!(LiveVaultSync::capture().request());
@@ -45,7 +80,7 @@ impl Fixture {
                 };
                 Ok(TurnResult {
                     response,
-                    usage: None,
+                    usage: Some(usage),
                     served_account: None,
                     context: None,
                 })
@@ -65,7 +100,7 @@ impl Fixture {
         .await
         .unwrap();
         Self {
-            _root: root,
+            root,
             gateway,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             grant,
@@ -87,9 +122,13 @@ impl Fixture {
                 self.gateway.addr()
             ))
             .header(GRANT_HEADER, self.grant.expose())
-            .header(TURN_ID_HEADER, turn)
             .header("x-jcode-handoff", "v1")
             .json(body);
+        let post = if turn.is_empty() {
+            post
+        } else {
+            post.header(TURN_ID_HEADER, turn)
+        };
         match token {
             Some(token) => post.header("x-jcode-resume", token),
             None => post,
@@ -112,6 +151,7 @@ impl Fixture {
     async fn start_round(&self, request: &Value) -> reqwest::Response {
         self.post(None, request)
             .header(STREAM_TURN_HEADER, "1")
+            .header(RESPONSE_USAGE_HEADER, "1")
             .send()
             .await
             .unwrap()
@@ -119,16 +159,17 @@ impl Fixture {
             .unwrap()
     }
 
-    async fn lookup(&self, turn: &str, endpoint: &str) -> reqwest::Response {
+    fn read(&self, turn: &str, endpoint: &str) -> reqwest::RequestBuilder {
         self.client
             .get(format!(
                 "http://{}/v1/sessions/session/turns/{turn}/{endpoint}",
                 self.gateway.addr()
             ))
             .header(GRANT_HEADER, self.grant.expose())
-            .send()
-            .await
-            .unwrap()
+    }
+
+    async fn lookup(&self, turn: &str, endpoint: &str) -> reqwest::Response {
+        self.read(turn, endpoint).send().await.unwrap()
     }
 
     async fn drain_during_round(&self, request: &Value) -> Value {
@@ -137,16 +178,29 @@ impl Fixture {
         assert_eq!(self.lookup("other-turn", "result").await.status(), 404);
         assert_eq!(self.lookup("same-turn", "progress").await.status(), 200);
         self.finish_round.notify_one();
-        let wire = stream.text().await.unwrap();
-        let end = wire
-            .lines()
-            .filter_map(|l| l.strip_prefix("data: "))
-            .next_back()
-            .unwrap();
-        let event: Value = serde_json::from_str(end).unwrap();
-        assert_eq!(event["type"], "end");
-        serde_json::from_str(event["body"].as_str().unwrap()).unwrap()
+        terminal_body(stream).await
     }
+}
+
+async fn terminal_body(stream: reqwest::Response) -> Value {
+    let wire = stream.text().await.unwrap();
+    let mut data = wire.lines().filter_map(|l| l.strip_prefix("data: "));
+    let event: Value = serde_json::from_str(data.next_back().unwrap()).unwrap();
+    assert!(data.all(|line| !line.contains("response_usage")));
+    assert_eq!(event["type"], "end");
+    serde_json::from_str(event["body"].as_str().unwrap()).unwrap()
+}
+
+async fn response_json(request: reqwest::RequestBuilder) -> Value {
+    request
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
 }
 
 fn native_request() -> Value {
@@ -155,6 +209,164 @@ fn native_request() -> Value {
         "submitting_client_env":"laptop", "route":{"model":"original"},
         "history":[{"role":"user","content":[{"type":"text","text":"prior"}]}]
     }})
+}
+
+#[tokio::test]
+async fn response_usage_opt_in_is_per_request_and_independent_of_serving_model() {
+    let f = Fixture::new(600).await;
+    let mut request = native_request();
+    request["response_usage"] = json!({"input_tokens": 999});
+    f.finish_round.notify_one();
+    let post = response_json(f.post(None, &request)).await;
+    assert_eq!(
+        post,
+        json!({
+            "session_id":"session", "tenant_id":"rolling", "turn_count":1,
+            "response":"finished here", "served_account":null, "served_model":"native"
+        })
+    );
+    let usage = json!({"input_tokens":31, "output_tokens":0,
+        "cache_read_input_tokens":3, "input_includes_cache":true});
+    let saved = f.store.read_scoped(TRANSCRIPT).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["last_response_usage"],
+        usage
+    );
+    let result = || f.read("same-turn", "result");
+    let legacy = json!({"session_id":"session", "turn_id":"same-turn",
+        "served_account":null, "response":"finished here"});
+    assert_eq!(response_json(result()).await, legacy);
+    assert_eq!(
+        response_json(result().header(RESPONSE_USAGE_HEADER, "true")).await,
+        legacy
+    );
+    let mut expected = legacy.clone();
+    expected["served_model"] = json!("native");
+    assert_eq!(
+        response_json(result().header(SERVING_MODEL_HEADER, "1")).await,
+        expected
+    );
+    let mut usage_only = legacy;
+    usage_only["response_usage"] = usage.clone();
+    assert_eq!(
+        response_json(result().header(RESPONSE_USAGE_HEADER, "1")).await,
+        usage_only
+    );
+    expected["response_usage"] = usage;
+    assert_eq!(
+        response_json(
+            result()
+                .header(SERVING_MODEL_HEADER, "1")
+                .header(RESPONSE_USAGE_HEADER, "1")
+        )
+        .await,
+        expected
+    );
+
+    let url = format!("http://{}/v1/sessions/session", f.gateway.addr());
+    let export = response_json(
+        f.client
+            .get(&url)
+            .header(GRANT_HEADER, f.grant.expose())
+            .header(RESPONSE_USAGE_HEADER, "1"),
+    )
+    .await;
+    assert!(export.get("last_response_usage").is_none());
+    assert_eq!(export["turns"][0]["response"], "finished here");
+    let admin = admin_transcript_view(
+        ("rolling", "session"),
+        Some(saved.clone()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&admin)
+            .unwrap()
+            .get("last_response_usage")
+            .is_none()
+    );
+    let forge = f
+        .client
+        .put(&url)
+        .header(GRANT_HEADER, f.grant.expose())
+        .body(saved.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forge.status(), 400);
+    assert_eq!(f.store.read_scoped(TRANSCRIPT).unwrap(), saved);
+}
+
+#[tokio::test]
+async fn only_identified_native_replies_with_real_counters_retain_response_usage() {
+    let f = Fixture::new(600).await;
+    for (id, provider, prompt, measured) in [
+        ("first", "anthropic", "valid", true),
+        ("next", "openai", "empty", false),
+        ("bad", "openai", "invalid model", false),
+        ("worker", "worker", "valid", false),
+        ("", "openai", "valid", false),
+    ] {
+        let mut request = native_request();
+        request["provider"] = json!(provider);
+        request["prompt"] = json!(prompt);
+        f.finish_round.notify_one();
+        let body = response_json(
+            f.post_turn(id, None, &request)
+                .header(RESPONSE_USAGE_HEADER, "1"),
+        )
+        .await;
+        let saved: Value =
+            serde_json::from_slice(&f.store.read_scoped(TRANSCRIPT).unwrap()).unwrap();
+        assert_eq!(body.get("response_usage").is_some(), measured, "{id}");
+        assert_eq!(body.get("response_usage"), saved.get("last_response_usage"));
+        assert!(body.get("usage").is_none());
+        if id != "first" {
+            assert_eq!(f.lookup("first", "result").await.status(), 404);
+        }
+    }
+}
+
+#[tokio::test]
+async fn handoff_merges_totals_but_never_replays_earlier_response_usage() {
+    for measured in [true, false] {
+        let f = Fixture::new(600).await;
+        let mut request = native_request();
+        if !measured {
+            request["prompt"] = json!("missing final counters");
+        }
+        let first = f.drain_during_round(&request).await;
+        let token = first["handoff"].as_str().unwrap();
+        assert_eq!(first, json!({"handoff": token}));
+        let snapshot: Value =
+            serde_json::from_slice(&f.store.read_scoped(SNAPSHOT).unwrap()).unwrap();
+        assert_eq!(snapshot["usage"]["tokens"], 100);
+        assert!(snapshot["usage"].get("response_usage").is_none());
+        let last = response_json(
+            f.post(Some(token), &request)
+                .header(RESPONSE_USAGE_HEADER, "1"),
+        )
+        .await;
+        let recovered = response_json(
+            f.read("same-turn", "result")
+                .header(RESPONSE_USAGE_HEADER, "1"),
+        )
+        .await;
+        let expected = measured.then(|| {
+            json!({"input_tokens":7, "output_tokens":0,
+            "cache_read_input_tokens":3, "input_includes_cache":true})
+        });
+        assert_eq!(last.get("response_usage"), expected.as_ref());
+        assert_eq!(recovered.get("response_usage"), expected.as_ref());
+        let rows = session_usage::UsageRecords::load(f.root.path()).snapshot(true);
+        assert_eq!(
+            (rows[0].tokens, rows[0].input_tokens, rows[0].output_tokens),
+            (Some(200), Some(160), Some(40))
+        );
+        assert_eq!(rows[0].api_cost_usd, Some(0.5));
+    }
 }
 
 #[tokio::test]
@@ -331,12 +543,18 @@ async fn recovery_poll_before_tool_boundary_finishes_without_stranding_a_receipt
     let f = Fixture::new(600).await;
     let stream = f.start_round(&native_request()).await;
     f.drain().await;
-    let pending = f.lookup("same-turn", "result").await;
+    let pending = f
+        .read("same-turn", "result")
+        .header(RESPONSE_USAGE_HEADER, "1")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(pending.status(), 202);
-    assert!(!pending.text().await.unwrap().contains("handoff"));
+    let pending = pending.text().await.unwrap();
+    assert!(!pending.contains("handoff") && !pending.contains("response_usage"));
     f.finish_round.notify_one();
-    // Wait for the original leg to finish, but rely only on the read-only GET.
-    let _ = stream.bytes().await.unwrap();
+    let finished = terminal_body(stream).await;
+    assert_eq!(finished["response_usage"]["input_tokens"], 31);
     let result = f.lookup("same-turn", "result").await;
     assert_eq!(result.status(), 200);
     assert_eq!(

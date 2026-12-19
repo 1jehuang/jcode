@@ -303,6 +303,7 @@ pub(super) async fn handle(
         None,
         stream_events,
         true,
+        false,
         handoff::Headers::default(),
         metrics,
     )

@@ -102,6 +102,24 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
     assert!(load_transcript(&ctx, "session").is_err());
 }
 
+#[test]
+fn positional_session_upload_cannot_supply_a_response_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let data = br#"[[{"prompt":"old","response":"reply"}],"t",null,"native",null,null,{"input_tokens":999}]"#;
+    ctx.store()
+        .write_scoped("sessions/session.json", data)
+        .unwrap();
+    let transcript = load_transcript(&ctx, "session").unwrap();
+    assert_eq!(transcript.last_response_usage, None);
+    assert!(
+        serde_json::from_str::<StoredTranscript>(
+            r#"{"turns":[],"last_response_usage":[1,2,3,4,true]}"#
+        )
+        .is_err()
+    );
+}
+
 #[tokio::test]
 async fn recovery_failure_cannot_redispatch_and_preserves_transcript() {
     let root = tempfile::tempdir().unwrap();
@@ -358,6 +376,7 @@ async fn admitted_turn(
             None,
             stream_events,
             true,
+            false,
             Default::default(),
             task_metrics,
         )
@@ -649,6 +668,7 @@ async fn plain_receipt_persists_only_safe_native_models_and_clears_stale_metadat
                     context: None,
                     served_account: Some("claude:work".into()),
                     usage: Some(TurnUsage {
+                        response_usage: None,
                         model: model.into(),
                         tokens: None,
                         input_tokens: None,
@@ -1037,9 +1057,17 @@ async fn result_lookup_only_returns_the_exact_committed_turn() {
             .await
             .unwrap();
         let (mut server, _) = listener.accept().await.unwrap();
-        handle_result(&mut server, &ctx, "GET", session, id, false, &metrics)
-            .await
-            .unwrap();
+        handle_result(
+            &mut server,
+            &ctx,
+            "GET",
+            session,
+            id,
+            Default::default(),
+            &metrics,
+        )
+        .await
+        .unwrap();
         drop(server);
         let mut wire = String::new();
         client.read_to_string(&mut wire).await.unwrap();

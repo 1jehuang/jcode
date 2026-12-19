@@ -36,7 +36,10 @@ pub mod oplog;
 pub use onboarding::{
     ExperienceFeedback, OnboardingEvent, TenantOnboardingSnapshot, submit_feedback,
 };
+mod response_usage;
 mod serving;
+pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage};
+mod session_file;
 pub mod session_index;
 mod session_usage;
 pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
@@ -108,6 +111,7 @@ fn admin_transcript_view(
         None => serde_json::json!({ "turns": [] }),
     };
     if let Some(obj) = saved.as_object_mut() {
+        obj.remove(session_file::RESPONSE_USAGE_KEY);
         // A user-supplied session file cannot stand in for a client report.
         obj.remove("client_view");
         if let Some(view) = &view {
@@ -555,7 +559,7 @@ async fn handle_request(
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = None;
     let mut stream_turn = false;
-    let mut serving_model = false;
+    let mut receipts = response_usage::ReceiptHeaders::default();
     let mut migration = handoff::Headers::default();
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -660,7 +664,9 @@ async fn handle_request(
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
             } else if key == SERVING_MODEL_HEADER {
-                serving_model = val == "1";
+                receipts.serving_model = val == "1";
+            } else if key == RESPONSE_USAGE_HEADER {
+                receipts.set_response_usage(val);
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -1306,7 +1312,7 @@ async fn handle_request(
                 method,
                 session_id,
                 turn_id,
-                serving_model,
+                receipts,
                 &metrics,
             )
             .await;
@@ -1558,59 +1564,13 @@ async fn handle_request(
                 capabilities_header.as_deref().is_some_and(|caps| {
                     check_capabilities(Some(caps), &[CAP_TURN_RECOVERY_V1]).is_ok()
                 }),
+                receipts.include_usage(),
                 migration,
                 metrics,
             )
             .await;
         }
-        let session_id = rest;
-        if !valid_session_id(session_id) {
-            return respond(
-                &mut stream,
-                "400 Bad Request",
-                "text/plain",
-                b"invalid session id",
-            )
-            .await;
-        }
-        let rel = format!("sessions/{session_id}.json");
-        match method {
-            "PUT" => match ctx.store().write_scoped(&rel, &body) {
-                Ok(_) => {
-                    return respond(
-                        &mut stream,
-                        "200 OK",
-                        "application/json",
-                        br#"{"saved":true}"#,
-                    )
-                    .await;
-                }
-                Err(_) => {
-                    return respond(
-                        &mut stream,
-                        "500 Internal Server Error",
-                        "text/plain",
-                        b"write failed",
-                    )
-                    .await;
-                }
-            },
-            "GET" => match ctx.store().read_scoped(&rel) {
-                Ok(data) => return respond(&mut stream, "200 OK", "application/json", &data).await,
-                Err(_) => {
-                    return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;
-                }
-            },
-            _ => {
-                return respond(
-                    &mut stream,
-                    "405 Method Not Allowed",
-                    "text/plain",
-                    b"method not allowed",
-                )
-                .await;
-            }
-        }
+        return session_file::handle(&mut stream, &ctx, method, rest, &body).await;
     }
 
     respond(&mut stream, "404 Not Found", "text/plain", b"not found").await

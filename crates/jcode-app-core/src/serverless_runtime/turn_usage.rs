@@ -3,8 +3,10 @@
 use super::native_transport::{Accepted, is_setup};
 use crate::{message::StreamEvent, provider::EventStream};
 use futures::StreamExt;
-use jcode_provider_core::VaultAccountRoute;
-use jcode_serverless::gateway::{TurnUsage, live_serving_reporter, valid_served_model};
+use jcode_provider_core::{SimpleCompletionUsage, VaultAccountRoute};
+use jcode_serverless::gateway::{
+    ResponseUsage, TurnUsage, live_serving_reporter, valid_served_model,
+};
 use std::{
     future::Future,
     sync::{Arc, Mutex},
@@ -22,10 +24,7 @@ struct Attempt {
     served_model: Option<String>,
     served_account: Option<String>,
     tier: Option<String>,
-    input: Option<u64>,
-    output: Option<u64>,
-    read: Option<u64>,
-    write: Option<u64>,
+    usage: SimpleCompletionUsage,
     ttls: Option<crate::message::CacheWriteTtls>,
     /// Streamed text/reasoning bytes, for a live output estimate before the
     /// provider reports its final output count. Never used for billing.
@@ -156,10 +155,12 @@ pub(super) fn observe(
                     cache_read_input_tokens,
                     cache_creation_input_tokens,
                 } => {
-                    attempt.input = input_tokens.or(attempt.input);
-                    attempt.output = output_tokens.or(attempt.output);
-                    attempt.read = cache_read_input_tokens.or(attempt.read);
-                    attempt.write = cache_creation_input_tokens.or(attempt.write);
+                    attempt.usage.observe_cumulative(
+                        *input_tokens,
+                        *output_tokens,
+                        *cache_read_input_tokens,
+                        *cache_creation_input_tokens,
+                    );
                 }
                 StreamEvent::RetryRollback { .. } => {
                     let retry = open(None);
@@ -176,15 +177,39 @@ pub(super) fn observe(
 
 /// The current request's live counters for the gateway progress poll.
 fn live_counts(provider: &str, a: &Attempt) -> (Option<u64>, Option<u64>) {
-    let input = a.input.map(|input| {
-        crate::compaction::effective_context_tokens_from_usage(provider, input, a.read, a.write)
-    });
+    let input = a.usage.prompt(provider).map(|p| p.context());
     let estimate = (a.streamed_bytes > 0).then(|| a.streamed_bytes.div_ceil(4));
-    let output = match (a.output, estimate) {
+    let output = match (a.usage.output_tokens, estimate) {
         (Some(real), Some(est)) => Some(real.max(est)),
         (real, est) => real.or(est),
     };
     (input, output)
+}
+
+// Do not scan backward: the final accepted attempt may be silent or sparse.
+// The turn aggregate includes earlier requests and rolled-back attempts, but
+// only the final response describes the client's current context window.
+fn last_response(provider: &str, attempt: &Attempt) -> Option<ResponseUsage> {
+    let inclusive = jcode_provider_core::input_includes_cache(provider)?;
+    if !matches!(provider, "anthropic" | "openai")
+        || !valid_served_model(attempt.served_model.as_deref()?)
+        || attempt.usage.is_empty()
+    {
+        return None;
+    }
+    let [
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+    ] = attempt.usage.counters();
+    Some(ResponseUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+        input_includes_cache: Some(inclusive),
+    })
 }
 
 fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
@@ -192,11 +217,9 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
     let mut output_tokens = input_tokens;
     let mut cost = (!attempts.is_empty()).then_some(0.0);
     for a in attempts {
-        let prompt = a.input.map(|input| {
-            crate::compaction::effective_context_tokens_from_usage(provider, input, a.read, a.write)
-        });
+        let prompt = a.usage.prompt(provider).and_then(|p| p.checked_tokens());
         input_tokens = input_tokens.and_then(|n| n.checked_add(prompt?));
-        output_tokens = output_tokens.and_then(|n| n.checked_add(a.output?));
+        output_tokens = output_tokens.and_then(|n| n.checked_add(a.usage.output_tokens?));
         // API-equivalent list price, even for an OAuth/subscription account.
         let source = match provider {
             "anthropic" => Some("claude:api-key"),
@@ -204,6 +227,7 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
             _ => None,
         };
         cost = cost.and_then(|total| {
+            prompt?;
             Some(
                 total
                     + crate::provider::pricing::UsagePricing::resolve(
@@ -212,16 +236,17 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
                         a.tier.as_deref(),
                     )?
                     .cost_for_report(
-                        a.input?,
-                        a.output?,
-                        a.read.unwrap_or(0),
-                        a.write.unwrap_or(0),
+                        a.usage.input_tokens?,
+                        a.usage.output_tokens?,
+                        a.usage.cache_read_input_tokens.unwrap_or(0),
+                        a.usage.cache_creation_input_tokens.unwrap_or(0),
                         a.ttls,
                     )?,
             )
         });
     }
     TurnUsage {
+        response_usage: attempts.last().and_then(|a| last_response(provider, a)),
         execution_env: None,
         execution_env_local: None,
         // A successful non-inference turn is not evidence that the requested
@@ -234,7 +259,7 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
         tokens: input_tokens.and_then(|n| n.checked_add(output_tokens?)),
         input_tokens,
         output_tokens,
-        api_cost_usd: cost,
+        api_cost_usd: cost.filter(|value| value.is_finite()),
     }
 }
 
@@ -341,7 +366,94 @@ mod tests {
             (Some(127), Some(6))
         );
         assert_eq!(totals.tokens, Some(133));
+        assert_eq!(
+            totals.response_usage,
+            Some(ResponseUsage {
+                input_tokens: Some(7),
+                output_tokens: Some(1),
+                input_includes_cache: Some(false),
+                ..Default::default()
+            })
+        );
+        assert!(
+            serde_json::to_value(&totals)
+                .unwrap()
+                .get("response_usage")
+                .is_none()
+        );
         assert!((totals.api_cost_usd.unwrap() - 0.000417).abs() < 1e-12);
+    }
+
+    #[tokio::test]
+    async fn receipt_uses_raw_counters_not_live_context_estimate_or_rolled_back_attempt() {
+        let model = "claude-sonnet-4-5";
+        let (_, totals, _) = capture(
+            "anthropic",
+            model,
+            request(
+                model,
+                vec![
+                    usage(Some(100), Some(5), Some(20)),
+                    StreamEvent::RetryRollback { attempt: 2, max: 2 },
+                    StreamEvent::TextDelta("large preview".repeat(32)),
+                    usage(Some(7), Some(1), Some(20)),
+                    usage(Some(0), Some(2), Some(3)),
+                    usage(Some(6), Some(1), Some(200)),
+                    StreamEvent::MessageEnd { stop_reason: None },
+                    usage(None, Some(2), Some(0)),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(totals.tokens, Some(134));
+        assert_eq!(
+            totals.response_usage,
+            Some(ResponseUsage {
+                input_tokens: Some(7),
+                output_tokens: Some(2),
+                cache_read_input_tokens: Some(0),
+                input_includes_cache: Some(false),
+                ..Default::default()
+            })
+        );
+
+        for (last, expected) in [
+            (StreamEvent::TextDelta("no counts".into()), None),
+            (
+                usage(None, Some(0), None),
+                Some(ResponseUsage {
+                    output_tokens: Some(0),
+                    input_includes_cache: Some(true),
+                    ..Default::default()
+                }),
+            ),
+        ] {
+            let (_, totals, _) = capture("openai", "gpt-4o-mini", async {
+                request("gpt-4o-mini", vec![usage(Some(100), Some(7), Some(80))]).await;
+                request("gpt-4o-mini", vec![last]).await;
+            })
+            .await;
+            assert_eq!(totals.response_usage, expected);
+            assert!(totals.tokens.is_none() && totals.api_cost_usd.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_prompt_has_no_complete_turn_total_or_price() {
+        for (provider, model, input) in [
+            ("anthropic", "claude-sonnet-4-5", u64::MAX),
+            ("openai", "gpt-4o-mini", 1),
+        ] {
+            let (_, totals, _) = capture(
+                provider,
+                model,
+                request(model, vec![usage(Some(input), Some(0), Some(2))]),
+            )
+            .await;
+            assert_eq!(totals.response_usage.unwrap().input_tokens, Some(input));
+            assert!(totals.input_tokens.is_none() && totals.tokens.is_none());
+            assert_eq!(totals.api_cost_usd, None);
+        }
     }
     #[tokio::test]
     async fn actual_write_ttls_count_once_and_missing_breakdown_is_not_free() {

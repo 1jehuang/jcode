@@ -12,6 +12,9 @@ use std::{
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnUsage {
+    /// Final native response only. Never carry it into a handoff or turn totals.
+    #[serde(skip)]
+    pub response_usage: Option<super::ResponseUsage>,
     /// Executor-only metadata, never serialized in a tenant-facing turn.
     #[serde(skip)]
     pub execution_env: Option<String>,
@@ -436,6 +439,7 @@ mod tests {
             provider: "anthropic".into(),
             count,
             usage: Some(TurnUsage {
+                response_usage: None,
                 execution_env: (tenant == "a" && count == 1).then(|| "station".into()),
                 execution_env_local: Some(count == 1),
                 model: "model".into(),

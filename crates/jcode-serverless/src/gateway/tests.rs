@@ -434,6 +434,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         Box::pin(async {
             Ok(TurnResult {
                 usage: Some(TurnUsage {
+                    response_usage: None,
                     execution_env: Some("private-station".into()),
                     execution_env_local: Some(false),
                     model: "measured-model".into(),
