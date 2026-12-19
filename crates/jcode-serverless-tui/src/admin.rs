@@ -54,7 +54,13 @@ pub(super) fn fetch_status(
     body: &mut Vec<u8>,
 ) -> Result<super::GatewayStatusSnapshot> {
     read_into(gateway_url, admin_token, "/v1/admin/status", 2, body)?;
-    Ok(serde_json::from_slice(body)?)
+    decode_status(body)
+}
+
+pub(super) fn decode_status(body: &[u8]) -> Result<super::GatewayStatusSnapshot> {
+    // Validate once, not separately for every short string in the fleet.
+    let text = std::str::from_utf8(body).context("gateway status is not UTF-8")?;
+    Ok(serde_json::from_str(text)?)
 }
 
 fn read_into(
@@ -107,6 +113,22 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn status_preserves_unicode_and_escapes_and_rejects_incomplete_reads() {
+        let mut status = crate::demo_snapshot();
+        status.session_usage[0].last_prompt = Some("界\n\"🧑‍🚀\"".into());
+        let mut body = serde_json::to_vec(&status).unwrap();
+        let decoded = decode_status(&body).unwrap();
+        assert_eq!(decoded.session_usage, status.session_usage);
+        assert!(decode_status(&body[..body.len() - 1]).is_err());
+        body.push(b'!');
+        assert!(decode_status(&body).is_err());
+        body.pop();
+        let start = body.iter().position(|b| !b.is_ascii()).unwrap();
+        body[start] = 0xff;
+        assert!(decode_status(&body).is_err());
+    }
 
     #[test]
     fn one_connection_serves_distinct_requests_and_replaces_the_read_buffer() {

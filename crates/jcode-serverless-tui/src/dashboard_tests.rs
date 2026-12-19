@@ -150,7 +150,7 @@ fn large_dashboard_refresh() {
     let (mut decode, mut index, mut retire) = (vec![], vec![], vec![]);
     for n in 0..21 {
         let start = Instant::now();
-        let raw = serde_json::from_slice(&body).unwrap();
+        let raw = admin::decode_status(&body).unwrap();
         let decoded = Instant::now();
         let snap = Snapshot::prepare(raw);
         let indexed = Instant::now();
