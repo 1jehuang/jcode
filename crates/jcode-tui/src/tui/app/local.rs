@@ -415,6 +415,16 @@ fn handle_manual_tool_completed(app: &mut App, result: ManualToolCompleted) {
     } else {
         result.output.clone()
     };
+    if result.is_error {
+        app.record_incident(
+            crate::tui::app::incident_log::IncidentKind::Tool,
+            format!(
+                "{} failed: {}",
+                result.tool_call.name,
+                result.output.lines().next().unwrap_or("no output")
+            ),
+        );
+    }
     let _ = app.replace_latest_tool_display_message(
         result.tool_call.id.as_str(),
         result.title.clone(),

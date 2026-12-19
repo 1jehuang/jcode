@@ -290,6 +290,15 @@ impl App {
         if routes.is_empty() {
             return false;
         }
+        self.record_incident(
+            crate::tui::app::incident_log::IncidentKind::Failover,
+            format!(
+                "{} failed ({}); {} fallback route(s) available",
+                current_provider,
+                error.lines().next().unwrap_or(error),
+                routes.len()
+            ),
+        );
         let pool = crate::auth::account_pool::AccountPool::load();
         let source_is_pooled = match source_identity.as_ref() {
             Some((key, api_key)) => {
