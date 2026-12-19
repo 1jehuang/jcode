@@ -173,11 +173,12 @@ def process(root, repo, head, event, status, source):
         record(root, event, status, state, detail)
 
     def preflight(tree):
+        # Advisory only: lint and budget debt must not block releases. Exact-SHA
+        # CI still gates compilation, tests and builds.
         try:
             driver(tree, 'preflight')
-        except subprocess.CalledProcessError:
-            status.update(preflight_failed=head, retry_at=time.time() + 1800)
-            raise
+        except subprocess.CalledProcessError as exc:
+            print(f'WARNING: preflight failed (ignored): {(exc.stderr or "").strip()[-300:]}', file=sys.stderr)
 
     if status.get('preflight_failed') == head and time.time() < status['retry_at']:
         return

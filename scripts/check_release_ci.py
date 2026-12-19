@@ -48,6 +48,19 @@ PREVIEW_ADVISORY_JOBS = {
     "Build & Test (macos-latest)": frozenset({"Enforce warning budget (Linux, macOS)"}),
 }
 
+# Stable releases ignore lint and maintenance ratchets by maintainer decision:
+# otherwise unrelated debt on master blocks every automatic patch forever.
+# Compilation, lockfile, module resolution, SDK parity, tests and builds still block.
+RELEASE_ADVISORY_STEPS = PREVIEW_ADVISORY_STEPS | {
+    "Run clippy with warnings denied",
+    "Warning budget gate contract tests",
+    "Enforce panic-prone usage ratchet",
+    "Enforce unsafe-outside-jcode-sys ratchet",
+    "Enforce swallowed-error usage ratchet",
+    "Enforce crate dependency boundaries",
+}
+RELEASE_ADVISORY_JOBS = {**PREVIEW_ADVISORY_JOBS, "Quality Guardrails": RELEASE_ADVISORY_STEPS}
+
 # A failed advisory job still contains platform-inapplicable steps and a cache
 # save that GitHub skips on failure. Neither is missing correctness evidence.
 # All other skipped steps, including tests and security checks, remain fatal.
@@ -70,8 +83,8 @@ PREVIEW_OPTIONAL_SKIPS = {
 }
 
 
-def preview_job_status(job, label):
-    if (job.get("name") not in PREVIEW_ADVISORY_JOBS
+def preview_job_status(job, label, advisory=PREVIEW_ADVISORY_JOBS):
+    if (job.get("name") not in advisory
             or job.get("status") != "completed" or job.get("conclusion") != "failure"):
         return status_reason(job, label)
     steps = job.get("steps")
@@ -85,7 +98,7 @@ def preview_job_status(job, label):
                 and step.get("name") in PREVIEW_OPTIONAL_SKIPS.get(job["name"], ())):
             continue
         if (step.get("status") == "completed" and step.get("conclusion") == "failure"
-                and step.get("name") in PREVIEW_ADVISORY_JOBS[job["name"]]):
+                and step.get("name") in advisory[job["name"]]):
             failures.append(step["name"])
         else:
             # Correctness skips, cancellations and timeouts are not waivers.
@@ -94,7 +107,7 @@ def preview_job_status(job, label):
                 raise Rejected(f"{label} has incomplete step evidence")
     if not failures:
         raise Rejected(f"{label} failed without an allowlisted advisory failure")
-    print(f"ADVISORY (preview only): {label}: {', '.join(failures)}")
+    print(f"ADVISORY (ignored): {label}: {', '.join(failures)}")
     return None
 
 
@@ -208,7 +221,9 @@ def latest_source_run(repository, sha, api, *, recent=False):
     return max(candidates, key=run_order, default=None)
 
 
-def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
+def check_once(repository, sha, api, preview=False, *, quality=False, observe=lambda _: None):
+    advisory = RELEASE_ADVISORY_JOBS if quality else PREVIEW_ADVISORY_JOBS
+    preview = preview or quality
     base = f"repos/{repository}/actions"
     latest = latest_source_run(repository, sha, api)
     if latest is None:
@@ -244,7 +259,7 @@ def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
         if (("run_id" in job and job["run_id"] != run["id"])
                 or ("head_sha" in job and job["head_sha"] != sha)):
             raise Rejected(f"Wrong run/SHA for mandatory job: {name}")
-        job_reason = preview_job_status(job, name) if preview else status_reason(job, name)
+        job_reason = preview_job_status(job, name, advisory) if preview else status_reason(job, name)
         if job_reason:
             pending.append(job_reason)
     if not preview:
@@ -262,7 +277,7 @@ def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
         # Do not hide unrelated workflow failures behind an advisory quality job.
         for job in jobs:
             if job.get("name") not in MANDATORY_JOBS:
-                job_reason = preview_job_status(job, job.get("name", "unnamed job"))
+                job_reason = preview_job_status(job, job.get("name", "unnamed job"), advisory)
                 if job_reason:
                     pending.append(job_reason)
     if reason or pending:
@@ -289,7 +304,7 @@ def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
 
 
 def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
-              clock=time.monotonic, sleep=time.sleep, emit=print, preview=False):
+              clock=time.monotonic, sleep=time.sleep, emit=print, preview=False, quality=False):
     validate_inputs(repository, sha, timeout, poll_interval)
     sha = sha.lower()
     deadline = clock() + timeout
@@ -308,7 +323,7 @@ def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
     reason = "no CI evidence yet"
     while not timeout or clock() < deadline:
         try:
-            reason = check_once(repository, sha, api, preview=preview, observe=observe)
+            reason = check_once(repository, sha, api, preview=preview, quality=quality, observe=observe)
         except ReadUnavailable as exc:
             # Only repeat reads. In particular, the final --timeout 0 gate in
             # quick-release.sh still rejects every API error immediately.
@@ -341,11 +356,15 @@ def main(argv=None):
     parser.add_argument("--poll-interval", type=float, default=30)
     parser.add_argument("--preview", action="store_true",
                         help="Allow explicitly named maintenance failures for previews only")
+    parser.add_argument("--ignore-quality", action="store_true",
+                        help="Stable releases: ignore lint and maintenance ratchet failures")
     args = parser.parse_args(argv)
     if bool(args.sha) == bool(args.tag_sha):
         parser.error("provide exactly one positional SHA or --sha")
     try:
         options = {"preview": True} if args.preview else {}
+        if args.ignore_quality:
+            options["quality"] = True
         authorize(args.repository, args.sha or args.tag_sha, args.timeout, args.poll_interval, **options)
     except (ValueError, WaitExpired) as exc:
         print(str(exc), file=sys.stderr)

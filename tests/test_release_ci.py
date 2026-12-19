@@ -118,6 +118,22 @@ class ReleaseCITests(unittest.TestCase):
                 with self.assertRaises(gate.Rejected):
                     self.authorize(FakeAPI(detail=run(conclusion="failure"), job_list=items))
 
+    def test_stable_ignores_lint_and_ratchets_but_not_correctness(self):
+        for step in gate.RELEASE_ADVISORY_STEPS:
+            with self.subTest(step=step):
+                self.authorize(FakeAPI(detail=run(conclusion="failure"),
+                                       job_list=self.advisory_jobs(step)), quality=True)
+        for step in ("Check all targets and all features", "Enforce Cargo.lock is up to date",
+                     "Check module declarations resolve", "new unknown check"):
+            with self.subTest(step=step), self.assertRaises(gate.Rejected):
+                self.authorize(FakeAPI(detail=run(conclusion="failure"),
+                                       job_list=self.advisory_jobs(step)), quality=True)
+        items = self.advisory_jobs()
+        items[1].update(conclusion="failure", steps=[
+            dict(name="Run tests", status="completed", conclusion="failure")])
+        with self.assertRaises(gate.Rejected):
+            self.authorize(FakeAPI(detail=run(conclusion="failure"), job_list=items), quality=True)
+
     def test_preview_allows_platform_warning_budget_and_format_only(self):
         items = jobs()
         for job in items:

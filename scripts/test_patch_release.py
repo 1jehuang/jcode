@@ -121,24 +121,20 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(json.loads(waiting.read_text())['state'], 'verified')
         self.assertTrue(worker.contains(self.origin, local, 'v1.2.4'))
 
-    def test_no_push_on_preflight_failure_or_competing_worker(self):
+    def test_preflight_failure_is_advisory_and_competing_worker_waits(self):
         result = self.queue()
         with (self.root / 'worker.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             worker.tick(self.root)
             self.assertFalse(result.exists())
-        self.driver.side_effect = subprocess.CalledProcessError(1, 'preflight')
-        with self.assertRaises(subprocess.CalledProcessError):
-            worker.tick(self.root)
-        worker.tick(self.root)
-        self.driver.assert_called_once()
-        self.assertEqual(git(self.origin, 'rev-parse', 'master'), self.rev)
-        self.assertEqual(json.loads(result.read_text())['state'], 'blocked')
-        self.driver.side_effect = self.simulate
-        git(self.local, 'commit', '-q', '--allow-empty', '-m', 'Fix preflight')
-        git(self.local, 'push', '-q', 'origin', 'master')
+        def failing_preflight(tree, action, *args):
+            if action == 'preflight':
+                raise subprocess.CalledProcessError(1, 'preflight', stderr='budget exceeded')
+            return self.simulate(tree, action, *args)
+        self.driver.side_effect = failing_preflight
         worker.tick(self.root)
         self.assertEqual(self.latest, 'v1.2.3')
+        self.assertEqual(json.loads(result.read_text())['state'], 'verified')
 
     def test_draft_newer_tag_and_wrong_origin_fail_closed(self):
         self.queue()
@@ -201,7 +197,7 @@ class PatchTests(unittest.TestCase):
         state = self.queue()
         with self.assertRaises(worker.ci.Rejected) as failure:
             worker.tick(self.root)
-        self.assertIn('non-success conclusion: failure', str(failure.exception))
+        self.assertRegex(str(failure.exception), 'non-success conclusion: failure|no failed-job evidence')
         self.assertIn('rerun ALL jobs', json.loads(state.read_text())['detail'])
         self.assertFalse(git(self.origin, 'tag', '--list', 'v1.2.3'))
         git(self.local, 'pull', '--ff-only', '-q', 'origin', 'master')

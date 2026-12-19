@@ -167,7 +167,7 @@ jobs:
           TAG_SHA: ${{ needs.create-release.outputs.tag_sha }}
         run: |
           set -euo pipefail
-          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 10800
+          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 10800 --ignore-quality
 
   recovery-preflight:
     name: Recovery companion preflight (${{ matrix.target }})
