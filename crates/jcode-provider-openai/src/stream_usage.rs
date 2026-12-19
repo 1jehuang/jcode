@@ -1,7 +1,7 @@
 use jcode_message_types::StreamEvent;
 use serde_json::Value;
 
-fn extract_input_token_detail(usage: &Value, field: &str) -> Option<u64> {
+pub(super) fn extract_input_token_detail(usage: &Value, field: &str) -> Option<u64> {
     // Fall back per field: an empty/null Responses detail object should not
     // hide a value reported under the compatibility prompt_tokens_details key.
     ["input_tokens_details", "prompt_tokens_details"]

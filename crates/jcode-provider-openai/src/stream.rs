@@ -1113,6 +1113,7 @@ impl OpenAIResponsesStream {
 
 #[path = "stream_usage.rs"]
 mod usage;
+use usage::extract_input_token_detail;
 pub use usage::extract_usage_from_response;
 
 impl Stream for OpenAIResponsesStream {
