@@ -225,8 +225,10 @@ fn test_remote_done_flushes_paced_backlog_immediately() {
     app.current_message_id = Some(42);
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
-    let response = "paced text";
-    let ops = app.stream_buffer.push_text(response);
+    // A slow runtime startup can bank a full reveal step (48 characters).
+    // Keep more than one frame queued regardless of the scheduler.
+    let response = "paced text".repeat(10);
+    let ops = app.stream_buffer.push_text(&response);
     app.apply_stream_ops(ops);
     assert!(!app.stream_buffer.is_empty());
 

@@ -2,8 +2,12 @@ use super::*;
 use jcode_base::provider_activity::{AttemptUsage, ResponseUsage, UsageDestination};
 use jcode_provider_core::recovery::turn_stop;
 use jcode_provider_gemini::interactions::{
-    InteractionEvent, PROVIDER_NATIVE_GEMINI, interaction_events,
+    InteractionEvent, InteractionResponse, PROVIDER_NATIVE_GEMINI, interaction_events,
 };
+
+#[cfg(test)]
+#[path = "interaction_tests.rs"]
+mod interaction_tests;
 
 /// Deferred definitions need Interactions tool retrieval, and history holding
 /// replay-only Interactions steps must keep using it so their signatures are
@@ -38,20 +42,26 @@ async fn stream_interaction(
             return;
         }
     };
-    let _ = tx
-        .send(Ok(StreamEvent::ConnectionPhase {
-            phase: ConnectionPhase::Streaming,
-        }))
-        .await;
+    emit_interaction_response(tx, model, response).await;
+}
+
+async fn emit_interaction_response(
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    model: &str,
+    response: InteractionResponse,
+) {
     let status = response.status.as_deref().unwrap_or("");
+    let failed = matches!(status, "failed" | "cancelled");
     let served = response
         .model
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if response.usage.is_some() || !matches!(status, "failed" | "cancelled") {
+    // The full response is already here. Start the provider ledger write before
+    // any send can be cancelled by a closed consumer, even for failed attempts.
+    let receipt = if response.usage.is_some() || !failed {
         let usage = response.usage.as_ref();
-        if let Some(receipt) = UsageDestination::ApiKey("gemini".into())
+        UsageDestination::ApiKey("gemini".into())
             .record(
                 served.unwrap_or(model),
                 None,
@@ -63,10 +73,46 @@ async fn stream_interaction(
                 },
             )
             .await
-            && tx.send(Ok(receipt)).await.is_err()
-        {
-            return;
-        }
+    } else {
+        None
+    };
+    if tx
+        .send(Ok(StreamEvent::ConnectionPhase {
+            phase: ConnectionPhase::Streaming,
+        }))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let events = if failed {
+        Vec::new()
+    } else {
+        interaction_events(&response)
+    };
+    let produced_output = events.iter().any(|event| {
+        matches!(
+            event,
+            InteractionEvent::Text(_) | InteractionEvent::FunctionCall { .. }
+        )
+    });
+    // A serving route resets downstream attempt measurements. Announce it
+    // before evidence for an accepted response, never for an unusable one.
+    if produced_output
+        && tx
+            .send(Ok(StreamEvent::ServingRoute {
+                model: model.to_owned(),
+                auth_method: jcode_provider_core::ServingAuth::ApiKey,
+            }))
+            .await
+            .is_err()
+    {
+        return;
+    }
+    if let Some(receipt) = receipt
+        && tx.send(Ok(receipt)).await.is_err()
+    {
+        return;
     }
     if let Some(model) = served
         && tx
@@ -88,7 +134,7 @@ async fn stream_interaction(
             }))
             .await;
     }
-    if matches!(status, "failed" | "cancelled") {
+    if failed {
         let detail = response
             .errors
             .as_ref()
@@ -99,29 +145,12 @@ async fn stream_interaction(
             .await;
         return;
     }
-    let events = interaction_events(&response);
-    let produced_output = events.iter().any(|event| {
-        matches!(
-            event,
-            InteractionEvent::Text(_) | InteractionEvent::FunctionCall { .. }
-        )
-    });
     if !produced_output {
         let _ = tx
             .send(Err(anyhow::anyhow!(
                 "Gemini interaction returned no usable output (status={status})"
             )))
             .await;
-        return;
-    }
-    if tx
-        .send(Ok(StreamEvent::ServingRoute {
-            model: model.to_owned(),
-            auth_method: jcode_provider_core::ServingAuth::ApiKey,
-        }))
-        .await
-        .is_err()
-    {
         return;
     }
     for event in events {

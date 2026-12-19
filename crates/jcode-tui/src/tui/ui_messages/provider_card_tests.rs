@@ -68,12 +68,9 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
     let msg = provider_card_message();
     let lines = render_usage_message(&msg, 38, crate::config::DiffDisplayMode::Off);
     let text: Vec<_> = lines.iter().map(extract_line_text).collect();
-    // Brand stays in the border. When the border has no room for both the
-    // title and the pill, the pill wraps to the first body row instead of
-    // dropping the dim qualifier.
-    let header: String = text[..2].join("");
+    // Trim decoration, not identity, to keep the status in the border.
     assert!(
-        text[0].contains("Anthropic") && header.contains('●'),
+        text[0].contains("Anthropic (Claude)") && text[0].contains('●'),
         "{text:#?}"
     );
     for expected in [
@@ -119,6 +116,26 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
             pill_row < first_gauge && pill_row <= 2,
             "width {width}: pill on row {pill_row}, first gauge on row {first_gauge}: {rows:#?}"
         );
+    }
+}
+
+#[test]
+fn provider_card_compact_header_fits_unicode_accounts_by_cell_width() {
+    let mut msg = provider_card_message();
+    msg.title = Some("OpenAI - 工作账户".into());
+    for width in 22..=70 {
+        let lines = render_usage_message(&msg, width, crate::config::DiffDisplayMode::Off);
+        let text: Vec<_> = lines.iter().map(extract_line_text).collect();
+        assert!(lines.iter().all(|row| row.width() == lines[0].width()));
+        assert!(lines[0].width() <= usize::from(width));
+        assert!(text.iter().any(|row| row.contains("工作账户")), "{text:#?}");
+        assert!(text[..2].iter().any(|row| row.contains('●')), "{text:#?}");
+        if width >= 37 {
+            assert!(
+                text[0].contains('●') && text[0].contains("工作账户"),
+                "{text:#?}"
+            );
+        }
     }
 }
 

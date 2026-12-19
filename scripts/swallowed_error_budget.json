@@ -1,8 +1,8 @@
 {
-  "total": 3807,
+  "total": 3806,
   "totals_by_pattern": {
     "dot_ok": 1593,
-    "let_underscore": 1278,
+    "let_underscore": 1277,
     "unwrap_or_default": 936
   },
   "tracked_files": {
@@ -1723,7 +1723,7 @@
     },
     "crates/jcode-provider-gemini-runtime/src/lib_provider_impl.rs": {
       "dot_ok": 0,
-      "let_underscore": 35,
+      "let_underscore": 34,
       "unwrap_or_default": 3
     },
     "crates/jcode-provider-gemini/src/interactions.rs": {
