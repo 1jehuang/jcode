@@ -8,7 +8,7 @@
 //! - Claude (claude-haiku-4-5-20241022) if Claude credentials are available
 
 use crate::auth;
-use crate::provider_activity::{ResponseUsage, UsageDestination};
+use crate::provider_activity::UsageDestination;
 use anyhow::{Context, Result};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -540,25 +540,7 @@ impl Sidecar {
             .context("Failed to send request to OpenAI API")
             .map_err(OpenAiSidecarError::other)?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(OpenAiSidecarError::Api { status, body });
-        }
-
-        if is_chatgpt_mode {
-            collect_openai_sse_text(response, model, destination)
-                .await
-                .map_err(OpenAiSidecarError::other)
-        } else {
-            let result: serde_json::Value = response
-                .json()
-                .await
-                .context("Failed to parse OpenAI API response")
-                .map_err(OpenAiSidecarError::other)?;
-            record_openai_sidecar_usage(model, Some(&result), None, destination).await;
-            extract_openai_response_text(&result).map_err(OpenAiSidecarError::other)
-        }
+        parse_openai_response(response, model, destination, is_chatgpt_mode).await
     }
 
     /// Complete via Claude Messages API
@@ -635,7 +617,7 @@ impl Sidecar {
             .await
             .context("Failed to send request to Claude API")?;
 
-        Self::parse_claude_response(response, &self.model, destination).await
+        parse_claude_response(response, &self.model, destination).await
     }
 
     /// Direct API-key completion path (`x-api-key`).
@@ -673,78 +655,12 @@ impl Sidecar {
             .await
             .context("Failed to send request to Claude API")?;
 
-        Self::parse_claude_response(
+        parse_claude_response(
             response,
             &self.model,
             UsageDestination::anthropic(false, None),
         )
         .await
-    }
-
-    /// Shared response parsing for both Claude credential paths.
-    async fn parse_claude_response(
-        response: reqwest::Response,
-        model: &str,
-        destination: Option<UsageDestination>,
-    ) -> Result<String> {
-        if !response.status().is_success() {
-            let status = response.status();
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(SidecarHttpError {
-                provider: "Claude",
-                status,
-                body: error_text,
-            }
-            .into());
-        }
-
-        let result: ClaudeMessagesResponse = response
-            .json()
-            .await
-            .context("Failed to parse Claude API response")?;
-
-        if let Some(usage) = result.usage {
-            let ttls = usage
-                .cache_creation
-                .map(|c| crate::message::CacheWriteTtls {
-                    five_minutes: c.ephemeral_5m_input_tokens.unwrap_or(0),
-                    one_hour: c.ephemeral_1h_input_tokens.unwrap_or(0),
-                });
-            let write = usage.cache_creation_input_tokens.or_else(|| {
-                let ttls = ttls?;
-                ttls.five_minutes.checked_add(ttls.one_hour)
-            });
-            response_helpers::record_sidecar_usage(
-                destination,
-                "claude",
-                model,
-                jcode_provider_core::nonempty_response_model(result.model.as_deref()),
-                usage.speed.as_deref(),
-                ResponseUsage {
-                    input: usage.input_tokens,
-                    output: usage.output_tokens,
-                    read: usage.cache_read_input_tokens,
-                    write,
-                    ttls,
-                },
-            )
-            .await;
-        }
-
-        let text = result
-            .content
-            .into_iter()
-            .filter_map(|block| {
-                if let ClaudeContentBlock::Text { text } = block {
-                    Some(text)
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("");
-
-        Ok(text)
     }
 
     /// Check if a memory is relevant to the current context
@@ -897,14 +813,17 @@ pub const SIDECAR_FAST_MODEL: &str = SIDECAR_OPENAI_MODEL;
 
 #[path = "sidecar/response_helpers.rs"]
 mod response_helpers;
+#[cfg(test)]
+#[path = "sidecar/response_tests.rs"]
+mod response_tests;
 use response_helpers::{
     anthropic_sidecar_prefers_api_key, build_claude_api_key_system_param,
     build_claude_system_param, build_openai_request, classify_openai_model_unavailable,
-    collect_openai_sse_text, extract_openai_response_text, is_anthropic_oauth_forbidden,
-    is_openai_model_unavailable, record_openai_sidecar_usage, resolve_openai_request_model,
+    is_anthropic_oauth_forbidden, is_openai_model_unavailable, parse_claude_response,
+    parse_openai_response, resolve_openai_request_model,
 };
 #[cfg(test)]
-use response_helpers::{openai_sidecar_response_model, parse_openai_usage};
+use response_helpers::{openai_sidecar_response_model, parse_claude_usage, parse_openai_usage};
 enum OpenAiSidecarError {
     Api { status: StatusCode, body: String },
     Other(anyhow::Error),
@@ -978,9 +897,14 @@ struct ClaudeApiSystemBlock<'a> {
 
 #[derive(Deserialize)]
 struct ClaudeMessagesResponse {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    error: Option<serde_json::Value>,
     model: Option<String>,
     content: Vec<ClaudeContentBlock>,
-    usage: Option<ClaudeUsage>,
+    // One malformed optional counter must not discard the message or its other counters.
+    #[serde(default)]
+    usage: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -990,22 +914,6 @@ enum ClaudeContentBlock {
     Text { text: String },
     #[serde(other)]
     Other,
-}
-
-#[derive(Deserialize)]
-struct ClaudeUsage {
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
-    cache_read_input_tokens: Option<u64>,
-    cache_creation_input_tokens: Option<u64>,
-    cache_creation: Option<ClaudeCacheCreation>,
-    speed: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ClaudeCacheCreation {
-    ephemeral_5m_input_tokens: Option<u64>,
-    ephemeral_1h_input_tokens: Option<u64>,
 }
 
 #[cfg(test)]
@@ -1020,7 +928,7 @@ mod tests {
         use std::time::Duration;
 
         // Only loopback HTTP and a private home, never write real usage.
-        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let _home = response_tests::isolated_home();
         for chatgpt in [false, true] {
             for success in [false, true] {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1222,12 +1130,12 @@ mod tests {
             "output_tokens": 80,
             "total_tokens": 1280
         });
-        let parsed = parse_openai_usage(&serde_json::json!({"usage":usage})).expect("usage parsed");
+        let parsed = parse_openai_usage(Some(&serde_json::json!({"usage":usage})));
         assert_eq!(parsed.input, Some(1200));
         assert_eq!(parsed.output, Some(80));
         assert_eq!(parsed.read, Some(900));
         assert_eq!(parsed.write, None);
-        assert!(parse_openai_usage(&serde_json::json!({})).is_none());
+        assert!(!parse_openai_usage(Some(&serde_json::json!({}))).has_counts());
     }
 
     #[test]
@@ -1238,11 +1146,7 @@ mod tests {
             openai_sidecar_response_model(event.response.as_ref()),
             Some("served-snapshot")
         );
-        let usage = event
-            .response
-            .as_ref()
-            .and_then(parse_openai_usage)
-            .expect("usage");
+        let usage = parse_openai_usage(event.response.as_ref());
         assert_eq!(usage.input, Some(10));
         assert_eq!(usage.output, Some(3));
     }
@@ -1251,11 +1155,11 @@ mod tests {
     fn claude_response_usage_includes_cache_buckets() {
         let body = r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":400,"cache_creation_input_tokens":30}}"#;
         let parsed: ClaudeMessagesResponse = serde_json::from_str(body).expect("claude response");
-        let usage = parsed.usage.expect("usage");
-        assert_eq!(usage.input_tokens, Some(5));
-        assert_eq!(usage.output_tokens, Some(2));
-        assert_eq!(usage.cache_read_input_tokens, Some(400));
-        assert_eq!(usage.cache_creation_input_tokens, Some(30));
+        let usage = parse_claude_usage(&parsed.usage);
+        assert_eq!(usage.input, Some(5));
+        assert_eq!(usage.output, Some(2));
+        assert_eq!(usage.read, Some(400));
+        assert_eq!(usage.write, Some(30));
     }
 
     struct EnvVarGuard {
@@ -1739,6 +1643,7 @@ mod tests {
 
     #[test]
     fn test_anthropic_sidecar_prefers_api_key_respects_pinned_mode() {
+        let _guard = crate::storage::lock_test_env();
         // Pinning the runtime to API-key mode must make the sidecar prefer the key.
         let _g =
             EnvVarGuard::set_path("JCODE_RUNTIME_PROVIDER", std::path::Path::new("claude-api"));
