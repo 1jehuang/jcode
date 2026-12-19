@@ -791,6 +791,7 @@ impl Registry {
         let _in_flight = inflight::mark_tool_in_flight(&ctx.session_id, &ctx.tool_call_id);
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        remote_exec::sandbox::check(&ctx.session_id, resolved_name)?;
         let is_custom = sdk::custom(&ctx.session_id, resolved_name);
         anyhow::ensure!(
             creation_allows(&ctx.session_id, resolved_name),

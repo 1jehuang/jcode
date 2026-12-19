@@ -2,6 +2,8 @@
 use std::collections::HashSet;
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
+/// Direct Cloud chat, independent of a mobile SSH relay or execution lease.
+pub const CAP_MOBILE_CLOUD_V1: &str = "mobile.cloud.v1";
 pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
 pub const CAP_WORKER_CALLBACKS_V1: &str = "worker_callbacks.v1";
 /// Credential-bearing sign-ins preserve identities backing active native turns.
@@ -29,6 +31,7 @@ pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
+    CAP_MOBILE_CLOUD_V1,
     "client_view.v1",
     "handoff.v1",
     "handoff.guarded.v1",

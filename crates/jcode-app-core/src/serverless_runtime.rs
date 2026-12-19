@@ -44,6 +44,7 @@ pub(crate) fn snapshot_contains_route(
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
+mod sandbox;
 pub(crate) mod swarm;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
@@ -857,6 +858,28 @@ pub async fn start_agent_gateway(
     signer: TenantGrantSigner,
     provider_factory: ProviderFactory,
 ) -> Result<ServerlessGateway> {
+    let verifier = account_verifier_with_storage(Some(storage_root.clone()));
+    start_gateway_with(
+        bind_addr,
+        storage_root,
+        proxy_endpoint,
+        signer,
+        provider_factory,
+        verifier,
+        Arc::new(sandbox::Pool::default()),
+    )
+    .await
+}
+
+async fn start_gateway_with(
+    bind_addr: SocketAddr,
+    storage_root: PathBuf,
+    proxy_endpoint: String,
+    signer: TenantGrantSigner,
+    provider_factory: ProviderFactory,
+    account_verifier: jcode_serverless::gateway::AccountVerifier,
+    sandboxes: Arc<sandbox::Pool>,
+) -> Result<ServerlessGateway> {
     mark_agent_gateway_process();
     let worker_attach: WorkerAttachHandler =
         Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
@@ -895,14 +918,17 @@ pub async fn start_agent_gateway(
     let swarms = Arc::new(swarm::Hub::default());
     let turn_admission = swarms.admission();
     let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
+        let sandboxes = sandboxes.clone();
         let swarms = swarms.clone();
         let provider_factory = Arc::clone(&provider_factory);
         Box::pin(async move {
-            let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
-            if ctx
-                .store()
-                .read_optional(worker_marker(&session_id))?
-                .is_some()
+            let scoped = ctx.execution_scope(&session_id);
+            let mobile = ctx.mobile_workspace(&session_id);
+            if mobile.is_none()
+                && ctx
+                    .store()
+                    .read_optional(worker_marker(&session_id))?
+                    .is_some()
             {
                 remote_exec::require_session_worker(scoped.clone());
             }
@@ -959,7 +985,9 @@ pub async fn start_agent_gateway(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            if req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
+            if let Some(workspace) = mobile {
+                sandboxes.install(&registry, workspace).await;
+            } else if req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
                 registry
                     .register(
                         "maintainer_feedback".into(),
@@ -994,6 +1022,9 @@ pub async fn start_agent_gateway(
                 anyhow::ensure!(session.id == scoped, "continuation scope mismatch");
             } else {
                 conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            }
+            if mobile.is_some() {
+                session.system_prompt = Some(sandbox::system_prompt(false));
             }
             session.use_external_store();
             session.model = Some(provider.model());
@@ -1033,6 +1064,9 @@ pub async fn start_agent_gateway(
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+            if mobile.is_some() {
+                agent.set_memory_enabled(false);
+            }
             // Attaching the agent restores the session's concrete model through
             // set_model. Only now can we restore the intent behind that route.
             if req.provider == "openai" {
@@ -1080,6 +1114,12 @@ pub async fn start_agent_gateway(
             )
             .await;
             let mut result: TurnResult = result?;
+            if mobile.is_some()
+                && let Some(context) = &mut result.context
+            {
+                // Rebuild trusted policy from the binary on each turn.
+                context.system = None;
+            }
             let finished_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             (usage.execution_env, usage.execution_env_local) =
@@ -1116,13 +1156,13 @@ pub async fn start_agent_gateway(
                 })
             });
 
-    let account_verifier = account_verifier_with_storage(Some(storage_root.clone()));
     ServerlessGateway::start_with_handlers(
         bind_addr,
         storage_root,
         proxy_endpoint,
         signer,
         GatewayHandlers {
+            mobile_models: Some(crate::serverless_client::mobile_models),
             turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),

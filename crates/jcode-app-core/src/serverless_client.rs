@@ -27,6 +27,7 @@ pub use in_flight::HostedTurnKey;
 mod mobile_relay;
 pub use mobile_relay::bootstrap_mobile_relay;
 pub(crate) use mobile_relay::execution as mobile_execution;
+pub(crate) use mobile_relay::mobile_models;
 mod routing_capability;
 mod routing_catalog;
 mod routing_consent;

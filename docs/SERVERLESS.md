@@ -6,6 +6,45 @@ workers on demand on a single trusted Docker host. It is not a production pool o
 a migration of existing customers. The November measurements and AWS microVM
 design below give historical context and the direction for the managed service.
 
+## Direct mobile Cloud chats
+
+For enrolled accounts, a gateway advertising `mobile.cloud.v1` serves the
+phone directly. `POST /v1/mobile/cloud` handles session operations under a
+tenant grant. `POST /v1/mobile/turn` also requires a matching account bearer
+and a new turn UUID. The gateway restores committed history under the session
+lease and streams the native turn. The bearer is not saved in the transcript,
+forwarded to an execution guest, or reused for another turn.
+
+Unlike the Docker canary, **a workspace call does not start compute**.
+`env action=list` checks the current chat's connection. Cold workspace tools
+return instructions to call `env action=start` explicitly and then retry.
+This also applies to nested batches and background Bash. There is no fallback
+to the gateway filesystem, a local command pool, or a reverse-attached device.
+
+An explicit start can reuse a live channel or use the execution broker to
+obtain the account's sandbox. The runtime pins the guest's SSH host key and
+probes `jcode-sandbox-worker-v1` before exposing it. Each chat has a separate
+channel and working directory. The gateway drops an idle channel 60 seconds
+after the last outstanding call completes. The guest's own idle grace is 180
+seconds after disconnect, with a four-hour hard lifetime. An offline channel
+requires another explicit start. Never replay a command with an unknown result.
+
+The gateway, execution image and mobile client are separate releases. Verify
+the worker-capable guest and guarded gateway before distributing the phone
+build. Keep the existing SSH relay for older clients and persistent VMs.
+To run the isolated acceptance test, use a reviewed local execution image,
+the matching backend fixture and the app-core test executable printed by Cargo:
+
+```sh
+cargo test --locked -p jcode-app-core --lib --no-run
+python3 -B scripts/serverless/test_sandbox.py \
+  --guest ../solosystems-backend/infra/jcode-cloud/execution \
+  --image "$LOCAL_GUEST_IMAGE" --binary "$APP_CORE_TEST_BINARY" --production-idle
+```
+
+This uses a scripted provider, synthetic tenant and internal Docker bridge.
+It requires no production account, sandbox admission or model request.
+
 ## Goal
 
 Replace "one persistent VM per user" (`docs/JCODE_CLOUD_AWS.md`) with three

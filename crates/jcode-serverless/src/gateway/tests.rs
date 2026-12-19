@@ -454,6 +454,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         "http://127.0.0.1:8787".to_string(),
         signer.clone(),
         GatewayHandlers {
+            mobile_models: None,
             turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,

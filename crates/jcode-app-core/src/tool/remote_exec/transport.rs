@@ -99,6 +99,8 @@ impl Drop for Slot {
 #[derive(Default)]
 struct Pending {
     active: HashMap<u64, Slot>,
+    // Idle time begins on *completion*, including cancellation, not submission.
+    idle_since: Option<tokio::time::Instant>,
     // A cancellation can race with already queued frames. Only these IDs are
     // allowed to produce a late reply. IDs are never reused on a connection.
     cancelled: HashSet<u64>,
@@ -122,6 +124,36 @@ pub(super) struct Request {
 }
 
 impl Client {
+    pub(super) fn touch(&self) -> bool {
+        let mut pending = self.lock();
+        pending.idle_since = Some(tokio::time::Instant::now());
+        self.alive.load(Ordering::Acquire) && !self.frames.is_closed()
+    }
+
+    /// Serialize retirement with submit. A foreground, adopted background or
+    /// child-agent request always owns its connection through its last reply.
+    pub(super) async fn retire_after_idle(&self, grace: Duration) {
+        loop {
+            let delay = {
+                let mut pending = self.lock();
+                let since = *pending
+                    .idle_since
+                    .get_or_insert_with(tokio::time::Instant::now);
+                if !pending.active.is_empty() {
+                    grace
+                } else if let Some(remaining) =
+                    grace.checked_sub(since.elapsed()).filter(|d| !d.is_zero())
+                {
+                    remaining
+                } else {
+                    self.alive.store(false, Ordering::Release);
+                    return;
+                }
+            };
+            tokio::time::sleep(delay).await;
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -178,6 +210,7 @@ impl Client {
         }
         if terminal {
             pending.active.remove(&id);
+            pending.idle_since = Some(tokio::time::Instant::now());
         }
         Ok(())
     }
@@ -235,6 +268,7 @@ impl Drop for Request {
         let client = &self.client;
         let mut pending = client.lock();
         if pending.active.remove(&self.id).is_some() {
+            pending.idle_since = Some(tokio::time::Instant::now());
             pending.cancelled.insert(self.id);
             if client.frames.send(Frame::Cancel { id: self.id }).is_err() {
                 crate::logging::debug("Worker already disconnected during cancellation");

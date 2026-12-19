@@ -15,6 +15,7 @@ pub(super) fn automatic_handoff_reason(budget: Duration) -> String {
 pub(super) fn requires_receipt(session: &str, name: &str) -> bool {
     let name = Registry::resolve_tool_name_for_session(session, name);
     matches!(name, "batch" | "codemode")
+        || (name == "env" && crate::tool::remote_exec::sandbox::managed(session))
         || crate::tool::sdk::custom(session, name)
         || crate::tool::remote_exec::routes(name, session)
 }

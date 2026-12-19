@@ -224,7 +224,8 @@ pub(super) fn restore(
             .map(serde_json::from_value)
             .collect::<std::result::Result<Vec<Message>, _>>()
             .context("decode native conversation history")?;
-        if !messages.is_empty() {
+        // Direct phone history is already the exact durable native history.
+        if !messages.is_empty() && ctx.mobile_workspace(session_id).is_none() {
             let durable = load_history(ctx, session_id)?;
             if let Some(baseline) = &durable.relay_history
                 && let Some(consumed) = relay_prefix_len(&messages, baseline, &durable.messages)?

@@ -98,7 +98,7 @@ impl Hub {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
             "invalid swarm scope"
         );
-        let root = scoped_session_id(ctx.tenant_id(), session);
+        let root = ctx.execution_scope(session);
         ensure!(
             !root.starts_with("gateway-swarm:::"),
             "reserved swarm namespace"
@@ -986,6 +986,10 @@ impl Endpoint {
                 .install(&registry)
                 .await;
                 let mut session = Session::create_with_id(id.clone(), None, None);
+                let mobile = remote_exec::sandbox::managed(&room.root);
+                if mobile {
+                    session.system_prompt = Some(super::sandbox::system_prompt(true));
+                }
                 session.use_external_store();
                 // This is a fresh worker, not a saved model selection. The fork
                 // already owns the route and rotation policy. Let Agent read
@@ -1008,6 +1012,9 @@ impl Endpoint {
                 .map(str::to_owned)
                 .collect();
                 let mut agent = Agent::new_with_session(provider, registry, session, Some(allowed));
+                if mobile {
+                    agent.set_memory_enabled(false);
+                }
                 crate::tool::restrict_swarm_child(&room.root, &id)?;
                 room.attach(&id, agent.soft_interrupt_queue())?;
                 agent

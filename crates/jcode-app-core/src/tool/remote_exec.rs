@@ -271,6 +271,10 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let session_id = session_id.into();
+    if sandbox::managed(&session_id) {
+        // This namespace can only be attached by a verified env start.
+        return oneshot::channel().1;
+    }
     let announced = env_name
         .map(|n| sanitize_env_name(&n))
         .filter(|n| !n.is_empty());
@@ -401,12 +405,17 @@ pub(crate) fn bind_swarm_child(
             let name = entry.active.as_ref()?;
             entry.envs.get(name)?.online().then_some(name)
         })
-        .context("swarm parent has no live attached worker")?;
+        .context(if sandbox::managed(parent) {
+            sandbox::NO_ENV
+        } else {
+            "swarm parent has no live attached worker"
+        })?;
     let workers = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     anyhow::ensure!(
-        workers
-            .get(parent)
-            .is_some_and(|cfg| cfg.command.is_empty()),
+        sandbox::managed(parent)
+            || workers
+                .get(parent)
+                .is_some_and(|cfg| cfg.command.is_empty()),
         "swarm parent is not using an attached worker"
     );
     let mut targets = SWARM_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
@@ -453,6 +462,10 @@ async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
         if let Some(worker) = worker {
             return Ok(worker);
         }
+        anyhow::ensure!(
+            !sandbox::managed(&target.parent),
+            "Sandbox is offline. Ask the coordinator to use the env tool with action=start."
+        );
         tokio::time::timeout_at(deadline, notified)
             .await
             .context("swarm parent's attached worker is offline")?;
@@ -471,6 +484,9 @@ pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_fo
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
 fn env_hint(session_id: &str) -> String {
+    if sandbox::managed(session_id) {
+        return " Use the env tool with action=start to reconnect. Verify the previous outcome before retrying.".into();
+    }
     let envs = list_envs(session_id);
     if envs.is_empty() {
         return String::new();
@@ -517,6 +533,7 @@ pub async fn unregister_session_worker(session_id: &str) {
 }
 
 mod policy;
+pub(crate) mod sandbox;
 pub(crate) use policy::scoped as reserved_worker_scope;
 
 mod dispatch;
@@ -571,7 +588,9 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let client = if session_id.starts_with(SWARM_CHILD_PREFIX) {
+    let client = if sandbox::managed(session_id) {
+        sandbox::client(session_id).map(|(client, _)| client)
+    } else if session_id.starts_with(SWARM_CHILD_PREFIX) {
         match swarm_target(session_id) {
             Ok(target) => swarm_worker(&target),
             Err(error) => {
@@ -615,6 +634,9 @@ pub(crate) fn merge_worker_usage(
 }
 
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    if sandbox::managed(session_id) {
+        return sandbox::client(session_id).context(sandbox::NO_ENV);
+    }
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
         return swarm_client(session_id).await;
     }
@@ -707,8 +729,17 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
     }
-    let task_ctx = ctx.clone();
-    let handle = tokio::spawn(async move { call("bash", input, &task_ctx).await });
+    let handle =
+        if sandbox::managed(&ctx.session_id) || ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
+            // Never report a background task, or let it follow a later binding,
+            // if there was no worker when the model actually requested Bash.
+            let request = submit_call("bash", input, ctx).await?;
+            let session = ctx.session_id.clone();
+            tokio::spawn(async move { receive_call(request, &session).await })
+        } else {
+            let task_ctx = ctx.clone();
+            tokio::spawn(async move { call("bash", input, &task_ctx).await })
+        };
     let info = crate::background::global()
         .adopt_with_options(
             "bash",
@@ -736,9 +767,14 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
 }
 
 async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
+    let request = submit_call(name, input, ctx).await?;
+    receive_call(request, &ctx.session_id).await
+}
+
+async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<transport::Request> {
     let (client, configured_dir) = client_for(&ctx.session_id).await?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let mut request = client.submit(Frame::Call {
+    client.submit(Frame::Call {
         id,
         name: name.into(),
         input,
@@ -746,13 +782,16 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
         message_id: ctx.message_id.clone(),
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
-    })?;
+    })
+}
+
+async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
     let frame = request.recv(TOOL_REPLY_TIMEOUT).await.map_err(|err| {
         anyhow::Error::new(UnknownToolOutcome::new(format!(
             "{err}.{}",
-            env_hint(&ctx.session_id)
+            env_hint(session_id)
         )))
     })?;
     let Frame::Result {

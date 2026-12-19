@@ -455,7 +455,7 @@ pub(super) async fn handle_live_turn(
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
     };
-    let (req, resumed, prior_usage) = match resumed {
+    let (mut req, resumed, prior_usage) = match resumed {
         Some(saved) => (saved.request, Some(saved.state), saved.usage),
         None => (req, None, None),
     };
@@ -527,7 +527,7 @@ pub(super) async fn handle_live_turn(
     {
         super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
     }
-    let checkpoint = TurnCheckpoint {
+    let mut checkpoint = TurnCheckpoint {
         tenant_id: ctx.tenant_id().as_key().to_string(),
         session_id: session_id.to_string(),
         context: req.context.clone(),
@@ -538,13 +538,34 @@ pub(super) async fn handle_live_turn(
         pending_turn_id: turn_id.map(str::to_owned),
         pending_dispatch: (migration.resume.is_none()
             && req.provider != "worker"
+            // Replaying a phone request without its live, account-bound
+            // workspace would incorrectly route into the CLI namespace.
+            && ctx.mobile_workspace(session_id).is_none()
             && admission.is_some())
         .then(|| uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
     };
     let outcome_future = async {
-        let transcript = load_transcript(ctx, session_id)
+        let mut transcript = load_transcript(ctx, session_id)
             .map_err(|error| ("500 Internal Server Error", error))?;
+        // A phone never sends prior messages or a system prompt. Read the latest
+        // committed history *under the turn lease* rather than at attach time.
+        // Never inherit an older relay's worker binding, route or system policy.
+        if ctx.mobile_workspace(session_id).is_some() {
+            let context = req
+                .context
+                .as_mut()
+                .context("missing mobile context")
+                .map_err(|error| ("400 Bad Request", error))?;
+            context.history = match transcript.context.take() {
+                Some(saved) => saved.history,
+                None => transcript.turns.iter().flat_map(|turn| [
+                    serde_json::json!({"role":"user","content":[{"type":"text","text":turn.prompt}]}),
+                    serde_json::json!({"role":"assistant","content":[{"type":"text","text":turn.response}]}),
+                ]).collect(),
+            };
+            checkpoint.context.clone_from(&req.context);
+        }
         store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
         let mut result = tokio::select! {
             biased;

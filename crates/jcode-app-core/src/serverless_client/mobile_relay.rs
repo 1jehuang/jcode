@@ -165,12 +165,32 @@ pub(super) fn routes() -> Vec<crate::provider::ModelRoute> {
     let Some(slots) = optional_serverless_env(SERVERLESS_STORED_PROVIDERS_ENV) else {
         return Vec::new();
     };
+    hosted_routes(|provider| slots.split(',').any(|slot| slot == provider))
+}
+
+/// The direct gateway already knows which primary slots the tenant has.
+/// Do not consult the gateway process's own serverless login or named accounts.
+pub(crate) fn mobile_models(slots: &[String]) -> Vec<jcode_harness_api::ModelRouteInfo> {
+    hosted_routes(|provider| slots.iter().any(|slot| slot == provider))
+        .into_iter()
+        .map(|route| jcode_harness_api::ModelRouteInfo {
+            model: route.model,
+            provider: route.provider,
+            api_method: route.api_method,
+            available: route.available,
+            detail: route.detail,
+            usage: None,
+        })
+        .collect()
+}
+
+fn hosted_routes(has_slot: impl Fn(&str) -> bool) -> Vec<crate::provider::ModelRoute> {
     let mut routes = Vec::new();
     for (provider, key, display) in [
         ("anthropic", "claude", "Claude"),
         ("openai", "openai", "OpenAI"),
     ] {
-        if !slots.split(',').any(|slot| slot == provider) {
+        if !has_slot(provider) {
             continue;
         }
         for model in routing_catalog::models_for_key(key) {
@@ -222,6 +242,7 @@ mod tests {
             format!("http://{}", proxy.addr()),
             signer.clone(),
             GatewayHandlers {
+                mobile_models: None,
                 account_verifier: Some(Arc::new(|token| {
                     Box::pin(async move {
                         anyhow::ensure!(token == "account", "invalid token");

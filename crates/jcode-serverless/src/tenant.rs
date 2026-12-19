@@ -233,12 +233,27 @@ impl TenantStore {
 /// Per-request / per-session capability passed through the runtime.
 #[derive(Debug, Clone)]
 pub struct TenantContext {
+    pub(crate) mobile: Option<crate::gateway::MobileWorkspace>,
     store: TenantStore,
     transport: CredentialTransport,
     vault_routes: crate::gateway::LiveVaultRoutes,
 }
 
 impl TenantContext {
+    pub fn mobile_workspace(&self, session: &str) -> Option<&crate::gateway::MobileWorkspace> {
+        self.mobile
+            .as_ref()
+            .filter(|w| w.owns(self.tenant_id(), session))
+    }
+
+    /// A directly hosted phone turn cannot inherit a client worker with the
+    /// same public session ID. This also scopes its background jobs and swarm.
+    pub fn execution_scope(&self, session: &str) -> String {
+        self.mobile_workspace(session)
+            .map(|w| w.session().to_owned())
+            .unwrap_or_else(|| self.tenant_id().session_key(session))
+    }
+
     pub fn tenant_id(&self) -> &TenantId {
         self.store.tenant_id()
     }
@@ -266,6 +281,7 @@ impl TenantContext {
 
     pub fn local(jcode_home: PathBuf) -> Self {
         Self {
+            mobile: None,
             store: TenantStore::local(jcode_home),
             transport: CredentialTransport::Direct,
             vault_routes: Default::default(),
@@ -292,6 +308,7 @@ impl TenantContext {
         anyhow::ensure!(!tenant_id.is_local(), "expected hosted tenant");
         let store = TenantStore::for_tenant(base_dir, tenant_id)?;
         Ok(Self {
+            mobile: None,
             vault_routes: crate::gateway::LiveVaultRoutes::hosted(&store),
             store,
             transport: CredentialTransport::AuthProxy {

@@ -63,6 +63,8 @@ jcode-import-core = { path = "../jcode-import-core" }
 base64 = "0.22"
 sha2 = "0.10"
 rand = "0.9.3"
+rand10 = { package = "rand", version = "0.10" }
+russh = { version = "0.65", default-features = false, features = ["ring"] }
 url = "2"
 jcode-agent-runtime = { path = "../jcode-agent-runtime" }
 jcode-ambient-types = { path = "../jcode-ambient-types" }

@@ -17,6 +17,19 @@ use jcode_message_types::Message;
 use serde_json::Value;
 use store::Settings;
 
+/// Missing from this tenant (including a stale or cross-tenant restore).
+/// Distinguish that terminal outcome from a temporary storage failure.
+#[derive(Debug)]
+pub(super) struct UnknownSession;
+
+impl std::fmt::Display for UnknownSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cloud session not found.")
+    }
+}
+
+impl std::error::Error for UnknownSession {}
+
 fn check_provider(provider: &str) -> Result<()> {
     ensure!(
         matches!(provider, "anthropic" | "openai"),
@@ -252,7 +265,7 @@ pub(super) fn request(
             ApiEvent::Ok
         }
         A::Compact { .. } | A::RuntimeCommand { .. } => ApiEvent::Error {
-            code: ErrorCode::InvalidRequest,
+            code: ErrorCode::UnknownRequest,
             message: "This command is not supported in Cloud sessions.".into(),
         },
         _ => bail!("Unsupported Cloud request"),

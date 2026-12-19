@@ -47,8 +47,8 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
 /// Make `name` the active execution environment for `session_id`.
 pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
     anyhow::ensure!(
-        !session_id.starts_with(SWARM_CHILD_PREFIX),
-        "swarm children are pinned to their parent's attached worker"
+        !session_id.starts_with(SWARM_CHILD_PREFIX) && !sandbox::managed(session_id),
+        "this session is pinned to its attached worker"
     );
     let (config, client) = {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());

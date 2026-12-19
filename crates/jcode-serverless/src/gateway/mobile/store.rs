@@ -156,7 +156,7 @@ impl Settings {
         // A guessed ID or a checkpoint alone is not an existing Cloud session.
         ensure!(
             summary(ctx.store(), id, MAX_TRANSCRIPT)?.bytes != 0,
-            "Cloud session not found"
+            super::UnknownSession
         );
         let previous = checkpoint(ctx, id)?.map(|cp| cp.provider);
         let provider = previous

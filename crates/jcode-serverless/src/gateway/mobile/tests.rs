@@ -504,7 +504,9 @@ fn lease_registry_and_pending_dispatch_each_protect_clear_and_fork_is_independen
         json!({"req":"compact", "session_id":OLD}),
         json!({"req":"runtime_command", "command":"usage", "session_id":OLD}),
     ] {
-        assert_eq!(client.event(command)["ev"], "error");
+        let error = client.event(command);
+        assert_eq!(error["ev"], "error");
+        assert_eq!(error["code"], "unknown_request");
     }
     let history =
         |id| client.event(json!({"req":"get_history", "session_id":id}))["messages"].take();
