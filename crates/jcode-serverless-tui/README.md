@@ -44,3 +44,19 @@ The dashboard reads the selected tenant and session's admin-only `/v1/admin/sess
 ## Onboarding dashboard
 
 `jcode-onboarding-tui` is the same binary launched under an onboarding name (or `jcode-serverless-tui --onboarding`). `scripts/update_serverless_dashboard.sh` installs it as a symlink, and `jcode-onboarding-dashboard.desktop` launches it. It shows only onboarding: people on the left (stuck first, then logged in with no prompt, then done), the selected person's full timeline on the right. `h/l` filters by state and `j/k` moves. Enter on a person prefers their latest foreground onboarding session. To inspect an earlier failure or a background worker, press Tab, highlight its timeline event with `j/k`, then press Enter. Events without a session do not open a replay. It skips the AWS host, billing and history pollers.
+
+## Sandbox dashboard
+
+Run `scripts/update_serverless_dashboard.sh` to install the shared binary, `jcode-sandbox-tui` symlink and **Jcode Sandbox Dashboard** desktop entry. The desktop launcher uses Kitty and needs `jcode-sandbox-tui` and `aws` on `PATH`. The default install uses `~/.local/bin` and the XDG applications directory. A custom `JCODE_DASHBOARD_BIN_DIR` stages only binaries unless `JCODE_DASHBOARD_APPLICATIONS_DIR` is also set.
+
+```sh
+jcode-sandbox-tui                       # live, read-only
+jcode-serverless-tui --sandbox --dump   # one plain-text frame
+jcode-sandbox-tui --demo --dump 80x20   # offline sample
+```
+
+The live view uses the AWS CLI's existing access to `ecs:ListTasks` and `ecs:DescribeTasks` for `jcode-execution` in `us-east-1`. It never starts, contacts or stops a guest. Only lifecycle metadata is projected, not task overrides, addresses, logs or free-form error messages. It does not read gateway credentials or poll the runtime, EC2, billing or session history. Demo makes no requests.
+
+`j/k` or arrows select a task. `h/l` or Tab cycle All, Live and Stopped. Enter or `z` expands details. `r` refreshes between automatic reads (10 seconds after the last read finishes). `q` quits. A failed read marks the last good frame stale and freezes its timers. Without any successful read the view is offline. A failed live dump exits nonzero.
+
+**Cold** means ECS reported no live task. Stopped rows cover only the recent tasks ECS still lists, not a permanent history. **Warm** means ECS reports RUNNING, not that a relay is ready or a user is active. Age is time since task creation. Runtime runs from ECS start until stop or now. `~LEFT` estimates the guest's four-hour hard limit from the ECS start time. The guest can exit earlier. ECS has no idle clock or turn heartbeats. Timestamps are UTC and `-` means unavailable or not applicable.
