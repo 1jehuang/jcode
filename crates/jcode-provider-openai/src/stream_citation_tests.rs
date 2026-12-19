@@ -193,6 +193,33 @@ fn optional_and_late_annotation_frames_supply_real_sources() {
 }
 
 #[test]
+fn late_metadata_survives_status_frames_and_updates_one_source() {
+    let part = annotated_part("Read. ", "Source");
+    let mut untitled = part["annotations"][0].clone();
+    untitled["title"] = Value::Null;
+    let events = http_events(vec![
+        json!({"type":"response.output_text.delta", "delta":part["text"]}),
+        json!({"type":"response.output_text.annotation.added", "annotation":untitled}),
+        done(vec![json!({"type":"output_text", "text":part["text"]})]),
+        json!({"type":"response.in_progress", "response":{"status":"in_progress"}}),
+        json!({"type":"response.completed", "response":{"output":[done(vec![part])["item"]]}}),
+    ]);
+    assert_eq!(
+        presentation(&events),
+        "Read. [Source](<https://www.apple.com/legal/sla/docs/macOSTahoe.pdf>)"
+    );
+}
+
+#[test]
+fn fallback_removes_markers_split_across_content_parts() {
+    let events = http_events(vec![done(vec![
+        json!({"type":"output_text", "text":"Read. \u{e200}ci"}),
+        json!({"type":"output_text", "text":"te\u{e202}turn0view0\u{e201}"}),
+    ])]);
+    assert_eq!(presentation(&events), "Read.");
+}
+
+#[test]
 fn stale_or_malformed_metadata_cannot_attach_an_unrelated_source() {
     let part = annotated_part("Read. ", "Not this item");
     let events = http_events(vec![
