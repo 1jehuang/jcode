@@ -382,6 +382,15 @@ new provider or requests one through a read-only exchange without uploading
 logins. If an older client reuses the previous provider's grant, update the
 client or reconnect with a fresh grant for the new provider.
 
+If AuthProxy cannot renew a named OAuth login before inference, the gateway
+can ask the submitting native client to sync its current logins once over the
+live turn stream. This covers a local refresh that superseded the hosted login.
+The gateway waits for a newer vault revision and looks up the same account,
+even if it moved to another slot. It does not resubmit the prompt, replay tools,
+or switch to a paid API key. A general service outage does not trigger a sync.
+If the login still cannot refresh, use `/login` or select another account with
+`/model` before continuing.
+
 ### Signing in while a native turn is running (`vault.live_routes.v1`)
 
 An upload replaces the account snapshot for the whole tenant. After checking

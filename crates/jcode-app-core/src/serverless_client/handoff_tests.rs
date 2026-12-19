@@ -712,6 +712,15 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
 
 #[tokio::test]
 async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Result<()> {
+    live_vault_repair(false).await
+}
+
+#[tokio::test]
+async fn live_relay_can_renew_before_inference_without_reposting() -> Result<()> {
+    live_vault_repair(true).await
+}
+
+async fn live_vault_repair(renewal: bool) -> Result<()> {
     use jcode_serverless::auth_proxy::{AuthProxyServer, TenantGrantSigner, TenantSecretVault};
     use jcode_serverless::gateway::{
         GatewayHandlers, LiveVaultSync, ServerlessGateway, TurnResult,
@@ -774,12 +783,17 @@ async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Res
                     // A scheduled worker may start before the first text/tool event.
                     let signal = LiveVaultSync::capture();
                     assert!(!signal.request());
-                    tokio::spawn(async move {
-                        signal.worker_dispatched();
-                        assert!(signal.request());
-                        assert!(signal.request());
-                    })
-                    .await?;
+                    if renewal {
+                        assert!(signal.request_renewal(&expected));
+                        assert!(!signal.request_renewal(&expected));
+                    } else {
+                        tokio::spawn(async move {
+                            signal.worker_dispatched();
+                            assert!(signal.request());
+                            assert!(signal.request());
+                        })
+                        .await?;
+                    }
                     let owner = ctx.tenant_id().as_key();
                     while observed.routing_snapshot(owner)["routing_revision"] == 0 {
                         tokio::time::sleep(Duration::from_millis(10)).await;

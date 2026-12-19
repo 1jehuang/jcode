@@ -460,6 +460,20 @@ pub(super) async fn handle_live_turn(
         None => (req, None, None),
     };
     let outgoing = Arc::new(StdMutex::new(None));
+    // Only a native relay with the live SSE control channel can repair this
+    // login. Never ask a standalone, worker-inference or polling client.
+    if stream_events
+        && recovery_events
+        && migration.enabled
+        && matches!(req.provider.as_str(), "anthropic" | "openai")
+        && let Some(context) = &req.context
+        && context.inference_binding.is_none()
+        && let Some(method) = context.route.as_ref().and_then(|r| r.api_method.as_deref())
+        && jcode_provider_core::oauth_account_label(method).is_some()
+        && let Some(key) = jcode_provider_core::route_pool_key(method)
+    {
+        let _ = active.progress.renewal_account.set(key);
+    }
     if resumed.is_some() {
         active.progress.snapshot().committed = true;
     }
@@ -789,6 +803,7 @@ pub(super) async fn handle_live_turn(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VaultRouteError {
     Missing,
+    RenewalUnavailable,
     Exhausted,
     CoolingDown,
     PoolUnavailable,
@@ -799,6 +814,9 @@ impl VaultRouteError {
     fn message(self) -> &'static str {
         match self {
             Self::Missing => "selected serverless account is not in the uploaded vault",
+            Self::RenewalUnavailable => {
+                "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model."
+            }
             Self::Exhausted => "selected serverless account has exhausted its usage quota",
             Self::CoolingDown => "selected serverless account is cooling down",
             Self::PoolUnavailable => "no BYOK pool account currently available",
@@ -811,6 +829,7 @@ impl VaultRouteError {
         let detail = error.to_string();
         [
             Self::Missing,
+            Self::RenewalUnavailable,
             Self::Exhausted,
             Self::CoolingDown,
             Self::PoolUnavailable,

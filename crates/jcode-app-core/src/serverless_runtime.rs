@@ -599,43 +599,63 @@ impl Provider for ByokTenantProvider {
             if !exact.as_ref().is_some_and(|r| r.label.is_some()) {
                 return Err(error);
             }
-            match error.downcast_ref::<VaultRouteError>() {
+            let wait_for_sync = match error.downcast_ref::<VaultRouteError>() {
                 Some(VaultRouteError::RevisionChanged) if revisions_left > 0 => {
                     revisions_left -= 1;
+                    false
+                }
+                Some(VaultRouteError::RenewalUnavailable) => {
+                    // The selected login still exists, so the ordinary missing-
+                    // account 409/repost is inappropriate. Keep this turn and
+                    // the interrupted account pin while the relay syncs once.
+                    if !revision_pin
+                        .as_deref()
+                        .is_some_and(|key| self.vault_sync.request_renewal(key))
+                    {
+                        return Err(error);
+                    }
+                    true
                 }
                 Some(VaultRouteError::Missing) => {
                     // A new turn can still use the relay's ordinary 409 repair.
                     // A later round, including the first after a handoff, must
                     // stay on this agent. Older clients can also benefit from
                     // another session finishing its concurrent sync.
-                    let Some(delay) = waits.next() else {
-                        return Err(error);
-                    };
                     if !self.vault_sync.request() && self.serving_account_key().is_none() {
                         return Err(error);
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    true
                 }
                 _ => return Err(error),
-            }
-            let Ok(Some(fresh)) = self.fetch_routing().await else {
-                return Err(error);
             };
-            // Do not downgrade to legacy routing or accept an unchanged
-            // revision after a credential/manifest mismatch.
-            if fresh
-                .routing
-                .as_ref()
-                .is_none_or(|m| m.version != jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION)
-                || (error.downcast_ref::<VaultRouteError>()
-                    == Some(&VaultRouteError::RevisionChanged)
-                    && snapshot
-                        .as_ref()
-                        .is_some_and(|old| fresh.routing_revision <= old.routing_revision))
-            {
-                return Err(error);
+            // Poll metadata only. An unchanged snapshot must not trigger
+            // another credential refresh or an upstream inference attempt.
+            loop {
+                if wait_for_sync {
+                    let Some(delay) = waits.next() else {
+                        return Err(error);
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                let Ok(Some(fresh)) = self.fetch_routing().await else {
+                    return Err(error);
+                };
+                if fresh.routing.as_ref().is_none_or(|m| {
+                    m.version != jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+                }) {
+                    return Err(error);
+                }
+                if snapshot
+                    .as_ref()
+                    .is_none_or(|old| fresh.routing_revision > old.routing_revision)
+                {
+                    snapshot = Some(fresh);
+                    break;
+                }
+                if !wait_for_sync {
+                    return Err(error);
+                }
             }
-            snapshot = Some(fresh);
         }
     }
 
