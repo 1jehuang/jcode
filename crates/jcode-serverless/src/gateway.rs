@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+mod admin_session;
 mod cancellation;
 mod client_identity;
 mod disk;
@@ -44,6 +45,7 @@ pub use turns::VaultRouteError;
 mod usage;
 mod vault_exchange;
 mod vault_routes;
+use admin_session::{admin_awaiting_admission, admin_session_path};
 pub use cancellation::{
     InterleaveRequest, LiveInterleaves, LiveTurnEvent, LiveTurnProgress, LiveVaultSync,
     live_event_reporter, live_execution_reporter, live_interleave_receiver, live_interleave_taker,
@@ -76,57 +78,6 @@ pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TURNS_PER_MINUTE: usize = 60;
-
-/// Resolves `<tenant>/<session>` to a saved gateway session file, rejecting traversal.
-fn admin_session_path<'a>(
-    storage_root: &std::path::Path,
-    rest: &'a str,
-) -> Option<(&'a str, &'a str, PathBuf)> {
-    let (tenant, session) = rest.split_once('/')?;
-    if !valid_session_id(tenant) || !valid_session_id(session) {
-        return None;
-    }
-    let file = storage_root
-        .join("tenants")
-        .join(tenant)
-        .join("sessions")
-        .join(format!("{session}.json"));
-    Some((tenant, session, file))
-}
-
-/// Durable queue state, not proof of liveness. A draining generation may own
-/// the turn. Unlike crash replay, admission can include worker-bound contexts.
-fn admin_awaiting_admission(tenant: &str, session: &str, checkpoint: &serde_json::Value) -> bool {
-    use serde::Deserialize;
-
-    // Borrow only queue metadata. A full TurnCheckpoint would copy the entire
-    // conversation, including images, on every poll of a waiting session.
-    #[derive(Deserialize)]
-    struct Admission<'a> {
-        tenant_id: &'a str,
-        session_id: &'a str,
-        provider: &'a str,
-        #[serde(alias = "in_flight")]
-        unfinished: bool,
-        pending_turn_id: Option<&'a str>,
-        pending_dispatch: &'a str,
-    }
-
-    if !checkpoint["pending_dispatch"].is_string()
-        || !checkpoint["prompt"].is_string()
-        || !checkpoint["updated_at_unix_s"].is_u64()
-        || !(checkpoint["context"].is_null() || checkpoint["context"].is_object())
-    {
-        return false;
-    }
-    Admission::deserialize(checkpoint).is_ok_and(|cp| {
-        cp.unfinished
-            && cp.provider != "worker"
-            && crate::isolation::owns_session(tenant, session, cp.tenant_id, cp.session_id)
-            && cp.pending_turn_id.is_none_or(valid_session_id)
-            && uuid::Uuid::parse_str(cp.pending_dispatch).is_ok()
-    })
-}
 
 /// Saved transcripts are only written when a turn completes. Merge the turn
 /// checkpoint so sessions whose first (or latest) turn is still running, or
