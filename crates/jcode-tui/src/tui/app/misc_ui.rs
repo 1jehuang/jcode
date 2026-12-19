@@ -221,7 +221,11 @@ impl App {
         let call = &mut self.cost.remote_call;
         call.pricing = Some(UsagePricingStatus::observe_receipt(call.pricing, nanos));
         call.unpriced = call.receipt_usd().is_none();
-        self.streaming.response_output.pending_cost = call.receipt_usd().unwrap_or(0.0) as f32;
+        self.streaming.response_output.pending_cost = if call.response_only {
+            0.0
+        } else {
+            call.receipt_usd().unwrap_or(0.0) as f32
+        };
         self.streaming.response_output.unreported_bytes = 0;
     }
 
@@ -229,6 +233,9 @@ impl App {
         &mut self,
         usage: &jcode_provider_core::SimpleCompletionUsage,
     ) -> Option<f64> {
+        if self.cost.remote_call.response_only {
+            return None;
+        }
         if self.cost.remote_call.pricing.is_some() {
             return self.cost.remote_call.receipt_usd();
         }
@@ -290,6 +297,12 @@ impl App {
     /// New daemons send a correction for a late provider receipt. Older
     /// daemons supply only counters: retain live previews, never price replay.
     pub(super) fn reprice_remote_call(&mut self) {
+        if self.cost.remote_call.response_only {
+            // Keep the genuine value in the last-response footer only. Even
+            // a zero receipt cannot tell us what the earlier RPCs cost.
+            self.cost.remote_call.unpriced = self.cost.remote_call.receipt_usd().is_none();
+            return;
+        }
         let amount = if self.cost.remote_call.pricing.is_some() || self.is_replay {
             self.cost.remote_call.receipt_usd()
         } else if let Some((source, model)) = self.metered_route() {
@@ -317,24 +330,21 @@ impl App {
     /// Never treat an OpenAI-compatible profile as a first-party OpenAI key.
     fn price_route(&self) -> Option<(String, String)> {
         use crate::tui::TuiState;
+        // A hosted model/account observation is display metadata. Even an
+        // exact match lacks the final call's service tier and cache TTL split.
+        if self.cost.remote_call.response_only || self.is_serverless_session() {
+            return None;
+        }
         let model = self
             .serving_route
             .as_ref()
             .map(|r| r.model.clone())
             .unwrap_or_else(|| <Self as TuiState>::provider_model(self));
-        let source = if self.is_serverless_session() {
-            match self.hosted_family(Some(&model))? {
-                "claude" => "claude:api-key".to_owned(),
-                "openai" => "openai:api-key".to_owned(),
-                _ => return None,
-            }
-        } else {
-            let label = <Self as TuiState>::provider_name(self);
-            crate::provider_activity::source_key_for_provider_label(
-                &label,
-                active_runtime_provider_key().as_deref(),
-            )
-        };
+        let label = <Self as TuiState>::provider_name(self);
+        let source = crate::provider_activity::source_key_for_provider_label(
+            &label,
+            active_runtime_provider_key().as_deref(),
+        );
         Some((source, model))
     }
 
@@ -342,14 +352,7 @@ impl App {
         use crate::tui::TuiState;
         use jcode_provider_core::ResolvedCredential::ApiKey;
         let (source, model) = self.price_route()?;
-        let billed = if self.is_serverless_session() {
-            if self.is_remote {
-                !self.remote_session_facts_provisional
-                    && self.remote_resolved_credential == Some(ApiKey)
-            } else {
-                self.provider.active_resolved_credential() == Some(ApiKey)
-            }
-        } else if !self.is_remote {
+        let billed = if !self.is_remote {
             self.local_route_is_metered(&source)
         } else if matches!(source.as_str(), "openai:api-key" | "claude:api-key") {
             self.remote_resolved_credential == Some(ApiKey)

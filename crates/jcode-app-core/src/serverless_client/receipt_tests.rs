@@ -231,6 +231,7 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
         if let ServerEvent::TokenUsage {
             input,
             output,
+            response_only,
             prompt_tokens,
             cache_read_input,
             cache_creation_input,
@@ -238,6 +239,7 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
             ..
         } = event
         {
+            assert!(response_only);
             reports.push((
                 input,
                 output,
@@ -250,7 +252,15 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
     }
     assert_eq!(reports, [(100, 7, Some(100), Some(80), Some(5), None)]);
     let stored = crate::session::Session::load(&session)?.token_usage_totals();
-    assert_eq!(stored.prompt_tokens(), Some(100));
+    assert!(stored.partial);
+    assert_eq!(stored.prompt_tokens(), None);
+    assert_eq!(stored.observed_prompt_tokens(), Some(100));
+    assert!(
+        agent
+            .get_history()
+            .iter()
+            .all(|row| row.response_stats.is_none())
+    );
     assert_eq!(stored.output_tokens, 7);
     assert_eq!(stored.metered_cost_nanos, None);
     assert_eq!(

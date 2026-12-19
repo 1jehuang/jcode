@@ -1400,6 +1400,7 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     // One completed call with split-accounting cache telemetry.
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: Some(crate::message::CacheWriteTtls {
@@ -1435,6 +1436,7 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     oauth_app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -1509,6 +1511,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -1531,6 +1534,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -1554,6 +1558,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,

@@ -279,6 +279,7 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
             phase: "streaming".into(),
         },
         ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             input: 123,
             output: 45,
@@ -327,6 +328,7 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
         &members,
         sid,
         ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             input: 124,
             output: 46,

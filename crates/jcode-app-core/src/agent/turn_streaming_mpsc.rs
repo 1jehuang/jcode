@@ -31,6 +31,7 @@ impl AttemptUsage {
         ServerEvent::TokenUsage {
             input: input.unwrap_or(0),
             output: output.unwrap_or(0),
+            response_only: self.mirror,
             prompt_tokens: self.prompt_tokens,
             cache_read_input,
             cache_creation_input,
@@ -980,6 +981,15 @@ impl Agent {
                         // its prompt. Use the same wire zero as the final flush,
                         // never a previous request's context or session totals.
                         if accepted && usage.has_output() {
+                            // A model-only terminal can invalidate a progress or
+                            // prior-turn account. Do not lag the usage snapshot.
+                            if usage.mirror {
+                                let identity = serving_identity();
+                                if identity != reported_identity {
+                                    reported_identity = identity;
+                                    publish_identity(provider.model(), reported_identity.clone());
+                                }
+                            }
                             let budget = self.effective_context_budget().await;
                             last_published_usage =
                                 Some((usage.pricing(), budget, cache_write_ttls));

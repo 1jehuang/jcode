@@ -119,6 +119,9 @@ impl App {
         }
         let call = &self.cost.remote_call;
         let prompt = self.stream_prompt_tokens();
+        if call.response_only {
+            parts.push("last response".into());
+        }
         if call.partial() {
             parts.push("partial usage".into());
         } else if prompt > 0

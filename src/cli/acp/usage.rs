@@ -75,6 +75,7 @@ impl TurnUsage {
         let ServerEvent::TokenUsage {
             input,
             output,
+            response_only,
             prompt_tokens,
             cache_read_input,
             cache_creation_input,
@@ -84,6 +85,13 @@ impl TurnUsage {
         else {
             return None;
         };
+        // A relay may expose only the last RPC, even on older servers that
+        // omit the flag. Its explicit context is useful, but its cache layout
+        // and the cost and token totals of the whole turn are unknown.
+        if response_only || provider.eq_ignore_ascii_case("serverless") {
+            self.incomplete = true;
+            return prompt_tokens;
+        }
         let call = &mut self.call;
         let counts = &mut call.counters;
         if !counts.observe_cumulative(

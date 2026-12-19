@@ -212,6 +212,7 @@ impl App {
             let model_at_request_start = provider.model();
             let mut sdk_tool_results = receipts::Receipts::new();
             let provider_name = provider.name().to_string();
+            let response_only = provider.relays_remote_agent_activity();
             let new_usage = || jcode_provider_core::SimpleCompletionUsage {
                 request_provider: Some(provider_name.clone()),
                 requested_model: Some(model_at_request_start.clone()),
@@ -485,7 +486,10 @@ impl App {
                                 }
                             }
                             StreamEvent::InputIncludesCache(inclusive) => { call_usage.input_includes_cache.get_or_insert(inclusive); }
-                            StreamEvent::MeteredCost(nanos) => self.observe_local_receipt(nanos),
+                            StreamEvent::MeteredCost(nanos) => {
+                                self.cost.remote_call.response_only = response_only;
+                                self.observe_local_receipt(nanos);
+                            }
                             StreamEvent::CacheWriteTtls(ttls) => {
                                 self.cost.remote_call.cache_write_ttls = Some(ttls);
                             }
@@ -504,6 +508,7 @@ impl App {
                                 ) {
                                     continue;
                                 }
+                                self.cost.remote_call.response_only = response_only;
                                 self.preview_local_usage(&call_usage);
                                 let mut usage_changed = self
                                     .apply_stream_usage_input_report(
@@ -948,6 +953,7 @@ impl App {
                 self.cost.remote_call.prompt_tokens,
                 request_start.elapsed(),
                 self.cost.remote_call.pricing,
+                response_only,
             );
             crate::telemetry::record_simple_completion_usage(
                 Some(&self.session.id),

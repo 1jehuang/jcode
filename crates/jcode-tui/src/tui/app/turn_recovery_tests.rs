@@ -152,6 +152,56 @@ fn rollback() -> StreamEvent {
 }
 
 #[tokio::test]
+async fn receipt_history_inline_mirror_keeps_only_last_response_pricing() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for (receipts, nanos, unpriced, partial) in [
+        (vec![], None, false, false),
+        (vec![Some(0)], Some(0), false, false),
+        (vec![Some(123)], Some(123), false, false),
+        (vec![None], None, true, false),
+        (vec![None, Some(123)], None, false, true),
+    ] {
+        let events = receipts
+            .into_iter()
+            .map(StreamEvent::MeteredCost)
+            .chain([
+                StreamEvent::InputIncludesCache(false),
+                StreamEvent::TokenUsage {
+                    input_tokens: Some(200),
+                    output_tokens: Some(20),
+                    cache_read_input_tokens: Some(30),
+                    cache_creation_input_tokens: Some(10),
+                },
+                StreamEvent::TextDelta("answer".into()),
+                end(),
+            ])
+            .collect();
+        let (mut app, result) = run(&Script::new(Mode::Relay, events), 0, 1).await;
+        result?;
+        let session = Session::load(&app.session.id)?;
+        let usage = session
+            .messages
+            .last()
+            .and_then(|m| m.token_usage.as_ref())
+            .unwrap();
+        assert!(usage.response_only);
+        assert_eq!(usage.partial, partial);
+        assert_eq!(usage.unpriced, unpriced);
+        assert_eq!(usage.metered_cost_nanos, nanos);
+        assert_eq!(usage.prompt_tokens, Some(240));
+        assert!(session.token_usage_totals().partial);
+        assert_eq!(session.token_usage_totals().metered_cost_nanos, None);
+        assert_eq!(app.cost.total_cost, 0.0);
+        assert!(app.cost.tokens_partial() && !app.cost.price_available());
+        app.session = session;
+        app.restore_local_usage();
+        assert_eq!(app.observed_session_tokens(), (240, 20));
+        assert!(app.cost.tokens_partial() && !app.cost.price_available());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn receipt_history_inline_round_uses_only_its_own_counters_and_price() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let tokens = |input_tokens, output_tokens| StreamEvent::TokenUsage {

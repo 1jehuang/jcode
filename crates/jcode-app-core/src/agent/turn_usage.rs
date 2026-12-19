@@ -26,9 +26,12 @@ pub(super) fn turn_token_usage_after(
         if !matches!(&message.role, Role::Assistant) {
             continue;
         }
-        // The hook has no coverage field. A missing or partial round makes
-        // the required totals unknown, even if other rounds reported usage.
-        let message_usage = message.token_usage.as_ref().filter(|u| !u.partial)?;
+        // The hook has no coverage field. A missing, partial or last-response
+        // round makes the required totals unknown, even if others reported usage.
+        let message_usage = message
+            .token_usage
+            .as_ref()
+            .filter(|u| !u.partial && !u.response_only)?;
 
         saw_usage = true;
         let add = |acc: Option<u64>, v: Option<u64>| acc?.checked_add(v?);

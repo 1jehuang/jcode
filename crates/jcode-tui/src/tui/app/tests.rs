@@ -874,6 +874,7 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -901,6 +902,7 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,

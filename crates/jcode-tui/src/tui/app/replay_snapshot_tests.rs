@@ -151,6 +151,20 @@ async fn replay_receipts_dashboard_rebuilds_replacements_without_repricing_or_wr
     assert!(app.cost.priced && app.cost.price_available());
     assert_eq!(app.token_accounting.total_input_tokens, 0);
     assert_eq!(app.token_accounting.total_output_tokens, 0);
+    file["messages"][0]["token_usage"] = json!({"input_tokens":200,"output_tokens":20,
+        "prompt_tokens":200, "response_only":true, "metered_cost_nanos":123});
+    replace(&mut app, &file);
+    assert_eq!(app.response_api_value(), Some(123.0 / 1e9));
+    assert_eq!(app.cost.total_cost, 0.0);
+    assert!(app.cost.tokens_partial() && !app.cost.price_available());
+    assert_eq!(app.observed_session_tokens(), (200, 20));
+    file["messages"][0]["token_usage"]["unpriced"] = json!(true);
+    replace(&mut app, &file);
+    assert_eq!(app.response_api_value(), None);
+    assert_eq!(
+        app.cost.remote_call.pricing,
+        Some(UsagePricingStatus::Unpriced)
+    );
 }
 
 #[tokio::test]

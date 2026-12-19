@@ -357,6 +357,7 @@ fn handle_server_event_inner(
         ServerEvent::TokenUsage {
             input,
             output,
+            response_only,
             prompt_tokens,
             cache_read_input,
             cache_creation_input,
@@ -364,6 +365,12 @@ fn handle_server_event_inner(
             pricing,
             ..
         } => {
+            // Older hosted daemons converted gateway progress, including
+            // text-derived estimates, into unmarked usage events. Never let
+            // those provisionals enter cache, compaction or session totals.
+            if !response_only && !app.is_replay && app.is_serverless_session() {
+                return false;
+            }
             let was_recorded = app.kv_cache.current_api_usage_recorded;
             let call = &mut app.cost.remote_call;
             let previous = &call.usage;
@@ -387,6 +394,7 @@ fn handle_server_event_inner(
                 return false;
             }
             call.missing = false;
+            call.response_only = response_only;
             call.pricing = pricing;
             call.prompt_tokens = prompt_tokens;
             call.cache_write_ttls = cache_write_ttls.or(call.cache_write_ttls);

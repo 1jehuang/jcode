@@ -283,6 +283,10 @@ pub enum ServerEvent {
     TokenUsage {
         input: u64,
         output: u64,
+        /// A remote loop supplied only its final response. Its counters and
+        /// price describe that response, never the entire turn or session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        response_only: bool,
         /// Full prompt including cache reads and writes exactly once, resolved
         /// while the request's transport (not just its display name) is known.
         #[serde(default, skip_serializing_if = "Option::is_none")]

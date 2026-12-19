@@ -61,6 +61,8 @@ fn pricing(value: &Value) -> Option<UsagePricingStatus> {
     })
 }
 
+/// The stable event is always one response. The daemon's `response_only`
+/// flag limits aggregation, not the validity of this response's receipt.
 pub(super) fn tokens(session_id: String, event: &Value) -> ApiEvent {
     let input = event["input"].as_u64();
     let output = event["output"].as_u64();

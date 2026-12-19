@@ -61,9 +61,15 @@ fn attach_turn(
         return;
     };
     let row = &mut rendered[row_index];
+    // A last-response mirror cannot cover any metric for the whole turn,
+    // even when it reports complete counters, cache usage and a receipt.
     let sum = |field: fn(&jcode_session_types::StoredTokenUsage) -> Option<u64>| {
         assistants.iter().try_fold(0u64, |total, &i| {
-            total.checked_add(field(messages[i].token_usage.as_ref()?)?)
+            let usage = messages[i]
+                .token_usage
+                .as_ref()
+                .filter(|u| !u.response_only)?;
+            total.checked_add(field(usage)?)
         })
     };
     // Partial records can have zero placeholders. Never reconstruct prompts
@@ -73,7 +79,7 @@ fn attach_turn(
     let (prompt_tokens, metered_cost_nanos) = if input_tokens.is_some() && output_tokens.is_some() {
         (
             sum(|usage| usage.prompt_tokens),
-            sum(|usage| usage.metered_cost_nanos),
+            sum(|usage| usage.response_cost_nanos()),
         )
     } else {
         (None, None)
@@ -122,6 +128,8 @@ mod tests {
             cache_creation_input_tokens: Some(4),
             request_elapsed_ms: None,
             partial: false,
+            response_only: false,
+            unpriced: false,
             metered_cost_nanos: None,
         })
     }
@@ -296,6 +304,32 @@ mod tests {
         assert_eq!(stats.metered_cost_nanos, None);
         assert_eq!(stats.cache_read_tokens, Some(6));
         assert_eq!(stats.cache_creation_tokens, Some(8));
+    }
+
+    #[test]
+    fn response_only_usage_hides_even_cache_stats_for_its_restored_turn() {
+        let mut mirrored = usage(10).unwrap();
+        mirrored.response_only = true;
+        mirrored.prompt_tokens = Some(17);
+        mirrored.metered_cost_nanos = Some(0);
+        let messages = vec![
+            text(Role::User, "remote", None),
+            text(Role::Assistant, "last response", Some(mirrored.clone())),
+            text(Role::User, "mixed", None),
+            text(Role::Assistant, "remote round", Some(mirrored)),
+            text(Role::Assistant, "local round", usage(20)),
+            text(Role::User, "local", None),
+            text(Role::Assistant, "answer", usage(30)),
+        ];
+        let mut session = super::super::Session::create(None, None);
+        session.messages = serde_json::from_value(serde_json::to_value(messages).unwrap()).unwrap();
+        let rows = super::super::render_messages(&session);
+        let stats: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.response_stats.as_ref())
+            .collect();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].input_tokens, Some(30));
     }
 
     #[test]

@@ -16,7 +16,7 @@ impl TokenUsage {
 pub(super) struct AttemptUsage {
     provider: String,
     requested_model: String,
-    mirror: bool,
+    pub(super) mirror: bool,
     counters: jcode_provider_core::SimpleCompletionUsage,
     pub(super) prompt_tokens: Option<u64>,
     receipt: Option<UsagePricingStatus>,
@@ -261,6 +261,7 @@ impl Agent {
             usage.prompt_tokens,
             elapsed,
             usage.pricing(),
+            usage.mirror,
         )
     }
 

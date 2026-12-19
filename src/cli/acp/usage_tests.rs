@@ -12,6 +12,7 @@ fn snapshot(
     ServerEvent::TokenUsage {
         input,
         output,
+        response_only: false,
         cache_read_input: read,
         cache_creation_input: write,
         cache_write_ttls: None,
@@ -67,6 +68,49 @@ fn prompt_response_reports_usage_accumulated_across_the_turn() {
             "totalTokens":57,"inputTokens":52,"outputTokens":5,"cachedReadTokens":10,"cachedWriteTokens":12
         }})
     );
+}
+
+#[test]
+fn relay_snapshots_update_only_explicit_context_and_never_complete_the_turn() {
+    for (provider, response_only) in [("anthropic", true), ("SeRvErLeSs", false)] {
+        let mut usage = TurnUsage::new(AcpProfile::Extended);
+        usage.observe_snapshot(
+            &snapshot(100, 10, None, None, Some(Metered { nanos: 5 })),
+            "openai",
+        );
+        for (input, output, read, prompt_tokens) in [
+            (200, 20, Some(40), Some(200)),
+            (200, 20, Some(40), None),
+            (0, 0, None, Some(0)),
+        ] {
+            usage.begin_call();
+            let event = ServerEvent::TokenUsage {
+                input,
+                output,
+                response_only,
+                prompt_tokens,
+                cache_read_input: read,
+                cache_creation_input: None,
+                cache_write_ttls: None,
+                effective_budget: None,
+                pricing: Some(Metered { nanos: 0 }),
+            };
+            assert_eq!(usage.observe_snapshot(&event, provider), prompt_tokens);
+            assert_eq!(
+                prompt_response("end_turn", &usage),
+                json!({"stopReason":"end_turn"})
+            );
+        }
+        usage.begin_call();
+        assert_eq!(
+            usage.observe_snapshot(&snapshot(8, 1, None, None, None), "openai"),
+            Some(8)
+        );
+        assert!(
+            usage.to_acp().is_none(),
+            "failover cannot recover relay totals"
+        );
+    }
 }
 
 #[test]

@@ -145,6 +145,10 @@ running turn total. One turn can make several requests as it uses tools. Replace
 live counters rather than summing events: providers may revise their counts while
 streaming. Older daemons may also repeat the last snapshot at completion.
 
+A remote agent may report only its final provider response. Its `token_usage`
+can include a valid price for **that response**. It does not cover earlier
+requests in the remote loop, so history omits the turn's token and cost totals.
+
 Cache counters are provider-specific. OpenAI includes cache reads in `input`,
 while Anthropic reports reads and writes separately. `cache_write_ttls`, when
 present, splits `cache_creation_input` into `five_minutes` and `one_hour` token

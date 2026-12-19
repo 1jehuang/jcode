@@ -189,6 +189,7 @@ async fn usage_round(
             if let ServerEvent::TokenUsage {
                 input,
                 output,
+                response_only: false,
                 prompt_tokens,
                 cache_read_input,
                 cache_creation_input,

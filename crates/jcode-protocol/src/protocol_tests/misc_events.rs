@@ -735,6 +735,7 @@ fn tool_input_optional_id_preserves_legacy_wire_format() -> Result<()> {
 fn token_usage_retains_optional_normalized_prompt_and_zero_receipt() -> Result<()> {
     for wire in [
         serde_json::json!({"type":"tokens","input":10,"output":5}),
+        serde_json::json!({"type":"tokens","input":200,"output":20,"response_only":true}),
         serde_json::json!({"type":"tokens","input":10,"output":5,"cache_read_input":20,
             "prompt_tokens":30,"pricing":{"status":"metered","nanos":0}}),
         serde_json::json!({"type":"tokens","input":0,"output":0,"prompt_tokens":0,

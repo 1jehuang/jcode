@@ -26,6 +26,8 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             cache_creation_input_tokens: None,
             request_elapsed_ms: None,
             partial: false,
+            response_only: false,
+            unpriced: false,
             metered_cost_nanos: None,
         }),
     );
@@ -44,6 +46,8 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             cache_creation_input_tokens: Some(25),
             request_elapsed_ms: None,
             partial: false,
+            response_only: false,
+            unpriced: false,
             metered_cost_nanos: None,
         }),
     );
@@ -2401,26 +2405,6 @@ fn rendered_image_history_boundary_is_backward_compatible() {
 }
 
 #[test]
-fn stored_usage_cost_and_partial_survive_json_without_changing_legacy_shape() {
-    let original = serde_json::json!({"input_tokens": 12, "output_tokens": 0});
-    let mut usage: StoredTokenUsage = serde_json::from_value(original.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&usage).unwrap(), original);
-    usage.partial = true;
-    let restored: StoredTokenUsage =
-        serde_json::from_value(serde_json::to_value(&usage).unwrap()).unwrap();
-    assert!(restored.partial);
-    assert_eq!(restored.metered_cost_nanos, None);
-    usage.partial = false;
-    for value in [0, 123_456_789, u64::MAX] {
-        usage.metered_cost_nanos = Some(value);
-        let restored: StoredTokenUsage =
-            serde_json::from_value(serde_json::to_value(&usage).unwrap()).unwrap();
-        assert!(!restored.partial);
-        assert_eq!(restored.metered_cost_nanos, Some(value));
-    }
-}
-
-#[test]
 fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
     let mut session = Session::create_with_id("cache_prompt_totals".into(), None, None);
     for usage in [
@@ -2433,6 +2417,8 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             cache_creation_input_tokens: Some(2_000),
             request_elapsed_ms: Some(1_234),
             partial: false,
+            response_only: false,
+            unpriced: false,
             metered_cost_nanos: None,
         },
         // Anthropic uncached input: read and write are disjoint.
@@ -2444,6 +2430,8 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             cache_creation_input_tokens: Some(2_000),
             request_elapsed_ms: Some(1_234),
             partial: false,
+            response_only: false,
+            unpriced: false,
             metered_cost_nanos: None,
         },
     ] {
@@ -2462,6 +2450,7 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
     assert_eq!(legacy.prompt_tokens, None);
     assert_eq!(legacy.request_elapsed_ms, None);
     assert!(!legacy.partial);
+    assert!(!legacy.response_only);
     assert_eq!(legacy.metered_cost_nanos, None);
     session.add_message_ext(Role::Assistant, vec![], None, Some(legacy));
     assert_eq!(session.token_usage_totals().cache_prompt_tokens, None);

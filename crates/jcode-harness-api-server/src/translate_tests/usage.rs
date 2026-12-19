@@ -78,6 +78,7 @@ fn token_usage_late_zero_or_daemon_partial_prevents_synthetic_replacement() {
             assert!(state.legacy_event_to_api(&json!({"type":kind})).is_empty());
         }
         let receipt = state.legacy_event_to_api(&json!(ServerEvent::TokenUsage {
+            response_only: false,
             input: 0,
             output: 0,
             prompt_tokens: prompt,
@@ -97,6 +98,47 @@ fn token_usage_late_zero_or_daemon_partial_prevents_synthetic_replacement() {
 }
 
 #[test]
+fn token_usage_response_only_keeps_exact_price_until_replaced() {
+    use jcode_base::protocol::{ServerEvent, UsagePricingStatus as Daemon};
+
+    let mut state = state_with_session();
+    let done = acknowledged_turn(&mut state);
+    let snapshot = ServerEvent::TokenUsage {
+        response_only: true,
+        input: 8,
+        output: 2,
+        prompt_tokens: Some(12),
+        cache_read_input: Some(4),
+        cache_creation_input: None,
+        cache_write_ttls: None,
+        pricing: Some(Daemon::Metered { nanos: u64::MAX }),
+        effective_budget: None,
+    };
+    let frames = state.legacy_event_to_api(&json!(snapshot));
+    assert_eq!(
+        json!(frames),
+        json!([{"v":1,"ev":"token_usage","session_id":"s1","input":8,"output":2,
+            "prompt_tokens":12,"cache_read_input":4,
+            "pricing":{"status":"metered","nanos":"18446744073709551615"}}])
+    );
+
+    // The next response can arrive after the text ends, without a price.
+    for kind in ["kv_cache_request", "message_end"] {
+        assert!(state.legacy_event_to_api(&json!({"type":kind})).is_empty());
+    }
+    let replacement = state.legacy_event_to_api(&json!({
+        "type":"tokens", "response_only":true, "input":1, "output":0, "prompt_tokens":1
+    }));
+    assert_eq!(
+        json!(replacement),
+        json!([{"v":1,"ev":"token_usage","session_id":"s1","input":1,"output":0,"prompt_tokens":1}])
+    );
+    let frames = state.legacy_event_to_api(&done);
+    assert_eq!(frames.len(), 1);
+    assert!(matches!(frames[0].event, ApiEvent::TurnDone { .. }));
+}
+
+#[test]
 fn token_usage_translates_only_the_current_daemon_receipt() {
     use jcode_base::protocol::{ServerEvent, UsagePricingStatus as Daemon};
 
@@ -111,6 +153,7 @@ fn token_usage_translates_only_the_current_daemon_receipt() {
         (None, None),
     ] {
         let snapshot = ServerEvent::TokenUsage {
+            response_only: false,
             input: 0,
             output: 0,
             prompt_tokens: Some(0),
@@ -358,7 +401,11 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
         {"id":"u","role":"user","content":[{"type":"text","text":"question"}]},
         {"id":"a","role":"assistant","content":[{"type":"text","text":"answer"}],
             "token_usage":{"input_tokens":123,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":8,
-                "prompt_tokens":138,"metered_cost_nanos":u64::MAX}}
+                "prompt_tokens":138,"metered_cost_nanos":u64::MAX}},
+        {"id":"u2","role":"user","content":[{"type":"text","text":"remote question"}]},
+        {"id":"a2","role":"assistant","content":[{"type":"text","text":"remote answer"}],
+            "token_usage":{"response_only":true,"input_tokens":8,"output_tokens":2,"cache_read_input_tokens":4,
+                "cache_creation_input_tokens":0,"prompt_tokens":12,"metered_cost_nanos":42}}
     ])).unwrap();
     let legacy: Vec<_> = jcode_base::session::render_messages(&session)
         .into_iter()
@@ -386,6 +433,9 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     let ApiEvent::History { messages, .. } = &decoded.event else {
         panic!("expected history")
     };
+    // A complete last-response receipt does not cover a remote turn.
+    assert_eq!(messages[3].content, "remote answer");
+    assert!(messages[3].response_stats.is_none());
     let stats = messages[1].response_stats.as_ref().unwrap();
     assert_eq!(stats.input_tokens, Some(123));
     assert_eq!(stats.output_tokens, Some(45));

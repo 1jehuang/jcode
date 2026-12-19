@@ -24,6 +24,8 @@ fn assistant_message(
             cache_creation_input_tokens,
             request_elapsed_ms: None,
             partial: false,
+            response_only: false,
+            unpriced: false,
             metered_cost_nanos: None,
         }),
     }
@@ -71,6 +73,21 @@ fn missing_partial_or_overflowing_round_cannot_make_a_complete_turn() {
     assert_eq!(turn_token_usage_after(&messages, 0), None);
     messages[1] = assistant_message("overflow", u64::MAX, 0, None, None, None);
     assert_eq!(turn_token_usage_after(&messages, 0), None);
+}
+
+#[test]
+fn response_only_history_never_supplies_turn_hook_totals() {
+    let mut mirrored = assistant_message("remote", 10, 2, Some(10), Some(3), Some(0));
+    mirrored.token_usage.as_mut().unwrap().response_only = true;
+    let messages = [
+        mirrored,
+        assistant_message("local", 0, 0, Some(0), Some(0), Some(0)),
+    ];
+    assert_eq!(turn_token_usage_after(&messages[..1], 0), None);
+    assert_eq!(turn_token_usage_after(&messages, 0), None);
+    let next = turn_token_usage_after(&messages, 1).unwrap();
+    assert_eq!((next.input_tokens, next.output_tokens), (0, 0));
+    assert_eq!(next.prompt_tokens, Some(0));
 }
 
 #[test]

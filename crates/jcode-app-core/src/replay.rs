@@ -79,6 +79,10 @@ pub enum TimelineEventKind {
         /// Incomplete accounting. A zero counter may be a placeholder.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        response_only: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unpriced: bool,
         /// Recorded for this request, never inferred from the replay model.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metered_cost_nanos: Option<u64>,
@@ -297,7 +301,9 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                             cache_read: usage.cache_read_input_tokens,
                             cache_creation: usage.cache_creation_input_tokens,
                             partial: usage.partial,
-                            metered_cost_nanos: usage.metered_cost_nanos,
+                            response_only: usage.response_only,
+                            unpriced: usage.unpriced,
+                            metered_cost_nanos: usage.response_cost_nanos(),
                         },
                     });
                 }
@@ -533,10 +539,14 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
                 cache_read,
                 cache_creation,
                 partial,
+                response_only,
+                unpriced,
                 metered_cost_nanos,
             } => {
                 let pricing = if *partial {
                     Some(UsagePricingStatus::Partial)
+                } else if *unpriced {
+                    Some(UsagePricingStatus::Unpriced)
                 } else {
                     metered_cost_nanos.map(|nanos| UsagePricingStatus::Metered { nanos })
                 };
@@ -545,6 +555,7 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
                     ReplayEvent::Server(ServerEvent::TokenUsage {
                         input: *input,
                         output: *output,
+                        response_only: *response_only,
                         prompt_tokens: *prompt_tokens,
                         cache_read_input: *cache_read,
                         cache_creation_input: *cache_creation,

@@ -9,6 +9,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -22,6 +23,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -35,6 +37,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -89,6 +92,7 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -126,6 +130,7 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -169,6 +174,7 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -356,6 +362,7 @@ fn test_handle_server_event_tps_message_end_counts_late_usage_without_timer_runn
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -391,6 +398,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -408,6 +416,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -421,6 +430,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -466,6 +476,7 @@ fn test_remote_tool_exec_after_turn_step_detail_shows_running_tool() {
             detail: crate::protocol::turn_step_detail("waiting for provider to close stream"),
         },
         E::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             effective_budget: None,
             input: 1,

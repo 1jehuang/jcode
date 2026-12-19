@@ -192,6 +192,7 @@ fn cache_accounting_remote_late_claude_usage_keeps_reusable_boundary() {
     for write in [1_000, 1_375] {
         app.handle_server_event(
             crate::protocol::ServerEvent::TokenUsage {
+                response_only: false,
                 prompt_tokens: None,
                 pricing: None,
                 cache_write_ttls: None,
@@ -231,6 +232,7 @@ fn cache_accounting_remote_late_claude_usage_keeps_reusable_boundary() {
     });
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
@@ -332,6 +334,7 @@ fn cache_accounting_remote_snapshots_count_openai_prompt_once() {
     ] {
         app.handle_server_event(
             crate::protocol::ServerEvent::TokenUsage {
+                response_only: false,
                 prompt_tokens: None,
                 pricing: None,
                 cache_write_ttls: None,

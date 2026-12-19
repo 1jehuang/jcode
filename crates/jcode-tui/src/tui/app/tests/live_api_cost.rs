@@ -39,6 +39,7 @@ fn receipt_history_replaces_previews_and_separates_missing_from_free() {
         let _guard = rt.enter();
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
         let report = |input, output, pricing| ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             input,
             output,
@@ -157,6 +158,7 @@ fn receipt_history_delta_is_a_full_snapshot_not_a_new_charge() {
         app.is_processing = true;
         app.current_message_id = Some(42);
         let live = |nanos| ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             input: 70,
             output: 5,
@@ -304,9 +306,11 @@ fn live_api_cost_never_prices_unknown_ids_at_the_previous_or_a_generic_rate() {
 }
 
 #[test]
-fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
-    use crate::protocol::{ServerEvent, TurnIdentity};
-
+fn serverless_live_api_cost_requires_local_evidence_and_never_a_prior_credential() {
+    use crate::protocol::{
+        ServerEvent, TurnIdentity,
+        UsagePricingStatus::{Metered, Partial, Unpriced},
+    };
     with_temp_jcode_home(|| {
         let _render = scroll_render_test_lock();
         let mut app = provisional_facts_app(HOSTED_IDENTITY_MODEL);
@@ -320,84 +324,97 @@ fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 40)).unwrap();
-        let identity = TurnIdentity {
+        let identity = |turn_id| TurnIdentity {
             runtime_generation: "live".into(),
-            turn_id: 1,
+            turn_id,
+        };
+        let scoped = |turn, event| ServerEvent::TurnEvent {
+            identity: identity(turn),
+            event: Box::new(event),
+        };
+        let model = || ServerEvent::UpstreamProvider {
+            provider: "openai".into(),
+            model: Some("gpt-5.4".into()),
+            auth_method: None,
+        };
+        let report = |response_only, pricing| ServerEvent::TokenUsage {
+            response_only,
+            input: 1_000,
+            output: 1_000,
+            prompt_tokens: Some(1000),
+            cache_read_input: None,
+            cache_creation_input: None,
+            pricing,
+            cache_write_ttls: None,
+            effective_budget: None,
         };
         app.handle_server_event(
             ServerEvent::TurnStarted {
-                identity: identity.clone(),
+                identity: identity(1),
             },
             &mut remote,
         );
-        let scoped = |event| ServerEvent::TurnEvent {
-            identity: identity.clone(),
-            event: Box::new(event),
-        };
-        app.handle_server_event(scoped(serverless_identity_event(0, None)), &mut remote);
-        // Price the observed response, not the requested hosted model.
-        let served = serde_json::from_value(serde_json::json!({
-            "type": "upstream_provider", "provider": "openai", "model": "gpt-5.4"
-        }))
-        .unwrap();
-        app.handle_server_event(scoped(served), &mut remote);
-        let usage = |input, output| {
-            scoped(ServerEvent::TokenUsage {
-                prompt_tokens: None,
-                input,
-                output,
-                cache_read_input: None,
-                cache_creation_input: None,
-                pricing: None,
-                cache_write_ttls: None,
-                effective_budget: None,
-            })
-        };
-
-        // At $15/M, each 400-byte chunk adds a $0.0015 preview. Even a
-        // duplicate report replaces that preview instead of billing it.
-        let chunk = || {
-            scoped(ServerEvent::TextDelta {
-                text: "word".repeat(100),
-            })
-        };
-        for (event, price) in [
-            (chunk(), "~$0.0015"),
-            // The server can flush a response with no prompt count. A
-            // subsequent prompt report must not bill that output again.
-            (usage(0, 1_000), "$0.0150"),
-            (usage(0, 1_000), "$0.0150"),
-            (usage(1_000, 1_000), "$0.0175"),
-            (chunk(), "~$0.0190"),
-            (usage(1_000, 2_000), "$0.0325"),
-            (chunk(), "~$0.0340"),
-            (usage(1_000, 2_000), "$0.0325"),
-        ] {
-            app.handle_server_event(event, &mut remote);
-            let frame = render_and_snap(&app, &mut terminal);
-            let footer = frame.lines().last().unwrap();
-            assert!(footer.contains("API key"), "{footer}");
-            assert!(
-                footer.split_whitespace().any(|s| s == price),
-                "expected {price} in {footer}"
-            );
-        }
-        assert_eq!(app.token_accounting.total_output_tokens, 2_000);
-        assert!((app.cost.total_cost - 0.0325).abs() < 1e-6);
-
+        app.handle_server_event(scoped(1, serverless_identity_event(0, None)), &mut remote);
+        app.handle_server_event(scoped(1, model()), &mut remote);
+        // A legacy daemon may send estimated counters. Even a matching
+        // account and model do not establish the response's TTL or tier.
         app.handle_server_event(
-            scoped(serverless_identity_event(0, Some("work"))),
+            scoped(
+                1,
+                ServerEvent::TextDelta {
+                    text: "word".repeat(100),
+                },
+            ),
             &mut remote,
         );
-        app.handle_server_event(usage(1_000, 3_000), &mut remote);
-        app.handle_server_event(chunk(), &mut remote);
-        assert!((app.cost.total_cost - 0.0325).abs() < 1e-6);
+        app.handle_server_event(scoped(1, report(false, None)), &mut remote);
+        assert_eq!(app.observed_session_tokens(), (0, 0));
+        assert_eq!(app.streaming.response_output.estimated_output_cost(), 0.0);
+        assert_eq!(app.response_api_value(), None);
+        let frame = render_and_snap(&app, &mut terminal);
+        let footer = frame.lines().last().unwrap();
+        assert!(
+            footer.contains("API key") && !footer.contains('$'),
+            "{footer}"
+        );
+        // Model-only next turn: the previous API key used to settle $0.0175.
+        app.handle_server_event(
+            ServerEvent::TurnStarted {
+                identity: identity(2),
+            },
+            &mut remote,
+        );
+        app.handle_server_event(scoped(2, model()), &mut remote);
+        for (pricing, expected) in [
+            (None, None),
+            (Some(Metered { nanos: 123 }), Some(123.0 / 1e9)),
+            (Some(Metered { nanos: 0 }), Some(0.0)),
+            (Some(Unpriced), None),
+            (Some(Partial), None),
+        ] {
+            app.handle_server_event(scoped(2, report(true, pricing)), &mut remote);
+            assert_eq!(app.cost.remote_call.pricing, pricing);
+            assert_eq!(app.response_api_value(), expected);
+            assert_eq!(app.observed_session_tokens(), (1000, 1000));
+            assert!(app.cost.tokens_partial() && !app.cost.price_available());
+            assert_eq!(app.total_session_tokens(), None);
+            assert_eq!(app.cost.total_cost, 0.0);
+            let footer = app.build_turn_footer(None).unwrap();
+            assert!(footer.contains("last response"), "{footer}");
+            assert_eq!(footer.contains('$'), expected.is_some(), "{footer}");
+            assert_eq!(footer.contains("unpriced"), pricing == Some(Unpriced));
+        }
+        app.handle_server_event(
+            scoped(2, serverless_identity_event(0, Some("work"))),
+            &mut remote,
+        );
         let frame = render_and_snap(&app, &mut terminal);
         let footer = frame.lines().last().unwrap();
         assert!(
             footer.contains("OAuth") && !footer.contains('$'),
             "{footer}"
         );
+        assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
     });
 }
 
@@ -420,6 +437,7 @@ fn direct_live_api_cost_drops_drafts_and_keeps_reported_calls() {
         let _guard = rt.enter();
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
         let report = || ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: None,
             input: 1_000,
             output: 1_000,
@@ -516,6 +534,7 @@ fn live_cost_report(
     write: Option<u64>,
 ) -> crate::protocol::ServerEvent {
     crate::protocol::ServerEvent::TokenUsage {
+        response_only: false,
         prompt_tokens: None,
         input,
         output,

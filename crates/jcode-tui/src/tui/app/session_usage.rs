@@ -11,6 +11,9 @@ pub(super) struct RemoteCallCost {
     /// Base before the first report. Corrections replace the entire estimate.
     pub(super) prior_total: Option<f64>,
     pub(super) pricing: Option<UsagePricingStatus>,
+    /// This measurement is the final response of a potentially multi-call
+    /// remote turn, not a contribution to a complete session total.
+    pub(super) response_only: bool,
     pub(super) tier: Option<String>,
     pub(super) cache_write_ttls: Option<crate::message::CacheWriteTtls>,
     pub(super) unpriced: bool,
@@ -21,6 +24,10 @@ pub(super) struct RemoteCallCost {
 impl RemoteCallCost {
     pub(super) fn partial(&self) -> bool {
         self.missing || self.pricing == Some(UsagePricingStatus::Partial)
+    }
+
+    fn incomplete_coverage(&self) -> bool {
+        self.response_only || self.partial()
     }
 
     pub(super) fn receipt_usd(&self) -> Option<f64> {
@@ -49,16 +56,16 @@ impl CostState {
     pub(super) fn settle_remote_call(&mut self) {
         let call = &mut self.remote_call;
         call.closed = true;
-        self.tokens_partial |= call.partial();
-        self.incomplete |= call.unpriced || call.partial();
+        self.tokens_partial |= call.incomplete_coverage();
+        self.incomplete |= call.unpriced || call.incomplete_coverage();
     }
 
     pub(super) fn tokens_partial(&self) -> bool {
-        self.tokens_partial || self.remote_call.partial()
+        self.tokens_partial || self.remote_call.incomplete_coverage()
     }
 
     pub(super) fn price_available(&self) -> bool {
-        !self.incomplete && !self.remote_call.unpriced && !self.remote_call.partial()
+        !self.incomplete && !self.remote_call.unpriced && !self.remote_call.incomplete_coverage()
     }
 }
 
@@ -203,8 +210,12 @@ impl App {
         let (input, output) = self
             .remote_total_tokens
             .or_else(|| {
-                self.remote_token_usage_totals
-                    .map(|t| (t.input_tokens, t.output_tokens))
+                self.remote_token_usage_totals.map(|t| {
+                    (
+                        t.observed_prompt_tokens().unwrap_or(t.input_tokens),
+                        t.output_tokens,
+                    )
+                })
             })
             .unwrap_or((0, 0));
         let live = &self.token_accounting;

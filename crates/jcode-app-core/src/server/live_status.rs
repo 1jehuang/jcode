@@ -22,7 +22,7 @@ struct Projection {
     streaming_elapsed: Duration,
     total_output: u64,
     call_output: u64,
-    new_call: bool,
+    has_response_only_usage: bool,
     tool_inputs: HashMap<String, String>,
     last_tool_id: Option<String>,
     interruption_reason: Option<String>,
@@ -41,7 +41,7 @@ impl Projection {
             streaming_elapsed: Duration::ZERO,
             total_output: 0,
             call_output: 0,
-            new_call: true,
+            has_response_only_usage: false,
             tool_inputs: HashMap::new(),
             last_tool_id: None,
             interruption_reason: None,
@@ -62,20 +62,26 @@ impl Projection {
         self.streaming_started.get_or_insert(now);
     }
 
-    fn usage(&mut self, input: Option<u64>, output: Option<u64>, now: Instant) {
-        if self.new_call {
-            self.call_output = 0;
-            self.new_call = false;
-            self.value.input_tokens = None;
-            self.value.output_tokens = None;
+    fn begin_call(&mut self) {
+        self.call_output = 0;
+        self.value.input_tokens = None;
+        self.value.output_tokens = None;
+        self.value.output_tps_milli = None;
+    }
+
+    fn observe_output(&mut self, output: Option<u64>, now: Instant) {
+        self.value.output_tokens = output;
+        self.value.output_tps_milli = None;
+        // The streaming clock covers the whole turn. Once a remote loop reports
+        // only its final response, the turn's total output is unknown.
+        if self.has_response_only_usage {
+            return;
         }
-        self.value.input_tokens = input.or(self.value.input_tokens);
         let Some(output) = output else { return };
         self.total_output = self
             .total_output
             .saturating_add(output.saturating_sub(self.call_output));
         self.call_output = self.call_output.max(output);
-        self.value.output_tokens = Some(output);
         let elapsed = self.streaming_elapsed
             + self
                 .streaming_started
@@ -125,16 +131,18 @@ impl Projection {
             ServerEvent::TokenUsage {
                 input,
                 output,
+                response_only,
                 prompt_tokens,
                 pricing,
                 ..
             } => {
+                // Daemon events replace the entire snapshot, including unknown
+                // counts represented by partial zero placeholders.
                 let partial = *pricing == Some(crate::protocol::UsagePricingStatus::Partial);
-                self.usage(
-                    prompt_tokens.or((!partial || *input != 0).then_some(*input)),
-                    (!partial || *output != 0).then_some(*output),
-                    now,
-                );
+                self.has_response_only_usage |= *response_only;
+                self.value.input_tokens =
+                    prompt_tokens.or((!partial || *input != 0).then_some(*input));
+                self.observe_output((!partial || *output != 0).then_some(*output), now);
             }
             ServerEvent::ToolCall { name, input, .. } => {
                 self.value.tool_name = Some(name.clone());
@@ -173,13 +181,11 @@ impl Projection {
                 // worker is idle/stopped. Only lifecycle/interrupt reasons
                 // belong in the user-facing stop explanation.
             }
-            ServerEvent::KvCacheRequest { .. } => self.new_call = true,
+            ServerEvent::KvCacheRequest { .. } => self.begin_call(),
             ServerEvent::RetryRollback { .. } => {
                 self.pause(now);
                 self.value.phase = "connecting".into();
-                self.value.input_tokens = None;
-                self.value.output_tokens = None;
-                self.new_call = true;
+                self.begin_call();
             }
             ServerEvent::TurnStopped { message, .. } => {
                 self.interruption_reason = Some(message.clone());
@@ -217,7 +223,7 @@ impl CaptureStatus {
     pub(crate) fn request(&self) {
         let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
         p.pause(Instant::now());
-        p.new_call = true;
+        p.begin_call();
         p.value.phase = "sending".into();
         p.value.connection_phase = None;
         p.value.stream_message_ended = false;
@@ -234,7 +240,13 @@ impl CaptureStatus {
                 input_tokens,
                 output_tokens,
                 ..
-            } => p.usage(*input_tokens, *output_tokens, now),
+            } => {
+                // Raw provider events can report the two counters separately.
+                p.value.input_tokens = input_tokens.or(p.value.input_tokens);
+                if output_tokens.is_some() {
+                    p.observe_output(*output_tokens, now);
+                }
+            }
             E::ConnectionPhase { phase } => p.observe(
                 &ServerEvent::ConnectionPhase {
                     phase: phase.to_string(),
@@ -389,10 +401,77 @@ mod tests {
     }
 
     #[test]
+    fn live_status_response_only_replaces_counts_without_turn_throughput() {
+        use crate::protocol::UsagePricingStatus::{Metered, Partial};
+
+        let start = Instant::now();
+        let mut p = Projection::new(start);
+        p.stream("streaming", start);
+        let now = start + Duration::from_secs(1);
+        let usage = |response_only, input, output, pricing| ServerEvent::TokenUsage {
+            response_only,
+            input,
+            output,
+            prompt_tokens: (pricing != Partial).then_some(input),
+            cache_read_input: None,
+            cache_creation_input: None,
+            cache_write_ttls: None,
+            pricing: Some(pricing),
+            effective_budget: None,
+        };
+        let measured = Metered { nanos: 42 };
+        p.observe(&usage(false, 100, 10, measured), now);
+        assert_eq!(p.value.output_tps_milli, Some(10_000));
+        p.observe(&request(), now);
+        assert_eq!(p.value.input_tokens, None);
+        assert_eq!(p.value.output_tokens, None);
+        assert_eq!(p.value.output_tps_milli, None);
+
+        p.observe(&usage(true, 12, 3, measured), now);
+        assert_eq!(p.value.input_tokens, Some(12));
+        assert_eq!(p.value.output_tokens, Some(3));
+        assert_eq!(p.value.output_tps_milli, None);
+        p.observe(&usage(true, 0, 0, Partial), now);
+        assert_eq!(p.value.input_tokens, None);
+        assert_eq!(p.value.output_tokens, None);
+        p.observe(&usage(true, 0, 0, Metered { nanos: 0 }), now);
+        assert_eq!(p.value.input_tokens, Some(0));
+        assert_eq!(p.value.output_tokens, Some(0));
+
+        // A subsequent local call cannot recover the missing remote rounds.
+        p.observe(&request(), now);
+        p.observe(&usage(false, 30, 2, measured), now);
+        assert_eq!(p.value.output_tokens, Some(2));
+        assert_eq!(p.value.output_tps_milli, None);
+    }
+
+    #[test]
+    fn live_status_capture_merges_fragments_only_within_one_call() {
+        let capture = CaptureStatus::new();
+        let fragment = |input_tokens, output_tokens| crate::message::StreamEvent::TokenUsage {
+            input_tokens,
+            output_tokens,
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+        };
+        capture.observe(&fragment(Some(20), None));
+        capture.observe(&fragment(None, Some(3)));
+        assert_eq!(capture.snapshot().input_tokens, Some(20));
+        assert_eq!(capture.snapshot().output_tokens, Some(3));
+        capture.request();
+        assert_eq!(capture.snapshot().input_tokens, None);
+        assert_eq!(capture.snapshot().output_tokens, None);
+        capture.observe(&fragment(None, Some(1)));
+        assert_eq!(capture.snapshot().input_tokens, None);
+        assert_eq!(capture.snapshot().output_tokens, Some(1));
+    }
+
+    #[test]
     fn live_status_usage_resets_only_on_request_or_retry() {
         let now = Instant::now();
         let mut p = Projection::new(now);
         let usage = |output| ServerEvent::TokenUsage {
+            response_only: false,
             prompt_tokens: Some(150),
             input: 100,
             output,
@@ -450,6 +529,7 @@ mod tests {
         );
         p.observe(
             &ServerEvent::TokenUsage {
+                response_only: false,
                 prompt_tokens: None,
                 input: 1200,
                 output: 20,
@@ -465,6 +545,7 @@ mod tests {
         assert_eq!(p.value.input_tokens, Some(1200)); // Not input + cache + output.
         p.observe(
             &ServerEvent::TokenUsage {
+                response_only: false,
                 prompt_tokens: None,
                 input: 1200,
                 output: 20,
@@ -485,6 +566,7 @@ mod tests {
         );
         p.observe(
             &ServerEvent::TokenUsage {
+                response_only: false,
                 prompt_tokens: None,
                 input: 1200,
                 output: 20,
@@ -537,6 +619,7 @@ mod tests {
         );
         p.observe(
             &ServerEvent::TokenUsage {
+                response_only: false,
                 prompt_tokens: None,
                 input: 1300,
                 output: 10,

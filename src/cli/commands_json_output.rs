@@ -45,7 +45,11 @@ impl RunUsage {
         // A partial sum is not a total. Preserve unknowns independently per metric.
         let add = |total: Option<u64>, count: Option<u64>| total?.checked_add(count?);
         for row in rounds {
-            let usage = row.token_usage.as_ref().filter(|usage| !usage.partial)?;
+            // A later provider change cannot fill missing rounds on a relay.
+            let usage = row
+                .token_usage
+                .as_ref()
+                .filter(|usage| !usage.partial && !usage.response_only)?;
             totals.input_tokens = totals.input_tokens.checked_add(usage.input_tokens)?;
             totals.output_tokens = totals.output_tokens.checked_add(usage.output_tokens)?;
             totals.prompt_tokens = add(totals.prompt_tokens, usage.prompt_tokens);
@@ -57,7 +61,7 @@ impl RunUsage {
                 totals.cache_creation_input_tokens,
                 usage.cache_creation_input_tokens,
             );
-            totals.metered_cost_nanos = add(totals.metered_cost_nanos, usage.metered_cost_nanos);
+            totals.metered_cost_nanos = add(totals.metered_cost_nanos, usage.response_cost_nanos());
         }
         Some(totals)
     }
@@ -148,6 +152,7 @@ pub(super) fn emit_ndjson_event(
         ServerEvent::TokenUsage {
             input,
             output,
+            response_only,
             prompt_tokens,
             cache_read_input,
             cache_creation_input,
@@ -162,6 +167,9 @@ pub(super) fn emit_ndjson_event(
                 "cache_read_input": cache_read_input,
                 "cache_creation_input": cache_creation_input,
             });
+            if response_only {
+                snapshot["response_only"] = true.into();
+            }
             if let Some(ttls) = cache_write_ttls {
                 snapshot["cache_write_ttls"] = serde_json::json!(ttls);
             }
@@ -356,6 +364,7 @@ mod usage_tests {
                 ServerEvent::TokenUsage {
                     input,
                     output: 1,
+                    response_only: false,
                     prompt_tokens: prompt,
                     pricing,
                     cache_read_input: Some(2),
@@ -366,6 +375,7 @@ mod usage_tests {
             )
             .unwrap();
             let streamed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(streamed.get("response_only").is_none());
             let report = RunCommandReport {
                 session_id: "ses_test".into(),
                 provider: "Claude".into(),
@@ -397,6 +407,61 @@ mod usage_tests {
                 );
             }
             assert!(report["run_usage"].is_null());
+        }
+    }
+
+    #[test]
+    fn relay_usage_keeps_the_final_response_but_not_a_run_total() {
+        let rows: Vec<session::StoredMessage> = serde_json::from_value(json!([
+            {"id":"tool", "role":"assistant", "content":[],
+             "token_usage":{"input_tokens":100,"output_tokens":10}},
+            {"id":"answer", "role":"assistant", "content":[],
+             "token_usage":{"input_tokens":200,"output_tokens":20,"response_only":true}}
+        ]))
+        .unwrap();
+        let last = rows[1].token_usage.as_ref().unwrap();
+        let mut state = NdjsonRunState::default();
+        let mut bytes = Vec::new();
+        emit_ndjson_event(
+            &mut bytes,
+            &mut state,
+            crate::protocol::ServerEvent::TokenUsage {
+                input: last.input_tokens,
+                output: last.output_tokens,
+                response_only: last.response_only,
+                prompt_tokens: None,
+                cache_read_input: None,
+                cache_creation_input: None,
+                cache_write_ttls: None,
+                pricing: None,
+                effective_budget: None,
+            },
+        )
+        .unwrap();
+        let streamed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(streamed["type"], "tokens");
+        assert_eq!(streamed["response_only"], true);
+        assert_eq!(streamed["input"], 200);
+        assert_eq!(streamed["output"], 20);
+        let report = RunCommandReport {
+            session_id: "ses_test".into(),
+            provider: "serverless".into(),
+            model: "test".into(),
+            text: "ok".into(),
+            usage: crate::agent::TokenUsage {
+                input_tokens: last.input_tokens,
+                output_tokens: last.output_tokens,
+                ..Default::default()
+            },
+            run_usage: RunUsage::from_messages(&rows, 0),
+        };
+        bytes.clear();
+        state.write_done(&mut bytes, &report).unwrap();
+        let done: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for result in [json!(report), done] {
+            assert_eq!(result["usage"]["input_tokens"], 200);
+            assert_eq!(result["usage"]["output_tokens"], 20);
+            assert!(result["run_usage"].is_null());
         }
     }
 
@@ -461,6 +526,13 @@ mod usage_tests {
         rows[0].token_usage.as_mut().unwrap().input_tokens = 0;
         rows[0].token_usage.as_mut().unwrap().partial = true;
         assert!(RunUsage::from_messages(&rows, 0).is_none());
+        // A zero-valued relay response is not a full round even if the next
+        // response comes from a provider with complete usage.
+        let first = rows[0].token_usage.as_mut().unwrap();
+        first.partial = false;
+        first.response_only = true;
+        assert!(RunUsage::from_messages(&rows, 0).is_none());
+        assert!(RunUsage::from_messages(&rows, 1).is_some());
         rows[0].token_usage = None;
         assert!(RunUsage::from_messages(&rows, 0).is_none());
     }
@@ -483,6 +555,7 @@ mod usage_tests {
                     prompt_tokens: None,
                     input: 10,
                     output: 4,
+                    response_only: false,
                     cache_read_input: None,
                     cache_creation_input: Some(5),
                     cache_write_ttls: ttls,

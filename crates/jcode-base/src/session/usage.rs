@@ -6,12 +6,14 @@ use std::time::Duration;
 
 /// Both agent loops and the inline client store only provider-reported counters.
 /// The caller resolves the prompt with the transport's cache convention now,
-/// while that identity is still available.
+/// while that identity is still available. A last-response mirror keeps its
+/// own counters and receipt without claiming coverage of the remote turn.
 pub fn stored_token_usage(
     counters: &SimpleCompletionUsage,
     prompt_tokens: Option<u64>,
     elapsed: Duration,
     pricing: Option<UsagePricingStatus>,
+    response_only: bool,
 ) -> Option<StoredTokenUsage> {
     if counters.is_empty() {
         return None;
@@ -28,6 +30,8 @@ pub fn stored_token_usage(
         cache_creation_input_tokens: counters.cache_creation_input_tokens,
         request_elapsed_ms: (elapsed_ms <= u128::from(u64::MAX)).then_some(elapsed_ms as u64),
         partial,
+        response_only,
+        unpriced: !partial && pricing == Some(UsagePricingStatus::Unpriced),
         metered_cost_nanos: match pricing {
             Some(UsagePricingStatus::Metered { nanos }) if !partial => Some(nanos),
             _ => None,
@@ -48,9 +52,9 @@ impl Session {
                 continue;
             };
             totals.messages_with_token_usage += 1;
-            totals.partial |= usage.partial;
+            totals.partial |= usage.partial || usage.response_only;
             cost = cost
-                .zip(usage.metered_cost_nanos)
+                .zip(usage.response_cost_nanos())
                 .and_then(|(a, b)| a.checked_add(b));
             // Retain the observed counters for diagnostics even when the whole
             // session cannot be reported as a complete total.
@@ -91,6 +95,41 @@ impl Session {
 mod tests {
     use super::*;
 
+    #[test]
+    fn stored_usage_cost_and_partial_survive_json_without_changing_legacy_shape() {
+        let original = serde_json::json!({"input_tokens": 12, "output_tokens": 0});
+        let mut usage: StoredTokenUsage = serde_json::from_value(original.clone()).unwrap();
+        assert!(!usage.response_only && !usage.unpriced);
+        assert_eq!(serde_json::to_value(&usage).unwrap(), original);
+        for response_only in [false, true] {
+            usage.response_only = response_only;
+            for (partial, unpriced, nanos) in [
+                (true, false, None),
+                (true, false, Some(1)),
+                (false, true, None),
+                (false, true, Some(0)),
+                (false, false, None),
+                (false, false, Some(0)),
+                (false, false, Some(123_456_789)),
+                (false, false, Some(u64::MAX)),
+            ] {
+                usage.partial = partial;
+                usage.unpriced = unpriced;
+                usage.metered_cost_nanos = nanos;
+                let restored: StoredTokenUsage =
+                    serde_json::from_value(serde_json::to_value(&usage).unwrap()).unwrap();
+                assert_eq!(restored.partial, partial);
+                assert_eq!(restored.unpriced, unpriced);
+                assert_eq!(
+                    restored.response_cost_nanos(),
+                    nanos.filter(|_| !partial && !unpriced)
+                );
+                assert_eq!(restored.response_only, response_only);
+                assert_eq!(restored.metered_cost_nanos, nanos);
+            }
+        }
+    }
+
     fn usage(input: u64, nanos: u64) -> StoredTokenUsage {
         stored_token_usage(
             &SimpleCompletionUsage {
@@ -101,8 +140,46 @@ mod tests {
             Some(input),
             Duration::ZERO,
             Some(UsagePricingStatus::Metered { nanos }),
+            false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn response_only_receipts_keep_observed_counts_but_not_complete_session_totals() {
+        let store = |counters: &SimpleCompletionUsage, nanos| {
+            stored_token_usage(
+                counters,
+                Some(12),
+                Duration::ZERO,
+                Some(UsagePricingStatus::Metered { nanos }),
+                true,
+            )
+        };
+        let mut counters = SimpleCompletionUsage::default();
+        assert!(store(&counters, 0).is_none());
+        counters.observe(Some(10), None, Some(2), Some(0));
+        let partial = store(&counters, 0).unwrap();
+        assert!(partial.response_only && partial.partial);
+        assert_eq!(partial.metered_cost_nanos, None);
+
+        counters.observe(None, Some(0), None, None);
+        for nanos in [0, 123] {
+            let mirrored = store(&counters, nanos).unwrap();
+            assert!(mirrored.response_only && !mirrored.partial);
+            assert_eq!(mirrored.metered_cost_nanos, Some(nanos));
+            let mut session = Session::create_with_id("mirrored_receipt".into(), None, None);
+            session.add_message_ext(Role::Assistant, vec![], None, Some(mirrored));
+            session.add_message_ext(Role::Assistant, vec![], None, Some(usage(3, 1)));
+            let totals = session.token_usage_totals();
+            assert!(totals.partial);
+            assert_eq!(totals.messages_with_token_usage, 2);
+            assert_eq!(totals.input_tokens, 13);
+            assert_eq!(totals.cache_read_input_tokens, 2);
+            assert_eq!(totals.cache_prompt_tokens, Some(12));
+            assert_eq!(totals.prompt_tokens(), None);
+            assert_eq!(totals.metered_cost_nanos, None);
+        }
     }
 
     #[test]

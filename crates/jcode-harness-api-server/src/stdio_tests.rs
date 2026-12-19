@@ -246,6 +246,7 @@ async fn session_tools_negotiation_and_stream_translation() {
         ));
         // Preserve the breakdown and exact daemon receipt in both naming modes.
         let snapshot = jcode_base::protocol::ServerEvent::TokenUsage {
+            response_only: false,
             input: 10,
             output: 3,
             prompt_tokens: Some(54),

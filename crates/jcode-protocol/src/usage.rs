@@ -33,7 +33,7 @@ pub struct TokenUsageTotals {
     pub cache_prompt_tokens: Option<u64>,
     /// Number of assistant records with any usage, not a request count.
     pub messages_with_token_usage: usize,
-    /// At least one assistant record is missing counters, or a sum overflowed.
+    /// Missing counters, a last-response-only mirror, or an overflowed sum.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
     /// Complete sum of the stored API-key estimates. Never inferred from the
@@ -58,7 +58,15 @@ impl TokenUsageTotals {
     /// Combine the per-request cache-aware prompts with the uncached rows.
     /// No single provider's cache convention may be applied to this sum.
     pub fn prompt_tokens(self) -> Option<u64> {
-        if self.partial || self.messages_with_token_usage == 0 {
+        if self.partial {
+            return None;
+        }
+        self.observed_prompt_tokens()
+    }
+
+    /// Measured prompts only. Callers must label partial history as such.
+    pub fn observed_prompt_tokens(self) -> Option<u64> {
+        if self.messages_with_token_usage == 0 {
             return None;
         }
         let uncached = self
