@@ -1,36 +1,11 @@
 //! Observe terminal usage at the transport, never at the TUI consumer.
 use super::*;
-use jcode_base::auth::codex::OpenAiAccount;
-
-enum Destination {
-    OAuth(String),
-    ApiKey,
-}
+use jcode_base::provider_activity::{ResponseUsage, UsageDestination};
 
 pub(crate) struct UsageRecorder {
-    destination: Option<Destination>,
+    destination: Option<UsageDestination>,
     model: String,
     tier: Option<String>,
-}
-
-// Match the actual request credential, not the mutable active-account setting.
-// Prefer token identity over account_id because multiple logins may share an ID.
-fn credential_label(creds: &CodexCredentials, accounts: &[OpenAiAccount]) -> Option<String> {
-    let mut exact = accounts.iter().filter(|account| {
-        (!creds.refresh_token.is_empty() && account.refresh_token == creds.refresh_token)
-            || (!creds.access_token.is_empty() && account.access_token == creds.access_token)
-    });
-    if let Some(account) = exact.next() {
-        return exact.next().is_none().then(|| account.label.clone());
-    }
-    let mut matches = accounts
-        .iter()
-        .filter(|account| creds.account_id.is_some() && account.account_id == creds.account_id);
-    if let Some(account) = matches.next() {
-        return matches.next().is_none().then(|| account.label.clone());
-    }
-    // Legacy credentials outside the labeled account store belong to default.
-    accounts.is_empty().then(|| "default".to_string())
 }
 
 impl UsageRecorder {
@@ -46,19 +21,7 @@ impl UsageRecorder {
     }
 
     pub(crate) fn new(creds: &CodexCredentials, model: String, tier: Option<String>) -> Self {
-        let destination = if OpenAIProvider::is_chatgpt_mode(creds) {
-            let label = jcode_base::auth::codex::list_accounts()
-                .ok()
-                .and_then(|accounts| credential_label(creds, &accounts));
-            if label.is_none() {
-                jcode_base::logging::warn(
-                    "ChatGPT usage not recorded: ambiguous request credential",
-                );
-            }
-            label.map(Destination::OAuth)
-        } else {
-            Some(Destination::ApiKey)
-        };
+        let destination = UsageDestination::openai(creds);
         Self {
             destination,
             model,
@@ -110,50 +73,19 @@ impl UsageRecorder {
         let Some(destination) = self.destination.take() else {
             return;
         };
-        let model = self.model.clone();
-        let tier = self.tier.clone();
-        let (input, output, cached) = (*input_tokens, *output_tokens, *cache_read_input_tokens);
-        let created = *cache_creation_input_tokens;
-        // Wait for durability before forwarding terminal usage. Blocking file IO
-        // runs outside the async executor and survives a disconnected TUI.
-        if let Err(error) = tokio::task::spawn_blocking(move || {
-            use jcode_base::provider_activity as activity;
-            match destination {
-                Destination::OAuth(label) => activity::record_openai_oauth_usage_with_writes(
-                    &label,
-                    &model,
-                    tier.as_deref(),
-                    input,
-                    output,
-                    cached,
-                    created,
-                ),
-                Destination::ApiKey => {
-                    const KEY: &str = "openai:api-key";
-                    let cost = input.zip(output).and_then(|(i, o)| {
-                        jcode_base::provider::pricing::UsagePricing::resolve(
-                            KEY,
-                            &model,
-                            tier.as_deref(),
-                        )?
-                        .cost_for_usage(
-                            i,
-                            o,
-                            cached.unwrap_or(0),
-                            created.unwrap_or(0),
-                        )
-                    });
-                    match cost {
-                        Some(usd) => activity::record_spend(KEY, usd),
-                        None => activity::record_unpriced_spend(KEY),
-                    }
-                }
-            }
-        })
-        .await
-        {
-            jcode_base::logging::warn(&format!("OpenAI usage recorder task failed: {error}"));
-        }
+        destination
+            .record(
+                &self.model,
+                self.tier.as_deref(),
+                ResponseUsage {
+                    input: *input_tokens,
+                    output: *output_tokens,
+                    read: *cache_read_input_tokens,
+                    write: *cache_creation_input_tokens,
+                    ttls: None,
+                },
+            )
+            .await;
     }
 }
 
@@ -170,35 +102,6 @@ mod tests {
             expires_at: None,
         }
     }
-    fn account(label: &str, credentials: &CodexCredentials) -> OpenAiAccount {
-        OpenAiAccount {
-            label: label.into(),
-            access_token: credentials.access_token.clone(),
-            refresh_token: credentials.refresh_token.clone(),
-            id_token: None,
-            account_id: credentials.account_id.clone(),
-            expires_at: None,
-            email: None,
-        }
-    }
-
-    #[test]
-    fn attribution_uses_request_identity_not_active_account() {
-        let one = creds("access-one", "refresh-one");
-        let two = creds("access-two", "refresh-two");
-        let accounts = vec![account("one", &one), account("two", &two)];
-        assert_eq!(credential_label(&one, &accounts).as_deref(), Some("one"));
-        assert_eq!(credential_label(&two, &accounts).as_deref(), Some("two"));
-        assert_eq!(
-            credential_label(&creds("rotated", "rotated"), &accounts),
-            None
-        );
-        assert_eq!(
-            credential_label(&creds("rotated", "rotated"), &accounts[..1]).as_deref(),
-            Some("one")
-        );
-    }
-
     #[tokio::test]
     async fn api_credentials_record_only_spend_and_use_served_metadata_once() {
         let _lock = jcode_base::storage::lock_test_env();
@@ -244,7 +147,7 @@ mod tests {
         let old = jcode_env::var_os("JCODE_HOME");
         jcode_base::env::set_var("JCODE_HOME", temp.path());
         let mut recorder = UsageRecorder {
-            destination: Some(Destination::OAuth("captured".into())),
+            destination: Some(UsageDestination::ChatGpt("captured".into())),
             model: "alias".into(),
             tier: Some("priority".into()),
         };

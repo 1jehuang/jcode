@@ -22,6 +22,10 @@
 //!   - `openrouter`, `jcode`, `copilot`, `gemini`, `cursor`, `bedrock`,
 //!     `antigravity`, `azure-openai`
 
+#[path = "provider_activity_response.rs"]
+mod response;
+pub use response::{ResponseUsage, UsageDestination, anthropic_credential_label};
+
 #[path = "provider_activity_oauth.rs"]
 mod oauth_usage;
 pub use oauth_usage::{

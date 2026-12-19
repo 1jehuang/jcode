@@ -36,13 +36,19 @@ pub(super) fn update_usage(state: &mut SseStreamState, usage: UsageInfo) {
     }
 }
 
+fn write_ttls(state: &SseStreamState) -> Option<jcode_message_types::CacheWriteTtls> {
+    (state.cache_creation_5m.is_some() || state.cache_creation_1h.is_some()).then(|| {
+        jcode_message_types::CacheWriteTtls {
+            five_minutes: state.cache_creation_5m.unwrap_or(0),
+            one_hour: state.cache_creation_1h.unwrap_or(0),
+        }
+    })
+}
+
 fn creation_tokens(state: &SseStreamState) -> Option<u64> {
     state.cache_creation_input_tokens.or_else(|| {
-        (state.cache_creation_5m.is_some() || state.cache_creation_1h.is_some()).then_some(())?;
-        state
-            .cache_creation_5m
-            .unwrap_or(0)
-            .checked_add(state.cache_creation_1h.unwrap_or(0))
+        let ttls = write_ttls(state)?;
+        ttls.five_minutes.checked_add(ttls.one_hour)
     })
 }
 
@@ -73,11 +79,7 @@ pub(super) async fn send_final_usage(
                 state.cache_read_input_tokens, state.cache_creation_input_tokens
             ));
         }
-        if state.cache_creation_5m.is_some() || state.cache_creation_1h.is_some() {
-            let ttls = jcode_message_types::CacheWriteTtls {
-                five_minutes: state.cache_creation_5m.unwrap_or(0),
-                one_hour: state.cache_creation_1h.unwrap_or(0),
-            };
+        if let Some(ttls) = write_ttls(state) {
             let _ = tx.send(Ok(StreamEvent::CacheWriteTtls(ttls))).await;
         }
         if tx
@@ -97,38 +99,7 @@ pub(super) async fn send_final_usage(
     }
 }
 
-fn matching_label(token: &str, accounts: &[auth::claude::AnthropicAccount]) -> Option<String> {
-    if token.is_empty() {
-        return None;
-    }
-    let mut matches = accounts.iter().filter(|account| account.access == token);
-    if let Some(account) = matches.next() {
-        return matches.next().is_none().then(|| account.label.clone());
-    }
-    // Legacy credentials without named accounts are exposed as the default login.
-    accounts.is_empty().then(|| "default".to_string())
-}
-
-pub(super) fn credential_label(is_oauth: bool, token: &str) -> Option<String> {
-    if !is_oauth {
-        return None;
-    }
-    let label = match auth::claude::list_accounts() {
-        Ok(accounts) => matching_label(token, &accounts),
-        Err(error) => {
-            jcode_base::logging::warn(&format!(
-                "Cannot load Anthropic accounts for usage attribution: {error}"
-            ));
-            return None;
-        }
-    };
-    if label.is_none() {
-        jcode_base::logging::warn(
-            "Anthropic usage not recorded: request credential could not be attributed to a unique account",
-        );
-    }
-    label
-}
+pub(super) use jcode_base::provider_activity::anthropic_credential_label as credential_label;
 
 pub(super) async fn record(
     is_oauth: bool,
@@ -136,83 +107,30 @@ pub(super) async fn record(
     requested_model: &str,
     state: &SseStreamState,
 ) {
-    if is_oauth && label.is_none() {
+    use jcode_base::provider_activity::{ResponseUsage, UsageDestination};
+    let Some(destination) = UsageDestination::anthropic(is_oauth, label) else {
         return;
-    }
-    let label = label.map(str::to_owned);
-    let model = state
-        .served_model
-        .as_deref()
-        .unwrap_or(requested_model)
-        .to_string();
-    let (input, output, read, created) = (
-        state.input_tokens,
-        state.output_tokens,
-        state.cache_read_input_tokens,
-        creation_tokens(state),
-    );
-    if [input, output, read, created].iter().all(Option::is_none) {
-        return;
-    }
-    // Messages reports priority access separately from paid fast inference.
-    let tier = state.speed.clone();
-    let (cache_5m, cache_1h) = (state.cache_creation_5m, state.cache_creation_1h);
-    // Complete the durable write before forwarding terminal usage, independently
-    // of the TUI consumer. Never charge incremental message_start/delta twice.
-    if let Err(error) = tokio::task::spawn_blocking(move || {
-        use jcode_base::provider_activity as activity;
-        if let Some(label) = label {
-            activity::record_anthropic_oauth_usage(
-                &label,
-                &model,
-                input,
-                output,
-                read,
-                created,
-                tier.as_deref(),
-                cache_5m,
-                cache_1h,
-            );
-        } else {
-            const KEY: &str = "claude:api-key";
-            let cost = input.zip(output).and_then(|(i, o)| {
-                jcode_base::provider::pricing::UsagePricing::resolve(KEY, &model, tier.as_deref())?
-                    .anthropic_cost(
-                        i,
-                        o,
-                        read.unwrap_or(0),
-                        created.unwrap_or(0),
-                        cache_5m.unwrap_or(0),
-                        cache_1h.unwrap_or(0),
-                    )
-            });
-            match cost {
-                Some((usd, true)) => activity::record_spend(KEY, usd),
-                _ => activity::record_unpriced_spend(KEY),
-            }
-        }
-    })
-    .await
-    {
-        jcode_base::logging::warn(&format!("Anthropic usage recorder task failed: {error}"));
-    }
+    };
+    let model = state.served_model.as_deref().unwrap_or(requested_model);
+    // Priority queue access is not the same as paid fast inference.
+    destination
+        .record(
+            model,
+            state.speed.as_deref(),
+            ResponseUsage {
+                input: state.input_tokens,
+                output: state.output_tokens,
+                read: state.cache_read_input_tokens,
+                write: creation_tokens(state),
+                ttls: write_ttls(state),
+            },
+        )
+        .await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn account(label: &str, token: &str) -> auth::claude::AnthropicAccount {
-        auth::claude::AnthropicAccount {
-            label: label.into(),
-            access: token.into(),
-            refresh: String::new(),
-            expires: i64::MAX,
-            email: None,
-            subscription_type: None,
-            scopes: vec![],
-        }
-    }
 
     #[test]
     fn terminal_http_stream_records_once_in_the_matching_ledger() {
@@ -440,19 +358,5 @@ mod tests {
         assert_eq!(state.cache_creation_5m, Some(10));
         assert_eq!(state.cache_creation_1h, Some(20));
         assert_eq!(state.service_tier.as_deref(), Some("standard"));
-    }
-
-    #[test]
-    fn matches_request_credential_not_active_account() {
-        let accounts = vec![account("personal", "a"), account("work", "b")];
-        assert_eq!(matching_label("b", &accounts).as_deref(), Some("work"));
-        assert_eq!(matching_label("unknown", &accounts), None);
-        assert_eq!(matching_label("", &[]), None);
-        assert_eq!(matching_label("legacy", &[]).as_deref(), Some("default"));
-        assert_eq!(
-            matching_label("a", &[account("one", "a"), account("two", "a")]),
-            None
-        );
-        assert_eq!(credential_label(false, "b"), None);
     }
 }

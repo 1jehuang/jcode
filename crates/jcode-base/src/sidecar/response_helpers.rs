@@ -109,6 +109,7 @@ pub(super) fn is_openai_model_unavailable(status: StatusCode, body: &str) -> boo
 pub(super) async fn collect_openai_sse_text(
     response: reqwest::Response,
     model: &str,
+    destination: Option<UsageDestination>,
 ) -> Result<String> {
     use futures::StreamExt;
     let mut stream = response.bytes_stream();
@@ -144,7 +145,9 @@ pub(super) async fn collect_openai_sse_text(
                                 model,
                                 event.response.as_ref(),
                                 resolved_model.as_deref(),
-                            );
+                                destination,
+                            )
+                            .await;
                             return Ok(text);
                         }
                         "response.failed" | "error" => {
@@ -165,27 +168,23 @@ pub(super) async fn collect_openai_sse_text(
     Ok(text)
 }
 
-/// Parsed OpenAI Responses API `usage` object. OpenAI reports cached prompt
-/// tokens as a subset of `input_tokens` (`input_tokens_details.cached_tokens`),
-/// so the total stays `input + output`; cache reads are surfaced separately for
-/// pricing, the same convention the agent path uses for OpenAI providers.
-pub(super) fn parse_openai_usage(
-    usage: &serde_json::Value,
-) -> Option<crate::telemetry::ProviderUsage> {
-    let input = usage.get("input_tokens").and_then(|v| v.as_u64());
-    let output = usage.get("output_tokens").and_then(|v| v.as_u64());
-    if input.is_none() && output.is_none() {
+/// Keep the native inclusive counts until the pricing/telemetry boundary.
+pub(super) fn parse_openai_usage(response: &serde_json::Value) -> Option<ResponseUsage> {
+    let crate::message::StreamEvent::TokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+    } = jcode_provider_openai::stream::extract_usage_from_response(response)?
+    else {
         return None;
-    }
-    let cached = usage
-        .get("input_tokens_details")
-        .and_then(|d| d.get("cached_tokens"))
-        .and_then(|v| v.as_u64());
-    Some(crate::telemetry::ProviderUsage {
-        input_tokens: input.unwrap_or(0),
-        output_tokens: output.unwrap_or(0),
-        cache_read_input_tokens: cached,
-        cache_creation_input_tokens: None,
+    };
+    Some(ResponseUsage {
+        input: input_tokens,
+        output: output_tokens,
+        read: cache_read_input_tokens,
+        write: cache_creation_input_tokens,
+        ttls: None,
     })
 }
 
@@ -197,24 +196,54 @@ pub(super) fn openai_sidecar_response_model(response: Option<&serde_json::Value>
     )
 }
 
-pub(super) fn record_openai_sidecar_usage(
+pub(super) async fn record_openai_sidecar_usage(
     model: &str,
     response: Option<&serde_json::Value>,
     observed_model: Option<&str>,
+    destination: Option<UsageDestination>,
 ) {
     if let Some(response) = response
-        && let Some(parsed) = response.get("usage").and_then(parse_openai_usage)
+        && let Some(parsed) = parse_openai_usage(response)
     {
         let resolved_model = openai_sidecar_response_model(Some(response)).or(observed_model);
-        crate::telemetry::record_provider_usage_with_model_attribution(
-            None,
+        record_sidecar_usage(
+            destination,
             "openai",
             model,
             resolved_model,
-            crate::telemetry::UsageSource::Sidecar,
+            response.get("service_tier").and_then(|v| v.as_str()),
             parsed,
-        );
+        )
+        .await;
     }
+}
+
+pub(super) async fn record_sidecar_usage(
+    destination: Option<UsageDestination>,
+    provider: &str,
+    requested_model: &str,
+    resolved_model: Option<&str>,
+    tier: Option<&str>,
+    usage: ResponseUsage,
+) {
+    if let Some(destination) = destination {
+        destination
+            .record(resolved_model.unwrap_or(requested_model), tier, usage)
+            .await;
+    }
+    crate::telemetry::record_provider_usage_with_model_attribution(
+        None,
+        provider,
+        requested_model,
+        resolved_model,
+        crate::telemetry::UsageSource::Sidecar,
+        crate::telemetry::ProviderUsage {
+            input_tokens: usage.input.unwrap_or(0),
+            output_tokens: usage.output.unwrap_or(0),
+            cache_read_input_tokens: usage.read,
+            cache_creation_input_tokens: usage.write,
+        },
+    );
 }
 
 /// Extract text from a non-streaming OpenAI Responses API JSON response.

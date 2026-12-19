@@ -8,6 +8,7 @@
 //! - Claude (claude-haiku-4-5-20241022) if Claude credentials are available
 
 use crate::auth;
+use crate::provider_activity::{ResponseUsage, UsageDestination};
 use anyhow::{Context, Result};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -406,8 +407,7 @@ impl Sidecar {
         match self
             .complete_openai_with_model(
                 &url,
-                creds.access_token.as_str(),
-                creds.account_id.as_deref(),
+                &creds,
                 is_chatgpt_mode,
                 system,
                 user_message,
@@ -439,8 +439,7 @@ impl Sidecar {
                 let fallback = self
                     .complete_openai_with_model(
                         &url,
-                        creds.access_token.as_str(),
-                        creds.account_id.as_deref(),
+                        &creds,
                         is_chatgpt_mode,
                         system,
                         user_message,
@@ -500,14 +499,16 @@ impl Sidecar {
     async fn complete_openai_with_model(
         &self,
         url: &str,
-        access_token: &str,
-        account_id: Option<&str>,
+        creds: &auth::codex::CodexCredentials,
         is_chatgpt_mode: bool,
         system: &str,
         user_message: &str,
         model: &str,
         reasoning_effort: Option<&str>,
     ) -> std::result::Result<String, OpenAiSidecarError> {
+        let destination = UsageDestination::openai(creds);
+        let access_token = &creds.access_token;
+        let account_id = creds.account_id.as_deref();
         let request = build_openai_request(
             model,
             system,
@@ -546,7 +547,7 @@ impl Sidecar {
         }
 
         if is_chatgpt_mode {
-            collect_openai_sse_text(response, model)
+            collect_openai_sse_text(response, model, destination)
                 .await
                 .map_err(OpenAiSidecarError::other)
         } else {
@@ -555,7 +556,7 @@ impl Sidecar {
                 .await
                 .context("Failed to parse OpenAI API response")
                 .map_err(OpenAiSidecarError::other)?;
-            record_openai_sidecar_usage(model, Some(&result), None);
+            record_openai_sidecar_usage(model, Some(&result), None, destination).await;
             extract_openai_response_text(&result).map_err(OpenAiSidecarError::other)
         }
     }
@@ -602,6 +603,8 @@ impl Sidecar {
         let creds = auth::claude::load_credentials()
             .context("Failed to load Claude credentials for sidecar")?;
 
+        let label = crate::provider_activity::anthropic_credential_label(true, &creds.access_token);
+        let destination = UsageDestination::anthropic(true, label.as_deref());
         let request = ClaudeMessagesRequest {
             model: &self.model,
             max_tokens: self.max_tokens,
@@ -632,7 +635,7 @@ impl Sidecar {
             .await
             .context("Failed to send request to Claude API")?;
 
-        Self::parse_claude_response(response, &self.model).await
+        Self::parse_claude_response(response, &self.model, destination).await
     }
 
     /// Direct API-key completion path (`x-api-key`).
@@ -670,11 +673,20 @@ impl Sidecar {
             .await
             .context("Failed to send request to Claude API")?;
 
-        Self::parse_claude_response(response, &self.model).await
+        Self::parse_claude_response(
+            response,
+            &self.model,
+            UsageDestination::anthropic(false, None),
+        )
+        .await
     }
 
     /// Shared response parsing for both Claude credential paths.
-    async fn parse_claude_response(response: reqwest::Response, model: &str) -> Result<String> {
+    async fn parse_claude_response(
+        response: reqwest::Response,
+        model: &str,
+        destination: Option<UsageDestination>,
+    ) -> Result<String> {
         if !response.status().is_success() {
             let status = response.status();
             let error_text = response.text().await.unwrap_or_default();
@@ -691,20 +703,32 @@ impl Sidecar {
             .await
             .context("Failed to parse Claude API response")?;
 
-        if let Some(usage) = result.usage.as_ref() {
-            crate::telemetry::record_provider_usage_with_model_attribution(
-                None,
+        if let Some(usage) = result.usage {
+            let ttls = usage
+                .cache_creation
+                .map(|c| crate::message::CacheWriteTtls {
+                    five_minutes: c.ephemeral_5m_input_tokens.unwrap_or(0),
+                    one_hour: c.ephemeral_1h_input_tokens.unwrap_or(0),
+                });
+            let write = usage.cache_creation_input_tokens.or_else(|| {
+                let ttls = ttls?;
+                ttls.five_minutes.checked_add(ttls.one_hour)
+            });
+            response_helpers::record_sidecar_usage(
+                destination,
                 "claude",
                 model,
                 jcode_provider_core::nonempty_response_model(result.model.as_deref()),
-                crate::telemetry::UsageSource::Sidecar,
-                crate::telemetry::ProviderUsage {
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    cache_read_input_tokens: usage.cache_read_input_tokens,
-                    cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                usage.speed.as_deref(),
+                ResponseUsage {
+                    input: usage.input_tokens,
+                    output: usage.output_tokens,
+                    read: usage.cache_read_input_tokens,
+                    write,
+                    ttls,
                 },
-            );
+            )
+            .await;
         }
 
         let text = result
@@ -970,14 +994,18 @@ enum ClaudeContentBlock {
 
 #[derive(Deserialize)]
 struct ClaudeUsage {
-    #[serde(default)]
-    input_tokens: u64,
-    #[serde(default)]
-    output_tokens: u64,
-    #[serde(default)]
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
-    #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
+    cache_creation: Option<ClaudeCacheCreation>,
+    speed: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeCacheCreation {
+    ephemeral_5m_input_tokens: Option<u64>,
+    ephemeral_1h_input_tokens: Option<u64>,
 }
 
 #[cfg(test)]
@@ -991,7 +1019,8 @@ mod tests {
         use std::io::{Read, Write};
         use std::time::Duration;
 
-        // Only loopback HTTP and explicit dummy auth, never credential discovery.
+        // Only loopback HTTP and a private home, never write real usage.
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         for chatgpt in [false, true] {
             for success in [false, true] {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1082,13 +1111,17 @@ mod tests {
                         (
                             "200 OK",
                             "text/event-stream",
-                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: [DONE]\n\n",
+                            concat!(
+                                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+                                "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6.3-astra\",\"usage\":{\"input_tokens\":100000,\"output_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":80000,\"cache_write_tokens\":15000}}}}\n\n",
+                                "data: [DONE]\n\n",
+                            ),
                         )
                     } else {
                         (
                             "200 OK",
                             "application/json",
-                            "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}",
+                            r#"{"model":"gpt-6.3-astra","service_tier":"priority","usage":{"input_tokens":100000,"output_tokens":2000,"input_tokens_details":{"cached_tokens":80000,"cache_write_tokens":15000}},"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}"#,
                         )
                     };
                     write!(socket, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -1108,8 +1141,17 @@ mod tests {
                 let result = sidecar
                     .complete_openai_with_model(
                         &url,
-                        "test-only-token",
-                        Some("test-account"),
+                        &auth::codex::CodexCredentials {
+                            access_token: "test-only-token".into(),
+                            refresh_token: if chatgpt {
+                                "mock".into()
+                            } else {
+                                String::new()
+                            },
+                            account_id: Some("test-account".into()),
+                            id_token: None,
+                            expires_at: None,
+                        },
                         chatgpt,
                         "system\n\"quoted\"",
                         "hello λ",
@@ -1131,6 +1173,13 @@ mod tests {
                 }
             }
         }
+        let spend = crate::provider_activity::spend_snapshot("openai:api-key").unwrap();
+        assert!((spend.all_time_usd - 0.604).abs() < 1e-10, "{spend:?}");
+        let rows = crate::provider_activity::openai_oauth_usage_summary("default");
+        assert!(
+            rows[1].1.contains("15,000 cache creation · $0.30 est."),
+            "{rows:?}"
+        );
     }
 
     #[test]
@@ -1173,11 +1222,11 @@ mod tests {
             "output_tokens": 80,
             "total_tokens": 1280
         });
-        let parsed = parse_openai_usage(&usage).expect("usage parsed");
-        assert_eq!(parsed.input_tokens, 1200);
-        assert_eq!(parsed.output_tokens, 80);
-        assert_eq!(parsed.cache_read_input_tokens, Some(900));
-        assert_eq!(parsed.cache_creation_input_tokens, None);
+        let parsed = parse_openai_usage(&serde_json::json!({"usage":usage})).expect("usage parsed");
+        assert_eq!(parsed.input, Some(1200));
+        assert_eq!(parsed.output, Some(80));
+        assert_eq!(parsed.read, Some(900));
+        assert_eq!(parsed.write, None);
         assert!(parse_openai_usage(&serde_json::json!({})).is_none());
     }
 
@@ -1192,11 +1241,10 @@ mod tests {
         let usage = event
             .response
             .as_ref()
-            .and_then(|r| r.get("usage"))
             .and_then(parse_openai_usage)
             .expect("usage");
-        assert_eq!(usage.input_tokens, 10);
-        assert_eq!(usage.output_tokens, 3);
+        assert_eq!(usage.input, Some(10));
+        assert_eq!(usage.output, Some(3));
     }
 
     #[test]
@@ -1204,8 +1252,8 @@ mod tests {
         let body = r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":400,"cache_creation_input_tokens":30}}"#;
         let parsed: ClaudeMessagesResponse = serde_json::from_str(body).expect("claude response");
         let usage = parsed.usage.expect("usage");
-        assert_eq!(usage.input_tokens, 5);
-        assert_eq!(usage.output_tokens, 2);
+        assert_eq!(usage.input_tokens, Some(5));
+        assert_eq!(usage.output_tokens, Some(2));
         assert_eq!(usage.cache_read_input_tokens, Some(400));
         assert_eq!(usage.cache_creation_input_tokens, Some(30));
     }
