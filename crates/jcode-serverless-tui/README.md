@@ -10,13 +10,15 @@ The interactive dashboard accepts keys while the first status request is pending
 
 While **Loading session** is shown, `Esc` or moving the selection cancels opening the viewer. An in-flight read may still finish, but it will not open the cancelled session. `q` quits without waiting for the read. `--demo` needs no gateway or AWS access.
 
-To measure frame costs offline with 500 workers, 5,000 historical sessions and 10,000 onboarding events, run:
+The dashboard reuses connections for status, History and replay. HTTPS gateways must present a certificate trusted by the platform. Use the final gateway URL, not a redirect. Local HTTP requests bypass proxies.
+
+To measure frame and refresh costs offline with 500 workers, 5,000 historical sessions and 10,000 onboarding events, run:
 
 ```sh
-justrust test --locked --profile selfdev -p jcode-serverless-tui large_dashboard_frames -- --ignored --nocapture
+justrust test --locked --profile selfdev -p jcode-serverless-tui large_dashboard_ -- --ignored --nocapture --test-threads=1
 ```
 
-This reports median and p95 times to acquire a frame snapshot and redraw a 220×60 test terminal. It excludes polling, index construction and terminal I/O.
+The frame benchmark reports median and p95 times to acquire a snapshot and redraw a 220×60 test terminal. Cold frames repaint every visible row. Warm frames reuse painted rows while scrolling, moving the cursor or animating the spinner. The refresh benchmark times JSON decoding, indexing and retirement separately. Neither benchmark includes network or terminal I/O.
 
 ## Sessions card
 

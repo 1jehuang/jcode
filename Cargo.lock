@@ -4736,6 +4736,7 @@ dependencies = [
  "semver",
  "serde_json",
  "unicode-width 0.2.0",
+ "ureq",
 ]
 
 [[package]]
@@ -10045,6 +10046,7 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "ureq-proto",

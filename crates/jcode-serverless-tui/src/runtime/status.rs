@@ -26,8 +26,10 @@ impl Poller {
         let requested = Arc::new(AtomicBool::new(false));
         let pending = requested.clone();
         std::thread::spawn(move || {
+            let mut body = Vec::new();
             loop {
-                let result = fetch_status(&url, token.as_deref()).map(Snapshot::prepare);
+                let result =
+                    admin::fetch_status(&url, token.as_deref(), &mut body).map(Snapshot::prepare);
                 let retired = dashboard_lock(&shared).publish(result);
                 waker.wake_by_ref();
                 let next = Instant::now() + Duration::from_secs(1);
@@ -65,6 +67,7 @@ impl Poller {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn refresh_bursts_do_not_queue_reads_or_lose_retirements() {
     let (tx, rx) = mpsc::channel();

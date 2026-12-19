@@ -4,6 +4,8 @@
 //! rounded panels, tabbed titles, and `jcode-tui-style` palette.
 #![deny(unsafe_code)]
 
+mod admin;
+use admin::admin_get;
 mod aws;
 use aws::AwsHostStatus;
 mod billing;
@@ -39,8 +41,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::{Frame, Terminal};
-use std::io::{IsTerminal, Read, Write};
-use std::net::TcpStream;
+use std::io::IsTerminal;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use widgets::*;
@@ -375,85 +376,6 @@ pub fn load_admin_token() -> Result<Option<String>> {
         }
     }
     Ok(None)
-}
-
-pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
-    let body = admin_get(gateway_url, admin_token, "/v1/admin/status", 2)?;
-    Ok(serde_json::from_slice(&body)?)
-}
-
-/// GET an admin endpoint over https (via curl) or plain http (local gateway).
-pub fn admin_get(
-    gateway_url: &str,
-    admin_token: Option<&str>,
-    path: &str,
-    timeout_s: u64,
-) -> Result<Vec<u8>> {
-    if gateway_url.starts_with("https://") {
-        let url = format!("{}{path}", gateway_url.trim_end_matches('/'));
-        let mut cmd = jcode_env::command("curl");
-        cmd.args([
-            "-sksS",
-            "--fail-with-body",
-            "--max-time",
-            &timeout_s.to_string(),
-        ]);
-        if let Some(tok) = admin_token {
-            cmd.args([
-                "-H",
-                &format!("{}: {tok}", jcode_serverless::gateway::ADMIN_TOKEN_HEADER),
-            ]);
-        }
-        cmd.arg(&url);
-        let out = cmd.output()?;
-        if !out.status.success() {
-            let mut err = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if err.is_empty() {
-                err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            }
-            anyhow::bail!(
-                "{}",
-                if err.is_empty() {
-                    "https request failed".to_string()
-                } else {
-                    err
-                }
-            );
-        }
-        return Ok(out.stdout);
-    }
-
-    let addr = gateway_url
-        .strip_prefix("http://")
-        .unwrap_or(gateway_url)
-        .trim_end_matches('/');
-    let mut stream = TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(timeout_s)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(timeout_s)))?;
-    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n");
-    if let Some(tok) = admin_token {
-        req.push_str(&format!(
-            "{}: {tok}\r\n",
-            jcode_serverless::gateway::ADMIN_TOKEN_HEADER
-        ));
-    }
-    req.push_str("Connection: close\r\n\r\n");
-    stream.write_all(req.as_bytes())?;
-    stream.flush()?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow::anyhow!("malformed HTTP response"))?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    if !head.starts_with("HTTP/1.1 200") {
-        let status = head.lines().next().unwrap_or("error");
-        let detail = String::from_utf8_lossy(&raw[split + 4..]);
-        anyhow::bail!("gateway returned {status} {}", detail.trim());
-    }
-    raw.drain(..split + 4);
-    Ok(raw)
 }
 
 fn panel_block(panel: Panel, view: &View) -> Block<'static> {

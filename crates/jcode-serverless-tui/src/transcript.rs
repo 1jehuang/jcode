@@ -100,15 +100,7 @@ impl ReplaySource {
             Ok(body) => serde_json::from_slice(&body).context("parse transcript")?,
             // A failed first turn can have diagnostics but no saved messages.
             // Never treat an authorization or transport failure as a missing file.
-            Err(e)
-                if matches!(
-                    e.to_string().trim(),
-                    "no saved transcript"
-                        | "gateway returned HTTP/1.1 404 Not Found no saved transcript"
-                ) =>
-            {
-                json!({})
-            }
+            Err(e) if e.is::<super::admin::MissingTranscript>() => json!({}),
             Err(e) => return Err(e.context("fetch transcript")),
         };
         self.host = startup::gateway_host(gateway_url).map(str::to_owned);

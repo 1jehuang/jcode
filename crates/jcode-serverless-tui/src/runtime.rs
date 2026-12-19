@@ -96,7 +96,8 @@ pub(super) fn run() -> Result<()> {
                 if !onboarding {
                     scope.spawn(|| host = Some(aws::fetch(&aws::region())));
                 }
-                fetch_status(&gateway_url, admin_token.as_deref()).map(Snapshot::prepare)
+                admin::fetch_status(&gateway_url, admin_token.as_deref(), &mut Vec::new())
+                    .map(Snapshot::prepare)
             });
             state.publish(result);
             state.aws_host = host;
