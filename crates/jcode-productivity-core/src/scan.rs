@@ -33,7 +33,7 @@ struct Cache {
     entries: HashMap<String, CacheEntry>,
 }
 
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 fn cache_path() -> Result<PathBuf> {
     let dir = jcode_storage::jcode_dir()?
@@ -184,6 +184,8 @@ fn mtime_ns(meta: &std::fs::Metadata) -> i128 {
 #[derive(Deserialize)]
 struct RawSession {
     #[serde(default)]
+    omitted_response_after: std::collections::BTreeSet<String>,
+    #[serde(default)]
     created_at: Option<String>,
     #[serde(default)]
     updated_at: Option<String>,
@@ -199,6 +201,8 @@ struct RawSession {
 
 #[derive(Deserialize)]
 struct RawMessage {
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     role: Option<String>,
     #[serde(default)]
@@ -306,6 +310,16 @@ fn summarize(raw: RawSession) -> SessionSummary {
         };
 
     for msg in &raw.messages {
+        // A rewound anchor no longer belongs to this transcript. Never add a
+        // fake assistant message or lose the counts on surrounding responses.
+        if msg
+            .id
+            .as_ref()
+            .is_some_and(|id| raw.omitted_response_after.contains(id))
+        {
+            s.has_omitted_response = true;
+            s.token_usage_complete = false;
+        }
         let role = msg.role.as_deref().unwrap_or("");
         match role {
             "user" => s.user_msgs += 1,

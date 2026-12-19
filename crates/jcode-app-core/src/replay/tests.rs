@@ -155,6 +155,38 @@ fn replay_receipts_survive_export_auto_edit_and_json_per_assistant_round() {
 }
 
 #[test]
+fn replay_receipts_omitted_response_without_a_later_reply_survives_auto_edit_and_json() {
+    use serde_json::json;
+    let mut session: Session = serde_json::from_value(json!({
+        "id":"replay-gap", "created_at":"2026-01-01T00:00:00Z",
+        "updated_at":"2026-01-01T00:01:00Z", "omitted_response_after":["q"],
+        "messages":[{"id":"q", "role":"user", "content":[{"type":"text", "text":"hello"}]}]
+    }))
+    .unwrap();
+    let timeline = auto_edit_timeline(&export_timeline(&session), &AutoEditOpts::default());
+    let json = serde_json::to_value(timeline).unwrap();
+    assert_eq!(json[1]["duration"], 0);
+    let decoded: Vec<TimelineEvent> = serde_json::from_value(json).unwrap();
+    assert!(matches!(
+        timeline_to_replay_events(&decoded).as_slice(),
+        [
+            (_, ReplayEvent::UserMessage { .. }),
+            (
+                _,
+                ReplayEvent::StartProcessing {
+                    usage_unavailable: true
+                }
+            ),
+            (_, ReplayEvent::Server(ServerEvent::Done { .. }))
+        ]
+    ));
+
+    // A different row at the same index after a rewind has no gap.
+    session.messages[0].id = "replacement".into();
+    assert_eq!(export_timeline(&session).len(), 2);
+}
+
+#[test]
 fn replay_receipts_do_not_price_legacy_or_contradictory_partial_reports() {
     let timeline: Vec<TimelineEvent> = serde_json::from_str(
         r#"[

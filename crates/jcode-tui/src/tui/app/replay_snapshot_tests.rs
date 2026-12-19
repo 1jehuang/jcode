@@ -168,6 +168,73 @@ async fn replay_receipts_dashboard_rebuilds_replacements_without_repricing_or_wr
 }
 
 #[tokio::test]
+async fn replay_receipts_omitted_response_preserves_real_prices_in_timed_and_live_replay() {
+    use super::super::{PaneReplayInput, SwarmReplayPane};
+
+    let mut file = snapshot();
+    file["replay_events"] = json!([]);
+    file["omitted_response_after"] = json!(["result"]);
+    file["messages"] = json!([
+        {"id":"tool", "role":"assistant", "content":[
+            {"type":"tool_use", "id":"t", "name":"read", "input":{}}
+        ], "token_usage":{"input_tokens":10, "output_tokens":1, "metered_cost_nanos":125000000}},
+        {"id":"result", "role":"user", "content":[
+            {"type":"tool_result", "tool_use_id":"t", "content":"ok"}
+        ]},
+        {"id":"answer", "role":"assistant", "content":[{"type":"text", "text":"recovered"}],
+         "token_usage":{"input_tokens":20, "output_tokens":2, "metered_cost_nanos":250000000}}
+    ]);
+    let session = serde_json::from_value(file.clone()).unwrap();
+    let timeline = crate::replay::export_timeline(&session);
+    let mut pane = SwarmReplayPane::new(PaneReplayInput { session, timeline }, None);
+    let gap_at = pane
+        .event_schedule
+        .iter()
+        .find_map(|(at, event)| match event {
+            ReplayEvent::StartProcessing {
+                usage_unavailable: true,
+            } => Some(*at),
+            _ => None,
+        })
+        .unwrap();
+    pane.advance_to(gap_at - 1.0);
+    assert_eq!(pane.app.cost.total_cost, 0.125);
+    assert!(pane.app.cost.price_available() && !pane.app.cost.tokens_partial());
+    pane.advance_to(pane.total_duration_ms());
+    let check = |app: &mut App| {
+        assert!(app.cost.tokens_partial() && !app.cost.price_available());
+        assert_eq!(app.observed_session_tokens(), (30, 3));
+        assert_eq!(app.cost.total_cost, 0.375);
+        assert_eq!(app.response_api_value(), Some(0.25));
+        assert!(app.session.messages.is_empty());
+        assert_eq!(
+            app.display_messages()
+                .iter()
+                .filter(|m| m.content == "recovered")
+                .count(),
+            1
+        );
+    };
+    check(&mut pane.app);
+
+    let path = tempfile::NamedTempFile::new().unwrap();
+    let mut pending = file.clone();
+    pending["messages"].as_array_mut().unwrap().truncate(2);
+    pending["replay_facts"]["live_progress"] = json!({"text":"draft", "output_tokens":4});
+    std::fs::write(path.path(), pending.to_string()).unwrap();
+    assert!(refresh(&mut pane.app, path.path()));
+    assert!(pane.app.cost.tokens_partial() && !pane.app.cost.price_available());
+    assert_eq!(pane.app.observed_session_tokens(), (10, 1));
+    assert_eq!(pane.app.cost.total_cost, 0.125);
+    assert_eq!(pane.app.response_api_value(), None);
+    std::fs::write(path.path(), file.to_string()).unwrap();
+    for _ in 0..2 {
+        assert!(refresh(&mut pane.app, path.path()));
+        check(&mut pane.app);
+    }
+}
+
+#[tokio::test]
 async fn dashboard_polling_tracks_idle_live_completion_and_later_activity() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("latest.json");

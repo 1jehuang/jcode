@@ -55,7 +55,10 @@ pub struct SessionSummary {
     /// Sum of request-local prompt sizes or conservative lower bounds.
     #[serde(default)]
     pub prompt_tokens: u64,
-    /// Every assistant message has complete prompt and output accounting.
+    /// An accepted response may leave no visible assistant row at all.
+    #[serde(default)]
+    pub has_omitted_response: bool,
+    /// Every assistant response has complete prompt and output accounting.
     #[serde(default)]
     pub token_usage_complete: bool,
     /// Cache reads are optional even with complete prompt/output accounting.

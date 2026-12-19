@@ -24,7 +24,16 @@ impl RunUsage {
         if provider.owns_agent_loop() || provider.relays_remote_agent_activity() {
             return None;
         }
-        Self::from_messages(agent.messages(), start)
+        Self::from_session(agent.session_for_history(), start)
+    }
+
+    fn from_session(session: &session::Session, start: usize) -> Option<Self> {
+        // The CLI records start before appending the prompt. The session check
+        // takes the count *including* that prompt, not the last resumed row.
+        if session.has_omitted_response_since(start.checked_add(1)?) {
+            return None;
+        }
+        Self::from_messages(&session.messages, start)
     }
 
     fn from_messages(messages: &[session::StoredMessage], start: usize) -> Option<Self> {
@@ -489,6 +498,36 @@ mod usage_tests {
             })
         );
         assert!(RunUsage::from_messages(&rows, rows.len()).is_none());
+    }
+
+    #[test]
+    fn run_usage_omitted_response_only_invalidates_the_invocation_with_the_anchor() {
+        let usage = |anchor: &str| {
+            let session: session::Session = serde_json::from_value(json!({
+                "id":"run-gap", "created_at":"2026-01-01T00:00:00Z",
+                "updated_at":"2026-01-01T00:01:00Z", "omitted_response_after":[anchor],
+                "messages":[
+                    {"id":"previous", "role":"user", "content":[]},
+                    {"id":"prompt", "role":"user", "content":[]},
+                    {"id":"tool", "role":"assistant", "content":[],
+                     "token_usage":{"input_tokens":10,"output_tokens":1,"metered_cost_nanos":3}},
+                    {"id":"result", "role":"user", "content":[]},
+                    {"id":"recovered", "role":"assistant", "content":[],
+                     "token_usage":{"input_tokens":20,"output_tokens":2,"metered_cost_nanos":7}},
+                    {"id":"auto-poke", "role":"user", "content":[]}
+                ]
+            }))
+            .unwrap();
+            RunUsage::from_session(&session, 1)
+        };
+        for anchor in ["prompt", "result", "auto-poke"] {
+            assert!(usage(anchor).is_none(), "{anchor}");
+        }
+        for anchor in ["previous", "rewound"] {
+            let totals = usage(anchor).unwrap();
+            assert_eq!((totals.input_tokens, totals.output_tokens), (30, 3));
+            assert_eq!(totals.metered_cost_nanos, Some(10));
+        }
     }
 
     #[test]
