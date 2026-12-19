@@ -193,6 +193,9 @@ fn checked_prompt_tokens_reject_overflow_and_impossible_subsets() {
         ("openai", 100, 60, 41, None),
         ("gemini", 0, 0, 0, Some(0)),
         ("openai", u64::MAX, u64::MAX, 1, None),
+        ("worker", 100, 80, 0, None),
+        ("worker", 100, 80, 5, None),
+        ("worker", 100, 0, 0, Some(100)),
     ] {
         assert_eq!(
             checked_prompt_tokens(provider, input, Some(read), Some(write)),
