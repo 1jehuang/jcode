@@ -23,6 +23,8 @@ fn assistant_message(
             cache_read_input_tokens,
             cache_creation_input_tokens,
             request_elapsed_ms: None,
+            partial: false,
+            metered_cost_nanos: None,
         }),
     }
 }
@@ -49,7 +51,26 @@ fn sums_assistant_usage_only_from_the_turn_start() {
     assert_eq!(usage.input_tokens, 30);
     assert_eq!(usage.output_tokens, 6);
     assert_eq!(usage.cache_read_input_tokens, Some(8));
-    assert_eq!(usage.cache_creation_input_tokens, Some(7));
+    assert_eq!(usage.cache_creation_input_tokens, None);
+}
+
+#[test]
+fn missing_partial_or_overflowing_round_cannot_make_a_complete_turn() {
+    let mut messages = [
+        assistant_message("first", 10, 1, Some(10), Some(0), Some(0)),
+        assistant_message("second", 0, 2, None, Some(0), Some(0)),
+    ];
+    let totals = turn_token_usage_after(&messages, 0).unwrap();
+    assert_eq!(totals.prompt_tokens, None);
+    assert_eq!(totals.cache_creation_input_tokens, Some(0));
+    assert_eq!((totals.input_tokens, totals.output_tokens), (10, 3));
+
+    messages[1].token_usage.as_mut().unwrap().partial = true;
+    assert_eq!(turn_token_usage_after(&messages, 0), None);
+    messages[1].token_usage = None;
+    assert_eq!(turn_token_usage_after(&messages, 0), None);
+    messages[1] = assistant_message("overflow", u64::MAX, 0, None, None, None);
+    assert_eq!(turn_token_usage_after(&messages, 0), None);
 }
 
 #[test]

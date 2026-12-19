@@ -325,6 +325,14 @@ pub struct StoredTokenUsage {
     /// older records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_elapsed_ms: Option<u64>,
+    /// At least one of input/output was not reported and is stored as a zero
+    /// placeholder. A response with no token counters has no usage record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// Estimated metered API cost for this response, in billionths of a USD.
+    /// Absent for legacy, unpriced or non-metered responses, not a zero charge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metered_cost_nanos: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

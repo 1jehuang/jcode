@@ -79,6 +79,41 @@ impl Agent {
         id
     }
 
+    /// Persist only the final attempt's reported counters. `last_usage` is a
+    /// debug snapshot that cannot distinguish missing counts from real zeros.
+    pub(super) fn stored_token_usage(
+        &self,
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        cache_read_input_tokens: Option<u64>,
+        cache_creation_input_tokens: Option<u64>,
+        elapsed: Duration,
+    ) -> Option<crate::session::StoredTokenUsage> {
+        if input_tokens.is_none()
+            && output_tokens.is_none()
+            && cache_read_input_tokens.is_none()
+            && cache_creation_input_tokens.is_none()
+        {
+            return None;
+        }
+        Some(crate::session::StoredTokenUsage {
+            prompt_tokens: input_tokens.map(|input| {
+                self.effective_context_tokens_from_usage(
+                    input,
+                    cache_read_input_tokens,
+                    cache_creation_input_tokens,
+                )
+            }),
+            input_tokens: input_tokens.unwrap_or(0),
+            output_tokens: output_tokens.unwrap_or(0),
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+            request_elapsed_ms: elapsed.as_millis().try_into().ok(),
+            partial: input_tokens.is_none() || output_tokens.is_none(),
+            metered_cost_nanos: None,
+        })
+    }
+
     pub(crate) fn add_message_ext(
         &mut self,
         role: Role,

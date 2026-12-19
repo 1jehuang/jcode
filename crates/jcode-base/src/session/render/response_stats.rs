@@ -68,8 +68,10 @@ fn attach_turn(
     };
     let stats = ResponseStats {
         duration_secs: None,
-        input_tokens: sum(|usage| Some(usage.input_tokens)),
-        output_tokens: sum(|usage| Some(usage.output_tokens)),
+        // A partial record has a zero placeholder on at least one side. The
+        // cache fields still carry their own independent presence information.
+        input_tokens: sum(|usage| (!usage.partial).then_some(usage.input_tokens)),
+        output_tokens: sum(|usage| (!usage.partial).then_some(usage.output_tokens)),
         cache_read_tokens: sum(|usage| usage.cache_read_input_tokens),
         cache_creation_tokens: sum(|usage| usage.cache_creation_input_tokens),
     };
@@ -110,6 +112,8 @@ mod tests {
             cache_read_input_tokens: Some(3),
             cache_creation_input_tokens: Some(4),
             request_elapsed_ms: None,
+            partial: false,
+            metered_cost_nanos: None,
         })
     }
     fn row(index: usize) -> RenderedMessage {
@@ -217,6 +221,22 @@ mod tests {
         let mut rows = vec![row(1)];
         attach(&messages, &mut rows);
         assert!(rows[0].response_stats.is_none());
+    }
+
+    #[test]
+    fn partial_assistant_usage_hides_placeholders_but_keeps_reported_cache() {
+        let mut messages = vec![
+            text(Role::Assistant, "round", usage(10)),
+            text(Role::Assistant, "answer", usage(0)),
+        ];
+        messages[1].token_usage.as_mut().unwrap().partial = true;
+        let mut rows = vec![row(1)];
+        attach(&messages, &mut rows);
+        let stats = rows[0].response_stats.as_ref().unwrap();
+        assert_eq!(stats.input_tokens, None);
+        assert_eq!(stats.output_tokens, None);
+        assert_eq!(stats.cache_read_tokens, Some(6));
+        assert_eq!(stats.cache_creation_tokens, Some(8));
     }
 
     #[test]

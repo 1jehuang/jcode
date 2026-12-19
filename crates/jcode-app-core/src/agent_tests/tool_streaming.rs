@@ -135,6 +135,90 @@ async fn next_tool_event(rx: &mut tokio_mpsc::UnboundedReceiver<ServerEvent>) ->
 }
 
 #[tokio::test]
+async fn both_agent_loops_preserve_absent_partial_and_zero_usage() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        for (input, output, read) in [
+            (None, None, None),
+            (None, Some(9), None),
+            (Some(12), None, None),
+            (None, None, Some(4)),
+            (Some(0), Some(0), Some(0)),
+            (Some(12), Some(9), None),
+        ] {
+            let (mut agent, provider, _) = setup().await;
+            // A discarded attempt cannot fill in an absent final output.
+            if input.is_some() && output.is_none() {
+                provider
+                    .try_send(Ok(StreamEvent::TokenUsage {
+                        input_tokens: None,
+                        output_tokens: Some(42),
+                        cache_read_input_tokens: None,
+                        cache_creation_input_tokens: None,
+                    }))
+                    .unwrap();
+                provider
+                    .try_send(Ok(StreamEvent::RetryRollback { attempt: 1, max: 2 }))
+                    .unwrap();
+            }
+            // Providers can report output first and fill in the prompt later.
+            for (input_tokens, output_tokens, cache_read_input_tokens) in
+                [(None, output, None), (input, None, read)]
+            {
+                if input_tokens.is_none()
+                    && output_tokens.is_none()
+                    && cache_read_input_tokens.is_none()
+                {
+                    continue;
+                }
+                provider
+                    .try_send(Ok(StreamEvent::TokenUsage {
+                        input_tokens,
+                        output_tokens,
+                        cache_read_input_tokens,
+                        cache_creation_input_tokens: None,
+                    }))
+                    .unwrap();
+            }
+            provider
+                .try_send(Ok(StreamEvent::TextDelta("done".into())))
+                .unwrap();
+            provider
+                .try_send(Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                }))
+                .unwrap();
+            drop(provider);
+            if streaming {
+                let (tx, _rx) = tokio_mpsc::unbounded_channel();
+                agent.run_turn_streaming_mpsc(tx).await.unwrap();
+            } else {
+                agent.run_turn(false).await.unwrap();
+            }
+            let restored: Session =
+                serde_json::from_slice(&serde_json::to_vec(&agent.session).unwrap()).unwrap();
+            let assistant = restored
+                .messages
+                .iter()
+                .find(|m| m.role == Role::Assistant)
+                .unwrap();
+            if input.is_none() && output.is_none() && read.is_none() {
+                assert!(assistant.token_usage.is_none());
+                continue;
+            }
+            let usage = assistant.token_usage.as_ref().unwrap();
+            assert_eq!(usage.partial, input.is_none() || output.is_none());
+            assert_eq!(usage.input_tokens, input.unwrap_or(0));
+            assert_eq!(usage.output_tokens, output.unwrap_or(0));
+            assert_eq!(usage.cache_read_input_tokens, read);
+            assert_eq!(usage.prompt_tokens, input);
+            assert!(usage.request_elapsed_ms.is_some());
+            assert_eq!(usage.metered_cost_nanos, None);
+        }
+    }
+}
+
+#[tokio::test]
 async fn live_api_cost_forwards_output_before_prompt_or_stream_end() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for late_prompt in [false, true] {
