@@ -51,7 +51,7 @@ pub fn build_report(scan: ScanResult) -> ProductivityReport {
         r.total_images += s.images as u64;
 
         let complete = &mut r.token_usage_complete;
-        if s.assistant_msgs != 0 {
+        if s.assistant_msgs != 0 || s.has_omitted_response {
             *complete &= s.token_usage_complete;
             r.cache_reads_complete &= s.cache_reads_complete;
         }

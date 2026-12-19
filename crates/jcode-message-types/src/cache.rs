@@ -86,6 +86,11 @@ impl PromptUsage {
     }
 
     pub fn checked_tokens(self) -> Option<u64> {
+        // The context gauge may estimate an old relay's layout. Accounting
+        // must not promote that heuristic to a measured prompt.
+        if self.inclusive.is_none() && (self.read != 0 || self.write != 0) {
+            return None;
+        }
         let size = self.size()?;
         (self.read.checked_add(self.write)? <= size).then_some(size)
     }

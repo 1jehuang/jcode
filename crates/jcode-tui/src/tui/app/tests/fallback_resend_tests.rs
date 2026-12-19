@@ -44,6 +44,11 @@ fn submitted_serverless_turn(
         },
     ))
     .unwrap();
+    // Failover must still know the requested source without promoting it
+    // to billing or cache identity before the gateway serves this request.
+    assert!(app.startup_oauth_account_label().is_none());
+    assert!(app.remote_resolved_credential.is_none());
+    assert!(app.confirmed_serverless_account_key().is_none());
     (app, connection)
 }
 

@@ -32,8 +32,8 @@ pub enum TimelineEventKind {
         /// How long to show the thinking spinner (ms)
         #[serde(default = "default_thinking_duration")]
         duration: u64,
-        /// This recorded assistant round had no counters. Do not manufacture
-        /// a zero-valued TokenUsage event to report the gap.
+        /// This request left no recorded counters, possibly no message at all.
+        /// Do not manufacture a zero-valued TokenUsage event to report the gap.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         usage_unavailable: bool,
     },
@@ -330,6 +330,18 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                     t += 200;
                 }
             }
+        }
+
+        // A contentless request has no assistant row. Replay its boundary at
+        // the surviving anchor without changing either neighboring receipt.
+        if session.has_omitted_response_after(&msg.id) {
+            events.push(TimelineEvent {
+                t,
+                kind: TimelineEventKind::Thinking {
+                    duration: 0,
+                    usage_unavailable: true,
+                },
+            });
         }
     }
 

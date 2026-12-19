@@ -136,6 +136,14 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
     app.reset_streaming_tps();
+    // A rejection can precede the first serving event. Preserve a control
+    // selection for failover, never the last response's observed identity.
+    app.hosted_failover_source =
+        if app.is_serverless_session() && !app.remote_serverless_account_confirmed {
+            app.serving_account()
+        } else {
+            None
+        };
     // New turn -> new API call: the next usage report must replace, not merge
     // into, the previous call's cache counters (issue #441). Newer servers
     // also emit KvCacheRequest per call, which re-arms this flag per call.

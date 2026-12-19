@@ -42,7 +42,6 @@ impl AttemptUsage {
 
     pub(super) fn observe(
         &mut self,
-        agent: &mut Agent,
         recorder: &mut super::streaming::StreamUsageRecorder,
         input: Option<u64>,
         output: Option<u64>,
@@ -63,10 +62,10 @@ impl AttemptUsage {
                 self.counters.input_includes_cache,
             );
         }
-        if let Some(prompt) = self.counters.prompt(provider) {
-            self.prompt_tokens = prompt.checked_tokens();
-            agent.update_compaction_usage_from_stream(prompt.context());
-        }
+        self.prompt_tokens = self
+            .counters
+            .prompt(provider)
+            .and_then(|p| p.checked_tokens());
         true
     }
 
@@ -123,20 +122,18 @@ impl AttemptUsage {
         }
     }
 
+    pub(super) fn counter_labels(&self) -> [String; 4] {
+        self.counters()
+            .map(|n| n.map_or_else(|| "unknown".to_string(), |n| n.to_string()))
+    }
+
     pub(super) fn token_summary(&self) -> String {
-        let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_string(), |n| n.to_string());
-        let [input, output, read, write] = self.counters();
-        let mut summary = format!(
-            "[Tokens] upload: {} download: {}",
-            count(input),
-            count(output)
-        );
-        if read.is_some() || write.is_some() {
-            summary.push_str(&format!(
-                " cache_read: {} cache_write: {}",
-                count(read),
-                count(write)
-            ));
+        let [input, output, read, write] = self.counter_labels();
+        let mut summary = format!("[Tokens] upload: {input} download: {output}");
+        if self.counters.cache_read_input_tokens.is_some()
+            || self.counters.cache_creation_input_tokens.is_some()
+        {
+            summary.push_str(&format!(" cache_read: {read} cache_write: {write}"));
         }
         if self.pricing() == Some(UsagePricingStatus::Partial) {
             summary.push_str(" (partial)");
@@ -149,25 +146,40 @@ impl Agent {
     /// Keep native counters for session statistics and count each cache token
     /// only once in the context gauge and total, including on delegated calls.
     pub(super) async fn record_attempt_metrics(&self, usage: &AttemptUsage) {
-        let counts = crate::telemetry::ProviderUsage::from(usage.counters());
-        let provider = &usage.provider;
         if usage.mirror {
-            counts.record_session(provider, usage.counters.input_includes_cache);
+            crate::telemetry::ProviderUsage::from(usage.counters()).record_mirrored_session();
+        } else if usage.is_empty() {
+            // The stream recorder sees only measured attempts. A successful
+            // silent call still invalidates the turn and session aggregates.
+            crate::telemetry::ProviderUsage::record_observation(
+                &usage.provider,
+                usage.counters(),
+                None,
+            );
         }
-        let context = usage.counters.prompt(provider).map(|p| p.context());
-        let total = context
-            .unwrap_or_else(|| usage.reusable_tokens())
-            .saturating_add(counts.output_tokens);
-        crate::session_metrics::record_token_usage(&self.session.id, total, counts.output_tokens);
-        if let Some(context) = context {
+        crate::session_metrics::record_token_usage(
+            &self.session.id,
+            usage.prompt_tokens,
+            usage.counters.output_tokens,
+            usage.mirror,
+        );
+        // A stream may emit many cumulative reports or roll back. Sample once
+        // after validation, keeping legacy estimates out of measured sidecars.
+        self.update_compaction_usage_from_stream(
+            usage.counters.prompt(&usage.provider).map(|p| p.context()),
+        )
+        .await;
+        if let Some(context) = usage.prompt_tokens {
             crate::session_telemetry::save_context(
                 &self.session,
                 context,
                 Some(self.effective_context_budget().await),
-                provider,
+                &usage.provider,
                 self.provider.active_resolved_credential(),
                 self.provider.serving_oauth_account_label(),
             );
+        } else {
+            crate::session_telemetry::clear_context(&self.session.id);
         }
     }
 

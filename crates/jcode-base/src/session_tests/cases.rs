@@ -337,6 +337,61 @@ fn untouched_session_is_not_persisted_until_real_conversation_starts() -> Result
 }
 
 #[test]
+fn omitted_response_copy_preserves_only_surviving_gaps() -> Result<()> {
+    let _lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let mut parent = Session::create(None, None);
+    let prompt = parent.add_message(Role::User, Message::user("prompt").content);
+    parent.record_omitted_response()?;
+    let receipt = serde_json::from_value(serde_json::json!({
+        "input_tokens": 10, "output_tokens": 2, "metered_cost_nanos": 7
+    }))?;
+    parent.add_message_ext(
+        Role::Assistant,
+        Message::user("answer").content,
+        None,
+        Some(receipt),
+    );
+    let removed = parent.add_message(Role::User, Message::user("rewound").content);
+    parent.record_omitted_response()?;
+    parent.truncate_messages(2);
+
+    let mut fork = Session::create(Some(parent.id.clone()), None);
+    fork.inherit_history(&parent);
+    fork.save_fork(&parent.id, parent.display_name())?;
+    let fork = Session::load(&fork.id)?;
+    assert!(fork.has_omitted_response_after(&prompt));
+    assert!(!fork.has_omitted_response_after(&removed));
+
+    let mut recovered = Session::create(Some(parent.id.clone()), None);
+    for msg in parent.messages.iter().cloned() {
+        recovered.add_recovered_message(&parent, msg);
+    }
+    assert_ne!(recovered.messages[0].id, prompt);
+    assert!(!recovered.has_omitted_response_after(&prompt));
+    for copy in [&fork, &recovered] {
+        assert!(copy.has_omitted_response_after(&copy.messages[0].id));
+        assert!(!copy.has_omitted_response_since(2));
+        let totals = copy.token_usage_totals();
+        assert_eq!(totals.messages_with_token_usage, 1);
+        assert!(totals.partial);
+        assert_eq!(totals.complete_cost_nanos(), None);
+        assert!(
+            render_messages(copy)
+                .iter()
+                .any(|row| row.role == "assistant" && row.response_stats.is_none())
+        );
+    }
+
+    // A discarded recovery row must not shift its gap onto a retained one.
+    let mut filtered = Session::create(Some(parent.id.clone()), None);
+    filtered.add_recovered_message(&parent, parent.messages[1].clone());
+    assert_eq!(filtered.token_usage_totals().complete_cost_nanos(), Some(7));
+    Ok(())
+}
+
+#[test]
 fn save_fork_inherits_independent_todo_state() -> Result<()> {
     use crate::todo::*;
     let _env_lock = lock_env();

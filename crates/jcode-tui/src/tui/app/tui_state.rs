@@ -895,7 +895,7 @@ impl crate::tui::TuiState for App {
     }
 
     fn total_session_tokens(&self) -> Option<(u64, u64)> {
-        let totals = self.observed_session_tokens();
+        let totals = self.checked_session_tokens()?;
         (!self.cost.tokens_partial()
             && (self.remote_total_tokens.is_some()
                 || self.cost.observed_tokens
@@ -1432,12 +1432,12 @@ impl crate::tui::TuiState for App {
                     (self.cost.priced
                         || input_tokens > 0
                         || output_tokens > 0
-                        || self.cost.tokens_partial())
+                        || self.session_tokens_partial())
                     .then(|| crate::tui::info_widget::UsageInfo {
                         provider: crate::tui::info_widget::UsageProvider::CostBased,
                         available: self.cost.priced && self.cost.price_available(),
                         total_cost: self.cost.total_cost as f32,
-                        tokens_partial: self.cost.tokens_partial(),
+                        tokens_partial: self.session_tokens_partial(),
                         input_tokens,
                         output_tokens,
                         ..Default::default()
@@ -1657,37 +1657,41 @@ impl crate::tui::TuiState for App {
         let history_input = history_cache.map_or(0, |usage| usage.cache_reported_input_tokens);
         let cache_hit_info = (self.token_accounting.total_cache_prompt_tokens > 0
             || history_cache.is_some())
-        .then(|| crate::tui::info_widget::CacheHitInfo {
-            prompt_tokens: history_prompt.map(|prompt| {
-                prompt.saturating_add(self.token_accounting.total_cache_prompt_tokens)
-            }),
-            last_prompt_tokens: self.token_accounting.last_cache_prompt_tokens,
-            reported_input_tokens: history_input
-                .saturating_add(self.token_accounting.total_cache_reported_input_tokens),
-            read_tokens: history_read.saturating_add(self.token_accounting.total_cache_read_tokens),
-            creation_tokens: history_write
-                .saturating_add(self.token_accounting.total_cache_creation_tokens),
-            optimal_input_tokens: if history_read == 0 {
-                self.token_accounting.total_cache_optimal_input_tokens
-            } else {
-                0
-            },
-            last_reported_input_tokens: self.token_accounting.last_cache_reported_input_tokens,
-            last_read_tokens: self.token_accounting.last_cache_read_tokens,
-            last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
-            last_optimal_input_tokens: self.token_accounting.last_cache_optimal_input_tokens,
-            miss_attributions: self
-                .kv_cache
-                .kv_cache_miss_samples
-                .iter()
-                .rev()
-                .map(|sample| crate::tui::info_widget::CacheMissAttribution {
-                    turn_number: sample.turn_number,
-                    call_index: sample.call_index,
-                    missed_tokens: sample.missed_tokens,
-                    reason: sample.reason.label().to_string(),
-                })
-                .collect(),
+        .then_some(())
+        .and_then(|()| {
+            Some(crate::tui::info_widget::CacheHitInfo {
+                prompt_tokens: history_prompt.and_then(|prompt| {
+                    prompt.checked_add(self.token_accounting.total_cache_prompt_tokens)
+                }),
+                last_prompt_tokens: self.token_accounting.last_cache_prompt_tokens,
+                reported_input_tokens: history_input
+                    .checked_add(self.token_accounting.total_cache_reported_input_tokens)?,
+                read_tokens: history_read
+                    .checked_add(self.token_accounting.total_cache_read_tokens)?,
+                creation_tokens: history_write
+                    .checked_add(self.token_accounting.total_cache_creation_tokens)?,
+                optimal_input_tokens: if history_read == 0 {
+                    self.token_accounting.total_cache_optimal_input_tokens
+                } else {
+                    0
+                },
+                last_reported_input_tokens: self.token_accounting.last_cache_reported_input_tokens,
+                last_read_tokens: self.token_accounting.last_cache_read_tokens,
+                last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
+                last_optimal_input_tokens: self.token_accounting.last_cache_optimal_input_tokens,
+                miss_attributions: self
+                    .kv_cache
+                    .kv_cache_miss_samples
+                    .iter()
+                    .rev()
+                    .map(|sample| crate::tui::info_widget::CacheMissAttribution {
+                        turn_number: sample.turn_number,
+                        call_index: sample.call_index,
+                        missed_tokens: sample.missed_tokens,
+                        reason: sample.reason.label().to_string(),
+                    })
+                    .collect(),
+            })
         });
 
         // Get active mermaid diagrams - only for margin mode (pinned mode uses dedicated pane)

@@ -76,6 +76,7 @@ pub(super) fn observe_turn_stream(
         // Legacy servers may start the next turn without TurnStarted or
         // KvCacheRequest. A reconnect to an open call is not a new request.
         if app.cost.remote_call.closed {
+            app.reset_streaming_tps();
             app.mark_stream_usage_call_boundary();
             remote.reset_call_output_tokens_seen();
         }
@@ -151,6 +152,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 if previous != app.remote_turn_fence.active
                     && app.remote_turn_fence.active.is_some()
                 {
+                    app.reset_streaming_tps();
                     app.mark_stream_usage_call_boundary();
                     remote.reset_call_output_tokens_seen();
                 }
@@ -185,7 +187,7 @@ pub(in crate::tui::app) fn handle_server_event(
             }
             if !same_turn {
                 app.expire_local_resume_offer();
-                app.streaming.response_output.reset();
+                app.reset_streaming_tps();
                 app.mark_stream_usage_call_boundary();
                 remote.reset_call_output_tokens_seen();
                 app.serving_route = None;
@@ -232,7 +234,7 @@ pub(in crate::tui::app) fn handle_server_event(
             model,
             provider_name: Some(provider),
             error: None,
-            resolved_credential: Some(credential),
+            resolved_credential,
             provider_oauth_account_label,
             ..
         } = &event
@@ -240,10 +242,16 @@ pub(in crate::tui::app) fn handle_server_event(
         && app.is_serverless_session()
         && app.remote_provider_model.as_ref() == Some(model)
     {
-        return app.confirm_remote_serverless_account(
-            *credential,
-            provider_oauth_account_label.as_deref(),
-        );
+        return match resolved_credential {
+            Some(credential) => app.confirm_remote_serverless_account(
+                *credential,
+                provider_oauth_account_label.as_deref(),
+            ),
+            None => {
+                app.hosted_failover_source = None;
+                app.clear_hosted_account()
+            }
+        };
     }
     if identity.is_none()
         && app.remote_turn_fence.scoped()

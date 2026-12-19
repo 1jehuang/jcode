@@ -19,7 +19,16 @@ pub(super) fn is_user_prompt(message: &StoredMessage) -> bool {
         && !message.content.iter().any(|block| matches!(block, ContentBlock::ToolResult { .. }))
 }
 
+#[cfg(test)]
 pub(super) fn attach(messages: &[StoredMessage], rendered: &mut [RenderedMessage]) {
+    attach_with_coverage(messages, &Default::default(), rendered);
+}
+
+pub(super) fn attach_with_coverage(
+    messages: &[StoredMessage],
+    omitted_response_after: &std::collections::BTreeSet<String>,
+    rendered: &mut [RenderedMessage],
+) {
     let row_by_stored_index: std::collections::HashMap<_, _> = rendered
         .iter()
         .enumerate()
@@ -29,7 +38,15 @@ pub(super) fn attach(messages: &[StoredMessage], rendered: &mut [RenderedMessage
     let mut start = 0;
     for end in 0..=messages.len() {
         if end == messages.len() || is_user_prompt(&messages[end]) {
-            attach_turn(messages, start, end, rendered, &row_by_stored_index);
+            // An omitted call can follow a prompt or tool result. Looking only
+            // at assistant rows would make the other calls look complete.
+            if omitted_response_after.is_empty()
+                || !messages[start..end]
+                    .iter()
+                    .any(|m| omitted_response_after.contains(&m.id))
+            {
+                attach_turn(messages, start, end, rendered, &row_by_stored_index);
+            }
             start = end;
         }
     }

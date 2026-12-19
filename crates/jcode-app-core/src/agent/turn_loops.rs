@@ -395,7 +395,9 @@ impl Agent {
                 };
 
                 receipts.observe(&event, saw_message_end)?;
-                if let Some(status) = status {
+                if let Some(status) = status
+                    && !matches!(event, StreamEvent::TokenUsage { .. })
+                {
                     status.observe(&event);
                 }
                 executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
@@ -630,21 +632,26 @@ impl Agent {
                         cache_creation_input_tokens,
                     } => {
                         let accepted = usage.observe(
-                            self,
                             &mut usage_recorder,
                             input_tokens,
                             output_tokens,
                             cache_read_input_tokens,
                             cache_creation_input_tokens,
                         );
+                        if accepted && let Some(status) = status {
+                            let [input, output, ..] = usage.counters();
+                            status.usage(
+                                usage.prompt_tokens.or(input),
+                                output,
+                                usage.pricing()
+                                    == Some(crate::protocol::UsagePricingStatus::Partial),
+                                usage.mirror,
+                            );
+                        }
                         if accepted && trace {
-                            let [input, output, read, write] = usage.counters();
+                            let [input, output, read, write] = usage.counter_labels();
                             eprintln!(
-                                "[trace] token_usage input={} output={} cache_read={} cache_write={}",
-                                input.unwrap_or(0),
-                                output.unwrap_or(0),
-                                read.unwrap_or(0),
-                                write.unwrap_or(0)
+                                "[trace] token_usage input={input} output={output} cache_read={read} cache_write={write}"
                             );
                         }
                     }
@@ -905,39 +912,16 @@ impl Agent {
             context_limit_retries = 0;
             network_recovery.record_success();
 
-            let api_elapsed = api_start.elapsed();
-            let [
-                usage_input,
-                usage_output,
-                usage_cache_read,
-                usage_cache_creation,
-            ] = usage.counters();
-            logging::info(&format!(
-                "API call complete in {:.2}s (input={} output={} cache_read={} cache_write={})",
-                api_elapsed.as_secs_f64(),
-                usage_input.unwrap_or(0),
-                usage_output.unwrap_or(0),
-                usage_cache_read.unwrap_or(0),
-                usage_cache_creation.unwrap_or(0),
-            ));
-            log_agent_provider_stream_lifecycle(
-                logging::LogLevel::Info,
+            let api_elapsed = usage.log_complete(
                 self,
-                "stream_complete",
                 api_start,
                 vec![
                     ("mode", "blocking".to_string()),
                     ("saw_message_end", saw_message_end.to_string()),
-                    ("input_tokens", usage_input.unwrap_or(0).to_string()),
-                    ("output_tokens", usage_output.unwrap_or(0).to_string()),
-                    ("cache_read", usage_cache_read.unwrap_or(0).to_string()),
-                    ("cache_write", usage_cache_creation.unwrap_or(0).to_string()),
                 ],
             );
 
-            if !usage.is_empty() {
-                self.record_attempt_metrics(&usage).await;
-            }
+            self.record_attempt_metrics(&usage).await;
 
             if print_output && !usage.is_empty() {
                 print!("\n{}\n", usage.token_summary());
@@ -982,6 +966,7 @@ impl Agent {
                 self.record_model_turn_usage(&usage_turn_id);
                 Some(message_id)
             } else {
+                self.session.record_omitted_response()?;
                 None
             };
 

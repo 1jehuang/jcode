@@ -322,6 +322,7 @@ async fn both_agent_loops_price_only_complete_single_receipts() {
         ] {
             let events = early.into_iter().map(StreamEvent::MeteredCost).chain([
                 StreamEvent::CacheWriteTtls(ttls),
+                StreamEvent::InputIncludesCache(false),
                 token_report(Some(60), None, Some(20), Some(7)),
                 // A placeholder zero cannot rewind the prompt count.
                 token_report(Some(0), Some(9), None, None),
@@ -370,7 +371,11 @@ async fn both_agent_loops_price_only_complete_single_receipts() {
 async fn both_agent_loops_use_only_the_current_worker_counter_layout() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {
-        for (inclusive, expected) in [(Some(true), 100), (Some(false), 185), (None, 185)] {
+        for (inclusive, expected) in [
+            (Some(true), Some(100)),
+            (Some(false), Some(185)),
+            (None, None),
+        ] {
             let events = [
                 StreamEvent::InputIncludesCache(true),
                 token_report(Some(500), Some(80), None, None),
@@ -387,13 +392,14 @@ async fn both_agent_loops_use_only_the_current_worker_counter_layout() {
             ]);
             let (row, reports) = usage_round(streaming, events, &[]).await;
             let usage = row.unwrap();
-            assert_eq!(usage.prompt_tokens, Some(expected));
+            assert_eq!(usage.prompt_tokens, expected);
+            assert_eq!(usage.partial, expected.is_none());
             assert_eq!((usage.input_tokens, usage.output_tokens), (100, 7));
             assert_eq!(usage.cache_read_input_tokens, Some(80));
             assert_eq!(usage.cache_creation_input_tokens, Some(5));
             assert_eq!(usage.metered_cost_nanos, None);
             if streaming {
-                assert_eq!(reports.last().unwrap().prompt_tokens, Some(expected));
+                assert_eq!(reports.last().unwrap().prompt_tokens, expected);
             }
         }
     }
@@ -405,6 +411,7 @@ async fn both_agent_loops_clear_receipts_and_counters_on_retry() {
     for streaming in [false, true] {
         let events = [
             StreamEvent::MeteredCost(Some(123)),
+            StreamEvent::InputIncludesCache(false),
             StreamEvent::CacheWriteTtls(CacheWriteTtls {
                 five_minutes: 1,
                 one_hour: 2,
@@ -443,6 +450,7 @@ async fn live_api_cost_clears_silent_retry_and_corrects_late_ttls() {
     let initial = || {
         [
             StreamEvent::MeteredCost(Some(8)),
+            StreamEvent::InputIncludesCache(false),
             token_report(Some(10), Some(2), Some(4), Some(3)),
         ]
     };

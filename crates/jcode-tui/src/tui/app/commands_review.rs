@@ -675,8 +675,7 @@ fn clone_session_for_review(
 ) -> anyhow::Result<(String, String)> {
     let parent_session_id = current_feedback_target_session_id(app);
     let mut child = Session::create(Some(parent_session_id), Some(session_title.to_string()));
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
+    child.inherit_history(&app.session);
     child.working_dir = app.session.working_dir.clone();
     child.model = Some(initial_model);
     child.provider_key = provider_key_override.or_else(|| app.session.provider_key.clone());
@@ -691,8 +690,7 @@ fn clone_session_for_review(
 pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     let parent_session_id = active_session_id(app);
     let mut child = Session::create(Some(parent_session_id.clone()), None);
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
+    child.inherit_history(&app.session);
     child.system_prompt = app.session.system_prompt.clone();
     child.tool_allowlist = app.session.tool_allowlist.clone();
     child.working_dir = app.session.working_dir.clone();

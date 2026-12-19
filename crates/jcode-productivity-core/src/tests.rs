@@ -32,6 +32,26 @@ fn productivity_counts_mixed_prompts_once_across_cached_snapshots() {
 }
 
 #[test]
+fn productivity_omitted_responses_only_count_for_surviving_anchors() {
+    let known = snapshot(json!([{"role":"assistant", "token_usage":{
+        "input_tokens":20,"output_tokens":3,"prompt_tokens":20,"cache_read_input_tokens":10
+    }}]));
+    for (anchor, complete) in [("gone", true), ("prompt", false)] {
+        let bytes = serde_json::to_vec(&json!({
+            "omitted_response_after":[anchor], "messages":[{"role":"user", "id":"prompt"}]
+        }))
+        .unwrap();
+        let partial = crate::scan::parse_session(&bytes).unwrap();
+        let cached = serde_json::from_slice(&serde_json::to_vec(&partial).unwrap()).unwrap();
+        let report = report_from_summaries(vec![known.clone(), cached]);
+        assert_eq!(report.assistant_messages, 1);
+        assert_eq!((report.prompt_tokens, report.output_tokens), (20, 3));
+        assert_eq!(report.token_usage_complete, complete);
+        assert_eq!(report.cache_reads_complete, complete);
+    }
+}
+
+#[test]
 fn productivity_incomplete_rows_keep_observations_and_mark_both_renderers() {
     let known = snapshot(json!([{"role":"assistant", "token_usage":{
         "input_tokens":20,"output_tokens":3,"prompt_tokens":20,"cache_read_input_tokens":10

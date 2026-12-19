@@ -142,7 +142,7 @@ impl App {
         };
 
         let (display_input_tokens, display_output_tokens) = self.observed_session_tokens();
-        let tokens_partial = self.cost.tokens_partial();
+        let tokens_partial = self.session_tokens_partial();
         let cost_based_usage = || crate::tui::info_widget::UsageInfo {
             provider: crate::tui::info_widget::UsageProvider::CostBased,
             primary_limit_label: None,

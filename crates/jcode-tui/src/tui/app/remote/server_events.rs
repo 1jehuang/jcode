@@ -371,125 +371,39 @@ fn handle_server_event_inner(
             if !response_only && !app.is_replay && app.is_serverless_session() {
                 return false;
             }
-            let was_recorded = app.kv_cache.current_api_usage_recorded;
             let call = &mut app.cost.remote_call;
-            let previous = &call.usage;
-            let previous_input = previous.input_tokens.unwrap_or(0);
-            let previous_output = previous.output_tokens.unwrap_or(0);
-            let previous_cache_read = previous.cache_read_input_tokens;
-            let previous_cache_creation = previous.cache_creation_input_tokens;
-            if call.closed
-                // Old servers could send an empty placeholder after a real
-                // report. A priced zero, however, is a valid correction.
-                || (pricing.is_none() && input == 0 && output == 0 && cache_read_input.is_none()
-                    && cache_creation_input.is_none() && !call.usage.is_empty())
-                || !app_mod::misc_ui::observe_call_usage(
-                    &mut call.usage,
-                    Some(input),
-                    Some(output),
-                    cache_read_input,
-                    cache_creation_input,
-                )
-            {
+            if call.closed {
                 return false;
             }
-            call.missing = false;
-            call.response_only = response_only;
+            // Modern daemons already merged native fragments. A correction can
+            // lower either count, drop a cache bucket, or withdraw the receipt.
+            if app.is_replay || response_only || prompt_tokens.is_some() || pricing.is_some() {
+                call.usage = jcode_provider_core::SimpleCompletionUsage {
+                    input_tokens: Some(input),
+                    output_tokens: Some(output),
+                    cache_read_input_tokens: cache_read_input,
+                    cache_creation_input_tokens: cache_creation_input,
+                    ..Default::default()
+                };
+                call.cache_write_ttls = cache_write_ttls;
+            } else {
+                // Older daemons sent sparse deltas with zero placeholders.
+                if !app_mod::misc_ui::observe_call_usage(
+                    &mut call.usage,
+                    (input != 0).then_some(input),
+                    (output != 0).then_some(output),
+                    cache_read_input,
+                    cache_creation_input,
+                ) {
+                    return false;
+                }
+                call.cache_write_ttls = cache_write_ttls.or(call.cache_write_ttls);
+            }
+            call.missing = call.usage.input_tokens.is_none() || call.usage.output_tokens.is_none();
+            call.response_only |= response_only;
             call.pricing = pricing;
             call.prompt_tokens = prompt_tokens;
-            call.cache_write_ttls = cache_write_ttls.or(call.cache_write_ttls);
-            let input = call.usage.input_tokens.unwrap_or(0);
-            let output = call.usage.output_tokens.unwrap_or(0);
-            let cache_read_input = call.usage.cache_read_input_tokens;
-            let cache_creation_input = call.usage.cache_creation_input_tokens;
-            if app.is_replay
-                && prompt_tokens.is_none()
-                && (cache_read_input.is_some() || cache_creation_input.is_some())
-            {
-                app.cost.tokens_partial = true;
-            }
-            app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
-            // Compaction invalidates context, not the request. Supply all
-            // fields even if the latest report omitted its cache counters.
-            app.apply_stream_usage_input_report(
-                Some(input),
-                cache_read_input,
-                cache_creation_input,
-            );
-            app.streaming.streaming_output_tokens = output;
-            // Only the cache monitor needs a prompt. Price output immediately
-            // even if the provider hasn't supplied any input count yet.
-            let input_delta = input.saturating_sub(previous_input);
-            let output_delta = output.saturating_sub(previous_output);
-            app.add_live_tokens(input_delta, output_delta);
-            app.reprice_remote_call();
-            let prompt = app.stream_prompt_tokens();
-            if app.record_completed_stream_cache_usage() {
-                app.last_api_completed = Some(Instant::now());
-                app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
-                app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
-                // Effective prompt (input + read + creation), matching the
-                // local push_turn_footer path: this feeds the cache
-                // countdown/cold indicators as "what gets resent".
-                app.last_turn_input_tokens = (prompt > 0).then_some(prompt);
-            } else if was_recorded && app.kv_cache.current_api_usage_recorded {
-                let had_cache_telemetry =
-                    previous_cache_read.is_some() || previous_cache_creation.is_some();
-                let has_cache_telemetry = app.streaming.streaming_cache_read_tokens.is_some()
-                    || app.streaming.streaming_cache_creation_tokens.is_some();
-                if has_cache_telemetry {
-                    let previous_prompt = if had_cache_telemetry {
-                        app.token_accounting.last_cache_prompt_tokens.unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    app.token_accounting.total_cache_prompt_tokens = app
-                        .token_accounting
-                        .total_cache_prompt_tokens
-                        .saturating_sub(previous_prompt)
-                        .saturating_add(prompt);
-                    app.token_accounting.last_cache_prompt_tokens = Some(prompt);
-                    let reported_delta = if had_cache_telemetry {
-                        input_delta
-                    } else {
-                        input
-                    };
-                    app.token_accounting.total_cache_reported_input_tokens = app
-                        .token_accounting
-                        .total_cache_reported_input_tokens
-                        .saturating_add(reported_delta);
-                    app.token_accounting.total_cache_read_tokens = app
-                        .token_accounting
-                        .total_cache_read_tokens
-                        .saturating_sub(previous_cache_read.unwrap_or(0))
-                        .saturating_add(cache_read_input.unwrap_or(0));
-                    app.token_accounting.total_cache_creation_tokens = app
-                        .token_accounting
-                        .total_cache_creation_tokens
-                        .saturating_sub(previous_cache_creation.unwrap_or(0))
-                        .saturating_add(cache_creation_input.unwrap_or(0));
-                    app.token_accounting.last_cache_reported_input_tokens = Some(input);
-                    app.token_accounting.last_cache_read_tokens =
-                        app.streaming.streaming_cache_read_tokens;
-                    app.token_accounting.last_cache_creation_tokens =
-                        app.streaming.streaming_cache_creation_tokens;
-                }
-
-                let reusable_tokens = app.stream_reusable_tokens();
-                if let Some(baseline) = app.kv_cache.kv_cache_baseline.as_mut()
-                    && baseline.cache_generation == app.kv_cache.cache_generation
-                {
-                    // Late snapshots refine the written boundary, not the
-                    // uncached tail. Never recreate an invalidated baseline.
-                    baseline.input_tokens = reusable_tokens;
-                    baseline.completed_at = Instant::now();
-                    app.token_accounting.cache_next_optimal_input_tokens = Some(reusable_tokens);
-                }
-                app.last_api_completed = Some(Instant::now());
-                app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
-                app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
-                app.last_turn_input_tokens = (prompt > 0).then_some(prompt);
-            }
+            app.replace_live_snapshot(call_output_tokens_seen);
             eager_stream_redraw && matches!(app.status, ProcessingStatus::Streaming)
         }
         ServerEvent::KvCacheRequest {
@@ -506,6 +420,12 @@ fn handle_server_event_inner(
             ephemeral_chars,
             ephemeral_message_count,
         } => {
+            // An external legacy turn can send its KV boundary before any
+            // event that adopts the turn. Do not lose the closed-call fence.
+            if app.cost.remote_call.closed && app.current_message_id.is_none() && !app.is_processing
+            {
+                app.reset_streaming_tps();
+            }
             remote.reset_call_output_tokens_seen();
             app.begin_remote_kv_cache_request(app_mod::KvCacheRequestSignature {
                 wire: Default::default(),
@@ -628,7 +548,10 @@ fn handle_server_event_inner(
         ServerEvent::MessageEnd { stop_reason } => {
             // Some providers send their final counters *after* MessageEnd.
             // Until then, never display yesterday's context as this call.
-            app.cost.remote_call.missing = app.cost.remote_call.usage.is_empty();
+            if app.cost.remote_call.usage.is_empty() && !app.cost.remote_call.closed {
+                app.cost.remote_call.missing = true;
+                app.withdraw_stream_prompt();
+            }
             app.streaming.response_output.finish(stop_reason.as_deref());
             app.pause_streaming_tps(true);
             app.stream_message_ended = true;
@@ -1564,6 +1487,7 @@ fn handle_server_event_inner(
             let prev_session_id = app.remote_session_id.clone();
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
+                app.hosted_failover_source = None;
                 app.serving_route = None;
             }
             let carries_server_identity =
@@ -1575,8 +1499,22 @@ fn handle_server_event_inner(
             }
             let authoritative = session_changed || carries_server_identity;
             // Catalog replies may have been built before the latest hosted inference.
-            let apply_identity = authoritative
-                || !app.same_hosted_route(provider_name.as_deref(), provider_model.as_deref());
+            let hosted = provider_name
+                .as_deref()
+                .map_or_else(|| app.is_serverless_session(), |p| p == "serverless");
+            // An attached busy session replays its live identity after History.
+            // The History itself can still carry the pre-turn route preference.
+            let busy_hosted = hosted
+                && (app.remote_turn_fence.active.is_some()
+                    || activity
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.is_processing));
+            if busy_hosted && session_changed {
+                app.clear_hosted_account();
+            }
+            let apply_identity = !busy_hosted
+                && (authoritative
+                    || !app.same_hosted_route(provider_name.as_deref(), provider_model.as_deref()));
             if apply_identity {
                 app.remote_serverless_account_confirmed &= !session_changed
                     && app.remote_provider_oauth_account_label == provider_oauth_account_label
@@ -1815,11 +1753,12 @@ fn handle_server_event_inner(
                 autoreview_enabled.unwrap_or(crate::config::config().autoreview.enabled);
             app.autojudge_enabled =
                 autojudge_enabled.unwrap_or(crate::config::config().autojudge.enabled);
-            if upstream_provider.is_some() {
+            if upstream_provider.is_some() && !busy_hosted {
                 app.upstream_provider = upstream_provider;
             }
             if apply_identity
                 && (session_changed
+                    || hosted
                     || resolved_credential.is_some()
                     || app.awaiting_local_history())
             {

@@ -928,10 +928,9 @@ struct StreamingProgress {
     /// This is enabled while an API call has generated model output, and can stay enabled
     /// briefly after generation ends so late final usage snapshots still count.
     streaming_tps_collect_output: bool,
-    /// Accumulated output tokens across all API calls in a turn.
-    ///
-    /// Providers may emit repeated cumulative usage snapshots for a single API call,
-    /// so we accumulate per-call deltas to avoid double counting.
+    /// The turn clock cannot measure a mirror's last response in isolation.
+    streaming_tps_incomplete: bool,
+    /// Output in completed calls plus this call's latest visible snapshot.
     streaming_total_output_tokens: u64,
     /// Latest provider output-token snapshot used for TPS display.
     ///
@@ -1138,6 +1137,8 @@ pub struct App {
     overnight_auto_poke: Option<OvernightAutoPokeState>,
     // Pending cross-provider resend after a failover warning/countdown.
     pending_provider_failover: Option<PendingProviderFailover>,
+    /// Selection at dispatch, only for quota errors before the first inference.
+    hosted_failover_source: Option<serverless_serving::Account>,
     /// Automatic targets attempted for the logical user turn, including held
     /// resends. Never reset this merely because a retry starts a new API call.
     automatic_failover_targets: Vec<AutomaticFailoverAttempt>,
@@ -2233,57 +2234,9 @@ impl App {
 
         let baseline_session_id = self.kv_cache_session_id();
 
-        if !has_cache_telemetry {
-            self.log_kv_cache_usage_summary(
-                &request,
-                optimal_input_tokens,
-                effective_prompt_tokens,
-            );
-            self.kv_cache.kv_cache_baseline = Some(KvCacheBaseline {
-                session_id: baseline_session_id,
-                cache_generation: request.cache_generation,
-                input_tokens: self.streaming.streaming_input_tokens,
-                completed_at: Instant::now(),
-                utc_day: request.utc_day,
-                cache_ttl_secs: request.cache_ttl_secs,
-                provider: request.provider,
-                model: request.model,
-                upstream_provider: request.upstream_provider,
-                account: request.account,
-                signature: request.signature,
-            });
-            return true;
+        if has_cache_telemetry {
+            self.add_cache_counters(effective_prompt_tokens, optimal_input_tokens);
         }
-
-        self.token_accounting.total_cache_prompt_tokens = self
-            .token_accounting
-            .total_cache_prompt_tokens
-            .saturating_add(effective_prompt_tokens);
-        self.token_accounting.last_cache_prompt_tokens = Some(effective_prompt_tokens);
-        self.token_accounting.total_cache_reported_input_tokens = self
-            .token_accounting
-            .total_cache_reported_input_tokens
-            .saturating_add(self.streaming.streaming_input_tokens);
-        if let Some(optimal) = optimal_input_tokens {
-            self.token_accounting.total_cache_optimal_input_tokens = self
-                .token_accounting
-                .total_cache_optimal_input_tokens
-                .saturating_add(optimal);
-        }
-        self.token_accounting.total_cache_read_tokens = self
-            .token_accounting
-            .total_cache_read_tokens
-            .saturating_add(self.streaming.streaming_cache_read_tokens.unwrap_or(0));
-        self.token_accounting.total_cache_creation_tokens = self
-            .token_accounting
-            .total_cache_creation_tokens
-            .saturating_add(self.streaming.streaming_cache_creation_tokens.unwrap_or(0));
-        self.token_accounting.last_cache_reported_input_tokens =
-            Some(self.streaming.streaming_input_tokens);
-        self.token_accounting.last_cache_read_tokens = self.streaming.streaming_cache_read_tokens;
-        self.token_accounting.last_cache_creation_tokens =
-            self.streaming.streaming_cache_creation_tokens;
-        self.token_accounting.last_cache_optimal_input_tokens = optimal_input_tokens;
 
         self.log_kv_cache_usage_summary(&request, optimal_input_tokens, effective_prompt_tokens);
 

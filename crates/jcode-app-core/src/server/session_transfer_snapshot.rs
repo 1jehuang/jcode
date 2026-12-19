@@ -48,8 +48,7 @@ fn clone_split_session_with_working_dir(
     })?;
 
     let mut child = Session::create(Some(parent_session_id.to_string()), None);
-    child.replace_messages(parent.messages.clone());
-    child.compaction = parent.compaction.clone();
+    child.inherit_history(&parent);
     child.system_prompt = parent.system_prompt.clone();
     child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = working_dir

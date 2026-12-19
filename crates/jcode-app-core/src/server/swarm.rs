@@ -735,7 +735,7 @@ async fn broadcast_swarm_status_now(
                     (m, tokens, context_limit, wait)
                 })
                 .map(
-                    |(m, tokens, context_limit, wait)| crate::protocol::SwarmMemberStatus {
+                    |(m, (ctx, out), context_limit, wait)| crate::protocol::SwarmMemberStatus {
                         session_id: m.session_id.clone(),
                         friendly_name: m.friendly_name.clone(),
                         status: m.status.clone(),
@@ -779,9 +779,9 @@ async fn broadcast_swarm_status_now(
                             activity_age_secs: crate::session_metrics::last_activity_age_secs(
                                 &m.session_id,
                             ),
-                            context_tokens: tokens.map(|(context, _)| context).filter(|t| *t > 0),
+                            context_tokens: ctx,
                             context_limit,
-                            output_tokens: tokens.map(|(_, output)| output).filter(|t| *t > 0),
+                            output_tokens: out,
                         },
                     },
                 )
