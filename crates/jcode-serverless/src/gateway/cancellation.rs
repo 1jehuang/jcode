@@ -430,6 +430,18 @@ impl TurnCancellations {
         true
     }
 
+    /// Only for reattaching the authenticated tenant to this specific session.
+    /// Legacy, untokened turns still count as busy, but cannot be reattached.
+    pub(super) fn active_turn_id(&self, tenant: &str, session: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .keys()
+            .find(|(owner, id, _)| owner == tenant && id == session)
+            .map(|(_, _, token)| token.clone())
+    }
+
     /// Only identities leave the registry, never turn/cancellation tokens.
     pub(super) fn working_sessions(&self) -> Vec<(String, String)> {
         self.0
