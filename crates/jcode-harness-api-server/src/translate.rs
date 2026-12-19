@@ -781,26 +781,31 @@ impl BridgeState {
                 // live snapshot so unattached dashboards and global event
                 // subscribers discover complete session state.
                 let limit = request["limit"].as_u64().map(|limit| limit as usize);
+                let include_archived = request["include_archived"].as_bool().unwrap_or(false);
                 let mut ids: BTreeSet<String> =
                     Self::stored_session_ids(limit).into_iter().collect();
-                if limit.is_some() {
-                    // Bookmarks are how users find old work, so a recency
-                    // limit must never hide them from pickers.
-                    ids.extend(Self::saved_session_ids());
-                }
-                let ids_loaded = list_started.elapsed();
                 ids.extend(self.known_sessions.iter().cloned());
                 if let Some(attached) = self.session_id.clone() {
                     ids.insert(attached);
                 }
                 if let Some(limit) = limit {
-                    let mut recent: Vec<_> = ids.into_iter().collect();
-                    recent.sort_unstable_by_key(|id| {
-                        std::cmp::Reverse(Self::session_modified_ms(id))
-                    });
-                    recent.truncate(limit);
-                    ids = recent.into_iter().collect();
+                    // Rank bookmarks before truncation. Adding them to the
+                    // candidates alone let the recency sort drop them again.
+                    let saved = Self::saved_session_ids();
+                    ids.extend(saved.iter().cloned());
+                    if ids.len() > limit {
+                        if !include_archived && !saved.is_empty() {
+                            let archive = Self::load_archive_state();
+                            ids.retain(|id| !archive.sessions.contains_key(id));
+                        }
+                        let mut recent: Vec<_> = ids.into_iter().collect();
+                        recent.sort_by_cached_key(|id| {
+                            std::cmp::Reverse((saved.contains(id), Self::session_modified_ms(id)))
+                        });
+                        ids = recent.into_iter().take(limit).collect();
+                    }
                 }
+                let ids_loaded = list_started.elapsed();
                 // Connected user clients must remain discoverable even when
                 // their idle session is older than the persisted recency page.
                 ids.extend(self.user_connected_sessions.iter().cloned());
@@ -865,7 +870,6 @@ impl BridgeState {
                         return Self::error_reply(api_id, ErrorCode::Internal, &message);
                     }
                 }
-                let include_archived = request["include_archived"].as_bool().unwrap_or(false);
                 let mut sessions: Vec<_> = ids
                     .into_iter()
                     .filter(|session_id| {
@@ -3175,17 +3179,17 @@ impl BridgeState {
             .unwrap_or_default()
     }
 
-    fn saved_session_ids() -> Vec<String> {
+    fn saved_session_ids() -> BTreeSet<String> {
         let Some(path) = Self::recent_session_index_path() else {
-            return Vec::new();
+            return BTreeSet::new();
         };
         let Ok(connection) = Connection::open(path) else {
-            return Vec::new();
+            return BTreeSet::new();
         };
         let Ok(mut statement) =
             connection.prepare("SELECT session_id FROM recent_sessions WHERE saved != 0")
         else {
-            return Vec::new();
+            return BTreeSet::new();
         };
         statement
             .query_map([], |row| row.get(0))
@@ -3212,8 +3216,8 @@ impl BridgeState {
             let _ = transaction.execute(
                 "INSERT INTO recent_sessions (
                      session_id, working_dir, generated_title, custom_title,
-                     todo_title, updated_at_ms, last_active_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5)
+                     todo_title, updated_at_ms, last_active_at_ms, saved, save_label
+                 ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5, ?6, ?7)
                  ON CONFLICT(session_id) DO NOTHING",
                 params![
                     session_id,
@@ -3221,6 +3225,8 @@ impl BridgeState {
                     metadata.title,
                     metadata.custom_title,
                     updated_at_ms,
+                    metadata.saved,
+                    metadata.save_label,
                 ],
             );
         }

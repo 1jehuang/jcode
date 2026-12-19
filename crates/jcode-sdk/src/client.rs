@@ -753,7 +753,8 @@ impl JcodeClient {
         }
     }
 
-    /// List only the newest persisted sessions, for bounded dashboard startup.
+    /// Select up to `limit` persisted sessions, prioritizing bookmarks and
+    /// then recency. Connected user sessions are included separately.
     pub fn list_sessions_limited(&self, limit: u32) -> Result<Vec<SessionInfo>> {
         match self
             .request_ok(ApiRequest::ListSessions {

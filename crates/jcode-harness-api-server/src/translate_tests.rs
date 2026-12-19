@@ -3595,6 +3595,66 @@ mod text_framing_tests;
 mod tool_controls;
 
 #[test]
+fn rebuilding_session_index_preserves_old_pins_and_labels_on_refresh() {
+    let home = ScopedJcodeHome::new("bootstrap-pins");
+    let directory = home.path.join("sessions");
+    std::fs::create_dir_all(&directory).unwrap();
+    for (index, id) in ["old_pin", "recent", "newest"].into_iter().enumerate() {
+        let path = directory.join(format!("{id}.json"));
+        let mut file = std::fs::File::create(path).unwrap();
+        let record = json!({
+            "title": id,
+            "saved": index == 0,
+            "save_label": (index == 0).then_some("Planning"),
+        });
+        serde_json::to_writer(&mut file, &record).unwrap();
+        file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(100 + index as u64))
+            .unwrap();
+    }
+
+    // First populate the index from disk, then read it on a new connection
+    // with a recency page that would normally exclude the oldest record.
+    for limit in [3, 2] {
+        let event = only_reply_event(
+            BridgeState::default()
+                .api_request_to_legacy(&json!({"req":"list_sessions", "id":1, "limit":limit})),
+        );
+        let ApiEvent::Sessions { sessions } = event else {
+            panic!("expected sessions reply, got {event:?}");
+        };
+        assert_eq!(sessions.len(), limit);
+        let pin = sessions.iter().find(|s| s.session_id == "old_pin").unwrap();
+        assert!(pin.saved);
+        assert_eq!(pin.save_label.as_deref(), Some("Planning"));
+        assert_eq!(pin.title.as_deref(), Some("Planning"));
+        assert!(
+            sessions
+                .iter()
+                .any(|s| s.session_id == "newest" && !s.saved)
+        );
+    }
+
+    // An archived bookmark must not take the last visible slot.
+    let mut archive = ArchiveState::default();
+    archive.sessions.insert("old_pin".into(), 42);
+    BridgeState::save_archive_state(&archive).unwrap();
+    for (limit, include_archived, expected) in [
+        (1, false, Some("newest")),
+        (1, true, Some("old_pin")),
+        (0, true, None),
+    ] {
+        let event = only_reply_event(BridgeState::default().api_request_to_legacy(&json!({
+            "req":"list_sessions", "id":2, "limit":limit, "include_archived":include_archived,
+        })));
+        let ApiEvent::Sessions { sessions } = event else {
+            panic!("expected sessions reply, got {event:?}");
+        };
+        assert_eq!(sessions.len(), limit);
+        assert_eq!(sessions.first().map(|s| s.session_id.as_str()), expected);
+    }
+}
+
+#[test]
 fn session_list_recovers_save_label_missing_from_older_index_rows() {
     let home = ScopedJcodeHome::new("save-label-fallback");
     let sessions_dir = home.path.join("sessions");
