@@ -4,8 +4,9 @@
 //! several GB. We keep a sidecar cache (`~/.jcode/cache/productivity/summaries.json`)
 //! keyed by `(file_len, mtime_ns)` so a re-run only re-parses changed files.
 //! Parsing of the changed set is parallelized with rayon.
+//! Token coverage describes assistant rows in these snapshots, not live activity.
 
-use crate::model::SessionSummary;
+use crate::model::{SessionSummary, add_tokens};
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Local, Timelike};
 use rayon::prelude::*;
@@ -32,7 +33,7 @@ struct Cache {
     entries: HashMap<String, CacheEntry>,
 }
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 fn cache_path() -> Result<PathBuf> {
     let dir = jcode_storage::jcode_dir()?
@@ -210,14 +211,48 @@ struct RawMessage {
 
 #[derive(Deserialize)]
 struct RawTokenUsage {
-    #[serde(default)]
-    input_tokens: u64,
-    #[serde(default)]
-    output_tokens: u64,
-    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
-    #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    partial: bool,
+    #[serde(default)]
+    response_only: bool,
+}
+
+fn record_usage(s: &mut SessionSummary, usage: Option<&RawTokenUsage>) {
+    let Some(usage) = usage else {
+        s.token_usage_complete = false;
+        return;
+    };
+    let input = usage.input_tokens.unwrap_or(0);
+    let read = usage.cache_read_input_tokens.unwrap_or(0);
+    let write = usage.cache_creation_input_tokens.unwrap_or(0);
+    // A session can switch transports. Legacy cache counters may overlap raw
+    // input, so take the larger observation per request, not their sum.
+    let prompt = usage
+        .prompt_tokens
+        .unwrap_or_else(|| input.max(read.saturating_add(write)));
+    let complete = &mut s.token_usage_complete;
+    *complete &= !usage.partial
+        && !usage.response_only
+        && usage.input_tokens.is_some()
+        && usage.output_tokens.is_some()
+        && (usage.prompt_tokens.is_some()
+            || (usage.cache_read_input_tokens.is_none()
+                && usage.cache_creation_input_tokens.is_none()));
+    s.cache_reads_complete &= usage.cache_read_input_tokens.is_some();
+    add_tokens(&mut s.prompt_tokens, prompt, complete);
+    add_tokens(&mut s.input_tokens, input, complete);
+    add_tokens(
+        &mut s.output_tokens,
+        usage.output_tokens.unwrap_or(0),
+        complete,
+    );
+    add_tokens(&mut s.cache_read_tokens, read, complete);
+    add_tokens(&mut s.cache_creation_tokens, write, complete);
 }
 
 #[derive(Deserialize)]
@@ -239,9 +274,11 @@ enum RawBlock {
 }
 
 fn parse_session_file(path: &Path) -> Result<SessionSummary> {
-    let bytes = std::fs::read(path)?;
-    let raw: RawSession = serde_json::from_slice(&bytes)?;
-    Ok(summarize(raw))
+    parse_session(&std::fs::read(path)?)
+}
+
+pub(super) fn parse_session(bytes: &[u8]) -> Result<SessionSummary> {
+    Ok(summarize(serde_json::from_slice(bytes)?))
 }
 
 fn summarize(raw: RawSession) -> SessionSummary {
@@ -252,6 +289,8 @@ fn summarize(raw: RawSession) -> SessionSummary {
         project: raw.working_dir.as_deref().map(project_name),
         provider_key: raw.provider_key,
         model: raw.model,
+        token_usage_complete: true,
+        cache_reads_complete: true,
         ..Default::default()
     };
 
@@ -270,7 +309,10 @@ fn summarize(raw: RawSession) -> SessionSummary {
         let role = msg.role.as_deref().unwrap_or("");
         match role {
             "user" => s.user_msgs += 1,
-            "assistant" => s.assistant_msgs += 1,
+            "assistant" => {
+                s.assistant_msgs += 1;
+                record_usage(&mut s, msg.token_usage.as_ref());
+            }
             _ => {}
         }
 
@@ -280,13 +322,6 @@ fn summarize(raw: RawSession) -> SessionSummary {
             }
             s.last_ts = Some(ts.clone());
             record_time(ts, &mut s, &mut active_dates);
-        }
-
-        if let Some(tu) = &msg.token_usage {
-            s.input_tokens += tu.input_tokens;
-            s.output_tokens += tu.output_tokens;
-            s.cache_read_tokens += tu.cache_read_input_tokens.unwrap_or(0);
-            s.cache_creation_tokens += tu.cache_creation_input_tokens.unwrap_or(0);
         }
 
         for block in &msg.content {
@@ -324,6 +359,8 @@ fn summarize(raw: RawSession) -> SessionSummary {
         active_dates.insert(local.format("%Y-%m-%d").to_string());
     }
 
+    s.token_usage_complete &= s.assistant_msgs != 0;
+    s.cache_reads_complete &= s.token_usage_complete;
     s.active_dates = active_dates.into_iter().collect();
     s
 }
