@@ -39,10 +39,6 @@ use jcode_message_types::{ContentBlock, Message};
 
 use crate::image_normalize::{normalize_image_bytes, sniff_provider_media_type};
 
-mod history;
-pub(crate) use history::ImageWindow;
-pub use history::compact_request_images;
-
 /// Prefix of the label the agent emits after an image attached to a tool
 /// result (see `agent::tools`). Folded together with an omitted image.
 const TOOL_IMAGE_LABEL_PREFIX: &str = "[Attached image associated with the preceding tool result: ";
@@ -85,7 +81,11 @@ fn omit_image_block(content: &mut Vec<ContentBlock>, index: usize, marker: Strin
 
 /// Rebuild only affected bodies. Mutating SharedContent in place would copy
 /// every multi-megabyte base64 string just to throw it away on each request.
-fn omit_oldest_images(messages: &mut [Message], mut count: usize, marker: impl Fn(&str) -> String) {
+pub(crate) fn omit_oldest_images(
+    messages: &mut [Message],
+    mut count: usize,
+    marker: impl Fn(&str) -> String,
+) {
     for message in messages {
         if count == 0 {
             break;
@@ -151,7 +151,7 @@ pub(crate) fn filter_unsupported_outbound_images(
 }
 
 /// Max edge (px) allowed when a request carries more than this many images.
-const MANY_IMAGE_THRESHOLD: usize = 20;
+pub(crate) const MANY_IMAGE_THRESHOLD: usize = 20;
 /// Per-image max edge when a request carries `> MANY_IMAGE_THRESHOLD` images.
 const MANY_IMAGE_MAX_EDGE: u32 = 2000;
 /// Per-image max edge when a request carries `<= MANY_IMAGE_THRESHOLD` images.

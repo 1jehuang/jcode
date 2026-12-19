@@ -64,7 +64,7 @@ fn current_attachment_set_is_not_split_or_erased_but_older_replay_is_limited() {
     let request = manager.messages_for_api_with(&history);
     assert!(request[0].content.shares_storage_with(&current.content));
     let mut summary = history.clone();
-    crate::provider::image_clamp::ImageWindow::compact_summary(&mut summary);
+    crate::compaction::image_history::ImageWindow::compact_summary(&mut summary);
     assert!(image_sizes(&summary).len() <= 20);
 
     history.push(Message::assistant_text("checked"));

@@ -1,6 +1,7 @@
 //! Request-only screenshot compaction. The saved transcript has its own, much
 //! larger storage budget and may contain user attachments we must not erase.
-use super::{ContentBlock, MANY_IMAGE_THRESHOLD, Message, omit_oldest_images};
+use super::{ContentBlock, Message};
+use crate::provider::image_clamp::{MANY_IMAGE_THRESHOLD, omit_oldest_images};
 use jcode_compaction_core::{CHARS_PER_TOKEN, IMAGE_TOKEN_COST, PAYLOAD_IMAGE_CHAR_BUDGET};
 use std::collections::VecDeque;
 

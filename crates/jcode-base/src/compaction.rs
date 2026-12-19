@@ -17,7 +17,6 @@
 
 use crate::message::{ContentBlock, Message, Role};
 use crate::provider::Provider;
-pub use crate::provider::image_clamp::compact_request_images;
 use crate::provider::openai_request::{
     openai_encrypted_content_fallback_summary, openai_encrypted_content_is_sendable,
 };
@@ -73,6 +72,8 @@ struct HardThresholdWait {
 #[path = "compaction/active_char_estimate.rs"]
 mod active_char_estimate;
 use active_char_estimate::ActiveCharEstimate;
+mod image_history;
+pub use image_history::compact_request_images;
 
 /// Manages background compaction of conversation context.
 ///

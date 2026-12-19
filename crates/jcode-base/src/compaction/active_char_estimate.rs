@@ -1,5 +1,5 @@
+use super::image_history::ImageWindow;
 use super::{ContentBlock, Message, content_char_count};
-use crate::provider::image_clamp::ImageWindow;
 
 /// Rolling character-count estimate for the active (non-compacted) message
 /// suffix.

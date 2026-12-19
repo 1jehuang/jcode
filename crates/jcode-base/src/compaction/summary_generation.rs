@@ -30,7 +30,7 @@ pub(super) async fn generate_compaction_artifact(
     }
 
     // Native compaction also sends the original multimodal conversation.
-    crate::provider::image_clamp::ImageWindow::compact_summary(&mut messages);
+    image_history::ImageWindow::compact_summary(&mut messages);
     if let Ok(native) = provider
         .native_compact(
             &messages,
