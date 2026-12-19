@@ -63,7 +63,6 @@ fn agent_edited_paths_come_from_transcript_edit_tools() {
 /// dot on exactly the file its transcript edited.
 #[test]
 fn changes_widget_end_to_end_on_real_git_repo() {
-    use std::process::Command;
     let _lock = scroll_render_test_lock();
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().canonicalize().unwrap();
