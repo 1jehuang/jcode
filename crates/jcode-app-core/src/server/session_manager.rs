@@ -35,6 +35,48 @@ pub(crate) struct SessionManager {
 #[path = "session_manager_tests.rs"]
 mod tests;
 
+/// F2 can start a fresh daemon before the old one finishes its EOF cleanup.
+pub(crate) fn another_daemon_owns_session(session_id: &str) -> bool {
+    let Some(dir) = crate::storage::active_pids_dir() else {
+        return false;
+    };
+    let marker = match std::fs::read_to_string(dir.join(session_id)) {
+        Ok(marker) => marker,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Could not read active PID for {session_id}: {error}"
+            ));
+            return false;
+        }
+    };
+    match marker.trim().parse::<u32>() {
+        Ok(pid) => pid != std::process::id(),
+        Err(error) => {
+            crate::logging::warn(&format!("Invalid active PID for {session_id}: {error}"));
+            false
+        }
+    }
+}
+
+/// Remove a live server session and its process-presence marker as one
+/// lifecycle operation. Server-owned sessions all share the long-running
+/// server PID, so leaving the marker behind makes presence UIs count the
+/// removed session forever.
+pub(crate) async fn remove_session_entry(
+    sessions: &super::SessionAgents,
+    session_id: &str,
+) -> Option<AgentHandle> {
+    let removed = sessions.remove(session_id).await;
+    if removed.is_some() {
+        if !another_daemon_owns_session(session_id) {
+            crate::storage::unregister_active_pid(session_id);
+        }
+        crate::session_env::remove_session_env(session_id);
+    }
+    removed
+}
+
 impl SessionManager {
     pub(super) fn new() -> Self {
         Self::default()

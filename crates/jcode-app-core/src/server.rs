@@ -112,7 +112,6 @@ use self::swarm_persistence::{
     swarm_operation_lock,
 };
 use self::util::get_shared_mcp_pool;
-use crate::agent::Agent;
 use crate::ambient_runner::AmbientRunnerHandle;
 use crate::bus::{Bus, BusEvent};
 use crate::protocol::{NotificationType, ServerEvent};
@@ -132,10 +131,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, OnceCell, RwLock, broadcast, mpsc};
+use tokio::sync::{OnceCell, RwLock, broadcast, mpsc};
 
 mod session_manager;
-pub(super) use session_manager::SessionManager;
+pub(crate) use session_manager::another_daemon_owns_session;
+pub(super) use session_manager::{SessionManager, remove_session_entry};
 pub(super) type SessionAgents = Arc<SessionManager>;
 pub(super) type ChannelSubscriptions =
     Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
@@ -152,32 +152,6 @@ async fn has_live_headless_worker(sessions: &SessionAgents, swarm_state: &SwarmS
         .await
         .values()
         .any(|member| member.is_headless && live_sessions.contains(&member.session_id))
-}
-
-/// F2 can start a fresh daemon before the old one finishes its EOF cleanup.
-pub(crate) fn another_daemon_owns_session(session_id: &str) -> bool {
-    crate::storage::active_pids_dir()
-        .and_then(|dir| std::fs::read_to_string(dir.join(session_id)).ok())
-        .and_then(|pid| pid.trim().parse::<u32>().ok())
-        .is_some_and(|pid| pid != std::process::id())
-}
-
-/// Remove a live server session and its process-presence marker as one
-/// lifecycle operation. Server-owned sessions all share the long-running
-/// server PID, so leaving the marker behind makes presence UIs count the
-/// removed session forever.
-pub(super) async fn remove_session_entry(
-    sessions: &SessionAgents,
-    session_id: &str,
-) -> Option<Arc<Mutex<Agent>>> {
-    let removed = sessions.remove(session_id).await;
-    if removed.is_some() {
-        if !another_daemon_owns_session(session_id) {
-            crate::storage::unregister_active_pid(session_id);
-        }
-        crate::session_env::remove_session_env(session_id);
-    }
-    removed
 }
 
 /// Keep session presence locked until the synchronous registry update finishes.
