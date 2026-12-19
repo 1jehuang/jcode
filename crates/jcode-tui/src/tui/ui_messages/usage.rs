@@ -277,16 +277,18 @@ impl<'a> ProviderCard<'a> {
         let title_rows = wrap_words(title, inner);
         let (top, status_in_border) =
             card_top_border(&title_rows[0], status.clone(), box_width, border);
-        // The qualifier can be the only difference between two logins.
-        let mut body: Vec<_> = title_rows
-            .into_iter()
-            .skip(1)
-            .map(|part| Line::from(Span::styled(part, Style::default().fg(dim_color()))))
-            .collect();
+        let mut body = Vec::new();
         if !status_in_border {
-            // No room beside the title: put the status below it instead.
+            // Keep the status in the first row even on multi-row account names.
             body.extend(usage_wrap_lines(vec![Line::from(status)], inner));
         }
+        // The qualifier can be the only difference between two logins.
+        body.extend(
+            title_rows
+                .into_iter()
+                .skip(1)
+                .map(|part| Line::from(Span::styled(part, Style::default().fg(dim_color())))),
+        );
         body.extend(self.body_lines(inner, display_used));
         let mut lines = vec![top];
         for line in body {
@@ -706,21 +708,24 @@ fn card_top_border(
     border: Style,
 ) -> (Line<'static>, bool) {
     let status_width: usize = status.iter().map(|span| span.width()).sum();
-    // Frame and padding take 8 cells, plus at least one cell of border rule.
     let title_line = Line::from(card_title_spans(title));
-    let with_status = box_width > 8 + title_line.width() + status_width;
+    // Spend decorative cells before moving status or losing a login name.
+    let space = box_width.saturating_sub(title_line.width() + status_width);
     let mut spans = vec![Span::styled("╭─ ", border)];
     spans.extend(title_line.spans.iter().cloned());
-    if with_status {
-        let fill = box_width - 8 - title_line.width() - status_width;
-        spans.push(Span::styled(format!(" {} ", "─".repeat(fill)), border));
+    if space >= 9 {
+        spans.push(Span::styled(format!(" {} ", "─".repeat(space - 8)), border));
         spans.extend(status);
         spans.push(Span::styled(" ─╮", border));
+    } else if space >= 6 {
+        spans.push(Span::raw(" ".repeat(space - 5)));
+        spans.extend(status);
+        spans.push(Span::styled(" ╮", border));
     } else {
         let fill = box_width.saturating_sub(5 + title_line.width()).max(1);
         spans.push(Span::styled(format!(" {}╮", "─".repeat(fill)), border));
     }
-    (Line::from(spans), with_status)
+    (Line::from(spans), space >= 6)
 }
 
 /// Dim note text with `code` spans picked out in the accent color, so slash
