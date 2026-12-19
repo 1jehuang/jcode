@@ -2,10 +2,14 @@
 
 use super::*;
 use std::sync::mpsc;
+use std::task::Waker;
 
 mod input;
+mod job;
 mod open;
-pub(super) use input::Input;
+mod status;
+pub(super) use input::Events;
+pub(super) use job::Job;
 
 #[cfg(target_os = "linux")]
 #[path = "replacement.rs"]
@@ -112,6 +116,7 @@ pub(super) fn run() -> Result<()> {
 
 fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: bool) -> Result<()> {
     let (mut screen, mut view) = Screen::open()?;
+    let mut events = Events::new();
     let demo = state.demo;
     if onboarding {
         view.tabs[0] %= onboarding_dash::FILTERS.len();
@@ -124,15 +129,16 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
     }
     // The first request runs in this poller too. Opening the terminal never
     // waits on a gateway, and startup does not issue two back-to-back reads.
-    let refresh = (!demo).then(|| {
-        start_status(
+    let poller = (!demo).then(|| {
+        status::Poller::start(
             shared.clone(),
             displayed.gateway_url.clone(),
             admin_token.clone(),
+            events.waker.clone(),
         )
     });
-    let mut history = history::Poller::default();
-    let mut loader = open::Loader::default();
+    let mut history = history::Poller::new(events.waker.clone());
+    let mut loader = open::Loader::new(events.waker.clone());
     let mut viewport = session_columns::Viewport::default();
     let mut dirty = true;
     let mut next_draw = Instant::now();
@@ -152,11 +158,14 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
         }
         manual = false;
         if let Some(result) = loader.poll() {
-            let shown = result.and_then(|ready| ready.show(&mut screen));
+            let shown = result.and_then(|ready| {
+                events.suspend();
+                ready.show(&mut screen)
+            });
             displayed.notice = shown.err().map(|e| format!("{e:#}"));
             dirty = true;
         }
-        dirty |= displayed.sync(&shared, Instant::now() >= next_draw);
+        dirty |= displayed.sync(&shared, Instant::now() >= next_draw, poller.as_ref());
         if dirty {
             view.clamp_cursors(&displayed, onboarding);
             let mut animated = false;
@@ -170,20 +179,27 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
             next_draw = Instant::now()
                 + if animated {
                     SPINNER_TICK
+                } else if !demo && displayed.snapshot.is_some() && displayed.last_error.is_none() {
+                    // The next request starts one second after publication.
+                    // Let it update the clocks instead of flashing an old
+                    // frame just before it arrives. Slow reads still age.
+                    Duration::from_millis(1150)
                 } else {
                     Duration::from_secs(1)
                 };
             dirty = false;
         }
-        // Crossterm wakes immediately on input. Only check background work on
-        // timeouts, not a complete clone and render of an unchanged screen.
-        let wait = next_draw.saturating_duration_since(Instant::now());
-        let check_ms = if loader.pending() || displayed.poll_count == 0 && !demo {
-            10
-        } else {
-            50
-        };
-        let input = Input::read(wait.min(Duration::from_millis(check_ms)))?;
+        let mut deadline = next_draw;
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &screen.watcher {
+            deadline = deadline.min(watch.deadline());
+        }
+        if view.history_visible()
+            && let Some(next) = history.deadline()
+        {
+            deadline = deadline.min(next);
+        }
+        let input = events.read(deadline.saturating_duration_since(Instant::now()))?;
         dirty |= input.resized;
         for key in input.keys {
             if key.code == KeyCode::Enter {
@@ -225,13 +241,8 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
                 dirty |= displayed.notice.take().is_some();
             }
         }
-        if manual && let Some(tx) = &refresh {
-            match tx.try_send(()) {
-                Ok(()) | Err(mpsc::TrySendError::Full(())) => {}
-                Err(mpsc::TrySendError::Disconnected(())) => {
-                    anyhow::bail!("dashboard poller stopped")
-                }
-            }
+        if manual && let Some(poller) = &poller {
+            poller.refresh()?;
         }
     }
 }
@@ -239,7 +250,7 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
 impl DashboardState {
     /// Pollers own the latest telemetry. Notices, history and Enter selection
     /// belong to the UI and stay consistent with the last frame until a swap.
-    fn sync(&mut self, shared: &Mutex<Self>, tick: bool) -> bool {
+    fn sync(&mut self, shared: &Mutex<Self>, tick: bool, poller: Option<&status::Poller>) -> bool {
         let latest = dashboard_lock(shared);
         if !tick && self.poll_count == latest.poll_count {
             return false;
@@ -250,6 +261,15 @@ impl DashboardState {
             ..latest.clone()
         };
         drop(latest);
+        if let Some(poller) = poller
+            && let Some(old) = self.snapshot.take()
+            && !next
+                .snapshot
+                .as_ref()
+                .is_some_and(|new| Arc::ptr_eq(&old, new))
+        {
+            poller.retire(old);
+        }
         *self = next;
         true
     }
@@ -269,27 +289,6 @@ impl DashboardState {
             }
         }
     }
-}
-
-fn start_status(
-    shared: Arc<Mutex<DashboardState>>,
-    url: String,
-    token: Option<String>,
-) -> mpsc::SyncSender<()> {
-    let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        loop {
-            let result = fetch_status(&url, token.as_deref()).map(Snapshot::prepare);
-            let retired = dashboard_lock(&shared).publish(result);
-            drop(retired);
-            if let Err(mpsc::RecvTimeoutError::Disconnected) =
-                rx.recv_timeout(Duration::from_secs(1))
-            {
-                break;
-            }
-        }
-    });
-    tx
 }
 
 pub(super) fn dashboard_lock(
@@ -409,20 +408,20 @@ mod tests {
         };
         let list = view.history.clone();
         let original = Snapshot::prepare(demo_snapshot());
-        assert!(!view.sync(&shared, false));
-        assert!(view.sync(&shared, true));
+        assert!(!view.sync(&shared, false, None));
+        assert!(view.sync(&shared, true, None));
         assert!(
             dump(&View::default(), &view, 120, 30)
                 .unwrap()
                 .contains("Connecting")
         );
         dashboard_lock(&shared).publish(Ok(original.clone()));
-        assert!(view.sync(&shared, false));
-        assert!(!view.sync(&shared, false));
+        assert!(view.sync(&shared, false, None));
+        assert!(!view.sync(&shared, false, None));
         assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
         dashboard_lock(&shared).last_fetch_unix_s = 123;
         dashboard_lock(&shared).publish(Err(anyhow::anyhow!("timeout")));
-        assert!(view.sync(&shared, false));
+        assert!(view.sync(&shared, false, None));
         assert_eq!(view.last_fetch_unix_s, 123);
         assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
         assert!(
@@ -431,7 +430,7 @@ mod tests {
                 .contains("Stale")
         );
         dashboard_lock(&shared).publish(Ok(Snapshot::prepare(demo_snapshot())));
-        assert!(view.sync(&shared, false));
+        assert!(view.sync(&shared, false, None));
         assert!(!Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
         assert!(view.last_error.is_none());
         assert!(Arc::ptr_eq(&view.history, &list));

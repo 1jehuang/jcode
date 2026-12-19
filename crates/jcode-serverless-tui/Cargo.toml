@@ -13,7 +13,8 @@ jcode-provider-metadata = { path = "../jcode-provider-metadata" }
 jcode-env = { path = "../jcode-env" }
 chrono = "0.4"
 anyhow = "1"
-crossterm = "0.28"
+crossterm = { version = "0.28", features = ["event-stream"] }
+futures-core = "0.3"
 jcode-serverless = { path = "../jcode-serverless" }
 ratatui = "0.29"
 semver = "1"

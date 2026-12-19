@@ -48,6 +48,9 @@ impl Watch {
             next: Instant::now(),
         })
     }
+    pub(super) fn deadline(&self) -> Instant {
+        self.next
+    }
     pub(super) fn changed(&mut self) -> bool {
         let now = Instant::now();
         if now < self.next {
