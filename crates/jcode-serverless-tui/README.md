@@ -4,6 +4,20 @@ On Linux, the interactive dashboard checks its launch path once per second. Inst
 
 On replacement the dashboard leaves raw mode and the alternate screen, then executes the new image in the same PID and terminal with the original arguments and environment. Card focus, selected tabs, cursors and zoom are carried across. A missing path is ignored. If exec fails, the old dashboard resumes and will not retry that inode. Install another replacement to retry. Dump mode and non-Linux systems do not watch for updates.
 
+## Responsiveness and refreshes
+
+The interactive dashboard accepts keys while the first status request is pending. Status polls run independently of EC2 checks. A failed poll keeps the last good rows and marks them **Stale**. History fetches its list only when visible. Press `r` for a refresh. Repeated requests are coalesced.
+
+While **Loading session** is shown, `Esc` or moving the selection cancels opening the viewer. An in-flight read may still finish, but it will not open the cancelled session. `q` quits without waiting for the read. `--demo` needs no gateway or AWS access.
+
+To measure frame costs offline with 500 workers, 5,000 historical sessions and 10,000 onboarding events, run:
+
+```sh
+justrust test --locked --profile selfdev -p jcode-serverless-tui large_dashboard_frames -- --ignored --nocapture
+```
+
+This reports median and p95 times to acquire a frame snapshot and redraw a 220×60 test terminal. It excludes polling, index construction and terminal I/O.
+
 ## Sessions card
 
 `TOKENS` uses `12K↑ 840↓` for 12,000 input and 840 output tokens. Input is cyan, output is violet, and measured API estimates are gold. Missing values stay gray. K, M and B mean thousand, million and billion. Older records with only a combined measurement show `total`, never an invented split. Prompt counts in `LAST PROMPT` are red under 10, yellow under 50, green at 50 or more. `TOKENS` and `API EST $` are session totals through the last completed turn. The dollar amount estimates API-equivalent cost in USD, not an invoice, subscription charge, or AWS hosting cost. `MODEL/PROVIDER` (model first) identifies the last completed turn's route, even if earlier turns used another model. Older gateways can supply the last observed provider without a model or usage totals. A dash means unavailable, not zero. Narrow terminals hide `DIR / REPO` first so usage stays visible.

@@ -124,30 +124,47 @@ pub(super) fn run(demo: bool, size: Option<(u16, u16)>) -> Result<()> {
     // At most one read in flight, including when the operator presses r repeatedly.
     let mut pending: Option<JoinHandle<ecs::Read<Vec<Task>>>> = None;
     let mut next = Instant::now();
+    let mut next_draw = next;
+    let mut dirty = true;
     loop {
         if screen.reload(&view)?.is_some() {
             dashboard.error = Some("Dashboard reload failed");
+            dirty = true;
         }
         if let Some(job) = pending.take_if(|job| job.is_finished()) {
             let result = job.join().unwrap_or(Err("Sandbox reader stopped"));
             dashboard.update(&mut view, result, now_unix_s());
             next = Instant::now() + REFRESH;
+            dirty = true;
         }
         if !demo && pending.is_none() && Instant::now() >= next {
             pending = Some(std::thread::spawn(ecs::fetch));
+            dirty = true;
         }
-        screen
-            .terminal
-            .draw(|f| render::draw(f, &dashboard, &view, pending.is_some()))?;
-        if let Some(key) = runtime::next_key()? {
+        if dirty || Instant::now() >= next_draw {
+            screen
+                .terminal
+                .draw(|f| render::draw(f, &dashboard, &view, pending.is_some()))?;
+            next_draw = Instant::now() + Duration::from_secs(1);
+        }
+        let mut wait = next_draw.saturating_duration_since(Instant::now());
+        if pending.is_some() {
+            wait = wait.min(Duration::from_millis(50));
+        } else if !demo {
+            wait = wait.min(next.saturating_duration_since(Instant::now()));
+        }
+        let input = runtime::Input::read(wait)?;
+        dirty = input.resized;
+        for key in input.keys {
+            let before = view;
             let mut refresh = false;
             if !dashboard.on_key(&mut view, key, &mut refresh) {
-                break;
+                return screen.close();
             }
+            dirty |= view != before;
             if refresh {
                 next = Instant::now();
             }
         }
     }
-    screen.close()
 }

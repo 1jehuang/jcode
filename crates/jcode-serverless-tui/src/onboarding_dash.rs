@@ -172,25 +172,9 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     let block = card(vec![bold("Jcode Onboarding", HEADER)], false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut row1: Spans = if state.demo {
-        pill("Demo", Tone::Warn)
-    } else if state.snapshot.is_some() {
-        pill(
-            if state.poll_count % 2 == 0 {
-                "Online"
-            } else {
-                "Online ·"
-            },
-            Tone::Ok,
-        )
-    } else {
-        pill("Offline", Tone::Bad)
-    };
+    let mut row1 = state.status_pill();
     row1.push(s(format!("  {}", state.gateway_url), MUTED));
-    if !state.demo && state.last_fetch_unix_s > 0 {
-        let age = now_unix_s().saturating_sub(state.last_fetch_unix_s);
-        row1.push(s(format!("  ·  live 1s ({age}s)"), FAINT));
-    }
+    state.status_age(&mut row1);
     let row2: Spans = if let Some(note) = &state.notice {
         vec![s(note.clone(), WARN)]
     } else if let Some(snap) = &state.snapshot {
@@ -404,11 +388,7 @@ mod tests {
             gateway_url: "http://demo".into(),
             demo: true,
             snapshot: Some(Snapshot::prepare(demo_snapshot())),
-            billing: Default::default(),
-            aws_host: None,
-            last_error: None,
-            last_fetch_unix_s: 0,
-            poll_count: 0,
+            ..Default::default()
         }
     }
 

@@ -1,8 +1,8 @@
 //! "History" tab: saved gateway transcripts and last-observed client displays.
 //!
 //! Data comes from the admin-only `GET /v1/admin/sessions` endpoint, polled in
-//! the background every few seconds. The gateway caches parsed summaries, so
-//! repeated polls stay cheap.
+//! the background only while this tab is visible. The displayed list stays
+//! immutable until the next sorted result is ready.
 
 use super::*;
 use jcode_serverless::gateway::session_index::SavedSessionSummary;
@@ -12,16 +12,6 @@ pub(super) struct Saved {
     pub sessions: Vec<SavedSessionSummary>,
     pub error: Option<String>,
     pub loaded: bool,
-}
-
-static SAVED: Mutex<Saved> = Mutex::new(Saved {
-    sessions: Vec::new(),
-    error: None,
-    loaded: false,
-});
-
-fn saved() -> std::sync::MutexGuard<'static, Saved> {
-    SAVED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn display_only(row: &SavedSessionSummary) -> bool {
@@ -34,7 +24,7 @@ fn background(row: &SavedSessionSummary) -> bool {
 }
 
 impl Saved {
-    fn replace(&mut self, mut sessions: Vec<SavedSessionSummary>) {
+    fn new(mut sessions: Vec<SavedSessionSummary>) -> Self {
         sessions.sort_by_cached_key(|s| {
             (
                 background(s),
@@ -42,14 +32,15 @@ impl Saved {
                 display_only(s),
             )
         });
-        self.sessions = sessions;
-        self.loaded = true;
-        self.error = None;
+        Self {
+            sessions,
+            loaded: true,
+            error: None,
+        }
     }
 }
 
-pub(super) fn selected_session(cursor: usize) -> Option<(String, String)> {
-    let saved = saved();
+pub(super) fn selected_session(saved: &Saved, cursor: usize) -> Option<(String, String)> {
     let row = saved
         .sessions
         .get(cursor)
@@ -57,70 +48,67 @@ pub(super) fn selected_session(cursor: usize) -> Option<(String, String)> {
     Some((row.tenant_id.clone(), row.session_id.clone()))
 }
 
-/// GET an admin endpoint and return the body.
-fn admin_get(gateway_url: &str, token: Option<&str>, path: &str) -> Result<Vec<u8>> {
-    let header = |tok: &str| format!("{}: {tok}", jcode_serverless::gateway::ADMIN_TOKEN_HEADER);
-    if gateway_url.starts_with("https://") {
-        let mut cmd = jcode_env::command("curl");
-        cmd.args(["-skfS", "--max-time", "10"]);
-        if let Some(tok) = token {
-            cmd.args(["-H", &header(tok)]);
-        }
-        cmd.arg(format!("{}{path}", gateway_url.trim_end_matches('/')));
-        let out = cmd.output()?;
-        if !out.status.success() {
-            anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-        }
-        return Ok(out.stdout);
-    }
-    let addr = gateway_url
-        .strip_prefix("http://")
-        .unwrap_or(gateway_url)
-        .trim_end_matches('/');
-    let mut stream = TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n");
-    if let Some(tok) = token {
-        req.push_str(&header(tok));
-        req.push_str("\r\n");
-    }
-    req.push_str("Connection: close\r\n\r\n");
-    stream.write_all(req.as_bytes())?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow::anyhow!("malformed HTTP response"))?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    if !head.starts_with("HTTP/1.1 200") {
-        anyhow::bail!(
-            "gateway returned {}",
-            head.lines().next().unwrap_or("error")
-        );
-    }
-    Ok(raw[split + 4..].to_vec())
+/// The UI owns the schedule. There is at most one read in flight, including
+/// when the operator repeatedly switches tabs or requests a manual refresh.
+#[derive(Default)]
+pub(super) struct Poller {
+    pending: Option<std::thread::JoinHandle<Result<Saved>>>,
+    next: Option<Instant>,
 }
 
-/// Background poller. Older gateways without the endpoint show an explanation.
-pub(super) fn start(gateway_url: String, token: Option<String>) {
-    std::thread::spawn(move || {
-        loop {
-            let result = admin_get(&gateway_url, token.as_deref(), "/v1/admin/sessions")
-                .and_then(|body| Ok(serde_json::from_slice::<Vec<SavedSessionSummary>>(&body)?));
-            {
-                let mut s = saved();
-                match result {
-                    Ok(list) => s.replace(list),
-                    Err(e) => {
-                        s.loaded = true;
-                        s.error = Some(e.to_string());
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_secs(5));
+impl Poller {
+    pub fn update(
+        &mut self,
+        displayed: &mut DashboardState,
+        visible: bool,
+        refresh: bool,
+        token: Option<&str>,
+    ) -> bool {
+        let Some(result) = self.poll(visible, refresh, &displayed.gateway_url, token) else {
+            return false;
+        };
+        let saved = match result {
+            Ok(saved) => saved,
+            Err(e) if displayed.history.sessions.is_empty() => Saved {
+                error: Some(e.to_string()),
+                loaded: true,
+                ..Default::default()
+            },
+            // A transient failure must not discard a usable list or change Enter's target.
+            Err(_) => return false,
+        };
+        displayed.history = Arc::new(saved);
+        visible
+    }
+
+    fn poll(
+        &mut self,
+        visible: bool,
+        refresh: bool,
+        url: &str,
+        token: Option<&str>,
+    ) -> Option<Result<Saved>> {
+        if let Some(job) = self.pending.take_if(|j| j.is_finished()) {
+            self.next = Some(Instant::now() + Duration::from_secs(5));
+            return Some(
+                job.join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("History reader stopped"))),
+            );
         }
-    });
+        if visible
+            && self.pending.is_none()
+            && (refresh || self.next.is_none_or(|t| Instant::now() >= t))
+        {
+            let url = url.to_owned();
+            let token = token.map(str::to_owned);
+            self.pending = Some(std::thread::spawn(move || {
+                let body = admin_get(&url, token.as_deref(), "/v1/admin/sessions", 10)
+                    .map_err(|_| anyhow::anyhow!("could not load saved sessions from gateway"))?;
+                Ok(Saved::new(serde_json::from_slice(&body)?))
+            }));
+        }
+        None
+    }
 }
 
 /// Word-wraps `text` into lines of at most `width` cells.
@@ -128,12 +116,15 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.lines() {
         let mut line = String::new();
+        let mut used = 0;
         for word in para.split_whitespace() {
-            let need = unicode_width::UnicodeWidthStr::width(line.as_str())
-                + usize::from(!line.is_empty())
-                + unicode_width::UnicodeWidthStr::width(word);
+            let word_width = unicode_width::UnicodeWidthStr::width(word);
+            let need = used + usize::from(!line.is_empty()) + word_width;
             if need > width && !line.is_empty() {
                 out.push(std::mem::take(&mut line));
+                used = word_width;
+            } else {
+                used = need;
             }
             if !line.is_empty() {
                 line.push(' ');
@@ -145,8 +136,14 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-pub(super) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usize, focused: bool) {
-    let saved = saved();
+pub(super) fn render(
+    frame: &mut Frame,
+    area: Rect,
+    snap: &Snapshot,
+    saved: &Saved,
+    cursor: usize,
+    focused: bool,
+) {
     let now = now_unix_s();
     if saved.sessions.is_empty() {
         let msg = match (&saved.error, saved.loaded) {
@@ -307,6 +304,19 @@ mod tests {
     use jcode_serverless::gateway::session_index::SavedSessionTurn;
 
     #[test]
+    fn hidden_or_fresh_history_does_not_start_a_read() {
+        let mut poller = Poller::default();
+        let mut displayed = DashboardState::default();
+        for refresh in [false, true] {
+            assert!(!poller.update(&mut displayed, false, refresh, None));
+            assert!(poller.pending.is_none());
+        }
+        poller.next = Some(Instant::now() + Duration::from_secs(60));
+        assert!(!poller.update(&mut displayed, true, false, None));
+        assert!(poller.pending.is_none());
+    }
+
+    #[test]
     fn history_tab_lists_sessions_and_previews_newest_turns() {
         let chat = SavedSessionSummary {
             tenant_id: "t1".into(),
@@ -345,19 +355,22 @@ mod tests {
             updated_at_unix_s: chat.updated_at_unix_s - 1,
             ..Default::default()
         };
-        saved().replace(vec![worker.clone(), display, chat]);
+        let saved = Saved::new(vec![worker.clone(), display, chat]);
         let backend = TestBackend::new(120, 20);
         assert_eq!(
-            selected_session(0),
+            selected_session(&saved, 0),
             Some(("t1".into(), "session_fox_1".into()))
         );
-        assert_eq!(selected_session(1).unwrap().1, "idle");
-        assert_eq!(selected_session(usize::MAX).unwrap().1, worker.session_id);
+        assert_eq!(selected_session(&saved, 1).unwrap().1, "idle");
+        assert_eq!(
+            selected_session(&saved, usize::MAX).unwrap().1,
+            worker.session_id
+        );
         let mut terminal = Terminal::new(backend).unwrap();
         let snap = Snapshot::prepare(demo_snapshot());
         let mut frame = |cursor| -> String {
             terminal
-                .draw(|f| render(f, f.area(), &snap, cursor, true))
+                .draw(|f| render(f, f.area(), &snap, &saved, cursor, true))
                 .unwrap();
             terminal
                 .backend()

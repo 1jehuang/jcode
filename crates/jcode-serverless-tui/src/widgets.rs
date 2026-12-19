@@ -102,6 +102,23 @@ pub fn clip_str(text: &str, max_cells: usize) -> String {
     if max_cells == 0 {
         return String::new();
     }
+    // Prompts and paths are often much longer than the displayed column.
+    // For printable ASCII we only need to copy the visible prefix.
+    if text.is_ascii()
+        && !text
+            .as_bytes()
+            .iter()
+            .take(max_cells)
+            .any(u8::is_ascii_control)
+    {
+        if text.len() <= max_cells {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(max_cells + 2);
+        out.push_str(&text[..max_cells - 1]);
+        out.push('…');
+        return out;
+    }
     let clean: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -125,6 +142,16 @@ pub fn clip_str(text: &str, max_cells: usize) -> String {
     }
     out.push('…');
     out
+}
+
+#[test]
+fn clipped_previews_keep_cell_width_and_sanitize_controls() {
+    assert_eq!(clip_str("abc", 0), "");
+    assert_eq!(clip_str("abc", 1), "…");
+    assert_eq!(clip_str("abc", 3), "abc");
+    assert_eq!(clip_str(&"ab".repeat(4096), 5), "abab…");
+    assert_eq!(clip_str("a\nbc", 3), "a …");
+    assert_eq!(clip_str("界abc", 4), "界a…");
 }
 
 /// Fit spans into a single visual row of at most `max_cells`, clipping with `…`.

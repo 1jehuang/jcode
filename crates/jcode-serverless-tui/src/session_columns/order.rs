@@ -118,6 +118,10 @@ pub(crate) fn rows(
 }
 
 impl Row {
+    pub(super) fn animated(&self) -> bool {
+        self.state == State::Working && !self.background
+    }
+
     pub(crate) fn live(&self) -> bool {
         matches!(self.state, State::Working | State::Attached)
     }
@@ -134,7 +138,8 @@ impl Row {
             State::Working => {
                 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
                 let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let frame = (START.get_or_init(Instant::now).elapsed().as_millis() / 150)
+                let frame = (START.get_or_init(Instant::now).elapsed().as_millis()
+                    / SPINNER_TICK.as_millis())
                     % frames.len() as u128;
                 (format!("{} Working", frames[frame as usize]), GOOD)
             }

@@ -2,18 +2,39 @@ use super::*;
 use crate::session_columns::closed_status_color;
 
 #[test]
+fn only_a_visible_foreground_spinner_requests_fast_ticks() {
+    let snap = Snapshot::prepare(demo_snapshot());
+    let table = |page, width, cursor| {
+        session_columns::render_session_rows(&snap, width, 1, cursor, true, 100, page, None).1
+    };
+    use session_columns::SessionPage::*;
+    assert!(table(Activity, 120, 0));
+    assert!(!table(Activity, 120, usize::MAX));
+    assert!(!table(Accounts, 65, 0));
+    assert!(table(Accounts, 160, 0));
+    let state = DashboardState {
+        snapshot: Some(snap),
+        ..Default::default()
+    };
+    let mut terminal = Terminal::new(TestBackend::new(120, 34)).unwrap();
+    for tab in [1, 2, 3, 6] {
+        let view = View {
+            tabs: [tab, 0],
+            ..View::default()
+        };
+        terminal.draw(|f| assert!(!draw(f, &view, &state))).unwrap();
+    }
+}
+
+#[test]
 fn frames_share_indexes_but_new_polls_replace_the_whole_generation() {
     let mut raw = demo_snapshot();
     let mut state = DashboardState {
         snapshot: Some(Snapshot::prepare(raw.clone())),
-        notice: None,
         gateway_url: "demo".into(),
         demo: true,
-        billing: Default::default(),
-        aws_host: None,
-        last_error: None,
-        last_fetch_unix_s: 0,
         poll_count: 1,
+        ..Default::default()
     };
     let displayed = state.clone();
     let before = displayed.snapshot.as_ref().unwrap();
@@ -56,14 +77,10 @@ fn offscreen_clients_and_workers_scroll_and_timeline_stops_at_the_viewport() {
     }
     let state = DashboardState {
         snapshot: Some(snap),
-        notice: None,
         gateway_url: "demo".into(),
         demo: true,
-        billing: Default::default(),
-        aws_host: None,
-        last_error: None,
-        last_fetch_unix_s: 0,
         poll_count: 1,
+        ..Default::default()
     };
     for tab in [1, 2] {
         let view = View {
@@ -120,14 +137,10 @@ fn large_dashboard_frames() {
     }
     let state = DashboardState {
         snapshot: Some(Snapshot::prepare(snap)),
-        notice: None,
         gateway_url: "demo".into(),
         demo: true,
-        billing: Default::default(),
-        aws_host: None,
-        last_error: None,
-        last_fetch_unix_s: 0,
         poll_count: 1,
+        ..Default::default()
     };
     let mut terminal = Terminal::new(TestBackend::new(220, 60)).unwrap();
     for (label, tabs) in [
@@ -147,7 +160,11 @@ fn large_dashboard_frames() {
             view.cursor[0] = 400 + n;
             let start = Instant::now();
             let frame = state.clone();
-            terminal.draw(|f| draw(f, &view, &frame)).unwrap();
+            terminal
+                .draw(|f| {
+                    draw(f, &view, &frame);
+                })
+                .unwrap();
             drop(frame);
             if n > 0 {
                 samples.push(start.elapsed());
@@ -211,15 +228,11 @@ fn all_tenant_tables_render_email_instead_of_opaque_ids() {
         providers: vec!["anthropic".into()],
     }];
     let mut state = DashboardState {
-        notice: None,
         snapshot: Some(Snapshot::prepare(snapshot.clone())),
         gateway_url: "demo".into(),
         demo: true,
-        billing: Default::default(),
-        aws_host: None,
-        last_error: None,
-        last_fetch_unix_s: 0,
         poll_count: 1,
+        ..Default::default()
     };
     for (panel, tab) in [
         (Panel::Workers, 0),
@@ -368,11 +381,9 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
 #[test]
 fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     let state = DashboardState {
-        notice: None,
         gateway_url: "http://ec2-serverless.internal:8788".to_string(),
         demo: true,
         snapshot: Some(Snapshot::prepare(demo_snapshot())),
-        billing: Default::default(),
         aws_host: Some(AwsHostStatus {
             region: "us-east-1".to_string(),
             state: "not_provisioned".to_string(),
@@ -383,9 +394,9 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
             az: None,
             detail: "No EC2 instance named *serverless* yet".to_string(),
         }),
-        last_error: None,
         last_fetch_unix_s: now_unix_s(),
         poll_count: 1,
+        ..Default::default()
     };
     let view = View::default();
 
@@ -525,7 +536,7 @@ fn account_columns_show_current_tenant_entitlement_not_provider_or_session_plan(
 #[test]
 fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_width() {
     let snap = demo_snapshot();
-    let rows = session_columns::render_session_rows(
+    let (rows, _) = session_columns::render_session_rows(
         &Snapshot::prepare(snap),
         58,
         20,
@@ -552,7 +563,7 @@ fn execution_env_tags_follow_reported_locality_not_the_worker_name() {
         (None, "jcode-cloud"),
     ] {
         snap.session_usage[0].execution_env_local = locality;
-        let rows = session_columns::render_session_rows(
+        let (rows, _) = session_columns::render_session_rows(
             &Snapshot::prepare(snap.clone()),
             130,
             20,

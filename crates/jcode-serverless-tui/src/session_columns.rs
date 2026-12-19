@@ -775,6 +775,7 @@ pub(super) fn session_lines(
         SessionPage::Activity,
         None,
     )
+    .0
 }
 
 #[cfg(test)]
@@ -796,6 +797,7 @@ pub(super) fn account_lines(
         SessionPage::Accounts,
         None,
     )
+    .0
 }
 
 /// `(tenant, session)` of the row under `cursor` on the session pages.
@@ -814,7 +816,7 @@ pub(super) fn render_session_rows(
     now: u64,
     page: SessionPage,
     host: Option<&AwsHostStatus>,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, bool) {
     let columns = match page {
         SessionPage::Activity => Columns::new(width),
         SessionPage::Accounts => Columns::accounts(width),
@@ -856,7 +858,7 @@ pub(super) fn render_session_rows(
     let rows = &snap.rows;
     if rows.is_empty() {
         lines.push(fit_line(vec![s("No sessions recorded.", MUTED)], width));
-        return lines;
+        return (lines, false);
     }
     let selected = cursor.min(rows.len() - 1);
     let target = &rows[selected];
@@ -887,7 +889,9 @@ pub(super) fn render_session_rows(
     } else {
         None
     };
+    let mut animated = false;
     for (idx, row) in rows.iter().enumerate().skip(first).take(height) {
+        animated |= columns.0[0] != 0 && row.animated();
         let (tenant, session) = (row.tenant.as_str(), row.session.as_str());
         let (label, color) = row.status(snap, now, width);
         // Gateway-proven onboarding session (tenant had never completed a turn).
@@ -1053,7 +1057,7 @@ pub(super) fn render_session_rows(
             BAD,
         )));
     }
-    lines
+    (lines, animated)
 }
 
 /// Executor CPU share of the host over the last window, peak heap of the

@@ -1,6 +1,11 @@
 //! Dashboard startup, background polling, and terminal lifecycle.
 
 use super::*;
+use std::sync::mpsc;
+
+mod input;
+mod open;
+pub(super) use input::Input;
 
 #[cfg(target_os = "linux")]
 #[path = "replacement.rs"]
@@ -55,6 +60,7 @@ pub(super) fn run() -> Result<()> {
     let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
     let admin_token = match value("--admin-token") {
         Some(token) => Some(token),
+        None if demo && !args.iter().any(|a| a == "--logs") => None,
         None => load_admin_token()?,
     };
 
@@ -66,165 +72,223 @@ pub(super) fn run() -> Result<()> {
         );
     }
 
-    let (snapshot, last_error) = if demo {
-        (Some(demo_snapshot()), None)
-    } else {
-        match fetch_status(&gateway_url, admin_token.as_deref()) {
-            Ok(snapshot) => (Some(snapshot), None),
-            Err(error) => (None, Some(error.to_string())),
-        }
-    };
-
-    let state = DashboardState {
-        notice: None,
+    let mut state = DashboardState {
         gateway_url: gateway_url.clone(),
         demo,
-        snapshot: snapshot.map(Snapshot::prepare),
-        billing: Default::default(),
-        aws_host: None,
-        last_error,
-        last_fetch_unix_s: now_unix_s(),
-        poll_count: 1,
+        ..Default::default()
     };
-
+    if demo {
+        state.snapshot = Some(Snapshot::prepare(demo_snapshot()));
+        state.history = Arc::new(history::Saved {
+            loaded: true,
+            ..Default::default()
+        });
+    }
     if let Some((w, h)) = dump_size {
-        let view = View::default();
-        let mut dump_state = state;
-        if !onboarding {
-            dump_state.aws_host = Some(fetch_aws_host());
+        if !demo {
+            // A one-shot dump needs both results, but neither depends on the other.
+            let mut host = None;
+            let result = std::thread::scope(|scope| {
+                if !onboarding {
+                    scope.spawn(|| host = Some(aws::fetch(&aws::region())));
+                }
+                fetch_status(&gateway_url, admin_token.as_deref()).map(Snapshot::prepare)
+            });
+            state.publish(result);
+            state.aws_host = host;
         }
+        let view = View::default();
         let frame = if onboarding {
-            onboarding_dash::dump(&view, &dump_state, w, h)?
+            onboarding_dash::dump(&view, &state, w, h)?
         } else {
-            dump(&view, &dump_state, w, h)?
+            dump(&view, &state, w, h)?
         };
         print!("{frame}");
         return Ok(());
     }
 
-    let (mut screen, mut view) = Screen::open()?;
+    interactive(state, admin_token, onboarding)
+}
 
+fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: bool) -> Result<()> {
+    let (mut screen, mut view) = Screen::open()?;
+    let demo = state.demo;
+    if onboarding {
+        view.tabs[0] %= onboarding_dash::FILTERS.len();
+    }
+    let mut displayed = state.clone();
     let shared = Arc::new(Mutex::new(state));
     if !demo && !onboarding {
-        billing::start(Arc::clone(&shared));
-        history::start(gateway_url.clone(), admin_token.clone());
+        billing::start(shared.clone());
+        aws::start(shared.clone());
     }
-    let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
-
-    // Background 1s real-time gateway poller + 15s AWS EC2 host poller.
-    {
-        let shared = Arc::clone(&shared);
-        let url = gateway_url.clone();
-        let admin_token = admin_token.clone();
-        std::thread::spawn(move || {
-            let mut last_aws = Instant::now() - Duration::from_secs(60);
-            loop {
-                if !demo {
-                    match fetch_status(&url, admin_token.as_deref()) {
-                        Ok(snap) => {
-                            let snap = Snapshot::prepare(snap);
-                            let mut s = dashboard_lock(&shared);
-                            let previous = s.snapshot.replace(snap);
-                            s.last_error = None;
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                            drop(s);
-                            drop(previous);
-                        }
-                        Err(err) => {
-                            let mut s = dashboard_lock(&shared);
-                            s.last_error = Some(err.to_string());
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                        }
-                    }
-                }
-                if !onboarding && last_aws.elapsed() >= Duration::from_secs(15) {
-                    let host = fetch_aws_host();
-                    dashboard_lock(&shared).aws_host = Some(host);
-                    last_aws = Instant::now();
-                }
-                match refresh_rx.recv_timeout(Duration::from_secs(1)) {
-                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        });
-    }
-
+    // The first request runs in this poller too. Opening the terminal never
+    // waits on a gateway, and startup does not issue two back-to-back reads.
+    let refresh = (!demo).then(|| {
+        start_status(
+            shared.clone(),
+            displayed.gateway_url.clone(),
+            admin_token.clone(),
+        )
+    });
+    let mut history = history::Poller::default();
+    let mut loader = open::Loader::default();
+    let mut dirty = true;
+    let mut next_draw = Instant::now();
+    let mut manual = false;
     loop {
         if let Some(error) = screen.reload(&view)? {
-            dashboard_lock(&shared).last_error = Some(format!("Dashboard reload failed: {error}"));
+            displayed.notice = Some(format!("Dashboard reload failed: {error}"));
+            dirty = true;
         }
-        let snap = dashboard_lock(&shared).clone();
-        screen.terminal.draw(|f| {
-            if onboarding {
-                onboarding_dash::draw(f, &view, &snap)
-            } else {
-                draw(f, &view, &snap)
+        if !demo && !onboarding {
+            dirty |= history.update(
+                &mut displayed,
+                view.history_visible(),
+                manual,
+                admin_token.as_deref(),
+            );
+        }
+        manual = false;
+        if let Some(result) = loader.poll() {
+            let shown = result.and_then(|ready| ready.show(&mut screen));
+            displayed.notice = shown.err().map(|e| format!("{e:#}"));
+            dirty = true;
+        }
+        dirty |= displayed.sync(&shared, Instant::now() >= next_draw);
+        if dirty {
+            view.clamp_cursors(&displayed, onboarding);
+            let mut animated = false;
+            screen.terminal.draw(|f| {
+                if onboarding {
+                    onboarding_dash::draw(f, &view, &displayed);
+                } else {
+                    animated = draw(f, &view, &displayed);
+                }
+            })?;
+            next_draw = Instant::now()
+                + if animated {
+                    SPINNER_TICK
+                } else {
+                    Duration::from_secs(1)
+                };
+            dirty = false;
+        }
+        // Crossterm wakes immediately on input. Only check background work on
+        // timeouts, not a complete clone and render of an unchanged screen.
+        let wait = next_draw.saturating_duration_since(Instant::now());
+        let check_ms = if loader.pending() || displayed.poll_count == 0 && !demo {
+            10
+        } else {
+            50
+        };
+        let input = Input::read(wait.min(Duration::from_millis(check_ms)))?;
+        dirty |= input.resized;
+        for key in input.keys {
+            if key.code == KeyCode::Enter {
+                if !loader.pending()
+                    && let Some(notice) = loader.open(
+                        &displayed,
+                        &view,
+                        onboarding,
+                        &shared,
+                        admin_token.as_deref(),
+                    )
+                {
+                    displayed.notice = Some(notice);
+                    dirty = true;
+                }
+                continue;
             }
-        })?;
-        let mut do_refresh = false;
-        if let Some(k) = next_key()? {
-            dashboard_lock(&shared).notice = None;
-            if k.code == KeyCode::Enter
-                && (onboarding
-                    || (view.focus == Panel::Workers
-                        && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5 | 6)))
+            if key.code == KeyCode::Esc && loader.pending() {
+                loader.cancel();
+                displayed.notice = None;
+                dirty = true;
+                continue;
+            }
+            let before = view;
+            let keep_running = if onboarding {
+                onboarding_dash::on_key(&mut view, key.code, key.modifiers, &mut manual)
+            } else {
+                view.on_key(key.code, key.modifiers, &mut manual)
+            };
+            if !keep_running {
+                return screen.close();
+            }
+            view.clamp_cursors(&displayed, onboarding);
+            if view != before {
+                loader.cancel();
+                dirty = true;
+            }
+            if !loader.pending() {
+                dirty |= displayed.notice.take().is_some();
+            }
+        }
+        if manual && let Some(tx) = &refresh {
+            match tx.try_send(()) {
+                Ok(()) | Err(mpsc::TrySendError::Full(())) => {}
+                Err(mpsc::TrySendError::Disconnected(())) => {
+                    anyhow::bail!("dashboard poller stopped")
+                }
+            }
+        }
+    }
+}
+
+impl DashboardState {
+    /// Pollers own the latest telemetry. Notices, history and Enter selection
+    /// belong to the UI and stay consistent with the last frame until a swap.
+    fn sync(&mut self, shared: &Mutex<Self>, tick: bool) -> bool {
+        let latest = dashboard_lock(shared);
+        if !tick && self.poll_count == latest.poll_count {
+            return false;
+        }
+        let next = Self {
+            notice: self.notice.take(),
+            history: self.history.clone(),
+            ..latest.clone()
+        };
+        drop(latest);
+        *self = next;
+        true
+    }
+
+    /// Return the retired generation for destruction outside the short lock.
+    fn publish(&mut self, result: Result<Arc<Snapshot>>) -> Option<Arc<Snapshot>> {
+        self.poll_count = self.poll_count.wrapping_add(1);
+        match result {
+            Ok(snapshot) => {
+                self.last_fetch_unix_s = now_unix_s();
+                self.last_error = None;
+                self.snapshot.replace(snapshot)
+            }
+            Err(error) => {
+                self.last_error = Some(error.to_string());
+                None
+            }
+        }
+    }
+}
+
+fn start_status(
+    shared: Arc<Mutex<DashboardState>>,
+    url: String,
+    token: Option<String>,
+) -> mpsc::SyncSender<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        loop {
+            let result = fetch_status(&url, token.as_deref()).map(Snapshot::prepare);
+            let retired = dashboard_lock(&shared).publish(result);
+            drop(retired);
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                rx.recv_timeout(Duration::from_secs(1))
             {
-                let target = snap.snapshot.as_ref().and_then(|s| {
-                    if onboarding {
-                        onboarding_dash::selected_session(s, &view)
-                    } else if view.tabs[Panel::Workers as usize] == 6 {
-                        history::selected_session(view.cursor[Panel::Workers as usize])
-                    } else {
-                        session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
-                    }
-                    .map(|(t, id)| (s.email(&t).to_owned(), t, id))
-                });
-                if let Some((email, tenant, session)) = target {
-                    let mut refresh = {
-                        let (gateway_url, admin_token, shared, session) = (
-                            gateway_url.clone(),
-                            admin_token.clone(),
-                            Arc::clone(&shared),
-                            session.clone(),
-                        );
-                        let title = format!("{email} · {session}");
-                        let mut source = transcript::ReplaySource::new(tenant, session);
-                        move || -> Result<_> {
-                            let snapshot = dashboard_lock(&shared).snapshot.clone();
-                            let info = source.info(snapshot.as_deref().map(|s| &**s));
-                            let saved =
-                                source.fetch(&gateway_url, admin_token.as_deref(), &info)?;
-                            source.to_session(&saved, &title, &info)
-                        }
-                    };
-                    let result = refresh().and_then(|file| {
-                        screen.mode.restore()?;
-                        let shown = transcript::replay(file, &session, refresh);
-                        screen.resume()?;
-                        shown
-                    });
-                    if let Err(error) = result {
-                        dashboard_lock(&shared).notice =
-                            Some(format!("View session {session}: {error:#}"));
-                    }
-                }
-            } else if onboarding {
-                if !onboarding_dash::on_key(&mut view, k.code, k.modifiers, &mut do_refresh) {
-                    break;
-                }
-            } else if !view.on_key(k.code, k.modifiers, &mut do_refresh) {
                 break;
             }
         }
-        if do_refresh {
-            refresh_tx.send(()).context("dashboard poller stopped")?;
-        }
-    }
-
-    screen.close()
+    });
+    tx
 }
 
 pub(super) fn dashboard_lock(
@@ -237,18 +301,8 @@ pub(super) fn dashboard_lock(
     })
 }
 
-pub(super) fn next_key() -> Result<Option<event::KeyEvent>> {
-    if event::poll(Duration::from_millis(150))?
-        && let Event::Key(k) = event::read()?
-        && k.kind == KeyEventKind::Press
-    {
-        return Ok(Some(k));
-    }
-    Ok(None)
-}
-
 pub(super) struct Screen {
-    pub terminal: Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
+    pub terminal: Terminal<ratatui::backend::CrosstermBackend<std::io::BufWriter<std::io::Stdout>>>,
     mode: TerminalMode,
     #[cfg(target_os = "linux")]
     watcher: Option<replacement::Watch>,
@@ -268,7 +322,8 @@ impl Screen {
         let mode = TerminalMode(true);
         let mut stdout = std::io::stdout();
         execute!(stdout, EnterAlternateScreen)?;
-        let terminal = Terminal::new(ratatui::backend::CrosstermBackend::new(stdout))?;
+        let writer = std::io::BufWriter::with_capacity(64 * 1024, stdout);
+        let terminal = Terminal::new(ratatui::backend::CrosstermBackend::new(writer))?;
         Ok((
             Self {
                 terminal,
@@ -345,17 +400,52 @@ mod tests {
     }
 
     #[test]
+    fn new_generations_wake_the_view_and_failed_polls_keep_last_good_data() {
+        let shared = Mutex::new(DashboardState::default());
+        let mut view = DashboardState {
+            notice: Some("loading".into()),
+            ..Default::default()
+        };
+        let list = view.history.clone();
+        let original = Snapshot::prepare(demo_snapshot());
+        assert!(!view.sync(&shared, false));
+        assert!(view.sync(&shared, true));
+        assert!(
+            dump(&View::default(), &view, 120, 30)
+                .unwrap()
+                .contains("Connecting")
+        );
+        dashboard_lock(&shared).publish(Ok(original.clone()));
+        assert!(view.sync(&shared, false));
+        assert!(!view.sync(&shared, false));
+        assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        dashboard_lock(&shared).last_fetch_unix_s = 123;
+        dashboard_lock(&shared).publish(Err(anyhow::anyhow!("timeout")));
+        assert!(view.sync(&shared, false));
+        assert_eq!(view.last_fetch_unix_s, 123);
+        assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        assert!(
+            dump(&View::default(), &view, 120, 30)
+                .unwrap()
+                .contains("Stale")
+        );
+        dashboard_lock(&shared).publish(Ok(Snapshot::prepare(demo_snapshot())));
+        assert!(view.sync(&shared, false));
+        assert!(!Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        assert!(view.last_error.is_none());
+        assert!(Arc::ptr_eq(&view.history, &list));
+        assert_eq!(view.notice.as_deref(), Some("loading"));
+    }
+
+    #[test]
     fn a_poisoned_dashboard_lock_keeps_the_last_snapshot_available() {
         let shared = Mutex::new(DashboardState {
             notice: None,
             gateway_url: "http://unused".into(),
             demo: true,
             snapshot: Some(Snapshot::prepare(demo_snapshot())),
-            billing: Default::default(),
-            aws_host: None,
-            last_error: None,
-            last_fetch_unix_s: 0,
             poll_count: 7,
+            ..Default::default()
         });
         let _panic = std::panic::catch_unwind(|| {
             let _guard = shared.lock().unwrap();
