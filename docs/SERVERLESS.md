@@ -528,6 +528,12 @@ a new generation ID, port and versioned release path. Keep credentials in the
 shared environment file, not inline. Only a revision `version.conf` drop-in
 is supported. Upgrade the auth proxy first if required by the release.
 
+Generation units must use `Wants=jcode-auth-proxy-parity.service`, never
+`Requires=`. With `Requires=`, any proxy restart (for example by needrestart
+after unattended upgrades) stops every generation and its switch, dropping
+in-flight turns and routing Caddy to the legacy gateway. This happened on
+2026-12-19 when the restarted proxy pointed at a missing release directory.
+
 Generated switch units require `/usr/bin/curl` with `--retry-connrefused`.
 On automatic restarts, systemd can start the switch before the gateway binds.
 The switch waits for its own private health endpoint with bounded retries,
