@@ -443,6 +443,7 @@ fn parse_openai_response_event_inner(
             response_text.metadata(event);
             return None;
         }
+        "response.in_progress" | "rate_limits.updated" => {}
         _ if !response_text.boundary.is_empty() => response_text.finish(None, &mut metadata.before),
         _ => {}
     }

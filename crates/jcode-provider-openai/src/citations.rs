@@ -43,7 +43,7 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn omit_markers(text: &str) -> String {
+pub(super) fn omit_markers(text: &str) -> String {
     if !text.contains(PREFIX) {
         return text.to_owned();
     }

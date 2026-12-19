@@ -2,7 +2,7 @@
 //! for character offsets and only use the visible text for suffix corrections.
 
 use super::{ResponseSseEvent, StreamEvent, Value};
-use crate::citations::{render_annotated_text, visible_delta};
+use crate::citations::{omit_markers, render_annotated_text, visible_delta};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default)]
@@ -12,6 +12,27 @@ struct Part {
 }
 
 impl Part {
+    fn annotate(&mut self, annotation: &Value) {
+        if annotation["type"] != "url_citation" {
+            return;
+        }
+        // A completed snapshot may repeat the event with a useful title.
+        if let Some(previous) = self.annotations.iter_mut().find(|a| {
+            a["url"] == annotation["url"]
+                && a["start_index"] == annotation["start_index"]
+                && a["end_index"] == annotation["end_index"]
+        }) {
+            if annotation["title"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                *previous = annotation.clone();
+            }
+        } else {
+            self.annotations.push(annotation.clone());
+        }
+    }
+
     fn snapshot(&mut self, text: Option<&Value>, annotations: Option<&Value>) {
         if let Some(text) = text.and_then(Value::as_str) {
             // Don't apply offsets to a different string or replace streamed
@@ -23,7 +44,9 @@ impl Part {
             }
         }
         if let Some(annotations) = annotations.and_then(Value::as_array) {
-            self.annotations.extend(annotations.iter().cloned());
+            for annotation in annotations {
+                self.annotate(annotation);
+            }
         }
     }
 }
@@ -90,7 +113,7 @@ impl ResponseText {
         self.output_index = self.output_index.or(event.output_index);
         let part = self.parts.entry(index).or_default();
         if let Some(annotation) = event.annotation {
-            part.annotations.push(annotation);
+            part.annotate(&annotation);
         }
         if let Some(snapshot) = event.part
             && matches!(
@@ -167,6 +190,10 @@ impl ResponseText {
                 .and_then(Value::as_array)
             && let Some((_, item)) = output.iter().enumerate().rev().find(|(i, item)| {
                 item.get("type").and_then(Value::as_str) == Some("message")
+                    && matches!(
+                        item.get("role").and_then(Value::as_str),
+                        None | Some("assistant")
+                    )
                     && message.matches(item.get("id").and_then(Value::as_str), Some(*i as u64))
             })
         {
@@ -192,10 +219,19 @@ impl ResponseText {
     fn rendered(&self) -> String {
         let mut rendered = String::new();
         for part in self.parts.values() {
-            let annotations = Value::Array(part.annotations.clone());
-            rendered.push_str(&render_annotated_text(&part.text, Some(&annotations)));
+            if part.annotations.is_empty() {
+                rendered.push_str(&part.text);
+            } else if !part.text.is_empty() {
+                let annotations = Value::Array(part.annotations.clone());
+                rendered.push_str(&render_annotated_text(&part.text, Some(&annotations)));
+            }
         }
-        rendered
+        // Unannotated parts may split a marker or Markdown code span.
+        if rendered.contains('\u{e200}') {
+            omit_markers(&rendered)
+        } else {
+            rendered
+        }
     }
 
     fn render(&mut self) -> Option<StreamEvent> {
