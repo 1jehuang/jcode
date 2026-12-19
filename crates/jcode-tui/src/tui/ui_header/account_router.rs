@@ -150,6 +150,13 @@ fn cached_inventory() -> Arc<Inventory> {
 
 use crate::auth::account_store::masked_account_name as masked_identity;
 
+/// A receipt identifies a route, not its present health or a local login.
+pub(super) fn replay_row(label: String, selected: bool) -> Line<'static> {
+    let mut row = detail(CredentialStatus::Unknown, label, selected);
+    inventory::insert_location_glyph(&mut row, inventory::Location::ServerlessOnly);
+    row.alignment(Alignment::Left)
+}
+
 pub(super) fn lines(
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,

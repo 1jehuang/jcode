@@ -72,6 +72,10 @@ async fn dashboard_polling_tracks_idle_live_completion_and_later_activity() {
     let idle = screen(&app, 107);
     assert!(idle.contains("No chat messages recorded"), "{idle}");
     assert!(
+        idle.contains("Account router · accounts not reported"),
+        "{idle}"
+    );
+    assert!(
         idle.contains("Header: scrolled off · ever seen: yes"),
         "{idle}"
     );
@@ -146,12 +150,117 @@ async fn dashboard_polling_tracks_idle_live_completion_and_later_activity() {
         "{background}"
     );
     assert!(background.contains("Header: unknown"), "{background}");
+    assert!(!background.contains("Account router"), "{background}");
 
     file["replay_facts"]["live_progress"] = json!({"text":"later turn"});
     publish(&file);
     updates.poll(&mut app);
     assert!(app.is_processing);
     assert_eq!(app.streaming_text(), "later turn");
+}
+
+#[tokio::test]
+async fn dashboard_opens_at_the_session_router_and_can_follow_the_tail() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let mut file = snapshot();
+    file["id"] = json!("session_fox_1800000000000");
+    file["model"] = json!("gpt-6.3-astra");
+    file["provider_key"] = json!("openai");
+    file["working_dir"] = json!("/selected/项目");
+    file["replay_facts"]["startup"] = json!({
+        "host":"runtime.example.org", "client_version":"v1.2.3", "runtime_version":"v1.2.4",
+        "monthly_used_pct": 27, "source":"served", "accounts":[
+            {"provider":"openai","method":"oauth","active":true},
+            {"provider":"openai","method":"oauth"},
+            {"provider":"anthropic","method":"api_key"}
+        ]
+    });
+    file["messages"] = json!([{"id":"msg_00000","role":"user",
+        "content":[{"type":"text","text":format!("{}tail of chat", "line\n".repeat(50))}]}]);
+    let session = serde_json::from_value(file.clone()).unwrap();
+    let mut events =
+        crate::replay::timeline_to_replay_events(&crate::replay::export_timeline(&session));
+    let mut app = App::new_for_replay_silent(session);
+    let facts = || serde_json::from_value(file["replay_facts"].clone()).unwrap();
+    app.set_replay_facts(facts());
+    start(&mut app, &mut events);
+    let press = |app: &mut App, code| {
+        super::super::handle_replay_input(
+            app,
+            Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+            true,
+            &mut false,
+            &mut 1.0,
+            &mut None,
+        );
+    };
+    let opening = screen(&app, 132);
+    for part in [
+        "jcode · replay",
+        "server: Serverless",
+        "v1.2.4",
+        "client: Fox",
+        "v1.2.3",
+        "oauth:openai · GPT-6.3 Astra",
+        "Account router",
+        "serverless runtime.example.org",
+        "month",
+        "73% left",
+        "> ☁ openai",
+        "OAuth #1",
+        "OAuth #2",
+        "anthropic API key",
+        "/selected/项",
+        "Read-only replay",
+        "End: latest",
+    ] {
+        assert!(opening.contains(part), "missing {part}: {opening}");
+    }
+    assert!(!opening.contains("tail of chat"), "{opening}");
+    assert!(!opening.contains("/model to switch"), "{opening}");
+    assert_eq!(opening.matches("Account router").count(), 1);
+    assert!(
+        app.display_messages()
+            .iter()
+            .all(|msg| !msg.content.contains("Account router"))
+    );
+    press(&mut app, KeyCode::End);
+    assert!(!app.auto_scroll_paused);
+    let tail = screen(&app, 132);
+    assert!(
+        tail.contains("tail of chat") && !tail.contains("Account router"),
+        "{tail}"
+    );
+    press(&mut app, KeyCode::Home);
+    assert!(app.auto_scroll_paused);
+    assert!(screen(&app, 132).contains("Account router"));
+
+    for width in [0, 1, 2, 12, 22, 40, 80, 120] {
+        let (primary, secondary) = crate::tui::ui::header::build_header_sections(&app, width);
+        assert_eq!(primary.len() + secondary.len(), 11);
+        for line in primary.into_iter().chain(secondary) {
+            let budget = usize::from(width.saturating_sub(1));
+            assert!(line.width() <= budget, "{width}: {line:?}");
+        }
+    }
+
+    // An unrelated vault slot is not evidence of the active credential.
+    file["replay_facts"]["startup"] = json!({"source":"vault", "accounts":[
+        {"provider":"gemini", "active":true}]});
+    let path = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(path.path(), file.to_string()).unwrap();
+    assert!(refresh(&mut app, path.path()));
+    let updated = screen(&app, 132);
+    assert!(
+        updated.contains("current serverless vault") && updated.contains("☁ gemini"),
+        "{updated}"
+    );
+    assert!(
+        !updated.contains("> ☁")
+            && !updated.contains("oauth:openai")
+            && !updated.contains("v1.2.4"),
+        "{updated}"
+    );
 }
 
 #[tokio::test]

@@ -596,23 +596,24 @@ pub(super) fn prepare_messages(
     prepared
 }
 
-/// Top padding used to vertically center the header on the initial empty
-/// screen. Derived only from the persistent header height (not suggestions)
-/// so the same value can be re-applied above the header once messages exist,
-/// keeping the header from jumping when the first prompt is sent.
-pub(crate) fn initial_header_pad_top(height: u16, header_lines: usize) -> usize {
-    // Input chrome plus the always-pinned session status line below it.
-    let input_reserve = 5;
-    let available = (height as usize).saturating_sub(input_reserve);
-    available.saturating_sub(header_lines) / 2
-}
-
-/// Build the lines that fill the top padding above the header. Unseen release
-/// notes (the "Updates" box) render inside this padding, bottom-aligned so any
-/// leftover space stays at the top. With no unseen updates this is just blank
-/// padding. The returned vec is always exactly `pad_top` lines tall so the
-/// header position never shifts.
-fn build_top_pad_lines(width: u16, pad_top: usize) -> Vec<Line<'static>> {
+/// Keep the live header in place across the first prompt. Replay opens at
+/// the top, so use only spare rows and never include local release notes.
+fn header_padding(
+    width: u16,
+    height: u16,
+    header_lines: usize,
+    replay_body: Option<usize>,
+) -> Vec<Line<'static>> {
+    // Reserve the input chrome and pinned session status line.
+    let available = usize::from(height).saturating_sub(5 + header_lines);
+    let pad_top = available / 2;
+    if let Some(body) = replay_body {
+        return if header_lines == 0 {
+            Vec::new()
+        } else {
+            vec![Line::default(); pad_top.min(available.saturating_sub(body))]
+        };
+    }
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(pad_top);
     if pad_top == 0 {
         return lines;
@@ -702,13 +703,26 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     };
     let streaming_ms = streaming_start.elapsed().as_secs_f64() * 1000.0;
 
+    let compose_start = Instant::now();
+    let replay_body = app.is_replay().then(|| {
+        body_prepared.wrapped_lines.len()
+            + inline_images_prepared.wrapped_lines.len()
+            + batch_progress_prepared.wrapped_lines.len()
+            + streaming_prepared.wrapped_lines.len()
+    });
+    let padding = header_padding(
+        width,
+        height,
+        header_prepared.wrapped_lines.len(),
+        replay_body,
+    );
+    let pad_top = padding.len();
     let is_initial_empty = app.onboarding_preview_mode()
         || (app.display_messages().is_empty()
             && !app.is_processing()
             && app.streaming_text().is_empty());
 
     if is_initial_empty {
-        let compose_start = Instant::now();
         let suggestions = app.suggestion_prompts();
         let is_centered = app.centered_mode();
         let suggestion_align = if is_centered {
@@ -763,18 +777,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             }
         }
 
-        // Vertically center the initial empty screen, but compute the padding
-        // from the header height alone so the exact same padding can be
-        // re-applied above the header once the conversation starts. That keeps
-        // the header at the same screen position when the first prompt
-        // arrives; the padding then simply scrolls away as the transcript
-        // grows instead of vanishing in one jump.
-        let pad_top = if app.is_replay() {
-            0
-        } else {
-            initial_header_pad_top(height, header_prepared.wrapped_lines.len())
-        };
-        let mut centered = build_top_pad_lines(width, pad_top);
+        let mut centered = padding;
         centered.reserve(wrapped_lines.len());
         centered.extend(wrapped_lines);
         let wrapped_lines = centered;
@@ -808,17 +811,8 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
         return frame;
     }
 
-    let compose_start = Instant::now();
-    // Re-apply the initial-screen centering pad above the header so the
-    // transition from the empty screen to the first message does not shift
-    // anything. The pad scrolls off naturally as the transcript grows.
-    let pad_top = if app.is_replay() {
-        0
-    } else {
-        initial_header_pad_top(height, header_prepared.wrapped_lines.len())
-    };
     let padded_header = if pad_top > 0 {
-        let mut lines = build_top_pad_lines(width, pad_top);
+        let mut lines = padding;
         lines.reserve(header_prepared.wrapped_lines.len());
         lines.extend(header_prepared.wrapped_lines.iter().cloned());
         let count = lines.len();

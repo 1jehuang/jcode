@@ -8,6 +8,8 @@ use ratatui::prelude::*;
 pub(super) fn banner(facts: &ReplayFacts, width: u16) -> Vec<Line<'static>> {
     let tag = if facts.background {
         "Background · reconstructed"
+    } else if facts.startup.is_some() && width >= 46 {
+        "Read-only replay · Home: header · End: latest"
     } else {
         "Read-only replay"
     };

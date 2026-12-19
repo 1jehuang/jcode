@@ -20,7 +20,14 @@ pub(super) fn start(app: &mut App, events: &mut Vec<(u64, ReplayEvent)>) -> Opti
     if !facts.snapshot && facts.live_progress.is_none() {
         return None;
     }
+    let show_header = facts.snapshot && !facts.background;
     render(app, std::mem::take(events));
+    if show_header {
+        // Start at the same scrollable header even for long conversations.
+        // The first draw tells us whether the entire transcript already fits.
+        app.scroll_offset = 0;
+        app.auto_scroll_paused = true;
+    }
     Some(Updates {
         path: jcode_env::var_os("JCODE_REPLAY_UPDATE_FILE")?.into(),
         last_update: None,
