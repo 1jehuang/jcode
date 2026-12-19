@@ -13,6 +13,7 @@ mod attempts;
 mod display;
 mod follow;
 mod history;
+mod startup;
 pub(crate) use history::{background_sessions, is_auxiliary_preview};
 
 /// Only the selected session needs a ledger. Refresh it when a live checkpoint
@@ -20,6 +21,7 @@ pub(crate) use history::{background_sessions, is_auxiliary_preview};
 pub(super) struct ReplaySource {
     tenant: String,
     session: String,
+    host: Option<String>,
     opened_at: DateTime<Utc>,
     ledger: Option<(follow::LedgerMark, Instant)>,
     turns: Vec<TurnLogEntry>,
@@ -28,6 +30,7 @@ pub(super) struct ReplaySource {
 #[derive(Default)]
 pub(super) struct SessionInfo {
     usage: Option<SessionUsageSnapshot>,
+    tenant: startup::TenantFacts,
     onboarding: Vec<OnboardingEvent>,
     workdir: Option<String>,
     attached: bool,
@@ -39,6 +42,7 @@ impl ReplaySource {
         Self {
             tenant,
             session,
+            host: None,
             opened_at: Utc::now(),
             ledger: None,
             turns: vec![],
@@ -52,6 +56,7 @@ impl ReplaySource {
         };
         let selected = |t: &str, s: &str| t == self.tenant && s == self.session;
         SessionInfo {
+            tenant: startup::TenantFacts::new(snap, &self.tenant),
             usage: snap
                 .session_usage
                 .iter()
@@ -107,6 +112,7 @@ impl ReplaySource {
             }
             Err(e) => return Err(e.context("fetch transcript")),
         };
+        self.host = startup::gateway_host(gateway_url).map(str::to_owned);
         let mark = follow::LedgerMark::new(&saved, info);
         if mark.needs_refresh(self.ledger.as_ref()) {
             // Older gateways don't have /turns. Their status and onboarding
@@ -161,6 +167,8 @@ impl ReplaySource {
         if background {
             // A sidecar's own stream is not a reply in the recovered chat.
             out["replay_facts"]["live_progress"] = Value::Null;
+        } else {
+            self.apply_startup(&mut out, saved, info);
         }
         let live = out["replay_facts"]["live_progress"].is_object();
         let mut events = attempts::merge(

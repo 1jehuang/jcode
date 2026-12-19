@@ -90,9 +90,12 @@ fn visible_preview(session: &str, text: &str) -> Option<String> {
         .then(|| text.to_owned())
 }
 
+pub(super) fn success(turn: &TurnLogEntry) -> bool {
+    turn.status.starts_with('2') && turn.error.is_none()
+}
+
 fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: bool) {
     let last = gaps.len() - 1;
-    let success = |t: &TurnLogEntry| t.status.starts_with('2') && t.error.is_none();
     // Old sessions can predate the ledger. Count from the most recent reply.
     let mut completed = last.saturating_sub(turns.iter().filter(|t| success(t)).count());
     for turn in turns {
