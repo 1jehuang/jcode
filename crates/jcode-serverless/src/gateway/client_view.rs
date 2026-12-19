@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 mod choice;
 pub use choice::Choice;
 mod store;
-pub(super) use store::load;
+pub(super) use store::{index, load};
 
 pub const MAX_ACTIONS: usize = 128;
 pub(super) const MAX_BYTES: usize = 24 * 1024;

@@ -19,7 +19,7 @@ struct Entry {
     cursors: Vec<(u64, u64, u64)>,
 }
 
-fn entries(store: &TenantStore) -> Result<Vec<Entry>> {
+fn entries<T: serde::de::DeserializeOwned>(store: &TenantStore) -> Result<Vec<T>> {
     let file = match store.scoped_reader(FILE) {
         Ok(file) => file,
         Err(err)
@@ -46,10 +46,31 @@ pub(in crate::gateway) fn load(
     session: &str,
 ) -> Result<Option<ClientView>> {
     let store = TenantStore::for_tenant(root, TenantId::remote(tenant)?)?;
-    Ok(entries(&store)?
+    Ok(entries::<Entry>(&store)?
         .into_iter()
         .find(|entry| entry.session == session)
         .map(|e| e.view))
+}
+
+/// An established tenant no longer generates onboarding events. Its newly
+/// opened windows can still be viewed before the first submission. Only read
+/// identifiers and timestamps for the index, never copy the action log there.
+pub(in crate::gateway) fn index(root: &Path, tenant: &str) -> Result<Vec<(String, u64)>> {
+    #[derive(Deserialize)]
+    struct Stamp {
+        updated_at_unix_s: u64,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        session: String,
+        view: Stamp,
+    }
+    let store = TenantStore::for_tenant(root, TenantId::remote(tenant)?)?;
+    Ok(entries::<Row>(&store)?
+        .into_iter()
+        .filter(|row| crate::gateway::valid_session_id(&row.session))
+        .map(|row| (row.session, row.view.updated_at_unix_s))
+        .collect())
 }
 
 /// Return true once, when the viewer can first open this session. The same
@@ -61,7 +82,7 @@ pub(in crate::gateway) fn record(
 ) -> Result<bool> {
     let lock = store.scoped_lock_file("client-views.lock")?;
     lock.lock()?;
-    let mut rows = entries(store)?;
+    let mut rows = entries::<Entry>(store)?;
     let index = rows.iter().position(|entry| entry.session == session);
     let mut entry = match index {
         Some(i) => rows.remove(i),
@@ -135,6 +156,40 @@ mod tests {
                 count
             ],
         }
+    }
+
+    #[test]
+    fn idle_display_is_discoverable_without_faking_a_turn_or_duplicating_a_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let store =
+            TenantStore::for_tenant(root.path(), TenantId::remote("alpha").unwrap()).unwrap();
+        let list = || crate::gateway::session_index::saved_sessions(root.path());
+        record(&store, "idle", report(1, 1, 2)).unwrap();
+        let rows = list();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, "idle");
+        assert_eq!(rows[0].turns, 0);
+        assert!(rows[0].preview.is_empty());
+        assert!(!store.sessions_dir().exists());
+        std::fs::create_dir_all(store.sessions_dir()).unwrap();
+        std::fs::write(
+            store.sessions_dir().join("idle.json"),
+            r#"{"turns":[{"prompt":"hello"}]}"#,
+        )
+        .unwrap();
+        record(&store, "later", report(2, 1, 1)).unwrap();
+        let rows = list();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .any(|row| row.session_id == "idle" && row.title == "hello" && row.turns == 1)
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.session_id == "later" && row.turns == 0)
+        );
+        std::fs::write(store.root().join(FILE), "bad index").unwrap();
+        assert_eq!(list().len(), 1);
     }
 
     #[test]
