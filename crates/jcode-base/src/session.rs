@@ -27,6 +27,7 @@ mod maintenance;
 mod memory_profile;
 mod model;
 mod parallel_messages;
+pub use parallel_messages::enable_daemon_snapshot_sharing;
 mod persistence;
 pub mod prewarm;
 mod reload_handoff;
