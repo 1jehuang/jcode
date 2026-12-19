@@ -516,12 +516,12 @@ fn local_live_api_cost_settles_split_reports_once_per_call() {
         let info = app.info_widget_data().usage_info.unwrap();
         assert_eq!(info.estimated_output_cost, 0.0);
         assert!((info.total_cost - 0.0175).abs() < 1e-6);
-        app.settle_local_call(&usage);
+        app.settle_local_call(&usage, true);
         app.streaming.response_output.reset();
         app.preview_local_usage(&usage);
-        app.settle_local_call(&usage);
+        app.settle_local_call(&usage, true);
         app.note_output_for_cost("no provider usage on the final call");
-        app.settle_local_call(&Default::default());
+        app.settle_local_call(&Default::default(), false);
         super::local::finish_turn(&mut app);
         assert!((app.cost.total_cost - 0.035).abs() < 1e-6);
         assert_eq!(app.token_accounting.total_input_tokens, 2_000);
@@ -820,7 +820,7 @@ fn local_live_api_cost_reprices_split_cache_without_rewinding_output() {
             }
             assert!((app.streaming.response_output.pending_cost - expected).abs() < 1e-6);
         }
-        app.settle_local_call(&usage);
+        app.settle_local_call(&usage, true);
         assert!((app.cost.total_cost - 0.037).abs() < 1e-6);
     });
 }

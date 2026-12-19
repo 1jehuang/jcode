@@ -838,10 +838,10 @@ impl App {
                 .map(|s| s.name.clone())
                 .collect(),
             session_id: self.provider_session_id.clone(),
-            input_tokens: self.streaming.streaming_input_tokens,
-            output_tokens: self.streaming.streaming_output_tokens,
-            cache_read_input_tokens: self.streaming.streaming_cache_read_tokens,
-            cache_creation_input_tokens: self.streaming.streaming_cache_creation_tokens,
+            input_tokens: self.cost.remote_call.usage.input_tokens,
+            output_tokens: self.cost.remote_call.usage.output_tokens,
+            cache_read_input_tokens: self.cost.remote_call.usage.cache_read_input_tokens,
+            cache_creation_input_tokens: self.cost.remote_call.usage.cache_creation_input_tokens,
             queued_messages: self.queued_messages.clone(),
         }
     }
@@ -1068,6 +1068,7 @@ fn format_cache_stats(app: &App) -> String {
     // explicit denominator remains unknown rather than guessing from aggregate writes.
     let effective_reported = remote_usage
         .map_or(Some(0), |usage| usage.cache_prompt_tokens)
+        .filter(|_| !app.token_accounting.cache_prompt_incomplete)
         .and_then(|prompt| prompt.checked_add(app.token_accounting.total_cache_prompt_tokens));
     let checked_count =
         |tokens: Option<u64>| tokens.map(bold_count).unwrap_or_else(|| "unknown".into());
@@ -1081,7 +1082,7 @@ fn format_cache_stats(app: &App) -> String {
     let read_pct = format_pct(read, effective_reported);
     let write_pct = format_pct(write, effective_reported);
     let optimal_pct = read
-        .filter(|_| optimal > 0 && remote_cache_read == 0)
+        .filter(|_| optimal > 0 && remote_cache_read == 0 && effective_reported.is_some())
         .map(|n| cache_ratio_pct(n, optimal));
     let cache_totals_source = match (
         remote_usage.is_some(),
@@ -1108,12 +1109,13 @@ fn format_cache_stats(app: &App) -> String {
     let read_including_live = including_live(read, app.streaming.streaming_cache_read_tokens);
     let write_including_live = including_live(write, app.streaming.streaming_cache_creation_tokens);
     let live_prompt = if live_cache_telemetry {
-        app.stream_prompt_tokens()
+        app.current_stream_context_tokens()
     } else {
-        0
+        Some(0)
     };
-    let prompt_including_live =
-        effective_reported.and_then(|prompt| prompt.checked_add(live_prompt));
+    let prompt_including_live = effective_reported
+        .zip(live_prompt)
+        .and_then(|(prompt, live)| prompt.checked_add(live));
     let read_pct_including_live = format_pct(read_including_live, prompt_including_live);
     let write_pct_including_live = format_pct(write_including_live, prompt_including_live);
     let ttl = if crate::provider::anthropic::is_cache_ttl_1h() {
@@ -1163,16 +1165,14 @@ fn format_cache_stats(app: &App) -> String {
         && app.is_processing
         && !app.cost.remote_call.closed
         && !app.streaming.streaming_usage_call_reset_pending;
-    let live_unrecorded_input_tokens = if pending {
-        app.current_stream_context_tokens().unwrap_or(0)
-    } else {
-        0
+    let with_preview = |total: Option<u64>, preview: Option<u64>| {
+        if pending {
+            total?.checked_add(preview?)
+        } else {
+            total
+        }
     };
-    let live_unrecorded_output_tokens = if pending {
-        app.streaming.streaming_output_tokens
-    } else {
-        0
-    };
+    let call = &app.cost.remote_call;
 
     let mut lines = Vec::new();
     lines.push("KV cache stats".to_string());
@@ -1246,15 +1246,14 @@ fn format_cache_stats(app: &App) -> String {
     ));
     lines.push(format!(
         "- total_input_tokens_including_unrecorded_live: {}",
-        checked_count(
-            history_input_tokens.and_then(|n| n.checked_add(live_unrecorded_input_tokens))
-        )
+        checked_count(with_preview(history_input_tokens, call.prompt_tokens))
     ));
     lines.push(format!(
         "- total_output_tokens_including_unrecorded_live: {}",
-        checked_count(
-            history_output_tokens.and_then(|n| n.checked_add(live_unrecorded_output_tokens))
-        )
+        checked_count(with_preview(
+            history_output_tokens,
+            call.usage.output_tokens
+        ))
     ));
     lines.push(format!(
         "- client_observed_completed_input_tokens: {}",
@@ -1332,9 +1331,7 @@ fn format_cache_stats(app: &App) -> String {
     ));
     lines.push(format!(
         "- effective_prompt_tokens (input+read+creation for split providers): {}",
-        effective_reported
-            .map(bold_count)
-            .unwrap_or_else(|| "unknown (legacy history lacks per-request accounting)".to_string())
+        checked_count(effective_reported)
     ));
     lines.push(format!(
         "- cache_read_pct_of_effective_prompt: {}",
@@ -1401,11 +1398,11 @@ fn format_cache_stats(app: &App) -> String {
     lines.push("Current / live stream counters".to_string());
     lines.push(format!(
         "- streaming_input_tokens: {}",
-        bold_count(app.streaming.streaming_input_tokens)
+        checked_count(call.usage.input_tokens)
     ));
     lines.push(format!(
         "- streaming_output_tokens: {}",
-        bold_count(app.streaming.streaming_output_tokens)
+        checked_count(call.usage.output_tokens)
     ));
     lines.push(format!(
         "- streaming_total_output_tokens: {}",
@@ -1413,11 +1410,11 @@ fn format_cache_stats(app: &App) -> String {
     ));
     lines.push(format!(
         "- streaming_cache_read_tokens: {}",
-        opt_u64(app.streaming.streaming_cache_read_tokens)
+        opt_u64(call.usage.cache_read_input_tokens)
     ));
     lines.push(format!(
         "- streaming_cache_creation_tokens: {}",
-        opt_u64(app.streaming.streaming_cache_creation_tokens)
+        opt_u64(call.usage.cache_creation_input_tokens)
     ));
     lines.push(format!(
         "- current_api_usage_recorded: {}",

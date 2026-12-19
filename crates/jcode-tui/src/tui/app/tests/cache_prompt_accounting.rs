@@ -23,7 +23,7 @@ fn cache_accounting_new_sparse_report_forgets_only_the_previous_request() {
             app.streaming.streaming_input_tokens,
             input.unwrap_or_default()
         );
-        app.settle_local_call(&usage);
+        app.settle_local_call(&usage, true);
     }
     assert_eq!(app.observed_session_tokens(), (130, 2));
     assert!(app.cost.tokens_partial());
@@ -43,7 +43,7 @@ fn cache_accounting_inline_transport_bit_also_applies_before_settlement() {
         app.preview_local_usage(&usage);
         app.apply_stream_usage_input_report(Some(100), Some(80), Some(5));
         assert_eq!(app.current_stream_context_tokens(), Some(prompt));
-        app.settle_local_call(&usage);
+        app.settle_local_call(&usage, true);
         assert_eq!(
             app.token_accounting.cache_next_optimal_input_tokens,
             Some(reusable)

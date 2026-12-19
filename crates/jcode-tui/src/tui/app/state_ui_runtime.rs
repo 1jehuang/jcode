@@ -99,6 +99,9 @@ impl App {
         if let Some((input, output)) = self.streaming.response_output.replay_preview {
             return (input.unwrap_or(0), output.unwrap_or(0));
         }
+        if self.streaming.streaming_usage_call_reset_pending {
+            return (0, 0);
+        }
         (
             self.streaming.streaming_input_tokens,
             self.streaming.streaming_output_tokens,
@@ -143,7 +146,7 @@ impl App {
 
         if call.pricing == Some(crate::protocol::UsagePricingStatus::Unpriced) {
             parts.push("unpriced".into());
-        } else if !call.partial()
+        } else if (!call.partial() || call.receipt_usd().is_some())
             && (prompt > 0
                 || self.streaming.streaming_output_tokens > 0
                 || call.receipt_usd().is_some())
@@ -181,12 +184,14 @@ impl App {
         self.log_cache_miss_if_unexpected();
         self.record_completed_stream_cache_usage();
 
-        if !self.streaming.streaming_usage_call_reset_pending {
-            self.last_api_completed = Some(Instant::now());
+        if !self.streaming.streaming_usage_call_reset_pending
+            && let Some(prompt) = self.current_stream_context_tokens().filter(|p| *p > 0)
+            && let Some(baseline) = &self.kv_cache.kv_cache_baseline
+        {
+            self.last_api_completed = Some(baseline.completed_at);
             self.last_api_completed_provider = Some(<Self as TuiState>::provider_name(self));
             self.last_api_completed_model = Some(<Self as TuiState>::provider_model(self));
-            let prompt = self.stream_prompt_tokens();
-            self.last_turn_input_tokens = (prompt > 0).then_some(prompt);
+            self.last_turn_input_tokens = Some(prompt);
         }
 
         if let Some(footer) = self.build_turn_footer(duration) {
@@ -203,7 +208,9 @@ impl App {
 
     /// Log detailed info when an unexpected cache miss occurs (cache write on turn 3+)
     pub(super) fn log_cache_miss_if_unexpected(&self) {
-        if self.streaming.streaming_usage_call_reset_pending {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+        {
             return;
         }
         let user_turn_count = self

@@ -19,7 +19,6 @@ mod turn_identity_tests;
 use event_dispatch::{hosted_route_rejection, should_defer_history_for_runtime_identity};
 
 use crate::tool::selfdev::ReloadContext;
-use crate::tui::TuiState;
 use crate::tui::app as app_mod;
 use crate::tui::app::remote::input_dispatch::restore_pending_startup_prompt_echo;
 use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
@@ -378,9 +377,13 @@ fn handle_server_event_inner(
             // Modern daemons already merged native fragments. A correction can
             // lower either count, drop a cache bucket, or withdraw the receipt.
             if app.is_replay || response_only || prompt_tokens.is_some() || pricing.is_some() {
+                // Partial IPC has numeric placeholders. An explicit prompt
+                // disambiguates a fully cached or genuinely empty input.
+                let partial = pricing == Some(crate::protocol::UsagePricingStatus::Partial);
                 call.usage = jcode_provider_core::SimpleCompletionUsage {
-                    input_tokens: Some(input),
-                    output_tokens: Some(output),
+                    input_tokens: (!partial || input != 0 || prompt_tokens.is_some())
+                        .then_some(input),
+                    output_tokens: (!partial || output != 0).then_some(output),
                     cache_read_input_tokens: cache_read_input,
                     cache_creation_input_tokens: cache_creation_input,
                     ..Default::default()
@@ -404,6 +407,7 @@ fn handle_server_event_inner(
             call.pricing = pricing;
             call.prompt_tokens = prompt_tokens;
             app.replace_live_snapshot(call_output_tokens_seen);
+            app.broadcast_stream_usage();
             eager_stream_redraw && matches!(app.status, ProcessingStatus::Streaming)
         }
         ServerEvent::KvCacheRequest {
@@ -455,6 +459,7 @@ fn handle_server_event_inner(
             if let Some(listener) =
                 crate::network_retry::parse_waiting_for_network_connection_phase(&phase)
             {
+                app.retry_provisional_remote_usage(call_output_tokens_seen);
                 app.connection_phase_started = None;
                 app.status = ProcessingStatus::WaitingForNetwork { listener };
                 return true;
@@ -466,6 +471,7 @@ fn handle_server_event_inner(
                 "waiting for response" => crate::message::ConnectionPhase::WaitingForResponse,
                 "streaming" => crate::message::ConnectionPhase::Streaming,
                 _ if phase.starts_with("retrying (") && phase.ends_with(')') => {
+                    app.retry_provisional_remote_usage(call_output_tokens_seen);
                     let inner = &phase[10..phase.len() - 1];
                     let (attempt, max) = inner
                         .split_once('/')
@@ -548,9 +554,12 @@ fn handle_server_event_inner(
         ServerEvent::MessageEnd { stop_reason } => {
             // Some providers send their final counters *after* MessageEnd.
             // Until then, never display yesterday's context as this call.
+            app.cost.remote_call.message_ended = true;
             if app.cost.remote_call.usage.is_empty() && !app.cost.remote_call.closed {
+                app.checkpoint_remote_prompt();
                 app.cost.remote_call.missing = true;
                 app.withdraw_stream_prompt();
+                app.broadcast_stream_usage();
             }
             app.streaming.response_output.finish(stop_reason.as_deref());
             app.pause_streaming_tps(true);
@@ -558,8 +567,6 @@ fn handle_server_event_inner(
             true
         }
         ServerEvent::RetryRollback { attempt, max } => {
-            app.serving_route = None;
-            app.upstream_provider = None;
             // A transient transport fault interrupted the provider mid-response
             // and the server is retrying the request from the top. The retry is
             // a fresh sample, not a deterministic replay, so all partial output
@@ -629,7 +636,7 @@ fn handle_server_event_inner(
         } => app.finish_soft_interrupt_recovery(id, &cancelled, &not_queued),
         ServerEvent::Interrupted => {
             session_persistence::flush_pending_improve_mode(app);
-            app.cost.settle_remote_call();
+            app.finish_failed_remote_call();
             crate::logging::info(&format!(
                 "REMOTE_INTERRUPT_EVENT_RECEIVED kind=interrupted session={:?} current_message_id={:?} is_processing={} status={:?} streaming_text_bytes={} pending_soft_interrupts={} queued_messages={}",
                 app.remote_session_id,
@@ -952,7 +959,7 @@ fn handle_server_event_inner(
                 );
                 return true;
             }
-            app.cost.settle_remote_call();
+            app.finish_failed_remote_call();
             // Clamp server hints so a bogus value cannot park the turn for days.
             // Account rotation already ran on the server. A structured offer
             // to switch providers must not become another retry of the spent

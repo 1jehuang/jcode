@@ -61,6 +61,7 @@ async fn replay_receipts_dashboard_rebuilds_replacements_without_repricing_or_wr
     assert_eq!(app.token_accounting.total_output_tokens, 10);
     assert_eq!(app.token_accounting.total_cache_read_tokens, 70);
     assert_eq!(app.streaming_tokens(), (0, 3));
+    assert_eq!(app.current_stream_context_tokens(), None);
     assert_eq!(app.observed_session_tokens(), (170, 10));
     assert_eq!(app.cost.remote_call.prompt_tokens, None);
     assert!(!app.cost.tokens_partial());
@@ -87,6 +88,7 @@ async fn replay_receipts_dashboard_rebuilds_replacements_without_repricing_or_wr
     file["replay_facts"]["live_progress"] = json!({"text":"pending"});
     replace(&mut app, &file);
     assert_eq!(app.streaming_tokens(), (0, 0));
+    assert_eq!(app.info_widget_data().observed_context_tokens, None);
     assert!(app.cost.remote_call.usage.is_empty());
     assert_eq!(app.observed_session_tokens(), (170, 10));
     assert_eq!(app.cost.total_cost, 0.5);
