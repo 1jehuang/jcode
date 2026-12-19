@@ -312,6 +312,11 @@ incremental = true
 inherits = "release"
 opt-level = 0
 
+# The dashboard installer ships selfdev. Its per-second status decoder and
+# indexes are monomorphized here, not in serde_json or the terminal backend.
+[profile.selfdev.package."jcode-serverless-tui"]
+opt-level = 2
+
 # Full LTO release for stable/distribution builds
 [profile.release-lto]
 inherits = "release"
