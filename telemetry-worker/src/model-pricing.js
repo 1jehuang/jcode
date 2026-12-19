@@ -17,6 +17,12 @@ export const CATALOG_URL = "https://models.dev/api.json";
 // fallback there: a single model label can appear under multiple providers.
 export const CACHE_INCLUSIVE_PROVIDERS = new Set([
   "openai",
+  "openai-api",
+  "azure-openai",
+  "codex",
+  "chatgpt",
+  "opencode-go",
+  "jcode",
   "openrouter",
   "copilot",
   "gemini",
@@ -369,7 +375,7 @@ export function resolvePriceRows(observed, index) {
     const label = row.model;
     if (label == null || rows.has(label)) continue;
     const providerKey = String(row.provider ?? "").trim().toLowerCase();
-    const cacheInclusive = CACHE_INCLUSIVE_PROVIDERS.has(providerKey) ? 1 : 0;
+    const cacheInclusive = CACHE_INCLUSIVE_PROVIDERS.has(providerKey) || providerKey.startsWith("openai-compatible:") ? 1 : 0;
     const base = { model: label, cacheInclusive };
 
     if (isFreeLabel(label)) {
@@ -543,12 +549,12 @@ export function upsertParams(r) {
   ];
 }
 
-const OBSERVED_LABELS_SQL = `SELECT model_end AS model, provider_end AS provider, COUNT(*) AS sessions,
-  SUM(input_tokens + output_tokens + cache_read_input_tokens + cache_creation_input_tokens) AS tokens
+// Legacy sources only discover labels. Never add them to response coverage.
+const OBSERVED_LABELS_SQL = `SELECT model_end AS model, provider_end AS provider, COUNT(*) AS sessions
 FROM events
 WHERE event = 'session_end' AND created_at >= datetime('now', ?) AND model_end IS NOT NULL
 GROUP BY model_end, provider_end
-ORDER BY tokens DESC`;
+ORDER BY sessions DESC, provider_end`;
 
 // Per-response usage (usage_report) also covers compaction and sidecar calls,
 // whose models may never appear as a session_end model.
@@ -591,6 +597,6 @@ export async function syncModelPrices(env, { days = 3, fetchImpl = fetch, batchS
   }
   return {
     labels: rows.length,
-    priced: rows.filter((r) => r.kind !== "unpriced").length,
+    priced: rows.filter((r) => r.kind === "catalog" || r.kind === "free").length,
   };
 }

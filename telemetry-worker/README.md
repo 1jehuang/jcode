@@ -523,12 +523,11 @@ unmatched-label list, ranked by volume, with the observed providers:
 node scripts/sync-model-prices.mjs --dry-run --days=90 --report-json=unpriced.json
 ```
 
-The report counts every model/provider pair, even when the same label occurs
-under several providers. Its denominator is **raw reported token counters**,
-which may include overlapping counters and multiple reports of the same work.
-This diagnostic counts label matches, including family estimates and partial
-rates, not billable tokens or covered dollar value. The dashboards exclude
-`family_estimate` rows and check each used bucket. Empty usage reports unknown coverage.
+The report uses **non-CI contract-v2 responses** within the requested date
+window (migration 0031). Legacy sessions and older rollups discover labels but
+never add to coverage. Every used token bucket must have an explicit catalog
+or free rate. A family guess is not coverage. Empty usage reports unknown
+coverage. The report previews the current mapping, not historical billing.
 `--dry-run` performs remote reads and writes the requested local report only.
 Without `--dry-run`, the command still updates production prices as usual.
 

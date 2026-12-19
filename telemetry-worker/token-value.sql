@@ -34,8 +34,10 @@ WITH sessions AS (
         e.model_end AS model,
         e.provider_end AS provider,
         CASE
-            WHEN lower(trim(e.provider_end)) IN ('anthropic', 'claude', 'bedrock', 'aws-bedrock') THEN 0
+            WHEN lower(trim(e.provider_end)) IN ('anthropic', 'claude', 'bedrock', 'aws-bedrock', 'aws bedrock', 'claude-api', 'anthropic-api') THEN 0
+            WHEN lower(trim(e.provider_end)) LIKE 'openai-compatible:%' THEN 1
             WHEN lower(trim(e.provider_end)) IN (
+                'openai-api', 'azure-openai', 'codex', 'chatgpt', 'opencode-go', 'jcode',
                 'openai', 'openrouter', 'copilot', 'gemini', 'google', 'antigravity',
                 'xai', 'groq', 'cerebras', 'deepseek', 'moonshot', 'zai', 'minimax',
                 'mistral', 'ollama', 'openai-compatible'

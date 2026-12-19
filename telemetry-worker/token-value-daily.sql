@@ -9,8 +9,10 @@ WITH sessions AS (
     SELECT substr(e.created_at, 1, 10) AS day, e.telemetry_id,
         -- A label can use different transports. See token-value.sql.
         CASE
-            WHEN lower(trim(e.provider_end)) IN ('anthropic', 'claude', 'bedrock', 'aws-bedrock') THEN 0
+            WHEN lower(trim(e.provider_end)) IN ('anthropic', 'claude', 'bedrock', 'aws-bedrock', 'aws bedrock', 'claude-api', 'anthropic-api') THEN 0
+            WHEN lower(trim(e.provider_end)) LIKE 'openai-compatible:%' THEN 1
             WHEN lower(trim(e.provider_end)) IN (
+                'openai-api', 'azure-openai', 'codex', 'chatgpt', 'opencode-go', 'jcode',
                 'openai', 'openrouter', 'copilot', 'gemini', 'google', 'antigravity',
                 'xai', 'groq', 'cerebras', 'deepseek', 'moonshot', 'zai', 'minimax',
                 'mistral', 'ollama', 'openai-compatible'
