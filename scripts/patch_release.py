@@ -173,8 +173,7 @@ def process(root, repo, head, event, status, source):
         record(root, event, status, state, detail)
 
     def preflight(tree):
-        # Advisory only: lint and budget debt must not block releases. Exact-SHA
-        # CI still gates compilation, tests and builds.
+        # Advisory only: lint and budget debt must not block releases.
         try:
             driver(tree, 'preflight')
         except subprocess.CalledProcessError as exc:
@@ -228,7 +227,7 @@ def process(root, repo, head, event, status, source):
             sha = status['sha'] = head
     require(contains(repo, metadata, sha) and contains(repo, sha, head) and package(repo, sha) == tag,
             'Candidate is not the pinned patch on public master')
-    update('publishing', f'{tag} at {sha}: waiting for exact-commit CI, tag, builds and verification')
+    update('publishing', f'{tag} at {sha}: requesting platform CI, tagging, building and verifying')
     with checkout(repo, sha) as tree:
         try:
             driver(tree, 'publish', tag, '--auto-patch', '--sha', sha)
