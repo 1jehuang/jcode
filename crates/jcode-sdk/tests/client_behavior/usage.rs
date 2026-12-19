@@ -97,7 +97,7 @@ fn run_collects_one_turn() {
     assert_eq!(usage.pricing, Some(Metered { nanos: u64::MAX }));
 }
 
-fn latest_usage(latest: Option<UsagePricingStatus>) -> Usage {
+fn latest_usage(counts: (u64, u64), latest: Option<UsagePricingStatus>) -> Usage {
     let client = fake_harness(move |frame, writer| {
         if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
             push(
@@ -106,15 +106,21 @@ fn latest_usage(latest: Option<UsagePricingStatus>) -> Usage {
                 },
                 writer,
             );
-            for (input, prompt_tokens, cache_read_input, cache_creation_input, pricing) in [
-                (10, Some(15), Some(2), Some(3), Some(Metered { nanos: 9 })),
-                (20, None, None, None, latest),
+            for ((input, output), prompt_tokens, cache_read_input, cache_creation_input, pricing) in [
+                (
+                    (10, 5),
+                    Some(15),
+                    Some(2),
+                    Some(3),
+                    Some(Metered { nanos: 9 }),
+                ),
+                (counts, None, None, None, latest),
             ] {
                 push(
                     ApiEvent::TokenUsage {
                         session_id: session_id.clone(),
                         input,
-                        output: 5,
+                        output,
                         prompt_tokens,
                         cache_read_input,
                         cache_creation_input,
@@ -148,15 +154,16 @@ fn latest_usage(latest: Option<UsagePricingStatus>) -> Usage {
 
 #[test]
 fn run_usage_replaces_previous_cache_counters_and_pricing() {
-    for latest in [
-        Some(Metered { nanos: 0 }),
-        Some(Unpriced),
-        Some(Partial),
-        None,
+    for (counts, latest) in [
+        ((20, 5), Some(Metered { nanos: 0 })),
+        ((20, 5), Some(Unpriced)),
+        ((20, 5), Some(Partial)),
+        ((20, 5), None),
+        // A silent final response displaces both counters and the receipt.
+        ((0, 0), Some(Partial)),
     ] {
-        let usage = latest_usage(latest);
-        assert_eq!(usage.input, 20);
-        assert_eq!(usage.output, 5);
+        let usage = latest_usage(counts, latest);
+        assert_eq!((usage.input, usage.output), counts);
         assert_eq!(usage.prompt_tokens, None);
         assert_eq!(usage.cache_read_input, None);
         assert_eq!(usage.cache_creation_input, None);

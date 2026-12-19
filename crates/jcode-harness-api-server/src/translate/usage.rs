@@ -1,7 +1,44 @@
 //! Provider request snapshots and cache diagnostics on the public wire.
 
-use super::{ApiEvent, Value, context_tokens};
+use super::{ApiEvent, ServerFrame, Value, context_tokens};
 use jcode_harness_api::{CacheWriteTtls, ResponseStats, UsagePricingStatus};
+
+/// SDKs retain only the last snapshot. Older daemons can complete another
+/// attempt without sending one, leaving the previous attempt's receipt live.
+#[derive(Debug, Default)]
+pub(super) enum TurnUsage {
+    #[default]
+    Unseen,
+    Current,
+    Superseded,
+}
+
+impl TurnUsage {
+    pub(super) fn next_attempt(&mut self) {
+        if matches!(self, Self::Current) {
+            *self = Self::Superseded;
+        }
+    }
+
+    pub(super) fn finish(&mut self, session_id: &str) -> Option<ServerFrame> {
+        // Wait for the actual turn terminal: a correction (including explicit
+        // zeroes) can still arrive after message_end. No receipt stays absent.
+        if !matches!(std::mem::take(self), Self::Superseded) {
+            return None;
+        }
+        Some(ServerFrame::event(ApiEvent::TokenUsage {
+            session_id: session_id.to_owned(),
+            input: 0,
+            output: 0,
+            prompt_tokens: None,
+            cache_read_input: None,
+            cache_creation_input: None,
+            cache_write_ttls: None,
+            pricing: Some(UsagePricingStatus::Partial),
+            effective_budget: None,
+        }))
+    }
+}
 
 fn write_ttls(value: &Value) -> Option<CacheWriteTtls> {
     // An incomplete split is unknown, not a zero count for the missing TTL.

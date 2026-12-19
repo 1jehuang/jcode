@@ -50,6 +50,13 @@ test("token_usage and run() replace prompt and pricing without rounding or accum
   }
 });
 
+test("a silent final response clears the prior metered usage in run()", async (t) => {
+  const partial = { input: 0, output: 0, pricing: { status: "partial" } };
+  const client = await usageClient(t, [partial]);
+  const { usage } = await client.run("s1", "0");
+  assert.deepEqual(usage, { ...partial, cacheReadInput: undefined, effectiveBudget: undefined });
+});
+
 test("malformed counters or receipts cannot imply a free response", async (t) => {
   const free = { status: "metered", nanos: "0" };
   const snapshots = [
