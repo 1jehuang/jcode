@@ -78,7 +78,7 @@ impl Agent {
         usage: &super::messages::AttemptUsage,
     ) -> Option<ServerEvent> {
         let [_, _, cache_read, _] = usage.counters();
-        let reusable = usage.reusable_tokens(self.provider.name());
+        let reusable = usage.reusable_tokens();
         let miss = self.kv_cache_monitor.finish_request(reusable, cache_read)?;
         let expected_refresh = matches!(
             miss.reason,

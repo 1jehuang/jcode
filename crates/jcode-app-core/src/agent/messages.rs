@@ -13,8 +13,10 @@ impl TokenUsage {
 
 /// One provider attempt, not a whole turn. A terminal receipt can arrive on
 /// either side of the counters, so only assess coverage when taking a snapshot.
-#[derive(Default)]
 pub(super) struct AttemptUsage {
+    provider: String,
+    requested_model: String,
+    mirror: bool,
     counters: jcode_provider_core::SimpleCompletionUsage,
     pub(super) prompt_tokens: Option<u64>,
     receipt: Option<UsagePricingStatus>,
@@ -22,18 +24,22 @@ pub(super) struct AttemptUsage {
 
 impl AttemptUsage {
     pub(super) fn for_provider(provider: &dyn crate::provider::Provider) -> Self {
-        let mut usage = Self::default();
-        usage.counters.request_provider = Some(provider.name().to_owned());
-        usage.counters.requested_model = Some(provider.model());
-        usage
+        Self {
+            provider: provider.name().to_owned(),
+            requested_model: provider.model(),
+            mirror: provider.relays_remote_agent_activity(),
+            counters: Default::default(),
+            prompt_tokens: None,
+            receipt: None,
+        }
     }
 
-    fn provider(&self) -> &str {
-        self.counters
-            .request_provider
-            .as_deref()
-            .unwrap_or_default()
+    pub(super) fn rollback(&mut self) {
+        self.counters = Default::default();
+        self.prompt_tokens = None;
+        self.receipt = None;
     }
+
     pub(super) fn observe(
         &mut self,
         agent: &mut Agent,
@@ -46,13 +52,13 @@ impl AttemptUsage {
         if !self.counters.observe_cumulative(input, output, read, write) {
             return false;
         }
-        let provider = self.provider();
+        let provider = &self.provider;
         // A hosted client's mirror isn't another provider response. The
         // gateway agent already observes each underlying attempt separately.
-        if !agent.provider.relays_remote_agent_activity() {
+        if !self.mirror {
             recorder.observe(
                 provider,
-                self.counters.requested_model.as_deref().unwrap_or_default(),
+                &self.requested_model,
                 self.counters(),
                 self.counters.input_includes_cache,
             );
@@ -68,8 +74,8 @@ impl AttemptUsage {
         self.counters.input_includes_cache.get_or_insert(inclusive);
     }
 
-    pub(super) fn reusable_tokens(&self, provider: &str) -> u64 {
-        if let Some(prompt) = self.counters.prompt(provider) {
+    pub(super) fn reusable_tokens(&self) -> u64 {
+        if let Some(prompt) = self.counters.prompt(&self.provider) {
             prompt.reusable()
         } else {
             self.counters
@@ -144,13 +150,13 @@ impl Agent {
     /// only once in the context gauge and total, including on delegated calls.
     pub(super) async fn record_attempt_metrics(&self, usage: &AttemptUsage) {
         let counts = crate::telemetry::ProviderUsage::from(usage.counters());
-        let provider = usage.provider();
-        if self.provider.relays_remote_agent_activity() {
+        let provider = &usage.provider;
+        if usage.mirror {
             counts.record_session(provider, usage.counters.input_includes_cache);
         }
         let context = usage.counters.prompt(provider).map(|p| p.context());
         let total = context
-            .unwrap_or_else(|| usage.reusable_tokens(provider))
+            .unwrap_or_else(|| usage.reusable_tokens())
             .saturating_add(counts.output_tokens);
         crate::session_metrics::record_token_usage(&self.session.id, total, counts.output_tokens);
         if let Some(context) = context {

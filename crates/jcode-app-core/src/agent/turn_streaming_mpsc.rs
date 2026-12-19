@@ -270,6 +270,7 @@ impl Agent {
             // waiting for the provider stream.
             drop(cache_signature_messages);
             drop(ephemeral_signature_messages);
+            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
             let mut keepalive = stream_keepalive_ticker();
             let mut stream = {
                 provider.set_session_id(&self.session.id);
@@ -394,7 +395,6 @@ impl Agent {
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
-            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
             let mut last_published_usage = None;
             let mut cache_write_ttls = None;
             let mut usage_recorder = StreamUsageRecorder::new(&self.session.id);
@@ -1063,7 +1063,7 @@ impl Agent {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model, counters or cost bleed into the retry.
                         usage_recorder.finish();
-                        usage = AttemptUsage::for_provider(self.provider.as_ref());
+                        usage.rollback();
                         last_published_usage = None;
                         cache_write_ttls = None;
                         // A transient transport fault hit mid-stream after partial

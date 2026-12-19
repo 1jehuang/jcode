@@ -217,6 +217,7 @@ impl Agent {
             self.provider.set_session_id(&self.session.id);
             self.provider
                 .set_soft_interrupt_queue(self.soft_interrupt_queue());
+            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
             let completion = tokio::select! {
                 biased;
                 _ = self.graceful_shutdown.notified() => break 'turn_loop,
@@ -300,7 +301,6 @@ impl Agent {
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
-            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
             let mut usage_recorder = StreamUsageRecorder::new(&self.session.id);
             let mut saw_message_end = false;
             let mut stop_reason: Option<String> = None;
@@ -710,7 +710,7 @@ impl Agent {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model, counters or cost bleed into the retry.
                         usage_recorder.finish();
-                        usage = AttemptUsage::for_provider(self.provider.as_ref());
+                        usage.rollback();
                         // Transient transport fault mid-stream; the provider is
                         // replaying the request. Discard this attempt's partial
                         // output so the replay doesn't duplicate it in history.
