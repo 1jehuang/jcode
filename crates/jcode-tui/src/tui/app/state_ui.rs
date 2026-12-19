@@ -1059,26 +1059,30 @@ fn format_cache_stats(app: &App) -> String {
     let remote_cache_write = remote_usage
         .map(|usage| usage.cache_creation_input_tokens)
         .unwrap_or(0);
-    let reported = remote_cache_reported
-        .saturating_add(app.token_accounting.total_cache_reported_input_tokens);
-    let read = remote_cache_read.saturating_add(app.token_accounting.total_cache_read_tokens);
-    let write = remote_cache_write.saturating_add(app.token_accounting.total_cache_creation_tokens);
+    let reported =
+        remote_cache_reported.checked_add(app.token_accounting.total_cache_reported_input_tokens);
+    let read = remote_cache_read.checked_add(app.token_accounting.total_cache_read_tokens);
+    let write = remote_cache_write.checked_add(app.token_accounting.total_cache_creation_tokens);
     let optimal = app.token_accounting.total_cache_optimal_input_tokens;
     // Preserve per-request accounting across providers. Legacy history without an
     // explicit denominator remains unknown rather than guessing from aggregate writes.
     let effective_reported = remote_usage
         .map_or(Some(0), |usage| usage.cache_prompt_tokens)
-        .map(|prompt| prompt.saturating_add(app.token_accounting.total_cache_prompt_tokens));
-    let format_pct = |tokens, prompt: Option<u64>| {
+        .and_then(|prompt| prompt.checked_add(app.token_accounting.total_cache_prompt_tokens));
+    let checked_count =
+        |tokens: Option<u64>| tokens.map(bold_count).unwrap_or_else(|| "unknown".into());
+    let format_pct = |tokens: Option<u64>, prompt: Option<u64>| {
         prompt
             .filter(|prompt| *prompt > 0)
-            .map(|prompt| format!("{}%", cache_ratio_pct(tokens, prompt)))
+            .zip(tokens)
+            .map(|(prompt, tokens)| format!("{}%", cache_ratio_pct(tokens, prompt)))
             .unwrap_or_else(|| "unknown (prompt accounting unavailable)".to_string())
     };
     let read_pct = format_pct(read, effective_reported);
     let write_pct = format_pct(write, effective_reported);
-    let optimal_pct =
-        (optimal > 0 && remote_cache_read == 0).then(|| cache_ratio_pct(read, optimal));
+    let optimal_pct = read
+        .filter(|_| optimal > 0 && remote_cache_read == 0)
+        .map(|n| cache_ratio_pct(n, optimal));
     let cache_totals_source = match (
         remote_usage.is_some(),
         app.token_accounting.total_cache_prompt_tokens > 0,
@@ -1097,23 +1101,19 @@ fn format_cache_stats(app: &App) -> String {
     } else {
         0
     };
-    let reported_including_live = reported.saturating_add(live_reported);
-    let read_including_live = read.saturating_add(if live_cache_telemetry {
-        app.streaming.streaming_cache_read_tokens.unwrap_or(0)
-    } else {
-        0
-    });
-    let write_including_live = write.saturating_add(if live_cache_telemetry {
-        app.streaming.streaming_cache_creation_tokens.unwrap_or(0)
-    } else {
-        0
-    });
+    let reported_including_live = reported.and_then(|n| n.checked_add(live_reported));
+    let including_live = |total: Option<u64>, tokens: Option<u64>| {
+        total.and_then(|n| n.checked_add(tokens.filter(|_| live_cache_telemetry).unwrap_or(0)))
+    };
+    let read_including_live = including_live(read, app.streaming.streaming_cache_read_tokens);
+    let write_including_live = including_live(write, app.streaming.streaming_cache_creation_tokens);
     let live_prompt = if live_cache_telemetry {
         app.stream_prompt_tokens()
     } else {
         0
     };
-    let prompt_including_live = effective_reported.map(|prompt| prompt.saturating_add(live_prompt));
+    let prompt_including_live =
+        effective_reported.and_then(|prompt| prompt.checked_add(live_prompt));
     let read_pct_including_live = format_pct(read_including_live, prompt_including_live);
     let write_pct_including_live = format_pct(write_including_live, prompt_including_live);
     let ttl = if crate::provider::anthropic::is_cache_ttl_1h() {
@@ -1144,7 +1144,9 @@ fn format_cache_stats(app: &App) -> String {
             app.session.token_usage_totals(),
         ),
     };
-    let (history_input_tokens, history_output_tokens) = app.observed_session_tokens();
+    let totals = app.checked_session_tokens();
+    let history_input_tokens = totals.map(|t| t.0);
+    let history_output_tokens = totals.map(|t| t.1);
     let totals_source = if !app.is_remote {
         "local_completed_turns"
     } else if app.remote_total_tokens.is_none() && remote_usage.is_none() {
@@ -1236,19 +1238,23 @@ fn format_cache_stats(app: &App) -> String {
     lines.push(format!("- total_tokens_source: {}", totals_source));
     lines.push(format!(
         "- total_input_tokens: {}",
-        bold_count(history_input_tokens)
+        checked_count(history_input_tokens)
     ));
     lines.push(format!(
         "- total_output_tokens: {}",
-        bold_count(history_output_tokens)
+        checked_count(history_output_tokens)
     ));
     lines.push(format!(
         "- total_input_tokens_including_unrecorded_live: {}",
-        bold_count(history_input_tokens.saturating_add(live_unrecorded_input_tokens))
+        checked_count(
+            history_input_tokens.and_then(|n| n.checked_add(live_unrecorded_input_tokens))
+        )
     ));
     lines.push(format!(
         "- total_output_tokens_including_unrecorded_live: {}",
-        bold_count(history_output_tokens.saturating_add(live_unrecorded_output_tokens))
+        checked_count(
+            history_output_tokens.and_then(|n| n.checked_add(live_unrecorded_output_tokens))
+        )
     ));
     lines.push(format!(
         "- client_observed_completed_input_tokens: {}",
@@ -1260,7 +1266,7 @@ fn format_cache_stats(app: &App) -> String {
     ));
     lines.push(format!(
         "- token_totals_partial: {}",
-        app.cost.tokens_partial()
+        app.session_tokens_partial()
     ));
     let price = if app.cost.priced && app.cost.price_available() {
         format!("{:.9} (API estimate)", app.cost.total_cost)
@@ -1310,12 +1316,15 @@ fn format_cache_stats(app: &App) -> String {
     lines.push(format!("- cache_totals_source: {}", cache_totals_source));
     lines.push(format!(
         "- total_cache_reported_input_tokens: {}",
-        bold_count(reported)
+        checked_count(reported)
     ));
-    lines.push(format!("- total_cache_read_tokens: {}", bold_count(read)));
+    lines.push(format!(
+        "- total_cache_read_tokens: {}",
+        checked_count(read)
+    ));
     lines.push(format!(
         "- total_cache_creation_tokens: {}",
-        bold_count(write)
+        checked_count(write)
     ));
     lines.push(format!(
         "- total_cache_optimal_input_tokens: {}",
@@ -1343,15 +1352,15 @@ fn format_cache_stats(app: &App) -> String {
     ));
     lines.push(format!(
         "- total_cache_reported_input_tokens_including_unrecorded_live: {}",
-        bold_count(reported_including_live)
+        checked_count(reported_including_live)
     ));
     lines.push(format!(
         "- total_cache_read_tokens_including_unrecorded_live: {}",
-        bold_count(read_including_live)
+        checked_count(read_including_live)
     ));
     lines.push(format!(
         "- total_cache_creation_tokens_including_unrecorded_live: {}",
-        bold_count(write_including_live)
+        checked_count(write_including_live)
     ));
     lines.push(format!(
         "- cache_read_pct_of_effective_prompt_including_unrecorded_live: {}",
@@ -1748,7 +1757,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
             duration_str, turn_count
         ));
         let (prompt, output) = app.observed_session_tokens();
-        if app.cost.tokens_partial() {
+        if app.session_tokens_partial() {
             info.push_str("Tokens: partial usage\n");
         } else {
             info.push_str(&format!("Tokens: ↑{prompt} ↓{output}\n"));

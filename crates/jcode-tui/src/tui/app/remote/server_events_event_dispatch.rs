@@ -76,6 +76,7 @@ pub(super) fn observe_turn_stream(
         // Legacy servers may start the next turn without TurnStarted or
         // KvCacheRequest. A reconnect to an open call is not a new request.
         if app.cost.remote_call.closed {
+            app.reset_streaming_tps();
             app.mark_stream_usage_call_boundary();
             remote.reset_call_output_tokens_seen();
         }
@@ -151,6 +152,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 if previous != app.remote_turn_fence.active
                     && app.remote_turn_fence.active.is_some()
                 {
+                    app.reset_streaming_tps();
                     app.mark_stream_usage_call_boundary();
                     remote.reset_call_output_tokens_seen();
                 }
@@ -185,7 +187,7 @@ pub(in crate::tui::app) fn handle_server_event(
             }
             if !same_turn {
                 app.expire_local_resume_offer();
-                app.streaming.response_output.reset();
+                app.reset_streaming_tps();
                 app.mark_stream_usage_call_boundary();
                 remote.reset_call_output_tokens_seen();
                 app.serving_route = None;

@@ -61,6 +61,7 @@ impl App {
     }
 
     pub(super) fn resume_streaming_tps(&mut self) {
+        self.cost.remote_call.tps_timed = true;
         self.streaming.streaming_tps_collect_output = true;
         if self.streaming.streaming_tps_start.is_none() {
             self.streaming.streaming_tps_start = Some(Instant::now());
@@ -75,10 +76,14 @@ impl App {
     }
 
     pub(super) fn reset_streaming_tps(&mut self) {
+        self.cost.remote_call.tps_base = None;
+        self.cost.remote_call.tps_timed = false;
+        self.cost.remote_call.tps_overflow = false;
         self.streaming.response_output.reset();
         self.streaming.streaming_tps_start = None;
         self.streaming.streaming_tps_elapsed = Duration::ZERO;
         self.streaming.streaming_tps_collect_output = false;
+        self.streaming.streaming_tps_incomplete = false;
         self.streaming.streaming_total_output_tokens = 0;
         self.streaming.streaming_tps_observed_output_tokens = 0;
         self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
@@ -297,13 +302,11 @@ impl App {
     /// New daemons send a correction for a late provider receipt. Older
     /// daemons supply only counters: retain live previews, never price replay.
     pub(super) fn reprice_remote_call(&mut self) {
-        if self.cost.remote_call.response_only {
-            // Keep the genuine value in the last-response footer only. Even
-            // a zero receipt cannot tell us what the earlier RPCs cost.
-            self.cost.remote_call.unpriced = self.cost.remote_call.receipt_usd().is_none();
-            return;
-        }
-        let amount = if self.cost.remote_call.pricing.is_some() || self.is_replay {
+        let amount = if self.cost.remote_call.response_only {
+            // Withdraw any preview. Even an exact final receipt belongs only
+            // in the response footer, not in the session's metered total.
+            None
+        } else if self.cost.remote_call.pricing.is_some() || self.is_replay {
             self.cost.remote_call.receipt_usd()
         } else if let Some((source, model)) = self.metered_route() {
             self.token_pricing(&source, &model).and_then(|p| {
@@ -316,13 +319,14 @@ impl App {
         } else {
             // A subscription is not a free API key. Keep it out of the
             // metered total even if the next call switches credentials.
-            self.cost.remote_call.unpriced = true;
-            return;
+            None
         };
         let call = &mut self.cost.remote_call;
-        let prior = *call.prior_total.get_or_insert(self.cost.total_cost);
+        let (prior, priced) = *call
+            .prior_total
+            .get_or_insert((self.cost.total_cost, self.cost.priced));
         call.unpriced = amount.is_none();
-        self.cost.priced |= amount.is_some();
+        self.cost.priced = priced || amount.is_some();
         self.cost.total_cost = prior + amount.unwrap_or(0.0);
     }
 
@@ -395,6 +399,9 @@ impl App {
     }
 
     pub(super) fn compute_streaming_tps(&self) -> Option<f32> {
+        if self.streaming.streaming_tps_incomplete || self.cost.remote_call.tps_incomplete() {
+            return None;
+        }
         let elapsed_secs = self.streaming.streaming_tps_observed_elapsed.as_secs_f32();
         let total_tokens = self.streaming.streaming_tps_observed_output_tokens;
         if elapsed_secs > 0.1 && total_tokens > 0 {

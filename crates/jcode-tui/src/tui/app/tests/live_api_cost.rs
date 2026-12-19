@@ -1,3 +1,5 @@
+include!("usage_snapshot_corrections.rs");
+
 #[test]
 fn receipt_history_footer_keeps_free_tiny_and_incomplete_distinct() {
     use crate::protocol::UsagePricingStatus::{Metered, Partial, Unpriced};
@@ -544,6 +546,75 @@ fn live_cost_report(
         cache_write_ttls: None,
         effective_budget: None,
     }
+}
+
+#[test]
+fn live_api_cost_corrected_snapshots_replace_tokens_cache_tps_and_price() {
+    use crate::protocol::{
+        ServerEvent,
+        UsagePricingStatus::{Metered, Partial},
+    };
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut app = cache_accounting_openai_app();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let report = |input, output, read, pricing, response_only| ServerEvent::TokenUsage {
+            input,
+            output,
+            response_only,
+            prompt_tokens: (pricing != Partial).then_some(input),
+            cache_read_input: read,
+            cache_creation_input: None,
+            cache_write_ttls: None,
+            pricing: Some(pricing),
+            effective_budget: None,
+        };
+        let first = Metered { nanos: 125_000_000 };
+        app.resume_streaming_tps();
+        app.streaming.streaming_tps_start = Some(Instant::now() - Duration::from_secs(2));
+        app.handle_server_event(report(100, 20, Some(50), first, false), &mut remote);
+        app.begin_remote_kv_cache_request(App::kv_cache_request_signature(&[], &[], "system", ""));
+        remote.reset_call_output_tokens_seen();
+        app.resume_streaming_tps();
+        app.handle_server_event(report(200, 80, Some(150), first, false), &mut remote);
+        assert_eq!(app.cost.total_cost, 0.25);
+        for _ in 0..2 {
+            app.handle_server_event(
+                report(40, 7, None, Metered { nanos: 0 }, false),
+                &mut remote,
+            );
+            assert_eq!(app.observed_session_tokens(), (140, 27));
+            assert_eq!(app.token_accounting.total_cache_read_tokens, 50);
+            assert_eq!(app.token_accounting.total_cache_reported_input_tokens, 100);
+            assert_eq!(app.token_accounting.total_cache_prompt_tokens, 100);
+            assert_eq!(app.streaming.streaming_cache_read_tokens, None);
+            assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 27);
+            assert!(app.compute_streaming_tps().is_some());
+            assert_eq!(app.cost.total_cost, 0.125);
+        }
+        app.handle_server_event(report(0, 0, None, Partial, false), &mut remote);
+        assert_eq!(app.observed_session_tokens(), (100, 20));
+        assert_eq!(app.compute_streaming_tps(), None);
+        assert!(app.cost.tokens_partial());
+        app.handle_server_event(report(30, 3, Some(5), first, false), &mut remote);
+        assert_eq!(app.total_session_tokens(), Some((130, 23)));
+        assert_eq!(app.cost.total_cost, 0.25);
+        app.handle_server_event(report(30, 3, Some(5), first, true), &mut remote);
+        assert_eq!(app.cost.total_cost, 0.125);
+        assert_eq!(app.response_api_value(), Some(0.125));
+        assert_eq!(app.total_session_tokens(), None);
+        assert_eq!(app.compute_streaming_tps(), None);
+        assert!(!app.build_turn_footer(None).unwrap().contains("tps"));
+        app.mark_stream_usage_call_boundary();
+        app.handle_server_event(report(10, 2, None, first, false), &mut remote);
+        assert_eq!(app.compute_streaming_tps(), None);
+        app.reset_streaming_tps();
+        assert!(!app.streaming.streaming_tps_incomplete);
+    });
 }
 
 #[test]

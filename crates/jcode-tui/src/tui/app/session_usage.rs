@@ -9,7 +9,15 @@ pub(super) struct RemoteCallCost {
     pub(super) usage: jcode_provider_core::SimpleCompletionUsage,
     pub(super) prompt_tokens: Option<u64>,
     /// Base before the first report. Corrections replace the entire estimate.
-    pub(super) prior_total: Option<f64>,
+    pub(super) prior_total: Option<(f64, bool)>,
+    prior_tokens: Option<TokenAccounting>,
+    invalid_tokens: bool,
+    withdrawn_baseline: Option<Box<KvCacheBaseline>>,
+    /// Timing starts before the first usage report, which may never arrive.
+    pub(super) tps_timed: bool,
+    pub(super) tps_overflow: bool,
+    /// Completed calls and hidden output before generation was timed.
+    pub(super) tps_base: Option<(u64, u64)>,
     pub(super) pricing: Option<UsagePricingStatus>,
     /// This measurement is the final response of a potentially multi-call
     /// remote turn, not a contribution to a complete session total.
@@ -22,8 +30,20 @@ pub(super) struct RemoteCallCost {
 }
 
 impl RemoteCallCost {
+    fn add(&mut self, sum: &mut u64, n: u64) {
+        *sum = sum.checked_add(n).unwrap_or_else(|| {
+            self.invalid_tokens = true;
+            // Retain the previously observed subtotal, not a synthetic maximum.
+            *sum
+        });
+    }
+
     pub(super) fn partial(&self) -> bool {
         self.missing || self.pricing == Some(UsagePricingStatus::Partial)
+    }
+
+    pub(super) fn tps_incomplete(&self) -> bool {
+        self.incomplete_coverage() || self.tps_overflow
     }
 
     fn incomplete_coverage(&self) -> bool {
@@ -56,12 +76,14 @@ impl CostState {
     pub(super) fn settle_remote_call(&mut self) {
         let call = &mut self.remote_call;
         call.closed = true;
-        self.tokens_partial |= call.incomplete_coverage();
+        self.tokens_partial |= call.incomplete_coverage() || call.invalid_tokens;
         self.incomplete |= call.unpriced || call.incomplete_coverage();
     }
 
     pub(super) fn tokens_partial(&self) -> bool {
-        self.tokens_partial || self.remote_call.incomplete_coverage()
+        self.tokens_partial
+            || self.remote_call.incomplete_coverage()
+            || self.remote_call.invalid_tokens
     }
 
     pub(super) fn price_available(&self) -> bool {
@@ -70,6 +92,26 @@ impl CostState {
 }
 
 impl App {
+    /// A terminal response or a replacement with no prompt supersedes the
+    /// previous measurement. A request start alone (possibly cancelled) does not.
+    pub(super) fn withdraw_stream_prompt(&mut self) {
+        self.streaming.streaming_context_stale = true;
+        self.streaming.streaming_input_tokens = 0;
+        self.streaming.streaming_cache_read_tokens = None;
+        self.streaming.streaming_cache_creation_tokens = None;
+        self.last_turn_input_tokens = None;
+        self.last_api_completed = None;
+        self.last_api_completed_provider = None;
+        self.last_api_completed_model = None;
+        self.token_accounting.cache_next_optimal_input_tokens = None;
+        if let Some(baseline) = self.kv_cache.kv_cache_baseline.take()
+            && self.kv_cache.current_api_usage_recorded
+        {
+            // Keep only this call's metadata for a possible late correction.
+            self.cost.remote_call.withdrawn_baseline = Some(Box::new(baseline));
+        }
+    }
+
     /// Prefer the request's transport over its current display label. In
     /// replay, native input is the only safe lower bound without that fact.
     pub(super) fn stream_prompt_tokens(&self) -> u64 {
@@ -111,24 +153,126 @@ impl App {
     }
 
     pub(super) fn mark_stream_usage_call_boundary(&mut self) {
+        let call = &self.cost.remote_call;
+        self.streaming.streaming_tps_incomplete |= call.tps_timed && call.tps_incomplete();
         self.cost.settle_remote_call();
         self.cost.remote_call = RemoteCallCost::default();
         self.expire_hosted_serving();
         self.kv_cache.current_api_usage_recorded = false;
+        self.streaming.streaming_output_tokens = 0;
         self.streaming.streaming_usage_call_reset_pending = true;
     }
 
     pub(super) fn add_live_tokens(&mut self, input: u64, output: u64) {
         self.cost.observed_tokens = true;
         let live = &mut self.token_accounting;
-        let mut add = |sum: &mut u64, n: u64| {
-            *sum = sum.checked_add(n).unwrap_or_else(|| {
-                self.cost.tokens_partial = true;
-                u64::MAX
-            });
+        let call = &mut self.cost.remote_call;
+        call.add(&mut live.total_input_tokens, input);
+        call.add(&mut live.total_output_tokens, output);
+    }
+
+    pub(super) fn add_cache_counters(&mut self, prompt: u64, optimal: Option<u64>) {
+        let live = &mut self.token_accounting;
+        let stream = &self.streaming;
+        let call = &mut self.cost.remote_call;
+        let input = stream.streaming_input_tokens;
+        let read = stream.streaming_cache_read_tokens;
+        let write = stream.streaming_cache_creation_tokens;
+        call.add(&mut live.total_cache_prompt_tokens, prompt);
+        call.add(&mut live.total_cache_reported_input_tokens, input);
+        call.add(&mut live.total_cache_read_tokens, read.unwrap_or(0));
+        call.add(&mut live.total_cache_creation_tokens, write.unwrap_or(0));
+        call.add(
+            &mut live.total_cache_optimal_input_tokens,
+            optimal.unwrap_or(0),
+        );
+        live.last_cache_reported_input_tokens = Some(input);
+        live.last_cache_prompt_tokens = Some(prompt);
+        live.last_cache_read_tokens = read;
+        live.last_cache_creation_tokens = write;
+        live.last_cache_optimal_input_tokens = optimal;
+    }
+
+    /// Rebuild from the pre-call totals, not positive deltas. Never replay the
+    /// miss diagnostics or revive a baseline invalidated by compaction.
+    pub(super) fn replace_live_snapshot(&mut self, seen: &mut u64) {
+        use crate::tui::TuiState;
+        let call = &mut self.cost.remote_call;
+        let [input, output, read, write] = call.usage.counters();
+        let has_input = input.is_some()
+            && (input != Some(0) || !call.partial() || call.prompt_tokens.is_some());
+        let input = input.unwrap_or(0);
+        let output = output.unwrap_or(0);
+        let prior = call
+            .prior_tokens
+            .get_or_insert_with(|| self.token_accounting.clone());
+        self.token_accounting = prior.clone();
+        let cached = read.is_some() || write.is_some();
+        // For old live IPC only an explicit transport may explain a cached
+        // input count. A replay's final provider is not the original route.
+        let cached_sum = read.unwrap_or(0).checked_add(write.unwrap_or(0));
+        let checked = if let Some(prompt) = call.prompt_tokens {
+            cached_sum.is_some_and(|sum| {
+                sum <= prompt && (prompt == input || input.checked_add(sum) == Some(prompt))
+            })
+        } else if self.is_replay {
+            !cached
+        } else {
+            call.usage
+                .prompt(self.remote_provider_name.as_deref().unwrap_or(""))
+                .and_then(|p| p.checked_tokens())
+                .is_some()
         };
-        add(&mut live.total_input_tokens, input);
-        add(&mut live.total_output_tokens, output);
+        call.invalid_tokens = !checked;
+        self.streaming.streaming_usage_call_reset_pending = true;
+        self.apply_stream_usage_input_report(Some(input), read, write);
+        self.streaming.streaming_output_tokens = output;
+        self.accumulate_streaming_output_tokens(output, seen);
+        self.add_live_tokens(input, output);
+        self.reprice_remote_call();
+        if !has_input && !cached {
+            self.withdraw_stream_prompt();
+            return;
+        }
+        let prompt = self.stream_prompt_tokens();
+        if self.kv_cache.current_api_usage_recorded {
+            if cached {
+                self.add_cache_counters(
+                    prompt,
+                    self.token_accounting.cache_next_optimal_input_tokens,
+                );
+            }
+            let reusable = self.stream_reusable_tokens();
+            self.token_accounting.cache_next_optimal_input_tokens = None;
+            let baseline = self
+                .kv_cache
+                .kv_cache_baseline
+                .take()
+                .or_else(|| self.cost.remote_call.withdrawn_baseline.take().map(|b| *b));
+            let Some(mut baseline) = baseline.filter(|b| {
+                b.cache_generation == self.kv_cache.cache_generation
+                    && b.session_id == self.kv_cache_session_id()
+            }) else {
+                self.streaming.streaming_context_stale = true;
+                return;
+            };
+            baseline.input_tokens = reusable;
+            self.kv_cache.kv_cache_baseline = Some(baseline);
+            self.token_accounting.cache_next_optimal_input_tokens = Some(reusable);
+        } else if !self.record_completed_stream_cache_usage() {
+            if prompt == 0 {
+                self.withdraw_stream_prompt();
+            }
+            return;
+        }
+        self.last_api_completed = self
+            .kv_cache
+            .kv_cache_baseline
+            .as_ref()
+            .map(|b| b.completed_at);
+        self.last_api_completed_provider = Some(<Self as TuiState>::provider_name(self));
+        self.last_api_completed_model = Some(<Self as TuiState>::provider_model(self));
+        self.last_turn_input_tokens = (prompt > 0).then_some(prompt);
     }
 
     /// Only for a discarded transcript, never a render-buffer reset.
@@ -207,7 +351,7 @@ impl App {
 
     /// Token counts for display. If only a lower bound is known, callers must
     /// label it as partial. Never add cache details to inclusive input twice.
-    pub(super) fn observed_session_tokens(&self) -> (u64, u64) {
+    pub(super) fn checked_session_tokens(&self) -> Option<(u64, u64)> {
         let (input, output) = self
             .remote_total_tokens
             .or_else(|| {
@@ -220,13 +364,23 @@ impl App {
             })
             .unwrap_or((0, 0));
         let live = &self.token_accounting;
-        let prompt = live.total_cache_prompt_tokens.saturating_add(
-            live.total_input_tokens
-                .saturating_sub(live.total_cache_reported_input_tokens),
-        );
-        (
-            input.saturating_add(prompt),
-            output.saturating_add(live.total_output_tokens),
-        )
+        let uncached = live
+            .total_input_tokens
+            .checked_sub(live.total_cache_reported_input_tokens)?;
+        let prompt = live.total_cache_prompt_tokens.checked_add(uncached)?;
+        Some((
+            input.checked_add(prompt)?,
+            output.checked_add(live.total_output_tokens)?,
+        ))
+    }
+
+    /// The widget uses zero with the partial flag to render `?`, never a
+    /// saturated u64 or a closed total for an unrepresentable observation.
+    pub(super) fn observed_session_tokens(&self) -> (u64, u64) {
+        self.checked_session_tokens().unwrap_or_default()
+    }
+
+    pub(super) fn session_tokens_partial(&self) -> bool {
+        self.cost.tokens_partial() || self.checked_session_tokens().is_none()
     }
 }
