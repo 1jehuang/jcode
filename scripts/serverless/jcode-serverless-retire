@@ -30,6 +30,7 @@ run() { if [ "$DRY_RUN" = 1 ]; then echo "would: $*"; else "$@"; fi; }
 now=$(date +%s)
 units=$(systemctl list-units 'jcode-serverless-*.service' --no-legend --plain --state=running | awk '{print $1}' | grep -v -- '-switch\.service$' | grep -vx 'jcode-serverless-gateway.service')
 changed=0
+retired=()
 for unit in $units; do
   body=$(systemctl cat "$unit" 2>/dev/null) || continue
   port=$(grep -m1 -oE -- '--bind 127\.0\.0\.1:[0-9]+' <<<"$body" | cut -d: -f2)
@@ -88,12 +89,10 @@ PYTHON
   done
   bin=$(grep -m1 -oE '/opt/jcode-serverless/releases/[^/ ]+' <<<"$body")
   tmp=$(grep -m1 -oE 'TMPDIR=/tmp/[^ ]+' <<<"$body" | cut -d= -f2)
-  run systemctl disable --now "$unit" || true
+  run systemctl disable --now "$unit" || continue
   run systemctl reset-failed "$unit" 2>/dev/null || true
   run rm -f "$SYSTEMD/$unit"
-  if [ -n "$bin" ] && ! grep -rqsF -- "$bin" "$SYSTEMD"/jcode-*.service; then
-    run rm -rf -- "$bin"
-  fi
+  [ -n "$bin" ] && retired+=("$bin")
   [ -n "$tmp" ] && run rm -rf -- "$tmp"
   echo "retired $unit (port $port)"
   changed=1
@@ -109,16 +108,79 @@ for sw in $(systemctl list-units 'jcode-serverless-*-switch.service' --no-legend
     changed=1
   fi
 done
-# Remove release directories no unit references, once they are a day old.
-for dir in /opt/jcode-serverless/releases/*/; do
-  dir=${dir%/}
-  [ -d "$dir" ] || continue
-  grep -rqsF -- "$dir" "$SYSTEMD"/*.service /usr/local/libexec /usr/local/bin 2>/dev/null && continue
-  find /usr/local/bin /usr/local/sbin /usr/local/libexec /opt/jcode-serverless -maxdepth 1 -type l -lname "$dir*" 2>/dev/null | grep -q . && continue
-  ls -l /proc/[0-9]*/exe 2>/dev/null | grep -qF -- "$dir/" && continue
-  [ -n "$(find "$dir" -maxdepth 0 -mmin +1440)" ] || continue
-  run rm -rf -- "$dir"
-  echo "removed unreferenced release $dir"
-done
+# One snapshot for both freshly retired gateways and day-old orphans.
+# Finish all reference checks before deleting anything. Never treat an I/O
+# error as evidence that a release is unused.
+cleanup_status=0
+python3 -I - "$SYSTEMD" "$DRY_RUN" "${retired[@]}" <<'RELEASES' || cleanup_status=1
+import os, re, shutil, stat, sys, time
+from pathlib import Path
+
+systemd, dry_run, *retired = sys.argv[1:]
+base = Path('/opt/jcode-serverless')
+root = base / 'releases'
+if root.resolve(strict=True) != root:
+    sys.exit('refusing redirected release root')
+cutoff = time.time() - 86400
+candidates = {}
+for entry in root.iterdir():
+    if not re.fullmatch(r'(gen|proxy|parity)-[A-Za-z0-9][A-Za-z0-9._-]*', entry.name):
+        continue
+    if entry.is_symlink() or not entry.is_dir():
+        continue
+    if entry.stat().st_mtime < cutoff or str(entry) in retired:
+        candidates[os.fsencode(entry)] = entry
+if not candidates:
+    sys.exit(0)
+
+
+def protect(data):
+    for key in list(candidates):
+        if key in data:
+            del candidates[key]
+
+
+def scan(directory, units=False):
+    for path in directory.iterdir():
+        if path.is_symlink():
+            protect(os.fsencode(path.resolve(strict=True)))
+        if path.is_dir():
+            if not path.is_symlink() or (units and path.name.endswith('.service.d')):
+                scan(path, units)
+        elif not units or path.name.endswith(('.service', '.conf')):
+            if not stat.S_ISREG(path.stat().st_mode):
+                if path.resolve(strict=True) == Path("/dev/null"):
+                    continue  # Masked unit.
+                sys.exit(f"cannot safely inspect {path}")
+            # Stream binaries too, retaining overlap across block boundaries.
+            overlap = max(map(len, candidates), default=0)
+            with path.open('rb') as stream:
+                tail = b''
+                while candidates and (block := stream.read(1024 * 1024)):
+                    protect(tail + block)
+                    tail = block[-overlap:]
+
+
+scan(Path(systemd), units=True)
+for directory in ('/usr/local/bin', '/usr/local/sbin', '/usr/local/libexec'):
+    scan(Path(directory))
+for directory in (base, root):
+    for path in directory.iterdir():
+        if path.is_symlink():
+            protect(os.fsencode(path.resolve(strict=True)))
+for proc in Path('/proc').iterdir():
+    if proc.name.isdigit():
+        try:
+            protect(os.fsencode(os.readlink(proc / 'exe')))
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # Exited process or kernel thread.
+
+for entry in candidates.values():
+    if dry_run == '1':
+        print('would: rm -rf --', entry)
+    else:
+        shutil.rmtree(entry)
+        print('removed unreferenced release', entry)
+RELEASES
 [ "$changed" = 1 ] && [ "$DRY_RUN" != 1 ] && systemctl daemon-reload
-exit 0
+exit "$cleanup_status"
