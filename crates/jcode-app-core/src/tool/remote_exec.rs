@@ -27,6 +27,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+mod receipt_images;
+pub(crate) use receipt_images::ReceiptImages;
+
 /// Shell command that starts the execution worker.
 pub const WORKER_ENV: &str = "JCODE_EXEC_WORKER";
 /// Working directory inside the execution environment. Replaces the runtime's

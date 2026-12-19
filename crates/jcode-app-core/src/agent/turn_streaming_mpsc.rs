@@ -524,6 +524,7 @@ impl Agent {
                     &mut text_content,
                     &mut tool_calls,
                     &mut sdk_tool_results,
+                    Some(&event_tx),
                 ) {
                     Ok(event) => event,
                     Err(e) if self.provider.owns_agent_loop() => {
@@ -894,6 +895,7 @@ impl Agent {
                             &mut text_content,
                             &mut tool_calls,
                             &mut sdk_tool_results,
+                            Some(&event_tx),
                         )?;
                     }
                     StreamEvent::GeneratedImage {
@@ -1242,7 +1244,12 @@ impl Agent {
                 );
                 continue 'turn_loop;
             }
-            self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
+            self.checkpoint_receipts(
+                &mut text_content,
+                &mut tool_calls,
+                &mut sdk_tool_results,
+                Some(&event_tx),
+            )?;
             if self.is_graceful_shutdown() {
                 break 'turn_loop;
             }
@@ -1941,6 +1948,7 @@ pub fn take_relayed_round(
     text: &mut String,
     tool_calls: &mut Vec<ToolCall>,
     results: &mut std::collections::HashMap<String, (String, bool)>,
+    mut attach: impl FnMut(&ToolCall, &mut crate::tool::ToolOutput),
 ) -> Option<(Vec<ContentBlock>, Vec<ContentBlock>)> {
     if results.is_empty() || !tool_calls.iter().any(|tc| results.contains_key(&tc.id)) {
         return None;
@@ -1961,11 +1969,18 @@ pub fn take_relayed_round(
     for tc in &done {
         assistant.push(tc.to_tool_use_block());
         let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
-        user.push(ContentBlock::ToolResult {
-            tool_use_id: tc.id.clone(),
-            content: cap_sdk_tool_content_for_history(&tc.name, content),
-            is_error: is_error.then_some(true),
-        });
+        let content = cap_sdk_tool_content_for_history(&tc.name, content);
+        if is_error {
+            user.push(ContentBlock::ToolResult {
+                tool_use_id: tc.id.clone(),
+                content,
+                is_error: Some(true),
+            });
+        } else {
+            let mut output = crate::tool::ToolOutput::new(content);
+            attach(tc, &mut output);
+            user.extend(tool_output_to_content_blocks(tc.id.clone(), output));
+        }
     }
     Some((assistant, user))
 }

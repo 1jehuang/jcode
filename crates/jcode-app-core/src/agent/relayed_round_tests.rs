@@ -21,7 +21,8 @@ fn completed_remote_round_is_split_with_its_text() {
     ];
     let mut results = std::collections::HashMap::new();
     results.insert("a".to_string(), ("out".to_string(), false));
-    let (assistant, user) = take_relayed_round(&mut text, &mut calls, &mut results).expect("round");
+    let (assistant, user) =
+        take_relayed_round(&mut text, &mut calls, &mut results, |_, _| {}).expect("round");
     assert!(text.is_empty());
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, "b");
@@ -30,5 +31,5 @@ fn completed_remote_round_is_split_with_its_text() {
     assert!(
         matches!(&user[0], ContentBlock::ToolResult { tool_use_id, content, .. } if tool_use_id == "a" && content == "out")
     );
-    assert!(take_relayed_round(&mut text, &mut calls, &mut results).is_none());
+    assert!(take_relayed_round(&mut text, &mut calls, &mut results, |_, _| {}).is_none());
 }

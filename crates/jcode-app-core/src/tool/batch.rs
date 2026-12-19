@@ -8,7 +8,11 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_PARALLEL: usize = 10;
+pub(super) const MAX_PARALLEL: usize = 10;
+
+pub(super) fn subcall_label(index: usize, tool: &str) -> String {
+    format!("batch-{}-{tool}", index + 1)
+}
 
 const BATCH_DESCRIPTION: &str = "Run independent tool calls in parallel (1-10). Each tool_calls entry contains tool, intent, and the tool's normal arguments as sibling fields. Do not batch dependent calls or nest batch.";
 
@@ -48,7 +52,7 @@ fn ordered_batch_subcalls(
         .iter()
         .map(|(i, tool_name, parameters)| {
             let tool_call = running.get(i).cloned().unwrap_or_else(|| ToolCall {
-                id: format!("batch-{}-{}", i + 1, tool_name),
+                id: subcall_label(*i, tool_name),
                 name: tool_name.clone(),
                 input: parameters.clone(),
                 intent: ToolCall::intent_from_input(parameters),
@@ -245,7 +249,7 @@ impl Tool for BatchTool {
                 (
                     *i,
                     ToolCall {
-                        id: format!("batch-{}-{}", i + 1, tool_name),
+                        id: subcall_label(*i, tool_name),
                         name: tool_name.clone(),
                         input: parameters.clone(),
                         intent: ToolCall::intent_from_input(parameters),
@@ -277,7 +281,7 @@ impl Tool for BatchTool {
                 let i = *i;
                 let tool_name = tool_name.clone();
                 let parameters = parameters.clone();
-                let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
+                let sub_ctx = ctx.for_subcall(subcall_label(i, &tool_name));
                 let stopped = &stopped;
                 async move {
                     let result = if stopped.load(Ordering::Acquire) {

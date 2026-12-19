@@ -678,6 +678,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         true
     }
 
+    fn take_relayed_tool_images(
+        &self,
+        call: &crate::message::ToolCall,
+        receipt: &str,
+    ) -> Vec<crate::tool::ToolImage> {
+        self.execution.take_images(call, receipt)
+    }
+
     fn name(&self) -> &str {
         "serverless"
     }

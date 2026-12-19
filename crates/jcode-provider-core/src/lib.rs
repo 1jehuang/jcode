@@ -107,10 +107,19 @@ pub trait Provider: Send + Sync {
     }
 
     /// Whether streamed reasoning and tool events only mirror a remote agent
-    /// loop for display. The remote side keeps the authoritative transcript,
-    /// so Jcode must render them but persist only the final assistant text.
+    /// loop. The remote side executes the calls, the client mirrors receipts.
     fn relays_remote_agent_activity(&self) -> bool {
         false
+    }
+
+    /// Consume images already returned by the submitting device for this
+    /// completed remote call. A text receipt alone never authorizes a file read.
+    fn take_relayed_tool_images(
+        &self,
+        _call: &jcode_message_types::ToolCall,
+        _receipt: &str,
+    ) -> Vec<jcode_tool_types::ToolImage> {
+        Vec::new()
     }
 
     /// Hand the agent's soft interrupt queue to a provider that owns the

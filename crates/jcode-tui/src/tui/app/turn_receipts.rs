@@ -184,7 +184,11 @@ impl App {
             .filter(|tc| results.contains_key(&tc.id))
             .cloned()
             .collect();
-        let Some((assistant, user)) = crate::agent::take_relayed_round(text, calls, results) else {
+        let Some((assistant, user)) =
+            crate::agent::take_relayed_round(text, calls, results, |call, output| {
+                output.images = self.provider.take_relayed_tool_images(call, &output.output);
+            })
+        else {
             return Ok(false);
         };
         self.add_provider_message(Message {
@@ -200,7 +204,10 @@ impl App {
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         });
-        for (tc, block) in completed.iter().zip(&user) {
+        let receipts = user
+            .iter()
+            .filter(|b| matches!(b, ContentBlock::ToolResult { .. }));
+        for (tc, block) in completed.iter().zip(receipts) {
             let ContentBlock::ToolResult {
                 content, is_error, ..
             } = block

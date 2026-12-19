@@ -189,12 +189,26 @@ impl Agent {
         text: &mut String,
         calls: &mut Vec<ToolCall>,
         results: &mut std::collections::HashMap<String, (String, bool)>,
+        events: Option<&crate::stream_batching::BatchingSender>,
     ) -> anyhow::Result<()> {
         if results.is_empty() {
             return Ok(());
         }
         crate::network_retry::validate_tool_call_ids(calls)?;
-        if let Some((assistant, user)) = super::take_relayed_round(text, calls, results) {
+        let round = super::take_relayed_round(text, calls, results, |call, output| {
+            output.images = self.provider.take_relayed_tool_images(call, &output.output);
+            if let Some(tx) = events
+                && !output.images.is_empty()
+            {
+                let images =
+                    super::tool_output_side_pane_images(&call.id, &call.name, &call.input, output);
+                let _ = tx.send(ServerEvent::SidePaneImages {
+                    session_id: self.session.id.clone(),
+                    images,
+                });
+            }
+        });
+        if let Some((assistant, user)) = round {
             self.add_message(Role::Assistant, assistant);
             self.add_message(Role::User, user);
             self.session
@@ -213,6 +227,7 @@ impl Agent {
         text: &mut String,
         calls: &mut Vec<ToolCall>,
         results: &mut std::collections::HashMap<String, (String, bool)>,
+        events: Option<&crate::stream_batching::BatchingSender>,
     ) -> anyhow::Result<StreamEvent> {
         let item = match item {
             Ok(StreamEvent::Error {
@@ -224,7 +239,7 @@ impl Agent {
         // A relay stream spans many individual inferences. A rollback only
         // replaces the latest, never any earlier completed tool work.
         if !results.is_empty() {
-            self.checkpoint_receipts(text, calls, results)?;
+            self.checkpoint_receipts(text, calls, results, events)?;
         }
         if (committed || self.provider.handles_tools_internally())
             && !self.provider.relays_remote_agent_activity()

@@ -93,6 +93,7 @@ fn streamed_tool_echo_keeps_gateway_compaction() {
         &mut String::new(),
         &mut vec![call],
         &mut [("read-1".into(), ("contents".into(), false))].into(),
+        |_, _| {},
     )
     .unwrap();
     for (role, blocks) in [(Role::Assistant, assistant), (Role::User, user)] {
