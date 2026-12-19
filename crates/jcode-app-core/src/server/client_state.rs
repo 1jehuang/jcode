@@ -62,11 +62,11 @@ fn selected_provider_oauth_email(
 }
 
 fn optional_token_usage_totals(totals: TokenUsageTotals) -> Option<TokenUsageTotals> {
-    (totals.messages_with_token_usage > 0).then_some(totals)
+    totals.has_history().then_some(totals)
 }
 
 fn optional_total_tokens(totals: TokenUsageTotals) -> Option<(u64, u64)> {
-    (totals.messages_with_token_usage > 0).then_some((totals.input_tokens, totals.output_tokens))
+    Some((totals.prompt_tokens()?, totals.output_tokens))
 }
 
 static LAST_ATTACH_MODEL_PREFETCH: LazyLock<StdMutex<HashMap<String, Instant>>> =

@@ -48,13 +48,7 @@ impl AttemptUsage {
     }
 
     pub(super) fn observe_cost(&mut self, nanos: Option<u64>) {
-        // Multiple upstream completions (e.g. video continuations) cannot be
-        // reconciled with one set of cumulative counters. Never sum or reprice.
-        self.receipt = Some(match (self.receipt, nanos) {
-            (Some(_), _) => UsagePricingStatus::Partial,
-            (None, Some(nanos)) => UsagePricingStatus::Metered { nanos },
-            (None, None) => UsagePricingStatus::Unpriced,
-        });
+        self.receipt = Some(UsagePricingStatus::observe_receipt(self.receipt, nanos));
     }
 
     pub(super) fn pricing(&self) -> Option<UsagePricingStatus> {
@@ -152,36 +146,9 @@ impl Agent {
         usage: &AttemptUsage,
         elapsed: Duration,
     ) -> Option<crate::session::StoredTokenUsage> {
-        if usage.is_empty() {
-            return None;
-        }
-        let [
-            input_tokens,
-            output_tokens,
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-        ] = usage.counters();
-        let pricing = usage.pricing();
-        let elapsed_ms = elapsed.as_millis();
-        Some(crate::session::StoredTokenUsage {
-            prompt_tokens: input_tokens.map(|input| {
-                self.effective_context_tokens_from_usage(
-                    input,
-                    cache_read_input_tokens,
-                    cache_creation_input_tokens,
-                )
-            }),
-            input_tokens: input_tokens.unwrap_or(0),
-            output_tokens: output_tokens.unwrap_or(0),
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-            request_elapsed_ms: (elapsed_ms <= u128::from(u64::MAX)).then_some(elapsed_ms as u64),
-            partial: pricing == Some(UsagePricingStatus::Partial),
-            metered_cost_nanos: match pricing {
-                Some(UsagePricingStatus::Metered { nanos }) => Some(nanos),
-                _ => None,
-            },
-        })
+        let [input, _, read, write] = usage.counters();
+        let prompt = input.map(|n| self.effective_context_tokens_from_usage(n, read, write));
+        crate::session::stored_token_usage(&usage.counters, prompt, elapsed, usage.pricing())
     }
 
     pub(crate) fn add_message_ext(

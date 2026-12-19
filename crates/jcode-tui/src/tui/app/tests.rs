@@ -874,6 +874,7 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 63_762,
@@ -899,6 +900,7 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 63_762,
@@ -942,6 +944,8 @@ fn cache_stats_uses_remote_history_token_usage_totals() {
     app.remote_token_usage_totals = Some(crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(1_000_000),
         messages_with_token_usage: 3,
+        metered_cost_nanos: None,
+        partial: false,
         input_tokens: 1_250_000,
         output_tokens: 200_000,
         cache_reported_input_tokens: 1_000_000,

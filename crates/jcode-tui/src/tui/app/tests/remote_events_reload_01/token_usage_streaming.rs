@@ -9,6 +9,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -20,6 +21,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -31,6 +33,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -83,6 +86,7 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -118,6 +122,7 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -159,6 +164,7 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 120,
@@ -218,7 +224,10 @@ fn test_remote_done_flushes_paced_backlog_immediately() {
     );
     app.handle_server_event(crate::protocol::ServerEvent::Done { id: 42 }, &mut remote);
 
-    assert!(app.stream_buffer.is_empty(), "Done should flush remaining backlog immediately");
+    assert!(
+        app.stream_buffer.is_empty(),
+        "Done should flush remaining backlog immediately"
+    );
     assert!(!app.is_processing);
     assert_eq!(app.deferred_stream_done_id, None);
     assert!(
@@ -341,6 +350,7 @@ fn test_handle_server_event_tps_message_end_counts_late_usage_without_timer_runn
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -374,6 +384,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -389,6 +400,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -400,6 +412,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 100,
@@ -425,16 +438,45 @@ fn test_remote_tool_exec_after_turn_step_detail_shows_running_tool() {
     app.status = ProcessingStatus::Streaming;
     use crate::protocol::ServerEvent as E;
     for event in [
-        E::ToolStart { id: "t1".into(), name: "bg".into() },
-        E::ConnectionPhase { phase: "streaming".into() },
-        E::ToolInput { id: Some("t1".into()), delta: r#"{"action":"wait","intent":"wait deploy"}"#.into() },
-        E::MessageEnd { stop_reason: Some("tool_use".into()) },
-        E::StatusDetail { detail: crate::protocol::turn_step_detail("waiting for provider to close stream") },
-        E::TokenUsage { effective_budget: None, input: 1, output: 2, cache_read_input: None, cache_creation_input: None, cache_write_ttls: None },
-        E::StatusDetail { detail: crate::protocol::turn_step_detail("saving response, preparing tools") },
-        E::ToolExec { id: "t1".into(), name: "bg".into() },
+        E::ToolStart {
+            id: "t1".into(),
+            name: "bg".into(),
+        },
+        E::ConnectionPhase {
+            phase: "streaming".into(),
+        },
+        E::ToolInput {
+            id: Some("t1".into()),
+            delta: r#"{"action":"wait","intent":"wait deploy"}"#.into(),
+        },
+        E::MessageEnd {
+            stop_reason: Some("tool_use".into()),
+        },
+        E::StatusDetail {
+            detail: crate::protocol::turn_step_detail("waiting for provider to close stream"),
+        },
+        E::TokenUsage {
+            effective_budget: None,
+            input: 1,
+            output: 2,
+            cache_read_input: None,
+            cache_creation_input: None,
+            pricing: None,
+            cache_write_ttls: None,
+        },
+        E::StatusDetail {
+            detail: crate::protocol::turn_step_detail("saving response, preparing tools"),
+        },
+        E::ToolExec {
+            id: "t1".into(),
+            name: "bg".into(),
+        },
     ] {
         app.handle_server_event(event, &mut remote);
     }
-    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)), "{:?}", app.status);
+    assert!(
+        matches!(app.status, ProcessingStatus::RunningTool(_)),
+        "{:?}",
+        app.status
+    );
 }

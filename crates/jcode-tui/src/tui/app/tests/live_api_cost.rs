@@ -161,6 +161,7 @@ fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
                 output,
                 cache_read_input: None,
                 cache_creation_input: None,
+                pricing: None,
                 cache_write_ttls: None,
                 effective_budget: None,
             })
@@ -236,6 +237,7 @@ fn direct_live_api_cost_drops_drafts_and_keeps_reported_calls() {
             output: 1_000,
             cache_read_input: None,
             cache_creation_input: None,
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
         };
@@ -330,6 +332,7 @@ fn live_cost_report(
         output,
         cache_read_input: read,
         cache_creation_input: write,
+        pricing: None,
         cache_write_ttls: None,
         effective_budget: None,
     }

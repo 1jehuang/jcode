@@ -248,6 +248,7 @@ async fn session_tools_negotiation_and_stream_translation() {
             output: 3,
             cache_read_input: Some(2),
             cache_creation_input: Some(42),
+            pricing: None,
             cache_write_ttls: Some(jcode_base::message::CacheWriteTtls {
                 five_minutes: 12,
                 one_hour: 30,

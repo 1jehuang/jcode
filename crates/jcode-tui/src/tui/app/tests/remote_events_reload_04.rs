@@ -1396,6 +1396,7 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     // One completed call with split-accounting cache telemetry.
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
@@ -1426,6 +1427,7 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     oauth_app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
@@ -1457,6 +1459,8 @@ fn test_resumed_session_seeds_cost_from_history_token_totals() {
     let totals = crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(141_000),
         messages_with_token_usage: 3,
+        metered_cost_nanos: None,
+        partial: false,
         input_tokens: 1_000,
         output_tokens: 2_000,
         cache_reported_input_tokens: 1_000,
@@ -1512,6 +1516,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
@@ -1532,6 +1537,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
@@ -1553,6 +1559,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
