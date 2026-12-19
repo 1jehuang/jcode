@@ -1213,8 +1213,117 @@ fn handle_btw_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
-    fork_session_with_prompt_local(app, Some(question));
+    start_btw_side_question(app, question);
     true
+}
+
+const BTW_PAGE_ID: &str = "btw";
+const BTW_INSTRUCTIONS: &str = "The user asked a quick side question with /btw. Answer it concisely \
+from the conversation so far. Do not use tools; if the conversation does not contain the answer, \
+say so.";
+
+fn btw_page(question: &str, answer: &str) -> String {
+    format!("# `/btw`\n\n## Question\n{question}\n\n## Answer\n{answer}\n")
+}
+
+/// `/btw <question>`: answer a side question in this terminal's side panel, like
+/// Claude Code. A throwaway fork answers it headless, so the conversation and
+/// any running turn stay untouched. Shared by local and daemon-connected clients.
+pub(super) fn start_btw_side_question(app: &mut App, question: &str) {
+    let parent_id = active_session_id(app);
+    // A daemon client's in-memory session is not the full transcript; the
+    // daemon's saved copy is.
+    let loaded = app
+        .is_remote
+        .then(|| crate::session::Session::load(&parent_id).ok())
+        .flatten();
+    let fork = match super::commands_review::clone_session_from(
+        &parent_id,
+        loaded.as_ref().unwrap_or(&app.session),
+    ) {
+        Ok((fork_id, _)) => fork_id,
+        Err(error) => {
+            app.push_display_message(DisplayMessage::error(format!("/btw failed: {error}")));
+            return;
+        }
+    };
+    match crate::side_panel::write_markdown_page(
+        &parent_id,
+        BTW_PAGE_ID,
+        Some("/btw"),
+        &btw_page(question, "_Thinking…_"),
+        true,
+    ) {
+        Ok(snapshot) => show_in_side_panel(app, snapshot),
+        Err(error) => {
+            app.push_display_message(DisplayMessage::error(format!("/btw failed: {error}")));
+            return;
+        }
+    }
+    app.set_status_notice("/btw: answer in the side panel");
+    if cfg!(test) {
+        return; // tests must not launch a real jcode process
+    }
+
+    let exe = super::launch_client_executable();
+    let cwd = active_working_dir(app)
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let question = question.to_string();
+    std::thread::spawn(move || {
+        let answer = run_btw_fork(&exe, &fork, &cwd, &question);
+        if let Ok(snapshot) = crate::side_panel::write_markdown_page(
+            &parent_id,
+            BTW_PAGE_ID,
+            Some("/btw"),
+            &btw_page(&question, &answer),
+            true,
+        ) {
+            Bus::global().publish(BusEvent::SidePanelUpdated(crate::bus::SidePanelUpdated {
+                session_id: parent_id,
+                snapshot,
+            }));
+        }
+    });
+}
+
+fn run_btw_fork(
+    exe: &std::path::Path,
+    fork_id: &str,
+    cwd: &std::path::Path,
+    question: &str,
+) -> String {
+    let output = std::process::Command::new(exe)
+        .args([
+            "--quiet",
+            "--no-update",
+            "--disable-base-tools",
+            "--resume",
+            fork_id,
+        ])
+        .args([
+            "run",
+            "--json",
+            &format!("{BTW_INSTRUCTIONS}\n\nQuestion: {question}"),
+        ])
+        .env("JCODE_RUN_MCP", "0")
+        // The fork inherits open todos; auto-poke would resume the main task.
+        .env("JCODE_RUN_AUTO_POKE", "0")
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(out) if out.status.success() => serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            .ok()
+            .and_then(|report| report["text"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "_No answer returned._".to_string()),
+        Ok(out) => format!(
+            "_/btw failed:_ {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(error) => format!("_/btw could not start jcode:_ {error}"),
+    }
 }
 
 /// `/fork [prompt]` and `/split`: fork the current session into a new window.
@@ -2332,7 +2441,7 @@ fn handle_selfdev_command(app: &mut App, trimmed: &str) -> bool {
     true
 }
 
-/// `/initiatives` is an explicit request to see the page, so it reopens a side
+/// `/initiatives` and `/btw` are explicit requests to see the page, so they reopen a side
 /// panel the user closed. Agent-driven panel updates stay hidden.
 fn show_in_side_panel(app: &mut App, snapshot: crate::side_panel::SidePanelSnapshot) {
     app.side_panel_user_hidden = false;

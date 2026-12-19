@@ -2214,7 +2214,7 @@ fn test_remote_fork_with_prompt_stages_split_prompt() {
 }
 
 #[test]
-fn test_remote_btw_stages_question_in_forked_session() {
+fn test_remote_btw_answers_in_side_panel_without_split() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.is_remote = true;
@@ -2227,23 +2227,12 @@ fn test_remote_btw_stages_question_in_forked_session() {
         remote.mark_history_loaded();
 
         rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::empty(), &mut remote))
-            .expect("/btw should launch split request");
+            .expect("/btw should be handled");
 
-        assert!(app.pending_split_prompt.is_some());
-
-        app.handle_server_event(
-            crate::protocol::ServerEvent::SplitResponse {
-                id: 1,
-                new_session_id: "session_btw_child".to_string(),
-                new_session_name: "btw_child".to_string(),
-            },
-            &mut remote,
-        );
-
-        let restored = App::restore_input_for_reload("session_btw_child")
-            .expect("btw fork should stage the question");
-        assert_eq!(restored.input, "what are we doing?");
-        assert!(restored.submit_on_restore);
+        assert!(app.pending_split_prompt.is_none(), "/btw must not split");
+        let page = app.side_panel.focused_page().expect("btw page should be focused");
+        assert_eq!(page.id, "btw");
+        assert!(page.content.contains("what are we doing?"));
     });
 }
 

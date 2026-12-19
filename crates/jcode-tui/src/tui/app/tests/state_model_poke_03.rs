@@ -2644,7 +2644,7 @@ fn test_poke_queues_when_turn_is_in_progress() {
 }
 
 #[test]
-fn test_btw_forks_even_when_turn_is_in_progress() {
+fn test_btw_answers_even_when_turn_is_in_progress() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.is_processing = true;
@@ -2657,10 +2657,10 @@ fn test_btw_forks_even_when_turn_is_in_progress() {
         assert!(app.is_processing, "parent turn should keep running");
         assert!(app.queued_messages().is_empty());
         assert!(app.hidden_queued_system_messages.is_empty());
-        assert!(app.display_messages().iter().any(|msg| {
-            msg.content.contains("created for the next prompt")
-                || msg.content.contains("Next prompt launched in")
-        }));
+        assert_eq!(
+            app.side_panel.focused_page().map(|page| page.id.as_str()),
+            Some("btw")
+        );
     });
 }
 

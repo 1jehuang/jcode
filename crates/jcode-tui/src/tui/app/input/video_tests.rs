@@ -292,7 +292,7 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
             ("", false, KeyModifiers::NONE),
             ("", true, KeyModifiers::CONTROL),
             ("/fork ", false, KeyModifiers::NONE),
-            ("/btw ", true, KeyModifiers::CONTROL),
+            ("/fork ", true, KeyModifiers::CONTROL),
         ] {
             let mut app = create_test_app();
             app.is_remote = true;
@@ -316,7 +316,7 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
             .unwrap();
             if !prefix.is_empty() {
                 if busy {
-                    assert_eq!(app.queued_commands, ["/btw [video 1]"]);
+                    assert_eq!(app.queued_commands, ["/fork [video 1]"]);
                     app.is_processing = false;
                     rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
                 }

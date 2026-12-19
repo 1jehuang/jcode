@@ -1141,18 +1141,22 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
-        if trimmed == "/btw" || trimmed.starts_with("/btw ") || trimmed.starts_with("/fork ") {
-            let prompt = trimmed
-                .strip_prefix("/btw")
-                .or_else(|| trimmed.strip_prefix("/fork"))
-                .unwrap_or_default()
-                .trim();
-            if prompt.is_empty() {
+        if trimmed == "/btw" || trimmed.starts_with("/btw ") {
+            let question = trimmed.strip_prefix("/btw").unwrap_or_default().trim();
+            if question.is_empty() {
                 app.push_display_message(DisplayMessage::error(
                     "Usage: /btw <question>".to_string(),
                 ));
-                return Ok(());
+            } else {
+                app_mod::commands::start_btw_side_question(app, question);
             }
+            // The side answer is text-only: keep attachments for the next message.
+            app.pending_images = prepared.images;
+            return Ok(());
+        }
+
+        if let Some(prompt) = trimmed.strip_prefix("/fork ") {
+            let prompt = prompt.trim();
             // Enter has already moved the attachments out of the composer.
             let prepared = input::PreparedInput {
                 raw_input: prompt.to_string(),
