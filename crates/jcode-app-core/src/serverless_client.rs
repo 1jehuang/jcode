@@ -747,6 +747,19 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         Ok(())
     }
 
+    fn set_onboarding_route(&self, selection: &crate::provider::RouteSelection) -> Result<()> {
+        if let Some(local) = &self.inference {
+            // Routing through set_model would pin the login-time default before
+            // the worker has finished discovering models for this account.
+            local.set_onboarding_route(selection)?;
+            self.lock_serving().reset();
+        } else {
+            self.set_route_selection(selection)?;
+            self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+        }
+        Ok(())
+    }
+
     fn oauth_account_label(&self) -> Option<String> {
         if let Some(local) = &self.inference {
             return local.oauth_account_label();
@@ -790,10 +803,16 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn automatic_model_fallback(&self) -> bool {
-        self.inference.is_none() && self.lock_selection().allow_model_fallback
+        if let Some(local) = &self.inference {
+            return local.automatic_model_fallback();
+        }
+        self.lock_selection().allow_model_fallback
     }
 
     fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+        if let Some(local) = &self.inference {
+            return local.set_automatic_model_fallback_for(model, method);
+        }
         let mut selected = self.lock_selection();
         if selected
             .route

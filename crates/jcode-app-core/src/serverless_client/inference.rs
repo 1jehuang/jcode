@@ -215,6 +215,51 @@ mod callback_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::RouteSelection;
+
+    struct Local(&'static str, Mutex<bool>);
+
+    #[async_trait::async_trait]
+    impl Provider for Local {
+        fn name(&self) -> &str {
+            "local"
+        }
+        fn model(&self) -> String {
+            self.0.into()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self(self.0, Mutex::new(self.automatic_model_fallback())))
+        }
+        fn set_model(&self, _: &str) -> Result<()> {
+            *self.1.lock().unwrap() = false;
+            Ok(())
+        }
+        fn set_onboarding_route(&self, route: &RouteSelection) -> Result<()> {
+            anyhow::ensure!(
+                route.model == self.0 && route.api_method == "copilot",
+                "wrong route"
+            );
+            *self.1.lock().unwrap() = true;
+            Ok(())
+        }
+        fn automatic_model_fallback(&self) -> bool {
+            *self.1.lock().unwrap()
+        }
+        fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+            if model == self.0 && method == Some("copilot") {
+                *self.1.lock().unwrap() = true;
+            }
+        }
+        async fn complete(
+            &self,
+            _: &[crate::message::Message],
+            _: &[crate::message::ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::provider::EventStream> {
+            panic!("readiness must not probe inference")
+        }
+    }
 
     #[tokio::test]
     async fn unbound_worker_prompt_cannot_be_sent() {
@@ -235,34 +280,49 @@ mod tests {
 
     #[test]
     fn worker_route_rejects_placeholders_but_allows_uncatalogued_local_models() {
-        struct Local(&'static str);
-        #[async_trait::async_trait]
-        impl Provider for Local {
-            fn name(&self) -> &str {
-                "local"
-            }
-            fn model(&self) -> String {
-                self.0.into()
-            }
-            fn fork(&self) -> Arc<dyn Provider> {
-                Arc::new(Self(self.0))
-            }
-            async fn complete(
-                &self,
-                _: &[crate::message::Message],
-                _: &[crate::message::ToolDefinition],
-                _: &str,
-                _: Option<&str>,
-            ) -> Result<crate::provider::EventStream> {
-                panic!("readiness must not probe inference")
-            }
-        }
+        let route = |model| worker_turn_route(&Local(model, Default::default()));
         for invalid in [" ", "Loading models…", "copilot models", "bad\nmodel"] {
-            let error = worker_turn_route(&Local(invalid)).unwrap_err();
+            let error = route(invalid).unwrap_err();
             assert!(error.to_string().contains("/model"));
         }
         let custom = "local/org-model:latest";
-        assert_eq!(worker_turn_route(&Local(custom)).unwrap().model, custom);
+        assert_eq!(route(custom).unwrap().model, custom);
+    }
+
+    #[test]
+    fn worker_onboarding_preserves_automatic_intent_until_a_manual_pin() -> Result<()> {
+        use jcode_env::EnvVarGuard;
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let _env = [
+            EnvVarGuard::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
+            EnvVarGuard::set(SERVERLESS_TENANT_ENV, "test"),
+            EnvVarGuard::set(SERVERLESS_GRANT_ENV, "test-grant"),
+            EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "worker"),
+        ];
+        let local = Arc::new(Local("future-default", Default::default()));
+        let relay = ServerlessGatewayProvider::from_env_with_inference(local)?;
+        let mut route = RouteSelection {
+            model: relay.model(),
+            api_method: "other".into(),
+            runtime_key: jcode_provider_core::RuntimeKey::Copilot,
+            provider_label: "Copilot".into(),
+            detail: String::new(),
+        };
+        relay.lock_serving().model = Some("previous".into());
+        assert!(relay.set_onboarding_route(&route).is_err());
+        assert_eq!(relay.serving_model().as_deref(), Some("previous"));
+        route.api_method = "copilot".into();
+        relay.set_onboarding_route(&route)?;
+        assert!(relay.serving_model().is_none());
+        assert!(relay.automatic_model_fallback());
+        assert!(!relay.automatic_account_failover());
+        relay.set_route_selection(&route)?;
+        assert!(!relay.automatic_model_fallback());
+        relay.set_automatic_model_fallback_for(&route.model, Some("other"));
+        assert!(!relay.automatic_model_fallback());
+        relay.set_automatic_model_fallback_for(&route.model, Some(&route.api_method));
+        assert!(relay.automatic_model_fallback());
+        Ok(())
     }
 
     #[test]
