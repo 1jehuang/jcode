@@ -16,8 +16,7 @@ pub fn enter_selfdev_session(
                     Some(parent_session_id.to_string()),
                     Some("Self-development session".to_string()),
                 );
-                child.replace_messages(parent.messages.clone());
-                child.compaction = parent.compaction.clone();
+                child.inherit_history(&parent);
                 child.model = parent.model.clone();
                 child.inherit_provider_route(&parent);
                 child.subagent_model = parent.subagent_model.clone();

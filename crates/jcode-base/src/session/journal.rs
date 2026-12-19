@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use super::{
     EnvSnapshot, SessionImproveMode, SessionStatus, StoredCompactionState, StoredMemoryInjection,
@@ -28,6 +29,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) provider_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) model_usage_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) omitted_response_after: BTreeSet<String>,
     pub(super) provider_key: Option<String>,
     #[serde(default)]
     pub(super) route_api_method: Option<String>,
@@ -115,6 +118,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.custom_title != current.custom_title
         || prev.system_prompt != current.system_prompt
         || prev.tool_allowlist != current.tool_allowlist
+        || prev.omitted_response_after != current.omitted_response_after
         || prev.provider_key != current.provider_key
         || prev.route_api_method != current.route_api_method
         || prev.allow_account_failover != current.allow_account_failover

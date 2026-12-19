@@ -173,8 +173,7 @@ fn create_coordinator_session(parent: &Session, mission: &Option<String>) -> Res
         None => "Overnight coordinator".to_string(),
     });
     let mut child = Session::create(Some(parent.id.clone()), title);
-    child.replace_messages(parent.messages.clone());
-    child.compaction = parent.compaction.clone();
+    child.inherit_history(parent);
     child.inherit_provider_route(parent);
     child.reasoning_effort = parent.reasoning_effort.clone();
     child.subagent_model = parent.subagent_model.clone();

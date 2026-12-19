@@ -735,6 +735,10 @@ pub fn render_messages_and_images_with_compacted_history(
     }
 
     rendered.extend(errors.map(|(_, content)| render_error(content)));
-    response_stats::attach(&session.messages, &mut rendered);
+    response_stats::attach_with_coverage(
+        &session.messages,
+        &session.omitted_response_after,
+        &mut rendered,
+    );
     (rendered, images, compacted_info)
 }

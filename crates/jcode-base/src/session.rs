@@ -11,7 +11,7 @@ mod streaming;
 mod window_closures;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 pub use streaming::StreamingGuard;
 pub use window_closures::{clear_window_closed, recent_window_closures, record_window_closed};
@@ -95,6 +95,10 @@ pub struct Session {
     /// Durable logical input turn identity for per-route usage deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_usage_turn_id: Option<String>,
+    /// IDs of messages followed by an accepted response with no history row.
+    /// Use IDs, not positions, so rewinds and replacements cannot move a gap.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    omitted_response_after: BTreeSet<String>,
     /// Persisted compacted-view state so reload/resume can continue using the
     /// active summary + recent tail instead of re-sending the full transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +235,8 @@ struct SessionStartupStub {
     system_prompt: Option<String>,
     #[serde(default)]
     tool_allowlist: Option<Vec<String>>,
+    #[serde(default)]
+    omitted_response_after: BTreeSet<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -343,6 +349,7 @@ impl Session {
         session.custom_title = stub.custom_title;
         session.system_prompt = stub.system_prompt;
         session.tool_allowlist = stub.tool_allowlist;
+        session.omitted_response_after = stub.omitted_response_after;
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
         session.compaction = stub.compaction;
@@ -387,6 +394,7 @@ impl Session {
         session.custom_title = snapshot.custom_title;
         session.system_prompt = snapshot.system_prompt;
         session.tool_allowlist = snapshot.tool_allowlist;
+        session.omitted_response_after = snapshot.omitted_response_after;
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
         session.messages = snapshot.messages;
@@ -602,6 +610,7 @@ impl Session {
             compaction_unchanged: false,
             provider_session_id: self.provider_session_id.clone(),
             model_usage_turn_id: self.model_usage_turn_id.clone(),
+            omitted_response_after: self.omitted_response_after.clone(),
             provider_key: self.provider_key.clone(),
             route_api_method: self.route_api_method.clone(),
             route_api_method_present: true,
@@ -837,6 +846,9 @@ impl Session {
         }
         self.provider_session_id = meta.provider_session_id;
         self.model_usage_turn_id = meta.model_usage_turn_id;
+        // An older writer's metadata must not clear known coverage gaps.
+        self.omitted_response_after
+            .extend(meta.omitted_response_after);
         self.provider_key = meta.provider_key;
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
@@ -894,6 +906,7 @@ impl Session {
             system_prompt: None,
             tool_allowlist: None,
             model_usage_turn_id: None,
+            omitted_response_after: BTreeSet::new(),
             compaction: None,
             provider_session_id: None,
             provider_key: None,
@@ -1406,6 +1419,28 @@ request in this new forked session, using the inherited conversation only as con
         self.messages = messages;
         self.mark_memory_profile_dirty();
         self.mark_messages_full_dirty();
+    }
+
+    /// Copy the live transcript into a child, not the parent's rewind-only gaps.
+    pub fn inherit_history(&mut self, parent: &Self) {
+        self.replace_messages(parent.messages.clone());
+        self.compaction = parent.compaction.clone();
+        self.omitted_response_after.clear();
+        if !parent.omitted_response_after.is_empty() {
+            for msg in &parent.messages {
+                if parent.has_omitted_response_after(&msg.id) {
+                    self.omitted_response_after.insert(msg.id.clone());
+                }
+            }
+        }
+    }
+
+    /// Recovery assigns a fresh ID, so move the gap with the surviving row.
+    pub fn add_recovered_message(&mut self, source: &Self, msg: StoredMessage) {
+        let id = self.add_message_ext(msg.role, msg.content, msg.tool_duration_ms, msg.token_usage);
+        if source.has_omitted_response_after(&msg.id) {
+            self.omitted_response_after.insert(id);
+        }
     }
 
     pub fn truncate_messages(&mut self, len: usize) {

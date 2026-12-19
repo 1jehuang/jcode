@@ -48,8 +48,7 @@ pub(super) fn fork(
         bail!("cannot fork a non-owning local transcript: {block}");
     }
     let mut child = session::Session::create(Some(parent_id.clone()), None);
-    child.replace_messages(parent.messages.clone());
-    child.compaction = parent.compaction.clone();
+    child.inherit_history(&parent);
     child.system_prompt = parent.system_prompt.clone();
     child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();

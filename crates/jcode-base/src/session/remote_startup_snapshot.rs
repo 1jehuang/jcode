@@ -18,6 +18,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default, deserialize_with = "parallel_messages::deserialize")]
     pub(super) messages: Vec<StoredMessage>,
     #[serde(default)]
+    pub(super) omitted_response_after: BTreeSet<String>,
+    #[serde(default)]
     pub(super) compaction: Option<std::sync::Arc<StoredCompactionState>>,
     #[serde(default)]
     pub(super) provider_session_id: Option<String>,
