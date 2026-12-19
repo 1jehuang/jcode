@@ -5,6 +5,9 @@ use super::super::mobile_local::DaemonSessions;
 use super::*;
 use crate::mobile_runner::{LiveSession, LocalSessionHost};
 
+#[path = "mobile_actions_tests.rs"]
+mod actions;
+
 struct Fixture {
     host: DaemonSessions,
     agent: Arc<Mutex<Agent>>,
@@ -27,6 +30,8 @@ async fn fixture() -> Fixture {
     let members = Arc::new(RwLock::new(HashMap::from([(session_id.clone(), member)])));
     let (swarms_by_id, event_history, event_counter, swarm_event_tx) = empty_swarm_status_state();
     let host = DaemonSessions {
+        provider: provider.clone(),
+        mcp_pool: Arc::new(tokio::sync::OnceCell::new()),
         sessions,
         soft_interrupt_queues: Arc::new(RwLock::new(HashMap::new())),
         swarm: LiveTurnSwarmContext::new(

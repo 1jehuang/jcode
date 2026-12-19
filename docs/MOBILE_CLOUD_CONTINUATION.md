@@ -44,10 +44,19 @@ session's attached desktop windows also receive the resulting activity. Results
 reach the phone through ordinary mobile transcript sync, not a direct phone-to-
 computer network connection. Neither a cloud VM nor a new session is created.
 
-`jcode mobile messages off` refuses new phone messages while leaving transcript
-sync enabled. `jcode mobile messages on` allows them again, and `jcode mobile
-status` shows the setting. Disabling sync also stops the listener. Previously
-accepted messages are not cancelled by turning off the listener.
+When the daemon advertises `supports_session_actions: true` on `claim-local`,
+you can also hold a live transcript to start a separate session on that computer.
+The phone sends only the action and source session ID. The computer chooses the
+Git worktree root (or the current directory outside Git), your home directory,
+or a fork of the last saved conversation in its current directory. A fork keeps
+the conversation settings and an independent copy of its plan. Each action
+returns a new session ID without sending a prompt, starting a model turn, or
+switching windows. Normal sync includes the new session even before you type.
+
+`jcode mobile messages off` refuses new phone messages and session actions while
+leaving transcript sync enabled. `jcode mobile messages on` allows them again,
+and `jcode mobile status` shows the setting. Disabling sync also stops the
+listener. Previously accepted messages are not cancelled by turning it off.
 
 If the computer disappears before claiming a message, the queued message fails
 after two minutes rather than executing unexpectedly when it returns. A claimed

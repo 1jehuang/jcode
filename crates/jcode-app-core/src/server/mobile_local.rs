@@ -11,7 +11,9 @@ use super::live_turn::{
 };
 use super::state::{fanout_live_client_event, queue_soft_interrupt_with_images_for_session};
 use super::{SessionAgents, SessionInterruptQueues};
-use crate::mobile_runner::{LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionHost};
+use crate::mobile_runner::{
+    LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionActions, LocalSessionHost,
+};
 use crate::protocol::ServerEvent;
 use anyhow::Result;
 use jcode_agent_runtime::SoftInterruptSource;
@@ -21,6 +23,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "mobile_session_actions.rs"]
+mod actions;
 #[path = "mobile_context.rs"]
 mod context;
 
@@ -30,6 +34,8 @@ const IDLE_START_WAIT: Duration = Duration::from_secs(4);
 const IDLE_START_RETRY: Duration = Duration::from_millis(100);
 
 pub(super) struct DaemonSessions {
+    pub provider: Arc<dyn crate::provider::Provider>,
+    pub mcp_pool: Arc<tokio::sync::OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
     pub sessions: SessionAgents,
     pub soft_interrupt_queues: SessionInterruptQueues,
     pub swarm: LiveTurnSwarmContext,
@@ -148,6 +154,10 @@ impl DaemonSessions {
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 impl LocalSessionHost for DaemonSessions {
+    fn session_actions(&self) -> Option<&dyn LocalSessionActions> {
+        Some(self)
+    }
+
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>> {
         Box::pin(self.live())
     }

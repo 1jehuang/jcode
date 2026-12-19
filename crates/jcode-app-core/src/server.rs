@@ -1020,6 +1020,8 @@ impl Server {
         // On the user's own computer, take messages the phone sends to
         // sessions running here (only while mobile sync is enabled).
         mobile_local::spawn(mobile_local::DaemonSessions {
+            provider: Arc::clone(&self.provider),
+            mcp_pool: Arc::clone(&self.mcp_pool),
             sessions: Arc::clone(&self.sessions),
             soft_interrupt_queues: Arc::clone(&self.soft_interrupt_queues),
             swarm: live_turn::LiveTurnSwarmContext::new(
