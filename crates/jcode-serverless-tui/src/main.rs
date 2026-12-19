@@ -13,6 +13,8 @@ use onboarding::onboarding_lines;
 mod runtime;
 mod sandbox;
 mod session_columns;
+mod snapshot;
+use snapshot::Snapshot;
 mod transcript;
 #[cfg(test)]
 use session_columns::session_lines;
@@ -261,7 +263,7 @@ pub fn fetch_aws_host() -> AwsHostStatus {
 pub struct DashboardState {
     pub gateway_url: String,
     pub demo: bool,
-    pub snapshot: Option<GatewayStatusSnapshot>,
+    snapshot: Option<Arc<Snapshot>>,
     billing: billing::Report,
     pub aws_host: Option<AwsHostStatus>,
     pub last_error: Option<String>,
@@ -674,7 +676,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
         } else {
             (((snap.total_turns - snap.failed_turns) * 100) / snap.total_turns) as u8
         };
-        let active_sessions = live_sessions(snap).len();
+        let active_sessions = snap.live_count;
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
         row2.push(s("  ·  sessions ", MUTED));
@@ -703,7 +705,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
 }
 
 /// Socket peers in the Clients tab do not identify an actual runtime session.
-fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&str, &str)> {
+fn live_session_keys(snap: &GatewayStatusSnapshot) -> impl Iterator<Item = (&str, &str)> {
     snap.active_workers
         .iter()
         .map(|c| (c.tenant_id.as_str(), c.session_id.as_str()))
@@ -719,7 +721,11 @@ fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&s
                 .flatten()
                 .map(|(t, s)| (t.as_str(), s.as_str())),
         )
-        .collect()
+}
+
+#[cfg(test)]
+fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&str, &str)> {
+    live_session_keys(snap).collect()
 }
 
 fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
@@ -738,6 +744,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         return;
     };
 
+    let height = inner.height.saturating_sub(1) as usize;
     if tab == 6 {
         history::render(frame, inner, snap, cursor, focused);
         return;
@@ -752,7 +759,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         lines = session_columns::render_session_rows(
             snap,
             w,
-            inner.height.saturating_sub(1) as usize,
+            height,
             cursor,
             focused,
             now_unix_s(),
@@ -771,10 +778,17 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             lines.push(fit_line(vec![s("No clients connected.", MUTED)], w));
         } else {
             let selected = cursor.min(snap.connected_clients.len().saturating_sub(1));
-            for (idx, client) in snap.connected_clients.iter().enumerate() {
+            let first = (selected + 1).saturating_sub(height);
+            for (idx, client) in snap
+                .connected_clients
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(height)
+            {
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
-                let tenant_label = tenant_email(snap, &client.tenant_id);
+                let tenant_label = snap.email(&client.tenant_id);
                 row.push(s(
                     format!(" {:<12}", clip_str(&client.kind, 12)),
                     INPUT_TINT,
@@ -810,10 +824,17 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             ));
         } else {
             let selected = cursor.min(snap.active_workers.len().saturating_sub(1));
-            for (idx, worker) in snap.active_workers.iter().enumerate() {
+            let first = (selected + 1).saturating_sub(height);
+            for (idx, worker) in snap
+                .active_workers
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(height)
+            {
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
-                let tenant_label = tenant_email(snap, &worker.tenant_id);
+                let tenant_label = snap.email(&worker.tenant_id);
                 let age = tenant_age(snap, &worker.tenant_id);
                 let age_fg = session_columns::age_color(&age);
                 row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), age_fg));
@@ -1012,7 +1033,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         }
     } else if tab == 1 {
         if let Some(snap) = &state.snapshot {
-            let total_keys: usize = snap.vault.iter().map(|v| v.providers.len()).sum();
+            let total_keys = snap.provider_count;
             let mut hdr = vec![s("BYOK Vault: ", MUTED)];
             if snap.vault.is_empty() {
                 hdr.extend(pill("Empty", Tone::Plain));
@@ -1041,8 +1062,11 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                     )],
                     w,
                 ));
-                for entry in snap.vault.iter().take(8) {
-                    let label = tenant_email(snap, &entry.tenant_id);
+                let height = inner.height.saturating_sub(2) as usize;
+                let selected = view.cursor[Panel::Runtime as usize].min(snap.vault.len() - 1);
+                let first = (selected + 1).saturating_sub(height);
+                for entry in snap.vault.iter().skip(first).take(height) {
+                    let label = snap.email(&entry.tenant_id);
                     let age = tenant_age(snap, &entry.tenant_id);
                     let age_fg = session_columns::age_color(&age);
                     let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), age_fg)];
@@ -1087,7 +1111,12 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         }
     } else if tab == 5 {
         if let Some(snap) = &state.snapshot {
-            lines.extend(onboarding_lines(snap, now_unix_s(), w));
+            lines.extend(onboarding_lines(
+                snap,
+                now_unix_s(),
+                w,
+                inner.height as usize,
+            ));
         } else {
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
@@ -1151,34 +1180,11 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn tenant_age(snapshot: &GatewayStatusSnapshot, tenant: &str) -> String {
+fn tenant_age(snapshot: &Snapshot, tenant: &str) -> String {
     let created = snapshot
-        .tenant_entitlements
-        .iter()
-        .find(|e| e.tenant_id == tenant)
+        .entitlement(tenant)
         .and_then(|e| e.account_created_at_unix_s);
     session_columns::account_age(now_unix_s(), created)
-}
-
-fn tenant_email<'a>(snapshot: &'a GatewayStatusSnapshot, tenant_id: &str) -> &'a str {
-    snapshot
-        .vault
-        .iter()
-        .find(|entry| entry.tenant_id == tenant_id)
-        .and_then(|entry| entry.email.as_deref())
-        .map(str::trim)
-        .filter(|email| !email.is_empty())
-        // Tenants without vault credentials still have a login email on disk.
-        .or_else(|| {
-            snapshot
-                .tenant_entitlements
-                .iter()
-                .find(|e| e.tenant_id == tenant_id)
-                .and_then(|e| e.email.as_deref())
-                .map(str::trim)
-                .filter(|email| !email.is_empty())
-        })
-        .unwrap_or("Email unavailable")
 }
 
 pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {

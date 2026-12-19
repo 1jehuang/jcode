@@ -145,13 +145,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-pub(super) fn render(
-    frame: &mut Frame,
-    area: Rect,
-    snap: &GatewayStatusSnapshot,
-    cursor: usize,
-    focused: bool,
-) {
+pub(super) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usize, focused: bool) {
     let saved = saved();
     let now = now_unix_s();
     if saved.sessions.is_empty() {
@@ -202,7 +196,7 @@ pub(super) fn render(
                     MUTED,
                 ),
                 s(
-                    format!("{:<20} ", clip_str(tenant_email(snap, &item.tenant_id), 20)),
+                    format!("{:<20} ", clip_str(snap.email(&item.tenant_id), 20)),
                     HEADER,
                 ),
                 s(
@@ -250,7 +244,7 @@ pub(super) fn render(
     let mut out = vec![
         fit_line(
             vec![
-                bold(tenant_email(snap, &item.tenant_id).to_string(), HEADER),
+                bold(snap.email(&item.tenant_id).to_string(), HEADER),
                 s(format!("  {}", item.session_id), ACCENT),
             ],
             pw,
@@ -360,7 +354,7 @@ mod tests {
         assert_eq!(selected_session(1).unwrap().1, "idle");
         assert_eq!(selected_session(usize::MAX).unwrap().1, worker.session_id);
         let mut terminal = Terminal::new(backend).unwrap();
-        let snap = demo_snapshot();
+        let snap = Snapshot::prepare(demo_snapshot());
         let mut frame = |cursor| -> String {
             terminal
                 .draw(|f| render(f, f.area(), &snap, cursor, true))

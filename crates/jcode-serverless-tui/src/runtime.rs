@@ -79,7 +79,7 @@ pub(super) fn run() -> Result<()> {
         notice: None,
         gateway_url: gateway_url.clone(),
         demo,
-        snapshot,
+        snapshot: snapshot.map(Snapshot::prepare),
         billing: Default::default(),
         aws_host: None,
         last_error,
@@ -122,11 +122,14 @@ pub(super) fn run() -> Result<()> {
                 if !demo {
                     match fetch_status(&url, admin_token.as_deref()) {
                         Ok(snap) => {
+                            let snap = Snapshot::prepare(snap);
                             let mut s = dashboard_lock(&shared);
-                            s.snapshot = Some(snap);
+                            let previous = s.snapshot.replace(snap);
                             s.last_error = None;
                             s.last_fetch_unix_s = now_unix_s();
                             s.poll_count = s.poll_count.wrapping_add(1);
+                            drop(s);
+                            drop(previous);
                         }
                         Err(err) => {
                             let mut s = dashboard_lock(&shared);
@@ -177,7 +180,7 @@ pub(super) fn run() -> Result<()> {
                     } else {
                         session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
                     }
-                    .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
+                    .map(|(t, id)| (s.email(&t).to_owned(), t, id))
                 });
                 if let Some((email, tenant, session)) = target {
                     let mut refresh = {
@@ -190,7 +193,8 @@ pub(super) fn run() -> Result<()> {
                         let title = format!("{email} · {session}");
                         let mut source = transcript::ReplaySource::new(tenant, session);
                         move || -> Result<_> {
-                            let info = source.info(dashboard_lock(&shared).snapshot.as_ref());
+                            let snapshot = dashboard_lock(&shared).snapshot.clone();
+                            let info = source.info(snapshot.as_deref().map(|s| &**s));
                             let saved =
                                 source.fetch(&gateway_url, admin_token.as_deref(), &info)?;
                             source.to_session(&saved, &title, &info)
@@ -346,7 +350,7 @@ mod tests {
             notice: None,
             gateway_url: "http://unused".into(),
             demo: true,
-            snapshot: Some(demo_snapshot()),
+            snapshot: Some(Snapshot::prepare(demo_snapshot())),
             billing: Default::default(),
             aws_host: None,
             last_error: None,

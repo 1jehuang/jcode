@@ -49,7 +49,7 @@ impl ReplaySource {
         }
     }
 
-    /// Keep only this row's facts while the polling lock is held.
+    /// Keep only the selected row’s facts while preparing the replay.
     pub(super) fn info(&self, snap: Option<&GatewayStatusSnapshot>) -> SessionInfo {
         let Some(snap) = snap else {
             return SessionInfo::default();
@@ -75,8 +75,7 @@ impl ReplaySource {
                 .iter()
                 .find(|w| selected(&w.tenant_id, &w.session_id))
                 .and_then(|w| w.workdir.clone()),
-            attached: super::live_sessions(snap)
-                .contains(&(self.tenant.as_str(), self.session.as_str())),
+            attached: super::live_session_keys(snap).any(|(t, s)| selected(t, s)),
             working: snap
                 .working_sessions
                 .iter()

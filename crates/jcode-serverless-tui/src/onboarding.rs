@@ -1,6 +1,7 @@
 //! Runtime tab 5: per-person onboarding timelines reported by the gateway.
+use crate::Snapshot;
 use crate::widgets::*;
-use jcode_serverless::gateway::{GatewayStatusSnapshot, OnboardingEvent, TenantOnboardingSnapshot};
+use jcode_serverless::gateway::OnboardingEvent;
 use ratatui::text::Line;
 
 const MAX_EVENTS_PER_PERSON: usize = 8;
@@ -8,7 +9,7 @@ const MAX_EVENTS_PER_PERSON: usize = 8;
 pub(crate) fn presentation<'a>(
     tenant: &str,
     event: &'a OnboardingEvent,
-    background: &std::collections::BTreeSet<(&str, &str)>,
+    snap: &Snapshot,
 ) -> (String, &'a str) {
     if event.kind == "client_view" {
         return ("display".into(), "Client display reported");
@@ -17,7 +18,7 @@ pub(crate) fn presentation<'a>(
     if event
         .session_id
         .as_deref()
-        .is_some_and(|id| background.contains(&(tenant, id)))
+        .is_some_and(|id| snap.is_background(tenant, id))
     {
         if event.kind == "submitted" {
             return ("Background".into(), "Memory extraction");
@@ -25,18 +26,6 @@ pub(crate) fn presentation<'a>(
         return (format!("BG {kind}"), &event.detail);
     }
     (kind, &event.detail)
-}
-
-fn state_rank(o: &TenantOnboardingSnapshot) -> u8 {
-    match o.state.as_str() {
-        "stuck" => 0,
-        "not_started" => 1,
-        _ => 2,
-    }
-}
-
-fn last_activity(o: &TenantOnboardingSnapshot) -> u64 {
-    o.events.iter().map(|e| e.at_unix_s).max().unwrap_or(0)
 }
 
 fn event_color(kind: &str) -> ratatui::style::Color {
@@ -49,11 +38,15 @@ fn event_color(kind: &str) -> ratatui::style::Color {
 }
 
 pub(crate) fn onboarding_lines(
-    snap: &GatewayStatusSnapshot,
+    snap: &Snapshot,
     now: u64,
     width: usize,
+    height: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    if height == 0 {
+        return lines;
+    }
     if snap.onboarding.is_empty() {
         lines.push(fit_line(
             vec![s(
@@ -64,33 +57,24 @@ pub(crate) fn onboarding_lines(
         ));
         return lines;
     }
-    // Only people whose onboarding is in progress or was observed by the
-    // ledger. Long-standing users with nothing recorded are omitted.
-    let mut people: Vec<&TenantOnboardingSnapshot> = snap
-        .onboarding
-        .iter()
-        .filter(|o| o.state != "completed" || !o.events.is_empty())
-        .collect();
-    people.sort_by_key(|o| (state_rank(o), std::cmp::Reverse(last_activity(o))));
-    let count = |state: &str| snap.onboarding.iter().filter(|o| o.state == state).count();
     lines.push(fit_line(
         vec![
             bold("Onboarding  ", INK),
-            s(format!("{} stuck", count("stuck")), BAD),
+            s(format!("{} stuck", snap.stuck), BAD),
             s("  ·  ", MUTED),
-            s(
-                format!("{} logged in, no prompt", count("not_started")),
-                WARN,
-            ),
+            s(format!("{} logged in, no prompt", snap.not_started), WARN),
             s("  ·  ", MUTED),
-            s(format!("{} reached a reply", count("completed")), GOOD),
+            s(format!("{} reached a reply", snap.completed), GOOD),
             s("   ◆ marks onboarding rows in Sessions", MUTED),
         ],
         width,
     ));
-    let background = crate::transcript::background_sessions(snap);
-    for o in people {
-        let email = crate::tenant_email(snap, &o.tenant_id).to_owned();
+    for &index in &snap.people[0] {
+        if lines.len() >= height {
+            break;
+        }
+        let o = &snap.onboarding[index];
+        let email = snap.email(&o.tenant_id);
         let (label, color) = match o.state.as_str() {
             "stuck" => ("STUCK", BAD),
             "not_started" => ("NO PROMPT", WARN),
@@ -102,7 +86,7 @@ pub(crate) fn onboarding_lines(
             s(
                 format!(
                     "  {} · {} sessions, {} answered",
-                    &o.tenant_id[..o.tenant_id.len().min(8)],
+                    clip_str(&o.tenant_id, 8),
                     o.submitted_sessions,
                     o.completed_sessions
                 ),
@@ -125,16 +109,22 @@ pub(crate) fn onboarding_lines(
             head.push(s(" · from checkpoints", MUTED));
         }
         lines.push(Line::from(""));
+        if lines.len() >= height {
+            break;
+        }
         lines.push(fit_line(head, width));
         let skip = o.events.len().saturating_sub(MAX_EVENTS_PER_PERSON);
-        if skip > 0 {
+        if skip > 0 && lines.len() < height {
             lines.push(fit_line(
                 vec![s(format!("    … {skip} earlier events"), MUTED)],
                 width,
             ));
         }
-        for e in &o.events[skip..] {
-            let (kind, detail) = presentation(&o.tenant_id, e, &background);
+        for e in o.events[skip..]
+            .iter()
+            .take(height.saturating_sub(lines.len()))
+        {
+            let (kind, detail) = presentation(&o.tenant_id, e, snap);
             let ago = if e.at_unix_s == 0 {
                 "?".into()
             } else {
@@ -143,7 +133,7 @@ pub(crate) fn onboarding_lines(
             let session = e
                 .session_id
                 .as_deref()
-                .map(|id| format!("{} ", &id[..id.len().min(8)]))
+                .map(|id| format!("{} ", clip_str(id, 8)))
                 .unwrap_or_default();
             lines.push(fit_line(
                 vec![

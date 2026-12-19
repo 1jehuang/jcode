@@ -31,7 +31,7 @@ pub(crate) fn requested(args: &[String]) -> bool {
             .unwrap_or(false)
 }
 
-fn state_rank(o: &TenantOnboardingSnapshot) -> u8 {
+pub(super) fn state_rank(o: &TenantOnboardingSnapshot) -> u8 {
     match o.state.as_str() {
         "stuck" => 0,
         "not_started" => 1,
@@ -39,7 +39,7 @@ fn state_rank(o: &TenantOnboardingSnapshot) -> u8 {
     }
 }
 
-fn last_activity(o: &TenantOnboardingSnapshot) -> u64 {
+pub(super) fn last_activity(o: &TenantOnboardingSnapshot) -> u64 {
     o.events.iter().map(|e| e.at_unix_s).max().unwrap_or(0)
 }
 
@@ -52,24 +52,8 @@ fn state_label(state: &str) -> (&'static str, ratatui::style::Color) {
 }
 
 /// People in display order: stuck first, then no prompt, then done, newest first.
-pub(crate) fn people(
-    snap: &GatewayStatusSnapshot,
-    filter: usize,
-) -> Vec<&TenantOnboardingSnapshot> {
-    let want = match filter {
-        1 => Some("stuck"),
-        2 => Some("not_started"),
-        3 => Some("completed"),
-        _ => None,
-    };
-    let mut people: Vec<_> = snap
-        .onboarding
-        .iter()
-        .filter(|o| o.state != "completed" || !o.events.is_empty())
-        .filter(|o| want.is_none_or(|w| o.state == w))
-        .collect();
-    people.sort_by_key(|o| (state_rank(o), std::cmp::Reverse(last_activity(o))));
-    people
+fn people(snap: &Snapshot, filter: usize) -> &[usize] {
+    snap.people.get(filter).unwrap_or(&snap.people[0])
 }
 
 fn timeline_cursor(o: &TenantOnboardingSnapshot, view: &View) -> usize {
@@ -85,21 +69,17 @@ fn event_session(event: &OnboardingEvent) -> Option<&str> {
 
 /// Prefer the latest foreground session on People. An explicit Timeline
 /// selection still opens exactly that event, including background work.
-pub(crate) fn selected_session(
-    snap: &GatewayStatusSnapshot,
-    view: &View,
-) -> Option<(String, String)> {
+pub(crate) fn selected_session(snap: &Snapshot, view: &View) -> Option<(String, String)> {
     let list = people(snap, view.tabs[0]);
-    let o = list.get(view.cursor[0].min(list.len().checked_sub(1)?))?;
+    let o = &snap.onboarding[*list.get(view.cursor[0].min(list.len().checked_sub(1)?))?];
     let mut events = o.events.iter().rev();
     let session = if view.focus == Panel::Runtime {
         events.nth(timeline_cursor(o, view)).and_then(event_session)
     } else {
-        let background = transcript::background_sessions(snap);
         events
             .filter_map(event_session)
             .chain(o.onboarding_sessions.iter().rev().map(String::as_str))
-            .min_by_key(|id| background.contains(&(o.tenant_id.as_str(), *id)))
+            .min_by_key(|id| snap.is_background(&o.tenant_id, id))
     }?;
     Some((o.tenant_id.clone(), session.to_owned()))
 }
@@ -214,8 +194,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     let row2: Spans = if let Some(note) = &state.notice {
         vec![s(note.clone(), WARN)]
     } else if let Some(snap) = &state.snapshot {
-        let count = |st: &str| snap.onboarding.iter().filter(|o| o.state == st).count();
-        let done = count("completed");
+        let done = snap.completed;
         let total = snap.onboarding.len();
         let pct = if total == 0 {
             100
@@ -223,9 +202,9 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
             (done * 100 / total) as u8
         };
         let mut row = vec![
-            bold(count("stuck").to_string(), BAD),
+            bold(snap.stuck.to_string(), BAD),
             s(" stuck  ·  ", MUTED),
-            bold(count("not_started").to_string(), WARN),
+            bold(snap.not_started.to_string(), WARN),
             s(" logged in, no prompt  ·  ", MUTED),
             bold(done.to_string(), GOOD),
             s(" reached a reply  ·  activation ", MUTED),
@@ -281,7 +260,8 @@ fn render_people(frame: &mut Frame, area: Rect, view: &View, state: &DashboardSt
         )],
         w,
     )];
-    for (i, o) in list.iter().enumerate().skip(first).take(rows) {
+    for (i, &index) in list.iter().enumerate().skip(first).take(rows) {
+        let o = &snap.onboarding[index];
         let (label, color) = state_label(&o.state);
         let last = match last_activity(o) {
             0 => "-".to_string(),
@@ -298,7 +278,7 @@ fn render_people(frame: &mut Frame, area: Rect, view: &View, state: &DashboardSt
                     INK,
                 ),
                 s(format!("{last:>8}  "), MUTED),
-                bold(crate::tenant_email(snap, &o.tenant_id).to_owned(), INK),
+                bold(snap.email(&o.tenant_id), INK),
             ],
             w,
         );
@@ -327,15 +307,16 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
     let w = inner.width as usize;
     let Some(snap) = &state.snapshot else { return };
     let list = people(snap, view.tabs[0]);
-    let Some(o) = list.get(view.cursor[0].min(list.len().saturating_sub(1))) else {
+    let Some(&index) = list.get(view.cursor[0].min(list.len().saturating_sub(1))) else {
         return;
     };
+    let o = &snap.onboarding[index];
     let (label, color) = state_label(&o.state);
     let mut lines = vec![
         fit_line(
             vec![
                 s(format!("{label} "), color),
-                bold(crate::tenant_email(snap, &o.tenant_id).to_owned(), INK),
+                bold(snap.email(&o.tenant_id), INK),
             ],
             w,
         ),
@@ -379,9 +360,8 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
     let cursor = timeline_cursor(o, view);
     let first = cursor.saturating_sub(rows.saturating_sub(1));
     let now = now_unix_s();
-    let background = transcript::background_sessions(snap);
     for (i, e) in o.events.iter().rev().enumerate().skip(first).take(rows) {
-        let (kind, detail) = onboarding::presentation(&o.tenant_id, e, &background);
+        let (kind, detail) = onboarding::presentation(&o.tenant_id, e, snap);
         let selected = focused && i == cursor;
         let ago = if e.at_unix_s == 0 {
             "?".into()
@@ -423,7 +403,7 @@ mod tests {
             notice: None,
             gateway_url: "http://demo".into(),
             demo: true,
-            snapshot: Some(demo_snapshot()),
+            snapshot: Some(Snapshot::prepare(demo_snapshot())),
             billing: Default::default(),
             aws_host: None,
             last_error: None,
@@ -465,7 +445,8 @@ mod tests {
     fn timeline_enter_opens_the_highlighted_earlier_session_without_clipping_its_id() {
         let mut state = demo_state();
         let earlier = "sess_1234567890界尾";
-        let events = &mut state.snapshot.as_mut().unwrap().onboarding[0].events;
+        let mut raw = demo_snapshot();
+        let events = &mut raw.onboarding[0].events;
         events.insert(
             1,
             OnboardingEvent {
@@ -475,6 +456,7 @@ mod tests {
                 detail: String::new(),
             },
         );
+        state.snapshot = Some(Snapshot::prepare(raw));
         let snap = state.snapshot.as_ref().unwrap();
         let mut view = View::default();
         press(&mut view, KeyCode::Tab);
@@ -524,7 +506,8 @@ mod tests {
     fn people_prefers_chat_but_timeline_can_still_open_a_background_failure() {
         let mut state = demo_state();
         let worker = "sess_36d9194d-afa5-418a-be7d-37527c27aa59";
-        let events = &mut state.snapshot.as_mut().unwrap().onboarding[0].events;
+        let mut raw = demo_snapshot();
+        let events = &mut raw.onboarding[0].events;
         for (kind, detail) in [
             (
                 "submitted",
@@ -539,13 +522,14 @@ mod tests {
                 detail: detail.into(),
             });
         }
+        state.snapshot = Some(Snapshot::prepare(raw));
         let snap = state.snapshot.as_ref().unwrap();
         let mut view = View::default();
         assert_eq!(selected_session(snap, &view).unwrap().1, "sess_previous");
         press(&mut view, KeyCode::Tab);
         assert_eq!(selected_session(snap, &view).unwrap().1, worker);
         let timeline = dump(&view, &state, 200, 20).unwrap();
-        let compact = onboarding_lines(snap, now_unix_s(), 200)
+        let compact = onboarding_lines(snap, now_unix_s(), 200, 20)
             .iter()
             .map(ToString::to_string)
             .collect::<String>();
@@ -558,7 +542,8 @@ mod tests {
     #[test]
     fn people_can_open_a_display_before_the_first_submission() {
         let mut state = demo_state();
-        let tenant = &mut state.snapshot.as_mut().unwrap().onboarding[0];
+        let mut raw = demo_snapshot();
+        let tenant = &mut raw.onboarding[0];
         tenant.onboarding_sessions.clear();
         tenant.events = vec![OnboardingEvent {
             session_id: Some("idle".into()),
@@ -566,6 +551,7 @@ mod tests {
             kind: "client_view".into(),
             detail: "Client display connected".into(),
         }];
+        state.snapshot = Some(Snapshot::prepare(raw));
         let view = View::default();
         assert_eq!(
             selected_session(state.snapshot.as_ref().unwrap(), &view)
@@ -581,6 +567,7 @@ mod tests {
     fn only_people_uses_the_onboarding_session_when_the_timeline_is_empty() {
         let mut snap = demo_snapshot();
         snap.onboarding[0].events.clear();
+        let snap = Snapshot::prepare(snap);
         let mut view = View::default();
         assert_eq!(
             selected_session(&snap, &view),

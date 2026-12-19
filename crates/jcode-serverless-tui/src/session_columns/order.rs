@@ -13,20 +13,41 @@ enum State {
     Observed(Reverse<u64>),
 }
 
-pub(super) struct Row<'a> {
-    pub(super) tenant: &'a str,
-    pub(super) session: &'a str,
+/// Offsets refer only to the raw vectors in this immutable Snapshot. Keep
+/// prompts, errors and other long strings out of the index.
+pub(crate) struct Row {
+    pub(super) tenant: String,
+    pub(super) session: String,
     pub(super) background: bool,
+    pub(super) onboarding: bool,
+    pub(super) usage: Option<usize>,
+    pub(super) worker: Option<usize>,
+    pub(super) turn: Option<usize>,
+    clock: idle::Clock,
     state: State,
 }
 
-pub(super) fn rows(snap: &GatewayStatusSnapshot) -> Vec<Row<'_>> {
-    let mut states = BTreeMap::new();
+pub(crate) fn rows(
+    snap: &GatewayStatusSnapshot,
+    background: &std::collections::BTreeSet<(&str, &str)>,
+) -> Vec<Row> {
+    // The ordered map preserves the tenant/session tie-breaker on equal states.
+    let mut states: BTreeMap<(&str, &str), Row> = BTreeMap::new();
     let mut record = |key, state: State| {
-        let current = states.entry(key).or_insert(state);
-        *current = (*current).min(state);
+        let row = states.entry(key).or_insert_with(|| Row {
+            tenant: key.0.to_owned(),
+            session: key.1.to_owned(),
+            background: background.contains(&key),
+            onboarding: false,
+            usage: None,
+            worker: None,
+            turn: None,
+            clock: idle::Clock::default(),
+            state,
+        });
+        row.state = row.state.min(state);
     };
-    for key in live_sessions(snap) {
+    for key in live_session_keys(snap) {
         record(key, State::Attached);
     }
     for (tenant, session) in snap.working_sessions.iter().flatten() {
@@ -58,24 +79,52 @@ pub(super) fn rows(snap: &GatewayStatusSnapshot) -> Vec<Row<'_>> {
             }
         }
     }
-    let background = transcript::background_sessions(snap);
-    let mut rows: Vec<_> = states
-        .into_iter()
-        .map(|((tenant, session), state)| Row {
-            tenant,
-            session,
-            state,
-            background: background.contains(&(tenant, session)),
-        })
-        .collect();
+    // Metadata annotates existing rows, but never creates a session.
+    for (i, u) in snap.session_usage.iter().enumerate() {
+        if let Some(row) = states.get_mut(&(u.tenant_id.as_str(), u.session_id.as_str())) {
+            row.usage.get_or_insert(i);
+        }
+    }
+    for o in &snap.onboarding {
+        for id in &o.onboarding_sessions {
+            if let Some(row) = states.get_mut(&(o.tenant_id.as_str(), id.as_str())) {
+                row.onboarding = true;
+            }
+        }
+    }
+    for (i, worker) in snap.active_workers.iter().enumerate() {
+        if let Some(row) = states.get_mut(&(worker.tenant_id.as_str(), worker.session_id.as_str()))
+        {
+            row.clock.observe(worker);
+            if row.worker.is_none_or(|j| {
+                snap.active_workers[j].connected_at_unix_s <= worker.connected_at_unix_s
+            }) {
+                row.worker = Some(i);
+            }
+        }
+    }
+    for (i, turn) in snap.recent_turns.iter().enumerate() {
+        if let Some(row) = states.get_mut(&(turn.tenant_id.as_str(), turn.session_id.as_str()))
+            && row
+                .turn
+                .is_none_or(|j| snap.recent_turns[j].at_unix_s <= turn.at_unix_s)
+        {
+            row.turn = Some(i);
+        }
+    }
+    let mut rows: Vec<_> = states.into_values().collect();
     rows.sort_by_key(|row| (row.background, row.state));
     rows
 }
 
-impl Row<'_> {
+impl Row {
+    pub(crate) fn live(&self) -> bool {
+        matches!(self.state, State::Working | State::Attached)
+    }
+
     pub(super) fn status(
         &self,
-        snap: &GatewayStatusSnapshot,
+        snap: &Snapshot,
         now: u64,
         width: usize,
     ) -> (String, ratatui::style::Color) {
@@ -90,16 +139,12 @@ impl Row<'_> {
                 (format!("{} Working", frames[frame as usize]), GOOD)
             }
             State::Attached if snap.working_sessions.is_some() || snap.active_turns == 0 => {
-                (idle::label(snap, self.tenant, self.session, now), WARN)
+                (self.clock.label(snap, self.turn, now), WARN)
             }
             State::Attached => ("● Connected".into(), INPUT_TINT),
             State::Closed(Reverse(ts)) => (
                 format!("Closed {} ago", age(ts)),
-                closed_status_color(
-                    snap.session_usage
-                        .iter()
-                        .find(|u| u.tenant_id == self.tenant && u.session_id == self.session),
-                ),
+                closed_status_color(self.usage.map(|i| &snap.session_usage[i])),
             ),
             State::Offline if width < 72 => ("Offline (?)".into(), BAD),
             State::Offline => ("Offline · unknown".into(), BAD),
@@ -120,9 +165,36 @@ mod tests {
     use jcode_serverless::gateway::{OnboardingEvent, SessionUsageSnapshot};
 
     #[test]
+    fn legacy_timer_honors_reconnect_and_truncated_history() {
+        let mut snap = demo_snapshot();
+        snap.working_sessions = Some(Vec::new());
+        let label = |raw: &GatewayStatusSnapshot, tenant: &str, session: &str, now| {
+            let snap = Snapshot::prepare(raw.clone());
+            snap.rows
+                .iter()
+                .find(|r| r.tenant == tenant && r.session == session)
+                .unwrap()
+                .status(&snap, now, 100)
+                .0
+        };
+        let w = &mut snap.active_workers[0];
+        w.idle_since_unix_s = None;
+        w.connected_at_unix_s = 160;
+        let (t, s) = (w.tenant_id.clone(), w.session_id.clone());
+        snap.recent_turns.truncate(1);
+        snap.recent_turns[0].at_unix_s = 100;
+        assert_eq!(label(&snap, &t, &s, 200), "● Idle for 40s");
+        snap.recent_turns[0].tenant_id = "another".into();
+        snap.recent_turns[0].at_unix_s = 180;
+        assert_eq!(label(&snap, &t, &s, 200), "● Idle for at least 20s");
+        snap.active_workers[0].idle_since_unix_s = Some(190);
+        assert_eq!(label(&snap, &t, &s, 200), "● Idle for 10s");
+    }
+
+    #[test]
     fn historical_display_is_selectable_but_does_not_connect_or_duplicate_a_session() {
         let mut snap = demo_snapshot();
-        let count = rows(&snap).len();
+        let count = Snapshot::prepare(snap.clone()).rows.len();
         let live = live_sessions(&snap).len();
         for (id, at) in [
             ("sess_jcode_main", 20),
@@ -138,7 +210,8 @@ mod tests {
             });
         }
         assert_eq!(live_sessions(&snap).len(), live);
-        assert_eq!(rows(&snap).len(), count + 1);
+        let snap = Snapshot::prepare(snap);
+        assert_eq!(snap.rows.len(), count + 1);
         assert_eq!(selected_session(&snap, 0).unwrap().1, "sess_jcode_main");
         assert_eq!(
             selected_session(&snap, count),
@@ -163,6 +236,7 @@ mod tests {
             last_prompt: Some("**User:** <system-reminder> # Session Context Date: private".into()),
             ..Default::default()
         });
+        let snap = Snapshot::prepare(snap);
         assert_eq!(selected_session(&snap, 0).unwrap().1, "sess_jcode_main");
         assert_eq!(
             selected_session(&snap, 1),
