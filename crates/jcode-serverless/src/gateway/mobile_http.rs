@@ -5,7 +5,30 @@ use crate::CredentialTransport;
 use jcode_harness_api::{ApiEvent, ApiRequest, ErrorCode};
 use std::sync::Weak;
 
+// This request has no daemon hello. A missing capability header must not
+// grant anything, even for an established account or reattached session.
+pub(super) fn inline_html_requested(caps: Option<&str>) -> bool {
+    caps.is_some_and(|raw| raw.split(',').any(|token| token.trim() == "inline_html.v1"))
+}
+
+#[test]
+fn inline_html_requires_an_exact_mobile_request_capability() {
+    assert!(inline_html_requested(Some(
+        "turns.v1, inline_html.v1,turns.recovery.v1"
+    )));
+    for caps in [
+        None,
+        Some(""),
+        Some("inline_html.v10"),
+        Some("not_inline_html.v1"),
+        Some("turns.v1"),
+    ] {
+        assert!(!inline_html_requested(caps));
+    }
+}
+
 pub(super) struct Submission {
+    pub(super) inline_html: bool,
     pub(super) account: Option<SecretString>,
     pub(super) turn_id: Option<String>,
     pub(super) client_version: Option<String>,
@@ -165,6 +188,7 @@ pub(super) async fn handle(
         .await;
     };
     let Some(Submission {
+        inline_html,
         account,
         turn_id,
         stream: stream_events,
@@ -268,7 +292,7 @@ pub(super) async fn handle(
     let prepared =
         tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
             .await?;
-    let Ok((id, request, directory)) = prepared else {
+    let Ok((id, mut request, directory)) = prepared else {
         return respond(
             stream,
             "400 Bad Request",
@@ -277,6 +301,9 @@ pub(super) async fn handle(
         )
         .await;
     };
+    if let Some(context) = &mut request.context {
+        context.supports_inline_html = inline_html;
+    }
     let owner = Arc::new(account);
     let mut ctx = ctx.clone();
     ctx.mobile = Some(MobileWorkspace {
