@@ -10,34 +10,8 @@ fn on_cli_parser_stack(check: fn()) {
         .unwrap();
 }
 
-#[test]
-fn menubar_warm_start_check_is_separate_from_reporting_modes() {
-    on_cli_parser_stack(|| {
-        let args = [
-            "jcode",
-            "--no-selfdev",
-            "--no-update",
-            "menubar",
-            "--ensure",
-        ];
-        let parsed = Args::try_parse_from(args).unwrap();
-        assert_ne!(
-            crate::cli::proctitle::initial_title(&parsed),
-            "jcode menubar"
-        );
-        assert!(matches!(
-            parsed.command,
-            Some(Command::Menubar {
-                ensure: true,
-                once: false,
-                json: false
-            })
-        ));
-        for mode in ["--once", "--json"] {
-            assert!(Args::try_parse_from(args.into_iter().chain([mode])).is_err());
-        }
-    });
-}
+#[path = "tests/menubar.rs"]
+mod menubar;
 
 #[test]
 fn jarvis_is_explicitly_opt_in_and_supports_resume() {
