@@ -74,7 +74,9 @@ pub(super) fn highlight_command_spans(
     base: Style,
 ) -> Vec<Span<'static>> {
     let positions: Vec<usize> = match needle {
-        Some(n) if !n.is_empty() && n != "/" => crate::tui::fuzzy::fuzzy_match_positions(n, cmd),
+        Some(n) if !n.is_empty() && n != "/" && n != "@" => {
+            crate::tui::fuzzy::fuzzy_match_positions(n, cmd)
+        }
         _ => Vec::new(),
     };
     if positions.is_empty() {
