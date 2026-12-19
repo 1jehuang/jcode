@@ -44,7 +44,7 @@ def preflight():
                 print(f'FAILED: {failed[-1]}\n{error}', file=sys.stderr)
     if failed:
         raise ci.Rejected('Fix before pushing: ' + ', '.join(failed))
-    print('Preflight passed. Exact-SHA main-branch CI is still required.')
+    print('Local preflight passed. No hosted checks requested.')
 
 
 def progress(message):
@@ -208,9 +208,7 @@ def publish(tag, sha, *, auto_patch=False):
 
     check_checkout()
     request_ci(sha)
-    progress(f'{tag}: waiting for exact-SHA CI on {sha}')
-    # A burst of pushes can leave native macOS queued for hours. This is
-    # only the outer wait. Failed jobs still stop it on the next poll.
+    progress(f'{tag}: checking advisory platform CI on {sha}')
     # Maintainer policy: CI is advisory for stable releases, so red or slow
     # CI never blocks a patch. Builds and public verification still gate.
     try:
@@ -239,7 +237,7 @@ def main():
     subs.add_parser('preflight', help='Check the current tree without publishing or building')
     request = subs.add_parser('request-ci', help='Request missing CI for the master head without tagging')
     request.add_argument('--sha', required=True)
-    release = subs.add_parser('publish', help='Wait for CI, tag and verify publication, or resume the same release')
+    release = subs.add_parser('publish', help='Request platform CI, tag and verify publication, or resume the same release')
     release.add_argument('tag')
     release.add_argument('--sha', required=True)
     release.add_argument('--auto-patch', action='store_true', help='Recheck patch and draft reservations before tagging')

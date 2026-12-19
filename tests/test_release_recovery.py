@@ -144,15 +144,13 @@ class WorkflowGraphTests(unittest.TestCase):
 
     def test_validation_triggers_and_executes_release_checks(self):
         workflow = (ROOT / ".github/workflows/release-recovery.yml").read_text()
-        for event in ("pull_request", "push"):
-            section = re.search(rf"^  {event}:\n(.*?)(?=^  \w+:)", workflow, re.M | re.S).group(1)
-            for path in (".github/workflows/release.yml", ".github/workflows/release-recovery.yml",
-                         ".github/workflows/windows-companion.yml", ".github/scripts/verify_windows_install.ps1",
-                         "scripts/*release*", "scripts/test_*release*.py", "tests/*release*.py",
-                         "scripts/install.sh", "scripts/install_justrust_ci.sh", "scripts/build_linux_compat.sh"):
-                self.assertIn(f"- '{path}'", section, (event, path))
+        triggers = re.search(r"^on:\n(.*?)(?=^\S|\Z)", workflow, re.M | re.S).group(1)
+        self.assertEqual(triggers.strip(), "workflow_dispatch:")
         self.assertIn('fetch-depth: 0', workflow)
+        self.assertIn("run: python3 tests/test_ci_workflow_guards.py", workflow)
         self.assertIn("python3 -m unittest discover -s tests -p '*release*.py'", workflow)
+        self.assertIn("python3 scripts/serverless/test_roll.py", workflow)
+        self.assertIn("python3 tests/test_collect_gateway_patches.py", workflow)
         self.assertIn("python3 -m unittest discover -s scripts -p 'test_*release*.py'", workflow)
         self.assertIn("bash scripts/test_install_release_metadata.sh", workflow)
 

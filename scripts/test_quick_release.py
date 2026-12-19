@@ -15,7 +15,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "v1.2.3"
 MANDATORY_JOBS = (
-    "Quality Guardrails",
     "Build & Test (ubuntu-latest)",
     "Build & Test (macos-latest)",
     "Build & Test (windows-latest)",
@@ -288,10 +287,11 @@ class QuickReleaseTests(unittest.TestCase):
             self.assertIn('push URL', result.stderr)
             self.assert_no_tag()
 
-    def test_release_requests_missing_ci_once_and_still_requires_authorization(self):
+    def test_release_requests_missing_ci_once_and_verifies_publication(self):
         result = self.follow_release('need_ci')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('VERIFIED:', result.stdout)
+        self.assertNotIn('CI advisory, not blocking', result.stdout + result.stderr)
         self.assertEqual(self.log.read_text().count('["workflow", "run"'), 1)
 
     def test_rejected_dispatch_or_moving_source_never_tags(self):
@@ -305,7 +305,7 @@ class QuickReleaseTests(unittest.TestCase):
                 self.assertEqual(self.log.read_text().count('["workflow", "run"'), int(scenario != 'old_head'))
                 self.assert_no_tag()
 
-    def test_nightly_request_reuses_running_finished_and_failed_ci_without_tagging(self):
+    def test_manual_request_reuses_running_finished_and_failed_ci_without_tagging(self):
         for scenario in ('pending', 'success', 'failure', 'delayed_index', 'need_ci', 'need_ci'):
             with self.subTest(scenario=scenario):
                 self.config.write_text(json.dumps(dict(scenario=scenario, sha=self.sha)))

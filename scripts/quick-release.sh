@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Release helper. Every non-dry-run release requires successful exact-SHA CI:
+# Release helper. Platform CI for the exact commit is advisory:
 # - --prepare-fast: refresh target/selfdev before the release metadata commit.
 # - --fast-local: package that prepared binary and stage Linux on a draft, then
 #   let CI replace it with portable/signoff assets and add every other platform.
@@ -15,7 +15,7 @@ set -euo pipefail
 #   scripts/quick-release.sh --fast-local v0.5.5  # package it on a draft
 #   scripts/quick-release.sh --prepare-fast-macos v0.5.5
 #   scripts/quick-release.sh --fast-macos-local v0.5.5
-#   scripts/quick-release.sh --remote v0.5.5      # green CI, then tag
+#   scripts/quick-release.sh --remote v0.5.5      # report CI status, then tag
 #   scripts/quick-release.sh --remote --source-commit <full-sha> v0.5.5
 #   scripts/quick-release.sh v0.5.5               # local Linux + macOS draft
 #   scripts/quick-release.sh --dry-run v0.5.5     # standard local build only
@@ -227,16 +227,12 @@ tag_and_push() {
         fi
     fi
 
-    # The workflow's publication gate is too late to prevent premature tags.
-    # Check the latest exact-commit main/master CI run and every mandatory
-    # job before either creating a local tag or touching the remote. Fail fast:
-    # request CI for the release commit first, then rerun this command.
-    echo "▸ Requiring successful exact-SHA CI for $head_commit..."
+    # The release driver requests the run. This helper only reads its status.
+    echo "▸ Checking advisory platform CI for $head_commit..."
     origin_url="$(git remote get-url origin)"
     repository="$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)"
     if ! python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0 --ignore-quality --advisory; then
-        echo "Error: release blocked. For missing CI on master, run: python3 scripts/remote_release.py request-ci --sha $head_commit" >&2
-        echo "Wait for all CI checks on the exact commit to succeed, then retry." >&2
+        echo "Error: could not run the CI status check for $repository at $head_commit." >&2
         exit 1
     fi
     [[ -n "$PINNED_COMMIT" || "$(git rev-parse HEAD)" == "$head_commit" ]] || {

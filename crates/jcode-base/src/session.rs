@@ -79,6 +79,10 @@ use message_helpers::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
+    /// Set before the first snapshot, never changed by journal updates.
+    /// Even without visible messages the phone needs this session's metadata.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_from_phone: bool,
     pub parent_id: Option<String>,
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +230,8 @@ fn uncached_provider_messages() -> PersistVectorMode {
 struct SessionStartupStub {
     id: String,
     #[serde(default)]
+    created_from_phone: bool,
+    #[serde(default)]
     parent_id: Option<String>,
     #[serde(default)]
     title: Option<String>,
@@ -346,6 +352,7 @@ fn current_runtime_label() -> Option<String> {
 impl Session {
     fn session_from_startup_stub(stub: SessionStartupStub) -> Self {
         let mut session = Self::create_with_id(stub.id, stub.parent_id, stub.title);
+        session.created_from_phone = stub.created_from_phone;
         session.custom_title = stub.custom_title;
         session.system_prompt = stub.system_prompt;
         session.tool_allowlist = stub.tool_allowlist;
@@ -391,6 +398,7 @@ impl Session {
 
     fn session_from_remote_startup_snapshot(snapshot: RemoteStartupSessionSnapshot) -> Self {
         let mut session = Self::create_with_id(snapshot.id, snapshot.parent_id, snapshot.title);
+        session.created_from_phone = snapshot.created_from_phone;
         session.custom_title = snapshot.custom_title;
         session.system_prompt = snapshot.system_prompt;
         session.tool_allowlist = snapshot.tool_allowlist;
@@ -897,6 +905,7 @@ impl Session {
         let is_debug = default_is_test_session();
         let mut session = Self {
             id: session_id,
+            created_from_phone: false,
             parent_id,
             title,
             custom_title: None,

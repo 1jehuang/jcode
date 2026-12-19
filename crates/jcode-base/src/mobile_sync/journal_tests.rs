@@ -47,6 +47,47 @@ fn seed(mebibytes: usize) -> (Session, PathBuf, SessionProgress, Cursor) {
 }
 
 #[test]
+fn only_phone_created_user_sessions_sync_before_the_first_visible_message() -> Result<()> {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    for (phone, debug) in [(true, false), (false, false), (true, true)] {
+        let mut session = Session::create(None, None);
+        session.created_from_phone = phone;
+        session.is_debug = debug;
+        let path = crate::session::session_path(&session.id)?;
+        let load = |id: &str, progress: &SessionProgress| {
+            prepare(&path, id, session_revision(&path), progress, None)
+        };
+        let mut progress = SessionProgress::default();
+        for hidden in [false, true] {
+            if hidden {
+                session.add_message(Role::User, vec![text("<system-reminder>hidden")]);
+            }
+            session.save_prepared()?;
+            assert!(load("wrong-session", &progress)?.is_none());
+            let result = load(&session.id, &progress)?;
+            assert_eq!(result.is_some(), phone && !debug);
+            if let Some(prepared) = result {
+                assert!(prepared.messages.is_empty());
+                progress = checkpoint(&path, &prepared);
+            }
+        }
+        session.add_message(Role::User, vec![text("first prompt")]);
+        session.save()?;
+        let result = load(&session.id, &progress)?;
+        assert_eq!(result.is_some(), !debug);
+        if let Some(prepared) = result {
+            assert_eq!(prepared.messages.len(), 1);
+            assert_eq!(prepared.messages[0].seq, 1);
+            assert_eq!(prepared.messages[0].text, "first prompt");
+        }
+    }
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    Ok(())
+}
+
+#[test]
 fn journal_append_tracks_metadata_hidden_offsets_and_visible_fingerprints() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

@@ -1,6 +1,6 @@
 # Releasing jcode
 
-Official releases require **successful CI for the exact tagged commit**. `.github/workflows/release.yml` owns publication. A tag, a draft, or public core assets alone are not proof of a complete release. `/remote-release` verifies every platform after the workflow finishes.
+For stable releases, **exact-commit CI is advisory**. `.github/workflows/release.yml` owns publication. A tag, a draft, or public core assets alone are not proof of a complete release. `/remote-release` verifies every platform after the workflow finishes.
 
 ## Linux self-dev prereleases
 
@@ -37,31 +37,13 @@ manual workflow builds without authored notes still use public commit titles.
 
 ## Opt-in v1 preview channel
 
-The separate `.github/workflows/preview.yml` pipeline is **enabled by default** on
-canonical master. No repository variable setup is required. For an emergency
-opt-out, set repository Actions variable `JCODE_V1_PREVIEW_ENABLED=false` and
-cancel any running preview workflow. Removing the variable or setting it to
-anything other than the literal `false` restores publication. The publisher also
-stops automatically once the exact stable `v1.0.0` tag exists, including builds
-already in flight. At v1 launch, keep the variable `false` and retire this
-preview workflow. Publication being enabled does not opt users in.
+The v1 preview channel **closed at `v1.0.0`**. `.github/workflows/preview.yml`
+is manual only and still enforces that cutoff. To return to stable, run the
+preview binary with `update --channel stable` or reinstall the stable release.
 
-**First-time bootstrap:** current stable binaries do not implement `--channel`.
-Download the matching OS/architecture archive from a preview's GitHub release,
-verify it against `SHA256SUMS`, and extract the entire archive into a separate
-directory. Keep the Linux wrapper, `.bin`, and any shared libraries together.
-Run the extracted binary explicitly by its full path (the `.exe` on Windows),
-not the old stable `jcode` on PATH. Using that preview binary's path in place of
-`jcode`, run `jcode update --channel preview` to persist the opt-in. Future
-preview updates can use the same command. To roll back, run the preview binary
-with `update --channel stable`, or reinstall the current stable release. Stable
-users are never automatically upgraded to previews.
-
-Each push to canonical `1jehuang/jcode`'s `master` starts a cancellable **15-minute
-quiet period**. A newer push cancels the old wait and any obsolete builds. After
-the quiet period, the workflow rejects superseded SHAs and uses the same
-`scripts/check_release_ci.py` exact-commit push-CI gate as stable releases. It
-builds six required archives: Linux, macOS, and Windows, each x86_64 and aarch64.
+The archived preview workflow has its own exact-commit CI policy, separate
+from stable releases. It builds six required archives: Linux, macOS, and
+Windows, each x86_64 and aarch64.
 Linux x86_64 reuses the glibc 2.17 compatibility builder, Linux ARM64 preserves
 emulated TLS, and macOS retains stable ad-hoc signing identity. Windows preview
 binaries are currently **unsigned experimental builds**, not signed stable
@@ -72,7 +54,7 @@ The binary version is `v1.0.0-preview.N`, supplied through the existing
 versions. Every native binary must report that preview version before upload.
 `N` is the workflow run number, so cancellations/failures leave intentional gaps.
 Rerunning a workflow does not allocate another number. If its tag already exists,
-publication refuses to overwrite it. Push a new commit to obtain a new number.
+publication refuses to overwrite it.
 
 Only after **all six builds succeed**, the publisher rechecks exact-SHA CI,
 creates a new tag on that SHA using only `GITHUB_TOKEN`, and stages all archives
@@ -105,48 +87,53 @@ actionlint -shellcheck= .github/workflows/preview.yml .github/workflows/release.
 ## Normal release procedure
 
 1. Check for an unfinished release first. For a new remote release, commit the source changes locally, then prepare `Cargo.toml`, `Cargo.lock`, and the changelog. Run `python3 scripts/remote_release.py preflight` before committing the metadata. It checks formatting, locked dependencies, repository budgets and announcement fixtures in parallel without compiling release binaries.
-2. Commit the reviewed metadata separately. Push both commits together to `master` (or `main`) **without a tag**. Keep a clean checkout at the pinned commit and use the actual new version below:
+2. Commit the reviewed metadata separately. Push both commits together to `master` **without a tag**. Keep a clean checkout at the pinned commit and use the actual new version below:
 
    ```bash
    sha=$(git rev-parse HEAD)
    git push origin master && python3 scripts/remote_release.py publish v0.98.1 --sha "$sha"
    ```
 
-3. The driver waits up to eight hours for the exact main-branch push CI, including indexing and queued macOS runners. A failed check stops tagging immediately. If a GitHub read times out or the connection drops, the next poll starts from scratch. Five consecutive unavailable reads stop the wait. The lower-level `quick-release.sh --remote` independently rechecks CI and tag identity without retries. Fetch and push URLs must match, with only one push destination. The driver then follows the matching tag workflow for up to four hours and checks the successful attempt, packaging and signing evidence, installer smoke test, public downloads, checksums, provenance and remote tag. An explicit unsigned Windows override must be disclosed, not reported as signed.
+3. `publish` reuses the latest exact-SHA `ci.yml` run on `master` or `main`, even a failed one. If no run exists, it requests one dispatch. The driver stops if `master` does not point to the pinned SHA before or after dispatch. The driver and `quick-release.sh --remote` then check CI **without waiting**. Missing, pending or failed results produce warnings rather than blocking tagging. The source, version and tag identity checks still apply. Fetch and push URLs must match, with only one push destination.
 
-4. **Resume** by running the same `publish` command with the original tag and full SHA. Do not push a second bump. Before tagging, repair failed checks, repeat preflight, push the fix and pin its SHA. After tagging, diagnose the original run and retry the workflow on the same tag. The verifier needs all required evidence in one attempt. If the workflow itself needs correction, see [existing-tag recovery](#existing-tag-recovery). Never recreate a deleted tag or move an existing one.
+4. The driver follows the matching `release.yml` tag workflow for up to four hours and checks the successful attempt, packaging and signing evidence, installer smoke test, public downloads, checksums, provenance and remote tag. An explicit unsigned Windows override must be disclosed, not reported as signed.
 
-The workflow independently checks exact-SHA CI alongside the draft builds and blocks publication until that check passes. Manually pushing a tag does not bypass this gate.
+5. **Resume** by running the same `publish` command with the original tag and full SHA. Do not push a second bump. If `master` moved during dispatch, verify the run SHA before resuming. After tagging, diagnose the original run and retry the workflow on the same tag. The verifier needs all required evidence in one attempt. If the workflow itself needs correction, see [existing-tag recovery](#existing-tag-recovery). Never recreate a deleted tag or move an existing one.
 
 ### Exact-SHA CI evidence
 
-`scripts/check_release_ci.py` selects the latest exact-SHA `push` run of `ci.yml` on `main`/`master`, checks the latest attempt, and requires the run and these mandatory jobs to have completed successfully:
+`.github/workflows/ci.yml` runs only on `workflow_dispatch`, not on pull requests, pushes or a nightly schedule. To request missing CI without tagging, run `python3 scripts/remote_release.py request-ci --sha "$sha"` while the pinned commit is still the `master` head.
 
-- Quality Guardrails
+`scripts/check_release_ci.py` selects the newest `ci.yml` run for the exact SHA on `master` or `main`, accepting same-repository dispatches and historical `push` runs. It checks the latest attempt for these five jobs:
+
 - Linux Release Build (runs in parallel with the native Linux debug tests)
 - Build & Test (ubuntu-latest)
 - Build & Test (macos-latest)
 - Build & Test (windows-latest)
 - Windows ARM64 Release Configuration
 
-It checks run identity, paginated job results, and confirms the attempt did not change during verification. Missing or skipped mandatory jobs, ambiguous evidence, API failures, and unsuccessful conclusions cannot authorize a release. The helper uses `--timeout 0` to reject immediately rather than tagging while CI is pending. The workflow uses a bounded wait for its own independent gate.
+Linux and macOS run the native provider matrix and end-to-end tests. Linux also runs the security preflight. Windows covers targeted platform, lifecycle and installer tests. Formatting and repository budgets stay in local preflight, not in hosted CI.
 
-### Why the pre-tag gate is necessary
+Standalone Windows checks, cloud acceptance, session proofs, release-recovery validation, model-routing proofs and FreeBSD smoke tests are separate manual workflows. Dispatching `ci.yml` does not run them.
+
+The checker verifies run identity, paginated job results and attempt consistency. `release.yml` independently checks this evidence alongside the draft builds. For unpatched stable releases, this is also an advisory check with no wait. It does not replace the release builds, signing policy or artifact verification.
+
+### Why the exact commit matters
 
 On October 14, 2026, release commit `5205cdf6fde97e07775b9a491bdd4153ab25f095` was created at **18:44:10 UTC**, and `v0.98.0` was tagged at **18:44:12 UTC**. Its exact-SHA CI run `38617673934` was not created until **18:44:13 UTC** and ultimately failed. The release workflow run `38617680965` started at **18:44:16 UTC** and failed as well.
 
-The helper previously allowed immediate tag pushes, relying only on the later workflow publication gate. That prevented successful normal publication but did not prevent premature tagging. All publishing modes now share the successful exact-SHA preflight before tag creation/push, including retries with an existing tag. Existing tags are not moved or deleted by this procedure.
+CI for a different commit cannot describe the tagged source. A dispatch request is not a passing result, and a newer failed run must not be hidden by an older successful one.
 
 ## Release helper modes
 
 | Mode | Local work | Publication |
 |------|------------|-------------|
-| `--remote` / `--ci-only` | None | CI builds and publishes the complete release |
-| Default | Build Linux x86_64 and macOS aarch64 in parallel | Stage on a draft, then CI completes and publishes |
+| `--remote` / `--ci-only` | None | `release.yml` builds and publishes the complete release |
+| Default | Build Linux x86_64 and macOS aarch64 in parallel | Stage on a draft, then `release.yml` completes and publishes |
 | `--prepare-fast` | Refresh and record the Linux selfdev binary before the metadata commit | No tag or release |
-| `--fast-local` / `--fast` | Validate and package that prepared Linux binary | Stage on a draft, then CI replaces it with the portable build |
+| `--fast-local` / `--fast` | Validate and package that prepared Linux binary | Stage on a draft, then `release.yml` replaces it with the portable build |
 | `--prepare-fast-macos` | Refresh and record the osxcross macOS aarch64 binary before the metadata commit | No tag or release |
-| `--fast-macos-local` / `--fast-macos` | Validate, sign, and package that prepared macOS binary | Stage on a draft, then CI replaces it with the signoff build |
+| `--fast-macos-local` / `--fast-macos` | Validate, sign, and package that prepared macOS binary | Stage on a draft, then `release.yml` replaces it with the signoff build |
 | `--dry-run` with a local packaging mode | Build/validate/package only | No CI preflight, tag, upload, or publication |
 
 ```bash
@@ -155,25 +142,25 @@ scripts/quick-release.sh v0.98.1
 scripts/quick-release.sh --dry-run v0.98.1
 ```
 
-Fast modes require the recorded binary hash to be unchanged and the preparation commit to be the release commit's parent. The release commit may modify only `Cargo.toml`, `Cargo.lock`, and `changelog/`. Push that metadata commit and wait for its own CI before running the packaging mode. The staged Linux selfdev binary targets the build host's runtime baseline until CI replaces it.
+Fast modes require the recorded binary hash to be unchanged and the preparation commit to be the release commit's parent. The release commit may modify only `Cargo.toml`, `Cargo.lock`, and `changelog/`. Push that metadata commit before running the packaging mode. The staged Linux selfdev binary targets the build host's runtime baseline until `release.yml` replaces it.
 
 All local preparation/build modes require a clean working tree. Remote mode tags only committed HEAD and warns that working-tree changes are excluded. Non-dry-run release modes require authenticated `gh` and Python 3.11 or newer, including remote mode. The repository used for the preflight is resolved from `origin`, not an unrelated `GH_REPO` default. Local staging refuses to overwrite an already-public release.
 
-The fast paths no longer make single-platform releases public immediately. They leave publication to the complete-platform workflow, just like the default path. Build durations depend on cache warmth and runner availability. Exact-SHA CI must finish before tag push, then release builds and signing must finish before publication.
+The fast paths no longer make single-platform releases public immediately. They leave publication to the complete-platform workflow, just like the default path. Build durations depend on cache warmth and runner availability.
 
 ## CI release workflow
 
 A pushed `v*` tag triggers `.github/workflows/release.yml` in the canonical `1jehuang/jcode` repository:
 
 ```text
-Tag push (after successful exact-SHA main/master CI)
+Stable tag push
     |
     +--> create-release
     |      Validate immutable tag/source identity
     |      Verify frozen dependency resolution (Cargo.lock)
     |      Create/update hidden draft and release notes
     |
-    +--> ci-gate: independently recheck exact-SHA CI and mandatory jobs
+    +--> ci-gate: independently check exact-SHA CI (advisory, no wait)
     |
     +--> build-linux-macos (parallel platform matrix)
     |      Linux x86_64 and aarch64
@@ -238,9 +225,9 @@ At v0.98.1 publication, the repository had `WINDOWS_SIGNING_REQUIRED=false` and 
 
 ### Existing-tag recovery
 
-Normal retries still require successful CI on the existing tag's exact SHA. A newer green master commit does not authorize an older failed tag. Reviewed source recovery is a separate, explicitly constrained workflow-dispatch path with provenance, not a bypass available in `quick-release.sh`. Do not retag an existing version or broaden recovery permissions as part of a routine release.
+Normal retries check advisory CI on the existing tag's exact SHA, not on a newer `master` commit. Reviewed source recovery is a separate, explicitly constrained workflow-dispatch path with provenance, not a bypass available in `quick-release.sh`. Do not retag an existing version or broaden recovery permissions as part of a routine release.
 
-For a **workflow-only defect** with an unpublished draft and already-green exact tagged source, commit and review the workflow fix on `master`, then dispatch the corrected workflow against the unchanged tag with `recovery=none`:
+For a **workflow-only defect** with an unpublished draft, commit and review the workflow fix on `master`, then dispatch the corrected workflow against the unchanged tag with `recovery=none`:
 
 ```bash
 gh workflow run release.yml --ref master -f tag=v0.98.1 -f recovery=none
@@ -274,4 +261,4 @@ python3 tests/test_release_ci.py
 python3 tests/test_verify_public_release.py
 ```
 
-The quick-release tests exercise the real remote and standard-mode script with disposable Git repositories and bare remotes plus a simulated GitHub API. Standard-mode binary builders and signing are stubbed, while CI gating, tagging, packaging, and draft-only staging run through the real script. They cover successful exact-SHA tagging, non-green/missing/wrong-SHA evidence, existing/conflicting tags, API/remote failures, and concurrent HEAD/tag changes without writing to GitHub. Helper unit tests cover latest-run/attempt selection, mandatory jobs, and bounded waiting.
+The quick-release tests exercise the real remote and standard-mode script with disposable Git repositories and bare remotes plus a simulated GitHub API. Standard-mode binary builders and signing are stubbed, while advisory CI checks, tagging, packaging, and draft-only staging run through the real script. They cover successful exact-SHA tagging, non-green/missing/wrong-SHA evidence, existing/conflicting tags, API/remote failures, and concurrent HEAD/tag changes without writing to GitHub. Helper unit tests cover latest-run/attempt selection, mandatory jobs, and bounded waiting.

@@ -57,7 +57,7 @@ fn sources(host: &DaemonSessions, sessions: &[LiveSession]) -> Vec<Source> {
 
 /// A worktree's .git may be a directory or a pointer file. Do not invoke git,
 /// read the pointer, or send any part of the path above the worktree root.
-fn repo_root(cwd: &Path) -> Option<&Path> {
+pub(super) fn repo_root(cwd: &Path) -> Option<&Path> {
     if !cwd.is_absolute() {
         return None;
     }

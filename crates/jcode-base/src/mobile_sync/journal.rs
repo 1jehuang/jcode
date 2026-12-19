@@ -291,7 +291,11 @@ pub(super) fn prepare(
     #[cfg(test)]
     SNAPSHOT_LOADS.set(SNAPSHOT_LOADS.get() + 1);
     let session = Session::load_from_path(path)?;
-    if session.is_debug || session.messages.is_empty() {
+    // A new phone session can be truly empty or contain only the daemon's
+    // hidden initialization/fork notice. Use the normal metadata-only upload,
+    // retry and opt-out paths. Never publish an unrelated blank panel.
+    let include_empty = session.created_from_phone && session.id == id;
+    if session.is_debug || (session.messages.is_empty() && !include_empty) {
         return Ok(None);
     }
     let rendered = incremental_cache::render(&session, progress);
@@ -300,7 +304,10 @@ pub(super) fn prepare(
     // The delta can be empty on a rename, and the stored count includes
     // hidden context. Check the full wire fingerprint before seeding a
     // cursor, so append-only updates always start from visible history.
-    if rendered.messages.is_empty() && fingerprint == DefaultHasher::new().finish() {
+    if !include_empty
+        && rendered.messages.is_empty()
+        && fingerprint == DefaultHasher::new().finish()
+    {
         return Ok(None);
     }
     let cursor = prior.and_then(|stamp| {

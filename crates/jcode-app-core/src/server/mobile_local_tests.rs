@@ -5,18 +5,23 @@ use super::super::mobile_local::DaemonSessions;
 use super::*;
 use crate::mobile_runner::{LiveSession, LocalSessionHost};
 
-struct Fixture {
+#[path = "mobile_actions_tests.rs"]
+mod actions;
+
+struct Fixture<P = StreamingMockProvider> {
     host: DaemonSessions,
     agent: Arc<Mutex<Agent>>,
     session_id: String,
     events: mpsc::UnboundedReceiver<ServerEvent>,
-    provider: Arc<StreamingMockProvider>,
+    provider: Arc<P>,
 }
 
 async fn fixture() -> Fixture {
-    let provider = Arc::new(StreamingMockProvider::default());
-    let provider_dyn: Arc<dyn Provider> = provider.clone();
-    let agent = test_agent(provider_dyn).await;
+    fixture_with(Arc::new(StreamingMockProvider::default())).await
+}
+
+async fn fixture_with<P: Provider + 'static>(provider: Arc<P>) -> Fixture<P> {
+    let agent = test_agent(provider.fork_for_new_session()).await;
     let session_id = agent.lock().await.session_id().to_string();
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.clone(), agent.clone())]),
@@ -27,6 +32,8 @@ async fn fixture() -> Fixture {
     let members = Arc::new(RwLock::new(HashMap::from([(session_id.clone(), member)])));
     let (swarms_by_id, event_history, event_counter, swarm_event_tx) = empty_swarm_status_state();
     let host = DaemonSessions {
+        provider: provider.clone(),
+        mcp_pool: Arc::new(tokio::sync::OnceCell::new()),
         sessions,
         soft_interrupt_queues: Arc::new(RwLock::new(HashMap::new())),
         swarm: LiveTurnSwarmContext::new(
