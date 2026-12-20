@@ -73,6 +73,47 @@ fn token_rows(body: &PreparedMessages) -> Vec<&str> {
 }
 
 #[test]
+fn hosted_swarm_waits_never_number_prompts_or_expose_wait_ids() {
+    let _guard = viewport_snapshot_test_lock();
+    let id = "1b182cd1-cb68-4341-9b3f-7ec3744add06";
+    let before = vec![DisplayMessage::assistant("Worker report")];
+    let mut after = before.clone();
+    after.push(DisplayMessage::user(format!("Swarm wait {id} satisfied")));
+    after.push(DisplayMessage::system(format!("Swarm wait {id} timed out")));
+    after.push(DisplayMessage::background_task(format!(
+        "Swarm wait {id} interrupted by gateway restart. Check worker status."
+    )));
+    after.push(DisplayMessage::user("next prompt"));
+    for width in [24, 100] {
+        let body = assert_dm_rebuild_matches_full(before.clone(), after.clone(), width);
+        assert_eq!(body.user_prompt_texts, ["next prompt"]);
+        assert_eq!(
+            body.message_boundaries[0].wrapped_len,
+            body.message_boundaries[1].wrapped_len
+        );
+        let screen = body.wrapped_plain_lines.join("\n");
+        assert!(screen.contains("1› next prompt"), "{screen}");
+        assert!(
+            !screen.contains("1b182cd1") && !screen.contains("satisfied"),
+            "{screen}"
+        );
+        assert_eq!(screen.matches("🐝 Swarm await").count(), 2, "{screen}");
+        assert!(
+            body.wrapped_lines
+                .iter()
+                .all(|line| line.width() <= usize::from(width))
+        );
+        if width == 100 {
+            assert!(screen.contains("🐝 Swarm await · timed out"), "{screen}");
+            assert!(
+                screen.contains("interrupted by gateway restart. Check worker status."),
+                "{screen}"
+            );
+        }
+    }
+}
+
+#[test]
 fn compact_dm_routine_await_is_hidden_but_failures_stay_visible() {
     let _guard = viewport_snapshot_test_lock();
     let before = vec![DisplayMessage::user("Wait for workers")];

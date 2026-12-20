@@ -25,6 +25,101 @@ fn parse_frontier_model(model: &str, families: &[FrontierFamily]) -> Option<Fron
 }
 
 #[test]
+fn copilot_retirement_is_scoped_to_copilot_across_automatic_selection_paths() {
+    let mut activation = activation_for_provider_id("copilot");
+    let preferred = crate::provider::copilot::DEFAULT_MODEL;
+    for retired in ["claude-opus-4.6", "claude-opus-4.6-fast", "claude-opus-4-6"] {
+        activation.activated_model = Some(retired.to_owned());
+        let routes = [
+            route(retired, "Copilot", "copilot", true),
+            route(preferred, "Copilot", "copilot", true),
+            route("claude-opus-99.1", "Copilot", "copilot", false),
+        ];
+        assert!(globally_preferred_default_route(&routes[..1]).is_none());
+        assert_eq!(
+            globally_preferred_default_route(&routes).unwrap().model,
+            preferred
+        );
+        assert_eq!(
+            provider_model_to_select_after_auth(&activation, Some(retired), &routes).as_deref(),
+            Some(preferred)
+        );
+        assert_eq!(
+            preferred_model_for_provider("copilot", &[retired, preferred]).as_deref(),
+            Some(preferred)
+        );
+        assert!(ranked_flagship_for_provider("copilot", &[retired]).is_none());
+        let other = route(retired, "Cursor", "cursor", true);
+        assert_eq!(
+            globally_preferred_default_route(&[other]).unwrap().model,
+            retired
+        );
+    }
+    let pin = "future-picker-2099";
+    let routes = [
+        route(preferred, "Copilot", "copilot", true),
+        route(pin, "Copilot", "copilot", true),
+    ];
+    assert_eq!(
+        provider_model_to_select_after_auth_with_configured_default(
+            &activation,
+            Some("copilot:future-picker-2099"),
+            Some(preferred),
+            &routes,
+        )
+        .as_deref(),
+        Some(pin)
+    );
+    assert_eq!(
+        preferred_model_for_provider("claude", &["claude-opus-4-6"]).as_deref(),
+        Some("claude-opus-4-6")
+    );
+}
+
+#[test]
+fn onboarding_ranking_never_upgrades_a_subscription_to_metered_access() {
+    for (login, api, default, included) in [
+        (
+            "openai-oauth@work",
+            "openai-api-key",
+            jcode_provider_core::DEFAULT_OPENAI_MODEL,
+            "gpt-6-luna",
+        ),
+        (
+            "claude-oauth",
+            "anthropic-api-key",
+            jcode_provider_core::DEFAULT_CLAUDE_MODEL,
+            "claude-sonnet-4-6",
+        ),
+    ] {
+        let mut routes = [
+            route(default, "api", api, true),
+            route(included, "login", login, true),
+        ];
+        assert_eq!(
+            globally_preferred_default_route(&routes)
+                .unwrap()
+                .api_method,
+            login
+        );
+        routes[1].available = false;
+        assert!(globally_preferred_default_route(&routes).is_none());
+        assert_eq!(
+            globally_preferred_default_route(&routes[..1])
+                .unwrap()
+                .api_method,
+            api
+        );
+    }
+    assert_eq!(
+        onboarding_default_selection(&["openai-api", "openai"])
+            .unwrap()
+            .0,
+        "openai"
+    );
+}
+
+#[test]
 fn global_default_route_prefers_gpt_5_6_over_fable_and_preserves_route() {
     let routes = vec![
         route("gpt-5.5", "OpenAI", "openai-api-key", true),

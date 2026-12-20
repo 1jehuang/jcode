@@ -1,0 +1,57 @@
+#!/bin/bash
+# Run as the gateway user. A process can keep writing to its startup day's
+# log for days. Ignore open files even when their names and mtimes are old.
+set -euo pipefail
+export LC_ALL=C PATH=/usr/bin:/bin
+umask 077
+(( EUID != 0 )) || { echo 'Run as the gateway user, not root' >&2; exit 1; }
+cd -- "${1:?expected gateway logs directory}"
+exec 9<.
+flock -n 9 || exit 0
+command -v fuser >/dev/null
+command -v zstd >/dev/null
+
+stamp() { stat -c '%d:%i:%s:%y:%z:%h' -- "$1"; }
+closed() {
+    local output
+    # fuser returns 1 for no matches. Skip on a diagnostic or an open handle.
+    if output=$(fuser "$1" 2>&1); then
+        return 1
+    else
+        [[ $? == 1 && -z $output ]]
+    fi
+}
+
+tmp=''
+trap 'if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi' EXIT
+today=$(date +%F)
+for src in jcode-????-??-??.log; do
+    [[ $src =~ ^jcode-([0-9]{4}-[0-9]{2}-[0-9]{2})\.log$ ]] || continue
+    [[ ${BASH_REMATCH[1]} < $today && -f $src && ! -L $src && -O $src ]] || continue
+    # Keep jcode-*.log and the original mtime so jcode-logging still owns
+    # seven-day expiry. Never match a compressed file as an input above.
+    dst=${src%.log}.zst.log
+    [[ ! -e $dst && ! -L $dst && $(stat -c %h -- "$src") == 1 ]] || continue
+    (( $(date +%s) - $(stat -c %Y -- "$src") >= 900 )) || continue
+    closed "$src" || continue
+    before=$(stamp "$src")
+    bytes=$(stat -c %s -- "$src")
+    (( bytes > 1048576 )) || continue
+    # Leave 512 MiB RAM and at least 128 MiB disk headroom during maintenance.
+    (( $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) > 524288 )) || break
+    (( $(df -B1 --output=avail . | tail -1) > 134217728 + bytes * 2 )) || continue
+
+    tmp=$(mktemp .jcode-compress.XXXXXXXX)
+    zstd --single-thread -q -2 -c -- "$src" >"$tmp"
+    if (( $(stat -c %s -- "$tmp") < bytes )) && zstd -qdc -- "$tmp" | cmp -s - "$src"; then
+        touch -r "$src" -- "$tmp"
+        ln -T -- "$tmp" "$dst"  # publish without overwriting an existing archive
+        sync -d "$dst"
+        sync .
+        if closed "$src" && [[ $(stamp "$src") == "$before" && $tmp -ef $dst ]]; then
+            unlink -- "$src"
+        fi
+    fi
+    rm -- "$tmp"
+    tmp=''
+done
