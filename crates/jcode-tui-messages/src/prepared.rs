@@ -133,6 +133,8 @@ pub enum PreparedSectionKind {
 
 #[derive(Clone)]
 pub struct PreparedChatFrame {
+    /// Wrapped startup banner only, excluding centering, news and suggestions.
+    pub header_rows: std::ops::Range<usize>,
     pub sections: Vec<PreparedSection>,
     pub total_wrapped_lines: usize,
     pub total_raw_lines: usize,
@@ -235,6 +237,7 @@ impl PreparedChatFrame {
         }
 
         Self {
+            header_rows: 0..0,
             sections: prepared_sections,
             total_wrapped_lines: line_start,
             total_raw_lines: raw_start,
