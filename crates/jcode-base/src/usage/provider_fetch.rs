@@ -364,10 +364,11 @@ pub(super) async fn fetch_openai_usage_for_account(
         oauth_source_key: None,
         last_used_unix_secs: None,
     };
-    store_openai_usage_for_generation(
+    store_openai_probe(
         generation,
         cache_key,
         openai_usage_data_from_provider_report(&report),
+        probe_started,
     );
     report
 }
