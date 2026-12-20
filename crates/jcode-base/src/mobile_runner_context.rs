@@ -1,6 +1,8 @@
 //! Display-only mobile presence. Keep this wire type independent of session,
 //! provider and account records: none of those are safe to serialize here.
-use jcode_provider_core::ResolvedCredential;
+use jcode_provider_core::{
+    ExecutionEnvironment, ResolvedCredential, sanitize_execution_environments,
+};
 use serde::Serialize;
 use std::path::Path;
 
@@ -20,6 +22,8 @@ pub struct LiveSessionContext {
     runtime: Option<MobileRuntime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_environments: Option<Vec<ExecutionEnvironment>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,6 +81,7 @@ impl LiveSessionContext {
         let context = Self {
             runtime,
             execution_machine: execution_machine.filter(|v| basename(v)),
+            execution_environments: None,
             repo: repo.filter(|v| basename(v)),
             git: None,
             // Model IDs may include a vendor prefix, but never the gateway
@@ -95,6 +100,14 @@ impl LiveSessionContext {
             account_usage: Default::default(),
         };
         (context != Self::default()).then_some(context)
+    }
+
+    /// Only an authoritative hosted snapshot may suppress the legacy fallback
+    /// with an explicit empty list. Never infer usage from attached machines.
+    pub fn include_execution_environments(&mut self, rows: Vec<ExecutionEnvironment>) {
+        if self.runtime == Some(MobileRuntime::Serverless) {
+            self.execution_environments = sanitize_execution_environments(rows);
+        }
     }
 
     /// Local runner only. Never publish Git without its validated worktree
