@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn service_tier_metadata_uses_serialized_request_not_later_preference() {
+    let request = serde_json::json!({"service_tier": "priority"});
+    let requested = request
+        .get("service_tier")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let mut event = StreamEvent::ServiceTier {
+        tier: "default".into(),
+        requested: None,
+    };
+    bind_requested_service_tier(&mut event, &requested);
+    assert!(
+        matches!(event, StreamEvent::ServiceTier { requested: Some(ref tier), .. } if tier == "priority")
+    );
+    // An omitted request field must stay omitted, even if a preference has
+    // changed to Ultrafast while the network request was in flight.
+    bind_requested_service_tier(&mut event, &None);
+    assert!(matches!(
+        event,
+        StreamEvent::ServiceTier {
+            requested: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn service_tier_headers_follow_serialized_tier_on_both_transports() {
     let client = Client::new();
     for mode in 0..3 {
@@ -223,6 +250,25 @@ fn rate_limit_is_retryable() {
     assert!(is_retryable_error("429 too many requests"));
     assert!(is_retryable_error("rate limit exceeded"));
     assert!(is_retryable_error("rate_limit_exceeded"));
+    assert!(!is_retryable_error("rate limited: usage_limit_reached"));
+    assert!(!is_retryable_error(
+        "openai api error 400: rate_limit is not a valid parameter"
+    ));
+    assert!(!is_retryable_error_with_hint(
+        "rate limited: wait",
+        Some(Duration::from_secs(60))
+    ));
+}
+
+#[test]
+fn terminal_cause_beats_model_denial_and_transport_fallback() {
+    let reason =
+        "tool outcome unknown: model unavailable, falling back from websockets to https transport";
+    assert!(!is_retryable_error(reason));
+    assert_eq!(
+        classify_unavailable_model_error(StatusCode::FORBIDDEN, reason),
+        None
+    );
 }
 
 #[test]

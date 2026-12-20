@@ -8,6 +8,10 @@ pub(crate) enum ModelCommand {
         #[arg(long)]
         json: bool,
 
+        /// List reasoning effort levels for the selected provider and model instead
+        #[arg(long)]
+        efforts: bool,
+
         /// Show provider/selection summary before the list
         #[arg(long)]
         verbose: bool,
