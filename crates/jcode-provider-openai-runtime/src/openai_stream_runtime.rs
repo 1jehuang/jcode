@@ -3,6 +3,7 @@ use super::openai_stream_diagnostics::{
     StreamProgress, add_cache_comparison, reqwest_header_fields, tungstenite_header_fields,
 };
 use super::*;
+use jcode_message_types::cache::{CacheObservation, WebSocketReset};
 use jcode_provider_openai::websocket_health::WebsocketEventClassification;
 
 #[path = "openai_ws_cancel_recovery.rs"]
@@ -112,10 +113,7 @@ pub(super) async fn recover_opaque_ws_rejection(
             result = &mut recovery, if !finished => {
                 if let Err(error) = result {
                     failed = true;
-                    failure_detail = Some(match error {
-                        OpenAIStreamFailure::Other(error) | OpenAIStreamFailure::FallbackToHttps(error) => format!("{error:#}"),
-                        OpenAIStreamFailure::OpaqueWsRejection => "invalid_request_error: Invalid request".into(),
-                    });
+                    failure_detail = Some(format!("{:#}", error.into_error()));
                 }
                 finished = true;
             }
@@ -128,7 +126,7 @@ pub(super) async fn recover_opaque_ws_rejection(
                 },
                 Some(Err(error)) => {
                     failed = true;
-                    failure_detail = Some(error.to_string());
+                    failure_detail = Some(format!("{error:#}"));
                     break;
                 },
                 Some(event) => { if tx.send(event).await.is_err() { return; } }
@@ -137,9 +135,8 @@ pub(super) async fn recover_opaque_ws_rejection(
         }
     }
     jcode_base::logging::info(&format!(
-        "OpenAI opaque websocket HTTPS recovery finished: success={} failure={}",
-        !failed,
-        failure_detail.as_deref().unwrap_or("none")
+        "OpenAI opaque websocket HTTPS recovery finished: success={}",
+        !failed
     ));
     if failed {
         emit_status_detail(tx, "opaque websocket rejection: HTTPS recovery failed").await;
@@ -201,36 +198,9 @@ fn bind_requested_service_tier(event: &mut StreamEvent, request_tier: &Option<St
     }
 }
 
-#[test]
-fn service_tier_metadata_uses_serialized_request_not_later_preference() {
-    let request = serde_json::json!({"service_tier": "priority"});
-    let requested = request
-        .get("service_tier")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let mut event = StreamEvent::ServiceTier {
-        tier: "default".into(),
-        requested: None,
-    };
-    bind_requested_service_tier(&mut event, &requested);
-    assert!(
-        matches!(event, StreamEvent::ServiceTier { requested: Some(ref tier), .. } if tier == "priority")
-    );
-    // An omitted request field must stay omitted, even if a preference has
-    // changed to Ultrafast while the network request was in flight.
-    bind_requested_service_tier(&mut event, &None);
-    assert!(matches!(
-        event,
-        StreamEvent::ServiceTier {
-            requested: None,
-            ..
-        }
-    ));
-}
-
 #[path = "openai_usage_recording.rs"]
 mod openai_usage_recording;
-use openai_usage_recording::OAuthUsageRecorder;
+pub(crate) use openai_usage_recording::UsageRecorder;
 
 #[path = "openai_rate_limit_format.rs"]
 mod openai_rate_limit_format;
@@ -264,12 +234,16 @@ pub(super) async fn openai_access_token(
             anyhow::bail!("OpenAI access token is empty");
         }
 
-        let should_refresh = if let Some(expires_at) = tokens.expires_at {
-            expires_at < chrono::Utc::now().timestamp_millis() + 300_000
+        let now = chrono::Utc::now().timestamp_millis();
+        let should_refresh = tokens.expires_at.is_some_and(|expiry| {
+            expiry < now + 300_000
                 && !tokens.refresh_token.is_empty()
-        } else {
-            false
-        };
+                // A rejected refresh grant is not a rejection of the bearer.
+                // Keep using it until expiry or an actual 401/403 response.
+                && (expiry <= now || !jcode_base::auth::refresh_state::refresh_token_is_known_rejected(
+                    "openai", &tokens.refresh_token,
+                ))
+        });
 
         (
             tokens.access_token.clone(),
@@ -434,13 +408,6 @@ fn routing_header_log_fields(headers: &reqwest::header::HeaderMap) -> Vec<(&'sta
 mod http;
 pub(super) use http::{stream_response, stream_response_explicit};
 
-pub(super) fn is_ws_upgrade_required(err: &WsError) -> bool {
-    match err {
-        WsError::Http(response) => response.status() == WEBSOCKET_UPGRADE_REQUIRED_ERROR,
-        _ => false,
-    }
-}
-
 /// Result of trying to continue on a persistent WebSocket connection
 pub(super) enum PersistentWsResult {
     OpaqueWsRejection,
@@ -581,6 +548,29 @@ pub(super) async fn try_persistent_ws_continuation(
     result
 }
 
+pub(super) async fn note_socket_reset(
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    reason: WebSocketReset,
+) {
+    if tx
+        .send(Ok(StreamEvent::CacheObservation(
+            CacheObservation::WebSocketReset(reason),
+        )))
+        .await
+        .is_err()
+    {
+        jcode_base::logging::debug("Stream closed before WebSocket reset observation");
+    }
+}
+
+async fn reset_socket(
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    reason: WebSocketReset,
+) -> PersistentWsResult {
+    note_socket_reset(tx, reason).await;
+    PersistentWsResult::NotAvailable
+}
+
 async fn continue_persistent_ws_locked(
     guard: &mut Option<PersistentWsState>,
     credentials: &Arc<RwLock<CodexCredentials>>,
@@ -622,7 +612,7 @@ async fn continue_persistent_ws_locked(
                 ("reason", "handshake_identity_changed".to_string()),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
 
     if state.cache_key.as_deref() != request.get("prompt_cache_key").and_then(Value::as_str) {
@@ -635,7 +625,7 @@ async fn continue_persistent_ws_locked(
                 ("reason", "cache_session_changed".to_string()),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::CacheKeyChanged).await;
     }
 
     // Check connection age - reconnect before the 60-min server limit
@@ -654,7 +644,7 @@ async fn continue_persistent_ws_locked(
                 ),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::MaxAge).await;
     }
 
     if persistent_ws_idle_needs_healthcheck(state.last_activity_at.elapsed()) {
@@ -682,7 +672,7 @@ async fn continue_persistent_ws_locked(
                     ("detail", detail),
                 ],
             );
-            return PersistentWsResult::NotAvailable;
+            return reset_socket(tx, WebSocketReset::HealthCheck).await;
         }
         Err(err) => {
             jcode_base::logging::warn(&format!(
@@ -700,7 +690,7 @@ async fn continue_persistent_ws_locked(
                     ("error", err.to_string()),
                 ],
             );
-            return PersistentWsResult::NotAvailable;
+            return reset_socket(tx, WebSocketReset::HealthCheck).await;
         }
     }
 
@@ -726,23 +716,31 @@ async fn continue_persistent_ws_locked(
             ],
         );
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::InputNotGrowing).await;
     }
 
     // Canonicalization can move a new tool output before the old cursor, even
     // when the input grows. Slicing by count would silently omit that output.
     // Replay the full normalized history unless the prior input is unchanged.
     let input_item_hashes = persistent_ws_input_item_hashes(input);
+    let cursor_missing = state.last_input_item_hashes.len() != state.last_input_item_count;
     if !full_replay
-        && (state.last_input_item_hashes.len() != state.last_input_item_count
-            || !input_item_hashes.starts_with(&state.last_input_item_hashes))
+        && (cursor_missing || !input_item_hashes.starts_with(&state.last_input_item_hashes))
     {
         log_openai_stream_lifecycle(
             jcode_base::logging::LogLevel::Info,
             "persistent_state_reset",
             vec![
                 ("model", request_model.clone()),
-                ("reason", "input_prefix_changed".to_string()),
+                (
+                    "reason",
+                    if cursor_missing {
+                        "missing_input_cursor"
+                    } else {
+                        "input_prefix_changed"
+                    }
+                    .to_string(),
+                ),
                 ("input_item_count", input_item_count.to_string()),
                 (
                     "last_input_item_count",
@@ -751,7 +749,12 @@ async fn continue_persistent_ws_locked(
             ],
         );
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        let reason = if cursor_missing {
+            WebSocketReset::MissingCursor
+        } else {
+            WebSocketReset::PrefixChanged
+        };
+        return reset_socket(tx, reason).await;
     }
 
     // Compute incremental items: everything after the last_input_item_count.
@@ -794,7 +797,7 @@ async fn continue_persistent_ws_locked(
                 ("reason", "empty_incremental_items".to_string()),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::EmptyDelta).await;
     }
 
     let requested_tier = request
@@ -1052,9 +1055,9 @@ async fn continue_persistent_ws_locked(
         )
     {
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&send_credentials, request);
+    let mut usage_recorder = UsageRecorder::capture(&send_credentials, request);
     let ws_send_timeout = effective_https_idle_timeout(&continuation_request);
     if let Err(e) = send_websocket_frame(
         &mut state.ws_stream,
@@ -1076,7 +1079,7 @@ async fn continue_persistent_ws_locked(
     ));
 
     // Stream the response, extracting the new response_id
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -1173,7 +1176,9 @@ async fn continue_persistent_ws_locked(
                     logged_first_server_event = true;
                 }
                 if classification.is_fallback_notice(&text) {
-                    return PersistentWsResult::Failed("server requested fallback".to_string());
+                    let failure =
+                        OpenAIStreamFailure::websocket_control(&text, "server requested fallback");
+                    return PersistentWsResult::Failed(failure.detail());
                 }
 
                 let mut made_api_activity = if saw_api_activity {
@@ -1213,7 +1218,7 @@ async fn continue_persistent_ws_locked(
 
                 if let Some(mut event) = parse_openai_response_event(
                     &text,
-                    &mut saw_text_delta,
+                    &mut response_text,
                     &mut saw_thinking_delta,
                     &mut streaming_tool_calls,
                     &mut completed_tool_items,
@@ -1227,11 +1232,7 @@ async fn continue_persistent_ws_locked(
                         saw_response_completed = true;
                     }
                     if let StreamEvent::Error { ref message, .. } = event {
-                        let lower = message.to_lowercase();
-                        if is_retryable_error(&lower)
-                            || lower.contains("previous_response_not_found")
-                            || lower.contains("no tool output found for function call")
-                        {
+                        if OpenAIStreamFailure::permits_continuation_replay(message) {
                             return PersistentWsResult::Failed(format!(
                                 "stream error: {}",
                                 message
@@ -1243,7 +1244,7 @@ async fn continue_persistent_ws_locked(
                         let _ = tx.send(Ok(event)).await;
                         return PersistentWsResult::TerminalError;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1252,11 +1253,7 @@ async fn continue_persistent_ws_locked(
                 while let Some(mut event) = pending.pop_front() {
                     bind_requested_service_tier(&mut event, &requested_tier);
                     if let StreamEvent::Error { ref message, .. } = event {
-                        let lower = message.to_lowercase();
-                        if is_retryable_error(&lower)
-                            || lower.contains("previous_response_not_found")
-                            || lower.contains("no tool output found for function call")
-                        {
+                        if OpenAIStreamFailure::permits_continuation_replay(message) {
                             return PersistentWsResult::Failed(format!(
                                 "stream error: {}",
                                 message
@@ -1271,7 +1268,7 @@ async fn continue_persistent_ws_locked(
                     if matches!(event, StreamEvent::MessageEnd { .. }) {
                         saw_response_completed = true;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1302,11 +1299,14 @@ async fn continue_persistent_ws_locked(
                 }
                 state.last_activity_at = Instant::now();
             }
-            Ok(WsMessage::Close(_)) => {
+            Ok(WsMessage::Close(frame)) => {
                 if saw_response_completed {
                     break;
                 }
-                return PersistentWsResult::Failed("server closed connection".to_string());
+                let reason = frame.as_ref().map_or("", |frame| frame.reason.as_ref());
+                let failure =
+                    OpenAIStreamFailure::websocket_control(reason, "server closed connection");
+                return PersistentWsResult::Failed(failure.detail());
             }
             Ok(WsMessage::Pong(_)) | Ok(_) => {}
             Err(e) => {
@@ -1482,7 +1482,7 @@ async fn stream_response_websocket_authenticated(
             "OpenAI credentials changed before request, retrying"
         )));
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&creds, request);
+    let mut usage_recorder = UsageRecorder::capture(&creds, request);
     let catalog_scope = OpenAIProvider::catalog_scope_for(&creds);
     let ws_request = openai_websocket_prewarm::websocket_request(
         &creds,
@@ -1540,17 +1540,7 @@ async fn stream_response_websocket_authenticated(
             );
             (stream, response)
         }
-        Err(err) if is_ws_upgrade_required(&err) => {
-            return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                "Falling back from websockets to HTTPS transport"
-            )));
-        }
-        Err(err) => {
-            return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                "Failed to connect websocket stream: {}",
-                err
-            )));
-        }
+        Err(err) => return Err(OpenAIStreamFailure::websocket_connect(err)),
     };
 
     let _ = tx
@@ -1605,7 +1595,7 @@ async fn stream_response_websocket_authenticated(
         request_input_stats.log_fields(),
     ));
 
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -1693,10 +1683,10 @@ async fn stream_response_websocket_authenticated(
                         logged_first_server_event = true;
                     }
                     if classification.is_fallback_notice(&text) {
-                        return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                            "{} reported by websocket stream",
-                            WEBSOCKET_FALLBACK_NOTICE
-                        )));
+                        return Err(OpenAIStreamFailure::websocket_control(
+                            &text,
+                            WEBSOCKET_FALLBACK_NOTICE,
+                        ));
                     }
 
                     if let Some(value) = classification.value() {
@@ -1733,7 +1723,7 @@ async fn stream_response_websocket_authenticated(
                     };
                     if let Some(mut event) = parse_openai_response_event(
                         &text,
-                        &mut saw_text_delta,
+                        &mut response_text,
                         &mut saw_thinking_delta,
                         &mut streaming_tool_calls,
                         &mut completed_tool_items,
@@ -1766,7 +1756,7 @@ async fn stream_response_websocket_authenticated(
                             let _ = tx.send(Ok(event)).await;
                             return Ok(());
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,
@@ -1808,7 +1798,7 @@ async fn stream_response_websocket_authenticated(
                         if matches!(event, StreamEvent::MessageEnd { .. }) {
                             saw_response_completed = true;
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,
@@ -1842,13 +1832,15 @@ async fn stream_response_websocket_authenticated(
                     .await
                     .map_err(|err| OpenAIStreamFailure::Other(anyhow::anyhow!(err)))?;
                 }
-                WsMessage::Close(_) => {
+                WsMessage::Close(frame) => {
                     if saw_response_completed {
                         break;
                     }
-                    return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                        "WebSocket stream closed before response.completed"
-                    )));
+                    let reason = frame.as_ref().map_or("", |frame| frame.reason.as_ref());
+                    return Err(OpenAIStreamFailure::websocket_control(
+                        reason,
+                        "WebSocket stream closed before response.completed",
+                    ));
                 }
                 WsMessage::Binary(_) => {
                     return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
@@ -1932,8 +1924,8 @@ async fn stream_response_websocket_authenticated(
 
 #[path = "openai_stream_runtime_model_errors.rs"]
 mod model_errors;
-pub(super) use model_errors::is_retryable_error;
 use model_errors::*;
+pub(super) use model_errors::{is_retryable_error, is_retryable_error_with_hint};
 #[cfg(test)]
 #[path = "openai_stream_runtime/stream_runtime_tests.rs"]
 mod stream_runtime_tests;

@@ -123,3 +123,39 @@ This rollout supplies native Anthropic/OpenAI routing, same-provider consented
 account failover, strict manual pins, reasoning controls, OAuth renewal, and
 restart-safe tenant state. It does not claim native transport parity for every
 other local provider. Unsupported provider requests still fail explicitly.
+
+## Generation 20261208, 2026-12-08 23:19 UTC
+
+Production was still serving the 2026-12-06 build from `3724c3fa6`, so clients
+saw the pre-`835999a37` catch-all `exact route account unavailable` error.
+New generation built from `157530238` (includes `835999a37`), runtime binary
+SHA-256 `bd28044388043c1bfb6615994f55f91df7213eb4d5b5e4b79b0f33b472b69903`,
+installed at `/opt/jcode-serverless/releases/parity-runtime-bin-<sha>` with the
+previous bundled loader and libraries. It runs as
+`jcode-serverless-gen20261208.service` on `127.0.0.1:8794` against the same
+parity auth proxy `8792` and vault. `jcode-serverless-gen20261208-switch`
+redirects only new Caddy connections. The 8793 generation and its existing
+connections were left running. Real public `PARITY_OK` round trips passed for
+OpenAI and Anthropic after the switch.
+
+Rollback new traffic with `systemctl stop jcode-serverless-gen20261208-switch`.
+
+## Provider-scoped grants, 2026-12-17 18:47 UTC
+
+The gateway was already serving `29fff2f8f`, which contains the grant and
+framing fixes. Its separate auth proxy still used the December 6 archive.
+The proxy now runs the locked release built from `da73281de`. The SHA-256 of
+the executable serving the private listener matched the staged binary:
+`1f2974cfbd6272fc995dcf5e89854e890292306ceaa8793fd005aead4cdd7475`.
+
+The handoff took 375 ms. The old writer first finished its requests and
+released the vault lock. The new process acquired the same lock. Both
+dependent gateway processes kept their PIDs. A queued request without a grant
+returned the expected 403. The temporary queue drained and its route was
+removed. Authenticated status confirmed the gateway was not draining, and
+public health returned 200 with all 22 capabilities.
+
+The forward and rollback rehearsals used isolated fixtures. Each preserved
+the dependent process and completed four queued requests. All 31 auth-proxy
+tests passed after deployment. Provider mismatch and refresh behavior were
+tested with synthetic tenants, not customer credentials.

@@ -376,10 +376,16 @@ pub fn serving_route(provider: &dyn Provider, selected_method: Option<&str>) -> 
             } else {
                 jcode_provider_core::model_route_provider_labels_match(&route.provider, &display)
             };
+            // The official catalog uses ACP/CLI while older catalogs used HTTPS.
+            // A Gemini model name alone cannot identify the serving runtime.
+            let antigravity_route = provider_name == "antigravity"
+                && jcode_provider_core::RuntimeKey::from_api_method(&method, &route.provider)
+                    == jcode_provider_core::RuntimeKey::Antigravity;
             same_provider
-                && expected_method
-                    .as_ref()
-                    .is_none_or(|expected| method == *expected)
+                && (antigravity_route
+                    || expected_method
+                        .as_ref()
+                        .is_none_or(|expected| method == *expected))
         })
         .collect();
     if candidates.len() > 1
