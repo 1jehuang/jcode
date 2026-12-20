@@ -547,6 +547,7 @@ mod diagnostic_tests {
             prepared_bytes: 0,
             msg_count: 3,
             prompt_offset: 0,
+            prompt_color_count: 0,
         };
         let mut body = BodyCacheState::default();
         body.entries.push_back(entry.clone());

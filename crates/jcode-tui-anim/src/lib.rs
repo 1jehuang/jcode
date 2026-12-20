@@ -16,6 +16,7 @@
 //!    replaying the exact same floating-point accumulation the loops used, and
 //!    Rust never enables fast-math, so results are deterministic regardless of
 //!    optimization level.
+#![deny(unsafe_code)]
 
 use std::sync::OnceLock;
 

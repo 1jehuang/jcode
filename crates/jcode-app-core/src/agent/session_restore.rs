@@ -90,6 +90,10 @@ impl Agent {
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
         );
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
+        );
         let policy_ms = lap.elapsed().as_millis();
         let assign_ms = assign_start.elapsed().as_millis();
         if assign_ms >= 50 {

@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 fn model_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = jcode_env::var_os("HOME").map(PathBuf::from)?;
     let dir = home
         .join(".jcode")
         .join("models")

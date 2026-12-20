@@ -2,102 +2,44 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 mod macos_power {
-    use std::ffi::CString;
-    use std::os::raw::{c_char, c_void};
-
-    type CFStringRef = *const c_void;
-    type IOPMAssertionID = u32;
-    type IOReturn = i32;
-
-    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
-    const K_IOPM_ASSERTION_LEVEL_ON: u32 = 255;
-    const K_IO_RETURN_SUCCESS: IOReturn = 0;
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFStringCreateWithCString(
-            alloc: *const c_void,
-            c_str: *const c_char,
-            encoding: u32,
-        ) -> CFStringRef;
-        fn CFRelease(cf: *const c_void);
-    }
-
-    #[link(name = "IOKit", kind = "framework")]
-    unsafe extern "C" {
-        fn IOPMAssertionCreateWithName(
-            assertion_type: CFStringRef,
-            assertion_level: u32,
-            assertion_name: CFStringRef,
-            assertion_id: *mut IOPMAssertionID,
-        ) -> IOReturn;
-        fn IOPMAssertionRelease(assertion_id: IOPMAssertionID) -> IOReturn;
-    }
-
-    fn cf_string(value: &str) -> Option<CFStringRef> {
-        let c_string = CString::new(value).ok()?;
-        let cf = unsafe {
-            CFStringCreateWithCString(
-                std::ptr::null(),
-                c_string.as_ptr(),
-                K_CF_STRING_ENCODING_UTF8,
-            )
-        };
-        (!cf.is_null()).then_some(cf)
-    }
+    use jcode_sys::macos_frameworks::IopmAssertion;
 
     pub struct PowerAssertion {
-        id: Option<IOPMAssertionID>,
+        assertion: Option<IopmAssertion>,
     }
 
     impl PowerAssertion {
         pub fn prevent_user_idle_system_sleep(reason: &str) -> Self {
-            let Some(assertion_type) = cf_string("PreventUserIdleSystemSleep") else {
-                return Self { id: None };
-            };
-            let Some(assertion_name) = cf_string(reason) else {
-                unsafe { CFRelease(assertion_type) };
-                return Self { id: None };
-            };
-
-            let mut id = 0;
-            let result = unsafe {
-                IOPMAssertionCreateWithName(
-                    assertion_type,
-                    K_IOPM_ASSERTION_LEVEL_ON,
-                    assertion_name,
-                    &mut id,
-                )
-            };
-            unsafe {
-                CFRelease(assertion_type);
-                CFRelease(assertion_name);
-            }
-
-            if result == K_IO_RETURN_SUCCESS {
-                crate::logging::info(&format!(
-                    "Created macOS sleep-prevention assertion while streaming (id={id})"
-                ));
-                Self { id: Some(id) }
-            } else {
-                crate::logging::warn(&format!(
-                    "Failed to create macOS sleep-prevention assertion while streaming: IOReturn={result}"
-                ));
-                Self { id: None }
+            match IopmAssertion::create("PreventUserIdleSystemSleep", reason) {
+                Ok(assertion) => {
+                    crate::logging::info(&format!(
+                        "Created macOS sleep-prevention assertion while streaming (id={})",
+                        assertion.id()
+                    ));
+                    Self {
+                        assertion: Some(assertion),
+                    }
+                }
+                Err(result) => {
+                    crate::logging::warn(&format!(
+                        "Failed to create macOS sleep-prevention assertion while streaming: IOReturn={result}"
+                    ));
+                    Self { assertion: None }
+                }
             }
         }
 
         #[cfg(test)]
         pub fn is_active(&self) -> bool {
-            self.id.is_some()
+            self.assertion.is_some()
         }
     }
 
     impl Drop for PowerAssertion {
         fn drop(&mut self) {
-            if let Some(id) = self.id.take() {
-                let result = unsafe { IOPMAssertionRelease(id) };
-                if result != K_IO_RETURN_SUCCESS {
+            if let Some(assertion) = self.assertion.take() {
+                let id = assertion.id();
+                if let Err(result) = assertion.release() {
                     crate::logging::warn(&format!(
                         "Failed to release macOS sleep-prevention assertion id={id}: IOReturn={result}"
                     ));
@@ -192,47 +134,26 @@ pub fn set_permissions_executable(path: &Path) -> std::io::Result<()> {
 pub fn raise_nofile_limit_best_effort(minimum_soft_limit: u64) {
     #[cfg(unix)]
     {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
+        let (current, hard) = match jcode_sys::nofile_limit() {
+            Ok(limits) => limits,
+            Err(err) => {
+                crate::logging::warn(&format!("Failed to read RLIMIT_NOFILE: {err}"));
+                return;
+            }
         };
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
-            crate::logging::warn(&format!(
-                "Failed to read RLIMIT_NOFILE: {}",
-                std::io::Error::last_os_error()
-            ));
-            return;
-        }
-
-        // `rlim_cur`/`rlim_max` are `u64` on Linux/macOS but `i64` on some
-        // platforms (e.g. FreeBSD), so cast explicitly to keep builds portable.
-        // The cast is a no-op (and clippy-flagged) where the field is already
-        // `u64`, hence the allow.
-        #[allow(clippy::unnecessary_cast)]
-        let current: u64 = limit.rlim_cur as u64;
-        #[allow(clippy::unnecessary_cast)]
-        let hard: u64 = limit.rlim_max as u64;
         let Some(desired) = desired_nofile_soft_limit(current, hard, minimum_soft_limit) else {
             return;
         };
 
-        let updated = libc::rlimit {
-            rlim_cur: desired as libc::rlim_t,
-            rlim_max: limit.rlim_max,
-        };
-        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &updated) } == 0 {
-            crate::logging::info(&format!(
+        match jcode_sys::set_nofile_limit(desired, hard) {
+            Ok(()) => crate::logging::info(&format!(
                 "Raised RLIMIT_NOFILE soft limit from {} to {} (hard={})",
                 current, desired, hard
-            ));
-        } else {
-            crate::logging::warn(&format!(
+            )),
+            Err(err) => crate::logging::warn(&format!(
                 "Failed to raise RLIMIT_NOFILE from {} toward {} (hard={}): {}",
-                current,
-                desired,
-                hard,
-                std::io::Error::last_os_error()
-            ));
+                current, desired, hard, err
+            )),
         }
     }
 
@@ -250,8 +171,8 @@ pub fn raise_nofile_limit_best_effort(minimum_soft_limit: u64) {
 pub fn is_process_running(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let result = unsafe { libc::kill(pid as i32, 0) };
-        if result == 0 {
+        let result = jcode_sys::kill(pid as i32, 0);
+        if result.is_ok() {
             #[cfg(target_os = "linux")]
             if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
                 && let Some((_, fields)) = stat.rsplit_once(')')
@@ -261,25 +182,11 @@ pub fn is_process_running(pid: u32) -> bool {
             }
             return true;
         }
-        let err = std::io::Error::last_os_error();
-        !matches!(err.raw_os_error(), Some(code) if code == libc::ESRCH)
+        !matches!(result, Err(err) if err.raw_os_error() == Some(libc::ESRCH))
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return false;
-            }
-            let mut exit_code = 0u32;
-            let ok = GetExitCodeProcess(handle, &mut exit_code);
-            CloseHandle(handle);
-            ok != 0 && exit_code == STILL_ACTIVE as u32
-        }
+        jcode_sys::windows::is_process_running(pid)
     }
 }
 
@@ -290,28 +197,20 @@ pub fn is_process_running(pid: u32) -> bool {
 pub fn signal_detached_process_group(pid: u32, signal: i32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let rc = unsafe { libc::kill(-(pid as i32), signal) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
+        jcode_sys::kill_group(pid as i32, signal)
     }
     #[cfg(windows)]
     {
         let _ = signal;
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            CREATE_NO_WINDOW, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
-        };
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
         // Detached commands commonly run through cmd.exe or PowerShell. Killing
         // only that shell leaves compilers, test runners, and other descendants
         // alive. taskkill's /T flag walks the Windows process tree. Keep the
         // direct Win32 termination below as a fallback if taskkill is missing or
         // the tree operation fails.
-        let tree_status = std::process::Command::new("taskkill.exe")
+        let tree_status = jcode_env::command("taskkill.exe")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .creation_flags(CREATE_NO_WINDOW)
             .status();
@@ -329,19 +228,7 @@ pub fn signal_detached_process_group(pid: u32, signal: i32) -> std::io::Result<(
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
 
-        unsafe {
-            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if handle.is_null() {
-                return Err(std::io::Error::last_os_error());
-            }
-            let ok = TerminateProcess(handle, 1);
-            CloseHandle(handle);
-            if ok == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        }
+        jcode_sys::windows::terminate_process(pid, 1)
     }
 }
 
@@ -353,25 +240,10 @@ pub fn signal_detached_process_group(pid: u32, signal: i32) -> std::io::Result<(
 pub fn try_reap_child_process(pid: u32) -> std::io::Result<Option<i32>> {
     #[cfg(unix)]
     {
-        let mut status = 0;
-        let rc = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
-        if rc == 0 {
-            return Ok(None);
-        }
-        if rc == -1 {
-            let err = std::io::Error::last_os_error();
-            if matches!(err.raw_os_error(), Some(code) if code == libc::ECHILD) {
-                return Ok(None);
-            }
-            return Err(err);
-        }
-
-        if libc::WIFEXITED(status) {
-            Ok(Some(libc::WEXITSTATUS(status)))
-        } else if libc::WIFSIGNALED(status) {
-            Ok(Some(128 + libc::WTERMSIG(status)))
-        } else {
-            Ok(Some(-1))
+        match jcode_sys::waitpid_nohang(pid as i32) {
+            Ok(status) => Ok(status.map(jcode_sys::ExitKind::shell_code)),
+            Err(err) if err.raw_os_error() == Some(libc::ECHILD) => Ok(None),
+            Err(err) => Err(err),
         }
     }
     #[cfg(windows)]
@@ -411,13 +283,9 @@ pub fn spawn_detached(cmd: &mut std::process::Command) -> std::io::Result<std::p
     {
         use std::os::unix::process::CommandExt;
 
+        // SAFETY: the hook only calls the async-signal-safe setsid.
         unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+            cmd.pre_exec(jcode_sys::setsid);
         }
     }
 
@@ -497,6 +365,7 @@ fn spawn_replacement_process(
 /// Returns an error only if the operation fails. On success (Unix exec),
 /// this function never returns.
 pub fn replace_process(cmd: &mut std::process::Command) -> std::io::Error {
+    apply_env_overlay_preserving_explicit(cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -514,6 +383,25 @@ pub fn replace_process(cmd: &mut std::process::Command) -> std::io::Error {
             Ok(_child) => std::process::exit(0),
             Err(e) => e,
         }
+    }
+}
+
+/// jcode never mutates the real process env; `set_var` writes an in-process
+/// overlay. A replacement process must inherit that overlay, otherwise e.g.
+/// `JCODE_RESUMING=1` set before a reload re-exec is lost and the new client
+/// hard-exits with "No session found matching ...". Variables the caller set
+/// or removed explicitly on `cmd` win over the overlay.
+fn apply_env_overlay_preserving_explicit(cmd: &mut std::process::Command) {
+    let explicit: std::collections::HashSet<std::ffi::OsString> =
+        cmd.get_envs().map(|(k, _)| k.to_os_string()).collect();
+    for (key, value) in jcode_env::overlay_entries() {
+        if explicit.contains(&key) {
+            continue;
+        }
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
     }
 }
 
