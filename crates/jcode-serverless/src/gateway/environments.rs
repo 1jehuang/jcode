@@ -188,6 +188,14 @@ impl EnvironmentActivity {
         progress.snapshot().execution_environments.clone()
     }
 
+    /// A bound child can start work after its coordinator's turn finishes.
+    /// Retain the display ledger between calls, never a transport, workspace
+    /// capability, live reporter or authorization to execute a tool.
+    #[must_use]
+    pub fn worker_lifetime(scope: &str) -> impl Send + Sync + use<> {
+        Self::lookup(scope)
+    }
+
     /// Hold with the connection, not the turn. Availability alone is never a visit.
     pub fn connected(
         scope: &str,

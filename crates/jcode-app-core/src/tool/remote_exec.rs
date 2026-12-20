@@ -457,7 +457,8 @@ pub(crate) fn bind_swarm_child(
             name: name.clone(),
         }),
     );
-    Ok(SwarmBinding(child.to_owned()))
+    let activity = jcode_serverless::gateway::EnvironmentActivity::worker_lifetime(parent);
+    Ok((SwarmBinding(child.to_owned()), activity))
 }
 
 fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
