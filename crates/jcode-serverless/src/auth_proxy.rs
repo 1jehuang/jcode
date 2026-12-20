@@ -16,12 +16,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+#[cfg(test)]
+mod credential_tests;
 mod oauth;
 mod persistence;
 #[cfg(test)]
 mod persistence_tests;
+#[cfg(test)]
+mod reorder_tests;
+mod request;
 mod routing;
 use routing::{VaultImport, VaultState};
+pub(crate) use routing::{validate_routes, validate_upload};
 
 pub const GRANT_HEADER: &str = "x-jcode-tenant-grant";
 pub const PROVIDER_HEADER: &str = "x-jcode-provider";
@@ -72,6 +78,11 @@ impl TenantGrantSigner {
 
     /// Verify a grant token and return `(tenant_key, provider)`.
     pub fn verify(&self, token: &str) -> Result<(String, String)> {
+        self.verify_with_expiry(token)
+            .map(|(tenant, provider, _)| (tenant, provider))
+    }
+
+    pub(crate) fn verify_with_expiry(&self, token: &str) -> Result<(String, String, u64)> {
         let Some((payload, sig)) = token.rsplit_once('.') else {
             bail!("malformed tenant grant");
         };
@@ -90,17 +101,34 @@ impl TenantGrantSigner {
         if now_unix_s() > exp {
             bail!("tenant grant expired");
         }
-        Ok((tenant.to_string(), provider.to_string()))
+        Ok((tenant.to_string(), provider.to_string(), exp))
     }
 }
 
-type RefreshLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+#[derive(Default)]
+struct TenantLocks {
+    // The caller can disconnect during a one-use refresh. The proxy must keep
+    // imports out until its own durable commit, not just until the socket closes.
+    snapshot: tokio::sync::RwLock<()>,
+    slots: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl TenantLocks {
+    fn slot(&self, slot: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(slot.to_owned())
+            .or_default()
+            .clone()
+    }
+}
 
 /// Secret vault held exclusively inside the Auth Proxy process.
 #[derive(Default, Clone)]
 pub struct TenantSecretVault {
     state: Arc<RwLock<VaultState>>,
-    refresh_locks: Arc<std::sync::Mutex<RefreshLocks>>,
+    locks: Arc<std::sync::Mutex<HashMap<String, Arc<TenantLocks>>>>,
     persistence: Option<Arc<persistence::VaultFile>>,
 }
 
@@ -109,17 +137,28 @@ impl TenantSecretVault {
         Self::default()
     }
 
+    fn tenant_locks(&self, tenant: &str) -> Arc<TenantLocks> {
+        self.locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tenant.to_owned())
+            .or_default()
+            .clone()
+    }
+
     pub fn insert(&self, tenant_id: &TenantId, provider: &str, secret: SecretString) {
         let mut map = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut next = map.clone();
         next.secrets.insert(
-            (tenant_id.as_key().to_string(), provider.to_string()),
+            crate::isolation::credential_key(tenant_id.as_key(), provider),
             secret,
         );
         // Only an atomic snapshot can authorize alternate identities. A legacy
         // mutation must revoke policy rather than reuse stale slot metadata.
-        next.oauth
-            .remove(&(tenant_id.as_key().to_string(), provider.to_string()));
+        next.oauth.remove(&crate::isolation::credential_key(
+            tenant_id.as_key(),
+            provider,
+        ));
         next.routing.remove(tenant_id.as_key());
         let revision = next
             .revisions
@@ -143,7 +182,7 @@ impl TenantSecretVault {
             return None;
         }
         map.secrets
-            .get(&(tenant_key.to_string(), provider.to_string()))
+            .get(&crate::isolation::credential_key(tenant_key, provider))
             .cloned()
     }
 
@@ -230,6 +269,19 @@ async fn write_error(stream: &mut TcpStream, status: &str, body: &str) -> Result
     Ok(())
 }
 
+/// A base-provider grant also covers its numbered accounts (`provider#2`, ...).
+/// A grant for a specific slot never authorizes its siblings or the primary.
+fn credential_slot<'a>(provider: &'a str, requested: Option<&'a str>) -> Option<&'a str> {
+    let Some(slot) = requested.filter(|&slot| slot != provider) else {
+        return Some(provider);
+    };
+    let (base, suffix) = slot.split_once('#')?;
+    (base == provider
+        && !suffix.starts_with(['0', '+'])
+        && suffix.parse::<usize>().is_ok_and(|n| n >= 2))
+    .then_some(slot)
+}
+
 async fn handle_connection(
     mut client: TcpStream,
     upstream_addr: SocketAddr,
@@ -237,49 +289,28 @@ async fn handle_connection(
     vault: TenantSecretVault,
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut client);
+    let mut head = (&mut reader).take(64 * 1024);
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await? == 0 {
+    if head.read_line(&mut request_line).await? == 0 {
         return Ok(());
     }
-
-    let mut headers = Vec::new();
-    let mut grant_token: Option<String> = None;
-    let mut requested_provider: Option<String> = None;
-    let mut content_length: usize = 0;
-
+    if !request_line
+        .strip_suffix("\r\n")
+        .is_some_and(|line| !line.is_empty() && !line.bytes().any(|b| b.is_ascii_control()))
+    {
+        return write_error(&mut client, "400 Bad Request", "invalid request line").await;
+    }
+    let mut headers = request::Headers::default();
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 || line == "\r\n" || line == "\n" {
+        head.read_line(&mut line).await?;
+        if line == "\r\n" {
             break;
         }
-        if let Some((k, v)) = line.split_once(':') {
-            let key_lower = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key_lower == GRANT_HEADER {
-                grant_token = Some(val);
-                continue;
-            }
-            if key_lower == PROVIDER_HEADER {
-                requested_provider = Some(val);
-                continue;
-            }
-            if key_lower == "authorization" {
-                // Never trust caller-supplied Authorization headers; always inject from vault.
-                continue;
-            }
-            if key_lower == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            }
-            headers.push((k.trim().to_string(), val));
+        if let Err((status, reason)) = headers.push(&line) {
+            return write_error(&mut client, status, reason).await;
         }
     }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader.read_exact(&mut body).await?;
-    }
-    drop(reader);
 
     if request_line.starts_with("GET /v1/vault/summary ") {
         let summary: Vec<serde_json::Value> = vault
@@ -303,12 +334,16 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let Some(token) = grant_token else {
+    let Some(token) = headers.grant else {
         return write_error(&mut client, "403 Forbidden", "missing tenant grant").await;
     };
     let Ok((tenant_key, provider)) = signer.verify(&token) else {
         return write_error(&mut client, "403 Forbidden", "invalid tenant grant").await;
     };
+    let requested_provider = headers.provider;
+    let mut body = vec![0u8; headers.length.unwrap_or(0)];
+    reader.read_exact(&mut body).await?;
+    drop(reader);
 
     if request_line.starts_with("POST /v1/vault/import ") {
         let Ok(creds) = serde_json::from_slice::<VaultImport>(&body) else {
@@ -317,10 +352,9 @@ async fn handle_connection(
         let Ok(tenant_id) = TenantId::remote(tenant_key) else {
             return write_error(&mut client, "403 Forbidden", "invalid tenant id").await;
         };
-        let Ok(count) = vault.import(&tenant_id, creds) else {
+        let Ok((count, providers)) = vault.import_snapshot(&tenant_id, creds).await else {
             return write_error(&mut client, "400 Bad Request", "invalid routing snapshot").await;
         };
-        let providers = vault.providers_for(tenant_id.as_key());
         let resp_body = serde_json::json!({
             "imported": count,
             "providers": providers,
@@ -361,7 +395,9 @@ async fn handle_connection(
     if request_line.starts_with("GET /v1/vault/credential ")
         || request_line.starts_with("POST /v1/vault/credential/refresh ")
     {
-        let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
+        let Some(slot) = credential_slot(&provider, requested_provider.as_deref()) else {
+            return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
+        };
         let rejected: Option<serde_json::Value> = if request_line.starts_with("POST ") {
             match serde_json::from_slice(&body) {
                 Ok(value) => Some(value),
@@ -389,7 +425,7 @@ async fn handle_connection(
             .await;
         }
         let snapshot = match vault
-            .refreshed_credential(&tenant_key, lookup_provider, rejected_secret)
+            .refreshed_credential(&tenant_key, slot, rejected_secret)
             .await
         {
             Ok(snapshot) => snapshot,
@@ -425,30 +461,23 @@ async fn handle_connection(
     {
         return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
     }
-    if vault
-        .refresh_if_needed(&tenant_key, &provider)
-        .await
-        .is_err()
-    {
+    let Ok(secret) = vault.refreshed_secret(&tenant_key, &provider).await else {
         return write_error(
             &mut client,
             "503 Service Unavailable",
             "credential renewal unavailable",
         )
         .await;
-    }
-    let Some(secret) = vault.get(&tenant_key, &provider) else {
+    };
+    let Some(secret) = secret else {
         return write_error(&mut client, "403 Forbidden", "no credential for tenant").await;
     };
 
     let mut upstream = TcpStream::connect(upstream_addr).await?;
     let mut out = String::new();
     out.push_str(&request_line);
-    for (k, v) in headers {
-        if !k.eq_ignore_ascii_case("connection") {
-            out.push_str(&format!("{k}: {v}\r\n"));
-        }
-    }
+    out.push_str(&headers.forward);
+    out.push_str(&format!("Content-Length: {}\r\n", body.len()));
     out.push_str(&format!("Authorization: Bearer {}\r\n", secret.expose()));
     out.push_str("Connection: close\r\n\r\n");
 

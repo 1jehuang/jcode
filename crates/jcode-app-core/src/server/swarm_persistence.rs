@@ -369,6 +369,40 @@ pub(super) fn read_transfer_snapshot(
     Ok(Some(snapshot))
 }
 
+/// `jcode run` owns its loop outside the daemon. Read ownership from the
+/// durable roster, but use live turn markers, not saved status, for activity.
+/// Never start a daemon or register a swarm just to consider a reminder.
+pub(crate) fn standalone_active_workers(session_id: &str) -> Option<usize> {
+    if !crate::config::config().features.swarm {
+        return None;
+    }
+    let id = super::util::swarm_id_for_session(session_id)?;
+    let snapshot = match read_transfer_snapshot(&id) {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return Some(0),
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Skipping worker count: cannot read swarm roster: {error:#}"
+            ));
+            return None;
+        }
+    };
+    let active = crate::session::streaming_session_ids();
+    let mut count = 0;
+    for member in snapshot.members {
+        let worker = member.record;
+        if worker.session_id == session_id && worker.report_back_to_session_id.is_some() {
+            return None;
+        }
+        if worker.report_back_to_session_id.as_deref() == Some(session_id)
+            && active.contains(&worker.session_id)
+        {
+            count += 1;
+        }
+    }
+    Some(count)
+}
+
 fn append_recovery_detail(detail: Option<String>, note: &str) -> Option<String> {
     match detail {
         Some(existing) if !existing.trim().is_empty() => Some(format!("{} ({})", existing, note)),

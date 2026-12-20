@@ -267,7 +267,7 @@ fn onboarding_golden_walks_every_phase() {
 
     // 2. Login with detected imports: the default SUMMARY screen. It lists
     // everything we detected read-only and lands focus on a preselected
-    // import action, with secondary import/telemetry controls beside it.
+    // Continue action with Import less beside it.
     {
         let review = ImportReview::new(vec![
             ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json"),
@@ -296,7 +296,8 @@ fn onboarding_golden_walks_every_phase() {
             "no subscription pill: {text}"
         );
         assert!(text.contains("Import less"), "import-less pill: {text}");
-        assert!(text.contains("Telemetry"), "telemetry pill label: {text}");
+        assert!(!text.contains("Telemetry"), "no telemetry button: {text}");
+        assert_eq!(text.matches('◖').count(), 2, "two summary actions: {text}");
         assert!(
             text.contains('\u{25D6}') && text.contains('\u{25D7}'),
             "pill rounded end caps: {text}"
@@ -319,6 +320,7 @@ fn onboarding_golden_walks_every_phase() {
         });
         let text = render_onboarding_text(&app, width, height);
         dump("Login (import choose mode, 2 logins)", &text);
+        assert!(!text.contains("Esc to skip"), "{text}");
         // The section is labeled "Import:" (lean header; the list itself shows
         // how many and which logins were found).
         assert!(text.contains("Import:"), "import label: {text}");
@@ -402,16 +404,12 @@ fn onboarding_golden_walks_every_phase() {
 /// invariants on every guided screen:
 ///
 ///   * It always renders the welcome title + tagline (no blank/garbled card).
-///   * Every guided screen advertises the universal Esc escape hatch, so the
-///     user can always see a way out (the liveness guarantee, made visible).
+///   * No guided screen advertises Esc as a way to skip onboarding.
 ///   * The failure screen states what went wrong AND the concrete next step.
 ///
 /// Run with `--nocapture` to eyeball every screen, including the edge states.
 #[test]
 fn onboarding_golden_walks_failure_and_async_states() {
-    use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::ImportReview;
-
     let width = 80u16;
     let height = 32u16;
 
@@ -422,8 +420,8 @@ fn onboarding_golden_walks_failure_and_async_states() {
             "{title}: must render the welcome title\n{text}"
         );
         assert!(
-            text.contains("Esc to skip onboarding"),
-            "{title}: every guided screen must advertise the Esc escape hatch\n{text}"
+            !text.to_ascii_lowercase().contains("esc to skip"),
+            "{title}: onboarding must not advertise an Esc skip shortcut\n{text}"
         );
     };
 
@@ -475,80 +473,22 @@ fn onboarding_golden_walks_failure_and_async_states() {
         assert_guided_polish("Login (import failed, recovery)", &text);
     }
 
-    // (c) The import list, recovery, OpenAI prompt, and continue prompt must all
-    // advertise the Esc escape hatch (polish invariant across guided screens).
-    {
-        let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
-            "OpenAI/Codex",
-            "Codex auth.json",
-        )])
-        .unwrap();
-        let app = app_in_phase(OnboardingPhase::Login {
-            import: Some(review),
-        });
-        let text = render_onboarding_text(&app, width, height);
-        dump("Login (import list, Esc hint)", &text);
-        assert_guided_polish("Login (import list)", &text);
-    }
-    {
-        let app = app_in_phase(OnboardingPhase::LoginOpenAi {
-            choice: crate::tui::OnboardingLoginChoice::OpenAi,
-        });
-        let text = render_onboarding_text(&app, width, height);
-        assert_guided_polish("LoginOpenAi", &text);
-    }
-    {
-        let app = app_in_phase(OnboardingPhase::ContinuePrompt {
-            cli: ExternalCli::Codex,
-            yes_highlighted: true,
-            shown_at: std::time::Instant::now(),
-        });
-        let text = render_onboarding_text(&app, width, height);
-        assert_guided_polish("ContinuePrompt", &text);
+    // Check each welcome screen, including the account chooser.
+    for (label, phase) in all_onboarding_phases() {
+        if classify_phase_surface(&phase) == ScreenSurface::WelcomeBody {
+            let text = render_onboarding_text(&app_in_phase(phase), width, height);
+            assert_guided_polish(label, &text);
+        }
     }
 }
 
-/// Golden render of the "Telemetry settings" sub-page reached from the import
-/// summary. A preselected Continue button on top, then one checkbox per
-/// telemetry category with dim captions, prompts and transcripts first.
 #[test]
-fn onboarding_golden_telemetry_settings_page() {
-    use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::ImportReview;
-
-    let mut review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
-        "OpenAI/Codex",
-        "Codex auth.json",
-    )])
-    .unwrap();
-    review.open_telemetry();
-    let app = app_in_phase(OnboardingPhase::Login {
-        import: Some(review),
+fn onboarding_recovery_renders_the_provider_picker_instead_of_covering_it() {
+    with_temp_jcode_home(|| {
+        let text = render_login_picker_overlay_text();
+        assert!(text.contains("Paste an API key"), "{text}");
+        assert!(!text.contains("Press Enter to pick who to log in with"), "{text}");
     });
-    let text = render_onboarding_text(&app, 80, 34);
-    dump("Telemetry settings page", &text);
-    assert!(text.contains("Telemetry settings"), "title: {text}");
-    let continue_at = text.find("Continue").expect("Continue button");
-    let content_at = text
-        .find("Prompts and transcripts")
-        .expect("content row");
-    assert!(continue_at < content_at, "Continue sits above the checkboxes: {text}");
-    for label in [
-        "Basic usage stats",
-        "Crash reports",
-        "Feature usage",
-        "Token and cost usage",
-        "Connected accounts",
-    ] {
-        assert!(text.contains(label), "{label}: {text}");
-    }
-    assert!(text.contains("○") && text.contains("●"), "dots: {text}");
-    assert!(text.contains("/telemetry"), "later-change hint: {text}");
-    // The import summary is hidden while the sub-page is open.
-    assert!(
-        !text.contains("We found 1 existing login"),
-        "summary hidden: {text}"
-    );
 }
 
 /// Generate a reviewable image for every state in the onboarding graph
@@ -561,7 +501,7 @@ fn onboarding_golden_telemetry_settings_page() {
 #[ignore = "artifact generator; run scripts/capture_onboarding.sh"]
 fn onboarding_import_happy_path_images() {
     use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::{ImportReview, SummaryPill};
+    use crate::tui::app::onboarding_flow::ImportReview;
 
     let output_dir = jcode_env::var_os("JCODE_ONBOARDING_SCREENSHOT_DIR")
         .map(std::path::PathBuf::from)
@@ -599,8 +539,7 @@ fn onboarding_import_happy_path_images() {
 
     // ---- login_import: detected-logins summary, Import preselected ----
     {
-        let mut review = ImportReview::new(many_candidates()).unwrap();
-        review.focus_summary_pill(SummaryPill::Continue);
+        let review = ImportReview::new(many_candidates()).unwrap();
         let app = app_in_phase(OnboardingPhase::Login {
             import: Some(review),
         });
@@ -615,23 +554,6 @@ fn onboarding_import_happy_path_images() {
             import: Some(review),
         });
         write_onboarding_svg(&output_dir, "login-import-choose.svg", &app, width, height);
-    }
-
-    // ---- login_import (telemetry sub-page) ----
-    {
-        let mut review = ImportReview::new(many_candidates()).unwrap();
-        review.focus_summary_pill(SummaryPill::Telemetry);
-        review.open_telemetry();
-        let app = app_in_phase(OnboardingPhase::Login {
-            import: Some(review),
-        });
-        write_onboarding_svg(
-            &output_dir,
-            "login-import-telemetry.svg",
-            &app,
-            width,
-            height,
-        );
     }
 
     // ---- import committed, async import running (transient progress card) ----

@@ -137,6 +137,7 @@ mod turn_envelope_tests {
 #[derive(Default)]
 pub struct TuiLaunchOptions {
     pub resume_session: Option<String>,
+    pub local_resume_from: Option<u32>,
     pub startup_hints: Option<setup_hints::StartupHints>,
     pub server_spawning: bool,
     pub fresh_spawn: bool,
@@ -149,6 +150,7 @@ pub struct TuiLaunchOptions {
 pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     let TuiLaunchOptions {
         resume_session,
+        local_resume_from,
         startup_hints,
         server_spawning,
         fresh_spawn,
@@ -212,7 +214,11 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     }
     startup_profile::mark("terminal_title");
 
-    let mut app = tui::App::new_for_remote_with_options(resume_session.clone(), fresh_spawn);
+    let mut app = if let (Some(owner), Some(id)) = (local_resume_from, &resume_session) {
+        tui::App::new_for_local_resume(id.clone(), owner)
+    } else {
+        tui::App::new_for_remote_with_options(resume_session.clone(), fresh_spawn)
+    };
     if let Some(model_spec) = initial_model_spec {
         app.set_initial_model_spec(model_spec);
     }
@@ -554,6 +560,9 @@ pub async fn run_replay_command(
     );
 
     let mut app = tui::App::new_for_replay(session);
+    if let Some(facts) = replay_facts_from_file(session_id_or_path) {
+        app.set_replay_facts(facts);
+    }
     if let Some(centered) = centered_override {
         app.set_centered(centered);
     }
@@ -1030,4 +1039,15 @@ mod cloud_resume_tests {
         assert!(resume_target_cloud_handoff(&target).is_none());
         assert!(cloud_resume_target_args(&target).is_none());
     }
+}
+
+/// Optional `replay_facts` object an exporter (e.g. the serverless dashboard)
+/// stored next to the session in a replay file. Absent for normal sessions.
+fn replay_facts_from_file(path: &str) -> Option<tui::ReplayFacts> {
+    let path = std::path::Path::new(path);
+    if !path.is_file() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    serde_json::from_value(value.get("replay_facts")?.clone()).ok()
 }

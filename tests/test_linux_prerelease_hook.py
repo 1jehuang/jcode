@@ -45,11 +45,12 @@ fi
 
             self.assertIsNone(run())
             git('config', 'jcode.linuxPrerelease', 'true')
-            self.assertEqual(run(), f'workflow run selfdev-linux.yml --repo 1jehuang/jcode --ref master -f sha={sha}')
+            self.assertEqual(run(), f'workflow run selfdev-snapshot.yml --repo 1jehuang/jcode --ref master -f sha={sha}')
             self.assertIsNone(run(REMOTE='0' * 40))
             self.assertIsNone(run(FAIL_API='1'))
-            self.assertIsNone(run(CHANGE_SOURCE='1'))
-            self.assertIsNone(run())  # untracked file
+            expected = run()
+            self.assertEqual(run(CHANGE_SOURCE='1'), expected)
+            self.assertEqual(run(), expected)  # untracked files never enter the release
             (repo / 'raced').unlink()
             git('switch', '-qc', 'feature')
             self.assertIsNone(run())

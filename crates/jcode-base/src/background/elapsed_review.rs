@@ -2,6 +2,13 @@ use super::*;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 const REVIEW_AFTER: Duration = Duration::from_secs(5 * 60);
+/// Reviews repeat with doubling gaps (5m, then +10m, +20m, ...) capped here,
+/// so a forgotten long-running task keeps surfacing without spamming.
+const MAX_REVIEW_GAP: Duration = Duration::from_secs(60 * 60);
+
+fn next_review_gap(gap: Duration) -> Duration {
+    (gap * 2).min(MAX_REVIEW_GAP)
+}
 
 impl BackgroundTaskManager {
     pub(super) fn arm_elapsed_review(&self, tool_name: &str, task_id: &str) {
@@ -12,22 +19,38 @@ impl BackgroundTaskManager {
         let status_path = self.status_path_for(task_id);
         let output_path = self.output_path_for(task_id);
         let updates = self.progress_updates.clone();
-        let deadline = TokioInstant::now() + REVIEW_AFTER;
+        let mut gap = REVIEW_AFTER;
+        let mut deadline = TokioInstant::now() + gap;
         tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            let tail = bounded_tail(&output_path).await;
-            let _guard = updates.lock().await;
-            let Ok(bytes) = fs::read(&status_path).await else {
-                return;
-            };
-            let Ok(status) = serde_json::from_slice::<TaskStatusFile>(&bytes) else {
-                return;
-            };
-            if let Some(event) = review_event(status, output_path, tail) {
+            loop {
+                tokio::time::sleep_until(deadline).await;
+                let tail = bounded_tail(&output_path).await;
+                let guard = updates.lock().await;
+                let Ok(bytes) = fs::read(&status_path).await else {
+                    return;
+                };
+                let Ok(status) = serde_json::from_slice::<TaskStatusFile>(&bytes) else {
+                    return;
+                };
+                // None means the task finished, opted out of notifications, or
+                // its detached process died: stop reviewing.
+                let Some(event) = review_event(status, output_path.clone(), tail) else {
+                    return;
+                };
                 Bus::global().publish(BusEvent::BackgroundTaskStalled(event));
+                drop(guard);
+                gap = next_review_gap(gap);
+                deadline += gap;
             }
         });
     }
+}
+
+#[test]
+fn review_gap_doubles_up_to_cap() {
+    assert_eq!(next_review_gap(REVIEW_AFTER), Duration::from_secs(600));
+    assert_eq!(next_review_gap(Duration::from_secs(2400)), MAX_REVIEW_GAP);
+    assert_eq!(next_review_gap(MAX_REVIEW_GAP), MAX_REVIEW_GAP);
 }
 
 #[cfg(test)]
@@ -35,7 +58,7 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn elapsed_review_wakes_once_even_for_an_active_command() -> Result<()> {
+    async fn elapsed_review_recurs_with_backoff_for_an_active_command() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
         let mut events = Bus::global().subscribe();
@@ -60,6 +83,7 @@ mod tests {
         .await?;
         assert!(task.elapsed_review && task.wake);
         assert_eq!(task.output_tail, "still compiling");
+        // No second review before the doubled gap elapses.
         tokio::time::pause();
         tokio::time::advance(REVIEW_AFTER).await;
         while let Ok(event) = events.try_recv() {
@@ -67,6 +91,20 @@ mod tests {
                 !matches!(event, BusEvent::BackgroundTaskStalled(e) if e.task_id == info.task_id)
             );
         }
+        // The review recurs at 5m + 10m so a forgotten task resurfaces.
+        tokio::time::advance(REVIEW_AFTER).await;
+        tokio::time::resume();
+        let again = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(BusEvent::BackgroundTaskStalled(task)) = events.recv().await
+                    && task.task_id == info.task_id
+                {
+                    break task;
+                }
+            }
+        })
+        .await?;
+        assert!(again.elapsed_review && again.wake);
         manager.cancel(&info.task_id).await?;
         Ok(())
     }
