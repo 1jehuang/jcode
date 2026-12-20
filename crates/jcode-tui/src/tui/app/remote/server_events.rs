@@ -1287,16 +1287,7 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::SessionId { session_id } => {
-            remote.set_session_id(session_id.clone());
-            app.bind_remote_session(&session_id);
-            crate::set_current_session(&session_id);
-            if app.client_focused() {
-                app.note_client_focus(true);
-            } else {
-                app.note_client_session_only();
-            }
-            app.update_terminal_title();
-            false
+            super::server_event_handlers::handle_session_id(app, remote, session_id)
         }
         ServerEvent::SessionCloseRequested { reason } => {
             app.push_display_message(DisplayMessage::system(format!(
@@ -1391,6 +1382,7 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::History {
+            id,
             mut messages,
             messages_base_count,
             images_unchanged,
@@ -1431,6 +1423,9 @@ fn handle_server_event_inner(
             side_panel,
             ..
         } => {
+            if !app.prompt_history_switch_accepts(&session_id, Some(id)) {
+                return false;
+            }
             if let Some(base_count) = messages_base_count {
                 // Delta History: the server verified our advertised prefix and
                 // sent only the messages after it. Rebuild the full list so the
@@ -3367,8 +3362,11 @@ fn handle_server_event_inner(
             app.set_status_notice("⌨ Interactive terminal detected (command will timeout)");
             false
         }
-        ServerEvent::PeerUserMessage { content } => {
-            app.handle_peer_user_message(&content);
+        ServerEvent::PeerUserMessage {
+            content,
+            session_id,
+        } => {
+            app.handle_peer_user_message(session_id.as_deref(), &content);
             true
         }
         _ => false,

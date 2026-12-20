@@ -363,7 +363,7 @@ fn alt_chords_drive_the_panel() {
     );
     assert_eq!(
         swarm_panel_action_for_key(KeyCode::Enter, KeyModifiers::ALT),
-        Some(SwarmPanelAction::PopOut)
+        Some(SwarmPanelAction::Enter)
     );
     assert_eq!(
         swarm_panel_action_for_key(KeyCode::Char('P'), KeyModifiers::ALT | KeyModifiers::SHIFT),

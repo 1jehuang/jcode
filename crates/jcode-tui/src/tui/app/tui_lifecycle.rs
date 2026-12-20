@@ -521,6 +521,7 @@ impl App {
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
             swarm_panel_selected: 0,
+            swarm_navigation: Default::default(),
             swarm_panel_focused: false,
             swarm_panel_full_page: false,
             diff_mode: display.diff_mode,
@@ -727,6 +728,7 @@ impl App {
             workspace_client: crate::tui::workspace_client::WorkspaceClientState::default(),
             prompt_history_search: None,
             persisted_prompt_history: None,
+            prompt_history_scope: Default::default(),
         };
 
         for notice in app.provider.drain_startup_notices() {
@@ -1067,6 +1069,7 @@ impl App {
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
             swarm_panel_selected: 0,
+            swarm_navigation: Default::default(),
             swarm_panel_focused: false,
             swarm_panel_full_page: false,
             diff_mode: display.diff_mode,
@@ -1273,6 +1276,7 @@ impl App {
             workspace_client: crate::tui::workspace_client::WorkspaceClientState::default(),
             prompt_history_search: None,
             persisted_prompt_history: None,
+            prompt_history_scope: Default::default(),
         };
 
         for notice in app.provider.drain_startup_notices() {
@@ -1431,22 +1435,5 @@ impl App {
                 false
             }
         }
-    }
-
-    /// Keep the TUI interactive and retry the connection while the spawned server starts.
-    pub fn set_server_spawning(&mut self) {
-        self.server_spawning = true;
-        self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);
-        self.remote_startup_phase_started = Some(Instant::now());
-    }
-
-    /// Stage a CLI-requested model spec (`--provider`/`--model`) to apply once
-    /// after connecting to an already-running shared server.
-    pub fn set_initial_model_spec(&mut self, model_spec: String) {
-        self.pending_initial_model_spec = Some(model_spec);
-    }
-
-    pub(in crate::tui::app) fn take_pending_initial_model_spec(&mut self) -> Option<String> {
-        self.pending_initial_model_spec.take()
     }
 }

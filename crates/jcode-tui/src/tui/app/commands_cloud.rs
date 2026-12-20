@@ -597,7 +597,7 @@ impl App {
             && self.queued_commands.is_empty()
     }
 
-    fn has_unsent_handoff_work(&self, accepted_command: Option<&str>) -> bool {
+    pub(super) fn has_unsent_handoff_work(&self, accepted_command: Option<&str>) -> bool {
         !self.unsent_handoff_work(accepted_command).is_empty()
     }
 
@@ -1167,15 +1167,6 @@ fn record_cloud_problem(command: &str, session_id: &str, exit: Option<i32>, stde
         "cloud problem: {command} failed: {}",
         tail.lines().last().unwrap_or("")
     ));
-}
-
-fn report_session_ids(report: &serde_json::Value, field: &str) -> Vec<String> {
-    report[field]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|id| id.as_str().map(str::to_string))
-        .collect()
 }
 
 #[cfg(test)]

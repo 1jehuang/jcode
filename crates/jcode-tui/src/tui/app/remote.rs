@@ -75,6 +75,7 @@ pub(super) use input_dispatch::{
     stage_turn_for_remote_tick_loop, submit_prepared_remote_input, submit_remote_slash_input,
     submit_remote_voice_transcript, submit_voice_transcript,
 };
+use key_handling::handle_ctrl_kill_to_end;
 pub(super) use key_handling::{
     handle_remote_char_input, handle_remote_key, handle_remote_key_event, send_interleave_now,
 };
@@ -83,21 +84,6 @@ pub(super) use latency::handle_server_event;
 const CONNECTION_MESSAGE_TITLE: &str = "Connection";
 const RELOAD_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
 const MAX_AUTO_SERVER_RELOADS: u32 = 3;
-
-fn handle_ctrl_kill_to_end(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
-    // Match the local draft semantics before remote navigation can claim Ctrl+K.
-    // Ctrl+Shift+K remains reserved for scrolling.
-    if modifiers.contains(KeyModifiers::CONTROL)
-        && !modifiers.contains(KeyModifiers::SHIFT)
-        && matches!(code, KeyCode::Char('k'))
-        && !app.input.is_empty()
-    {
-        input::delete_input_to_end(app);
-        return true;
-    }
-
-    false
-}
 
 pub(super) enum RemoteEventOutcome {
     Continue,
@@ -333,9 +319,13 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         return needs_redraw;
     }
 
-    if !app.is_processing {
+    let hold_swarm_navigation = app.hold_swarm_navigation_until_ready(remote.has_loaded_history());
+    if !app.is_processing
+        && app.prompt_history_scope.switch_request.is_none()
+        && !hold_swarm_navigation
+    {
         if let Some(request) = app.take_pending_catchup_resume() {
-            match remote.resume_session(&request.target_session_id).await {
+            match app.resume_session(remote, &request.target_session_id).await {
                 Ok(()) => {
                     let label = crate::id::extract_session_name(&request.target_session_id)
                         .map(|name| name.to_string())
@@ -361,7 +351,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         }
 
         if let Some(target_session) = app.workspace_client.take_pending_resume_session() {
-            match remote.resume_session(&target_session).await {
+            match app.resume_session(remote, &target_session).await {
                 Ok(()) => {
                     let label = crate::id::extract_session_name(&target_session)
                         .map(|name| name.to_string())
@@ -1227,6 +1217,7 @@ pub(super) fn handle_disconnect(
     state: &mut RemoteRunState,
     reason: Option<RemoteDisconnectReason>,
 ) {
+    app.reset_swarm_navigation_connection();
     app.local_resume_disconnected();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.

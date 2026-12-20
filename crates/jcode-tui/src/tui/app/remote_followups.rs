@@ -483,8 +483,8 @@ pub(super) fn hold_unsupported_video(app: &mut App, remote: &RemoteConnection) -
 /// Run the oldest command queued with Ctrl+Enter through the same path as a
 /// plain Enter, so it behaves exactly as if the user typed it now. One per
 /// call: if it starts a turn, the rest wait for that turn to end.
-async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
-    if app.queued_commands.is_empty() {
+pub(super) async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
+    if app.queued_commands.is_empty() || app.wait_for_prompt_history_switch() {
         return;
     }
     let command = app.queued_commands.remove(0);
