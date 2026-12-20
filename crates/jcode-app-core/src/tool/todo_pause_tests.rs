@@ -39,6 +39,136 @@ fn item(extra: Value) -> Value {
 }
 
 #[tokio::test]
+async fn completion_automatically_queues_all_non_optional_directions() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", dir.path());
+    let tool = TodoTool::new();
+    tool.execute(json!({"add":[item(json!({}))]}), context())
+        .await
+        .unwrap();
+    let completion = json!({"update":[{"name":"Deploy", "status":"completed"}]});
+    assert!(
+        tool.execute(completion.clone(), context())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("future_work")
+    );
+    for invalid in [
+        json!(null),
+        json!([{"name":"x", "relevance":"high"}]),
+        json!([{"name":"   ","relevance":"necessary"}]),
+        json!([{"name":"Test","relevance":"requested"},{"name":" test ","relevance":"optional"}]),
+    ] {
+        let mut input = completion.clone();
+        input["future_work"] = invalid;
+        assert!(tool.execute(input, context()).await.is_err());
+    }
+    assert_eq!(load_todos(SESSION).unwrap()[0].status, "pending");
+    let mut input = completion;
+    let logs = "Review rollout logs";
+    let metrics = "Compare error rates";
+    input["future_work"] = json!([
+        {"name":"Check readback", "relevance":"requested"},
+        {"name":"Verify handoff", "relevance":"necessary"},
+        {"name":logs, "relevance":"related"},
+        {"name":metrics, "relevance":"related"},
+        {"name":"Polish charts", "relevance":"optional"}
+    ]);
+    let output = tool.execute(input, context()).await.unwrap();
+    assert!(output.output.contains("Continue now"));
+    assert!(output.output.contains("[requested] Check readback"));
+    assert!(output.output.contains("[necessary] Verify handoff"));
+    assert!(output.output.contains(&format!("[related] {logs}")));
+    assert!(output.output.contains(&format!("[related] {metrics}")));
+    let reminder = output.output.to_ascii_lowercase();
+    assert!(reminder.contains("balance") && reminder.contains("swarm workers"));
+    assert!(!reminder.contains("todo tool's add"));
+    let todos = load_todos(SESSION).unwrap();
+    assert_eq!(todos.len(), 5);
+    assert!(
+        todos[1..]
+            .iter()
+            .all(|t| t.status == "pending" && t.stage == Some(2))
+    );
+    assert_eq!(todos[3].content, logs);
+    assert_eq!(todos[4].content, metrics);
+    let mut policy = crate::todo::FollowUpPolicy::new(true);
+    let mut snapshot = crate::todo::TodoSnapshot {
+        todos,
+        plan: load_plan(SESSION).unwrap(),
+        ..Default::default()
+    };
+    let poke = policy.decide_after_turn(&snapshot, true).follow_up.unwrap();
+    assert_eq!(poke.kind, crate::todo::FollowUpKind::IncompleteTodos);
+    assert!(poke.message.contains("Check readback") && poke.message.contains("Verify handoff"));
+    assert_eq!(snapshot.plan.future_work.len(), 5);
+    for name in [logs, metrics] {
+        assert!(poke.message.contains(name));
+        let direction = snapshot
+            .plan
+            .future_work
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap();
+        assert_eq!(direction.relevance, crate::todo::IntentRelevance::Related);
+        assert_eq!(direction.promoted_in, Some(1));
+    }
+    assert!(!poke.message.contains("Polish charts"));
+    let directions = snapshot.plan.future_work;
+    // No intermediate add call. The remaining work is already on the checklist.
+    tool.execute(
+        json!({"update":[
+            {"name":"Check readback", "status":"completed"},
+            {"name":"Verify handoff", "status":"completed"}
+        ]}),
+        context(),
+    )
+    .await
+    .unwrap();
+    tool.execute(
+        json!({"update":[
+            {"name":logs, "status":"completed"},
+            {"name":metrics, "status":"completed"}
+        ], "plan":{"title":"Release"}, "future_work":[
+            {"name":"CHECK  readback", "relevance":"necessary"},
+            {"name":"REVIEW rollout  logs", "relevance":"related"}
+        ]}),
+        context(),
+    )
+    .await
+    .unwrap();
+    snapshot.todos = load_todos(SESSION).unwrap();
+    snapshot.plan = load_plan(SESSION).unwrap();
+    assert_eq!(snapshot.todos.len(), 5);
+    assert!(
+        snapshot
+            .todos
+            .iter()
+            .all(|t| t.status == "completed" && t.content != "Polish charts")
+    );
+    assert_eq!(snapshot.plan.future_work, directions);
+    let note = snapshot
+        .plan
+        .future_work
+        .iter()
+        .find(|d| d.name == "Polish charts")
+        .unwrap();
+    assert_eq!(note.relevance, crate::todo::IntentRelevance::Optional);
+    assert_eq!(note.promoted_in, None);
+    assert!(
+        policy
+            .decide_after_turn(&snapshot, true)
+            .follow_up
+            .is_none()
+    );
+    tool.execute(json!({"phases":[]}), context()).await.unwrap();
+    assert!(load_plan(SESSION).unwrap().future_work.is_empty());
+}
+
+#[tokio::test]
 async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
     let _lock = crate::storage::lock_test_env();
     let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
@@ -83,12 +213,44 @@ async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
     .await
     .unwrap();
     tool.execute(
-        json!({"update":[{"id":"a", "status":"completed"}]}),
+        json!({"update":[{"id":"a", "status":"completed"}], "future_work": []}),
         context(),
     )
     .await
     .unwrap();
     assert!(load_todos(SESSION).unwrap()[0].requires_user_auth.is_none());
+}
+
+#[tokio::test]
+async fn hosted_cancellation_removes_only_the_callers_todo_and_archives_it() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", dir.path());
+    let tool = TodoTool::new();
+    for id in [
+        "tenant-a::session",
+        "tenant-b::session",
+        "gateway-swarm:::worker",
+    ] {
+        let ctx = || ToolContext {
+            session_id: id.into(),
+            ..context()
+        };
+        tool.execute(json!({"todos":[item(json!({}))]}), ctx())
+            .await
+            .unwrap();
+        tool.execute(
+            json!({"cancel":[{"name":"Deploy","reason":"Withdrawn"}]}),
+            ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(load_todos(id).unwrap().is_empty());
+        let history = crate::todo::store::load_cancellations(dir.path(), id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].todo.content, "Deploy");
+    }
 }
 
 #[tokio::test]

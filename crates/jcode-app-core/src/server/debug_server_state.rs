@@ -25,6 +25,9 @@ const MEMORY_CRITICAL_LIVE_SESSIONS: usize = 512;
 mod compaction;
 use compaction::CompactionMemoryTotals;
 
+#[path = "debug_server_sessions.rs"]
+mod session_rows;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MemoryIncidentDecision {
     severity: &'static str,
@@ -117,52 +120,13 @@ pub(super) async fn maybe_handle_server_state_command(
             connected_session_snapshot(sessions, client_connections, swarm_members).await;
         let mut out: Vec<serde_json::Value> = Vec::new();
         for (sid, agent_arc) in &connected_agents {
-            let member_info = members.get(sid);
-            let member_status = member_info.map(|m| m.status.as_str());
-            let (provider, model, is_processing, working_dir_str, token_usage): (
-                Option<String>,
-                Option<String>,
-                bool,
-                Option<String>,
-                Option<serde_json::Value>,
-            ) = if let Ok(agent) = agent_arc.try_lock() {
-                let usage = agent.last_usage();
-                (
-                    Some(agent.provider_name()),
-                    Some(agent.provider_model()),
-                    member_status == Some("running"),
-                    agent.working_dir().map(|p| p.to_string()),
-                    Some(serde_json::json!({
-                        "input": usage.input_tokens,
-                        "output": usage.output_tokens,
-                        "cache_read": usage.cache_read_input_tokens,
-                        "cache_write": usage.cache_creation_input_tokens,
-                    })),
-                )
-            } else {
-                (None, None, member_status == Some("running"), None, None)
-            };
-            let final_working_dir: Option<String> = working_dir_str.or_else(|| {
-                member_info.and_then(|m| {
-                    m.working_dir
-                        .as_ref()
-                        .map(|p| p.to_string_lossy().to_string())
-                })
-            });
-            out.push(serde_json::json!({
-                "session_id": sid,
-                "friendly_name": member_info.and_then(|m| m.friendly_name.clone()),
-                "provider": provider,
-                "model": model,
-                "is_processing": is_processing,
-                "working_dir": final_working_dir,
-                "swarm_id": member_info.and_then(|m| m.swarm_id.clone()),
-                "status": member_info.map(|m| m.status.clone()),
-                "detail": member_info.and_then(|m| m.detail.clone()),
-                "token_usage": token_usage,
-                "server_name": server_identity.name,
-                "server_icon": server_identity.icon,
-            }));
+            out.push(session_rows::session_row(
+                sessions,
+                sid,
+                agent_arc,
+                members.get(sid),
+                server_identity,
+            ));
         }
         return Ok(Some(
             serde_json::to_string_pretty(&out).unwrap_or_else(|_| "[]".to_string()),

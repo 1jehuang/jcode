@@ -1,15 +1,20 @@
 //! Blocked phase status spans.
 use super::*;
 
+#[cfg(test)]
 pub(crate) fn blocked_phase_spans(
     todos: &[&crate::todo::TodoItem],
     agents: &[TodoCardAgent],
 ) -> Vec<Span<'static>> {
-    if !crate::todo::stages::has_stages(todos.iter().copied()) {
-        return Vec::new();
-    }
-    let stages = ordered_layout(todos);
-    let Some(current) = current_stage(&stages, todos) else {
+    blocked_layout_spans(todos, agents, &ordered_layout(todos))
+}
+
+pub(crate) fn blocked_layout_spans(
+    todos: &[&crate::todo::TodoItem],
+    agents: &[TodoCardAgent],
+    stages: &[crate::todo::stages::TodoStage],
+) -> Vec<Span<'static>> {
+    let Some(current) = current_stage(stages, todos) else {
         return Vec::new();
     };
     let stage = &stages[current];
