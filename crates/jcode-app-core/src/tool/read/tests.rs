@@ -397,6 +397,28 @@ async fn read_tool_converts_bmp_to_png_image_block() {
     );
 }
 
+#[tokio::test]
+async fn read_video_returns_original_bytes_not_a_binary_file_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = b"\0\0\0\x18ftypisom\0\0\0\0isommp42";
+    std::fs::write(dir.path().join("recording.MP4"), bytes).unwrap();
+    let output = ReadTool::new()
+        .execute(
+            json!({"file_path":"recording.MP4"}),
+            make_ctx(dir.path().into()),
+        )
+        .await
+        .unwrap();
+    assert!(output.output.contains("recording.MP4"));
+    assert_eq!(output.images.len(), 1);
+    let clip = &output.images[0];
+    assert_eq!(clip.media_type, "video/mp4");
+    assert_eq!(
+        crate::message::video::decode(&clip.media_type, &clip.data).unwrap(),
+        bytes
+    );
+}
+
 /// Garbage behind an image extension produces text only, with a reason.
 #[tokio::test]
 async fn read_tool_refuses_undecodable_image_without_image_block() {

@@ -95,6 +95,7 @@ impl App {
                     "tool_use_input_json_bytes": provider_message_memory.tool_use_input_json_bytes,
                     "tool_result_bytes": provider_message_memory.tool_result_bytes,
                     "image_data_bytes": provider_message_memory.image_data_bytes,
+                    "video_data_bytes": provider_message_memory.video_data_bytes,
                     "openai_compaction_bytes": provider_message_memory.openai_compaction_bytes,
                     "large_blob_count": provider_message_memory.large_blob_count,
                     "large_blob_bytes": provider_message_memory.large_blob_bytes,
@@ -213,7 +214,7 @@ impl App {
         let stashed_input_bytes = self
             .stashed_input
             .as_ref()
-            .map(|(text, _)| text.capacity())
+            .map(|draft| draft.payload_bytes())
             .unwrap_or(0);
         let pending_soft_interrupts_bytes: usize = self
             .pending_soft_interrupts

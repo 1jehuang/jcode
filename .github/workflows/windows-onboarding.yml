@@ -1,13 +1,6 @@
 name: Windows onboarding
 on:
   workflow_dispatch:
-  push:
-    branches: [master]
-    paths:
-      - 'scripts/install.ps1'
-      - 'scripts/test_windows_offline_install.ps1'
-      - '.github/scripts/windows_first_command.ps1'
-      - '.github/workflows/windows-onboarding.yml'
 permissions:
   contents: read
 jobs:

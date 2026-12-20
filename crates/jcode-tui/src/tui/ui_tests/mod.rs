@@ -1,10 +1,12 @@
 use super::*;
 
+mod browser_summary_tests;
 mod cloud_directories;
 mod codemode_preview;
 mod compact_agent_dms;
 mod preview_redraw_schedule;
 mod queued_reminders;
+mod release_screenshots;
 mod resume_parity;
 use crate::tui::session_picker;
 use crate::tui::ui::tools_ui;
@@ -120,6 +122,7 @@ fn native_scrollbar_visibility_requires_overflow() {
 
 #[derive(Clone, Default)]
 struct TestState {
+    auth: Option<crate::auth::AuthStatus>,
     session_picker: Option<std::rc::Rc<std::cell::RefCell<session_picker::SessionPicker>>>,
     unfocused: bool,
     input: String,
@@ -145,6 +148,7 @@ struct TestState {
     anim_elapsed: f32,
     now_ms: u64,
     time_since_activity: Option<Duration>,
+    time_since_last_response: Option<Duration>,
     /// `Some(pending)` overrides the trait's conservative default.
     stream_reveal_pending: Option<bool>,
     remote_startup_phase_active: bool,
@@ -302,6 +306,9 @@ impl crate::tui::TuiState for TestState {
     fn time_since_activity(&self) -> Option<Duration> {
         self.time_since_activity
     }
+    fn time_since_last_response(&self) -> Option<Duration> {
+        self.time_since_last_response
+    }
     fn stream_reveal_pending(&self) -> bool {
         self.stream_reveal_pending.unwrap_or(true)
     }
@@ -411,7 +418,7 @@ impl crate::tui::TuiState for TestState {
         self.centered_mode
     }
     fn auth_status(&self) -> crate::auth::AuthStatus {
-        Default::default()
+        self.auth.clone().unwrap_or_default()
     }
     fn update_cost(&mut self) {}
     fn diagram_mode(&self) -> crate::config::DiagramDisplayMode {
