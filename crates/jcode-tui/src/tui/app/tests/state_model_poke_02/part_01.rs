@@ -658,7 +658,14 @@ fn test_fuzzy_command_suggestions() {
 
 #[test]
 fn test_swarm_effort_autocomplete_and_help() {
-    let app = create_test_app();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("openai".into());
+    app.remote_provider_model = Some("gpt-6.3-astra".into());
+    for invalid in ["/effort minimal", "/effort none"] {
+        assert!(!app.get_suggestions_for(invalid).iter().any(|(cmd, _)| cmd == invalid));
+    }
+    assert!(app.get_suggestions_for("/effort persistent").iter().any(|(cmd, _)| cmd == "/effort persistent"));
     let suggestions = app.get_suggestions_for("/effort swarm");
     let (_, label) = suggestions
         .iter()

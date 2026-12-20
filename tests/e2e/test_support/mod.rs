@@ -363,6 +363,7 @@ impl WsTestClient {
         self.send_request(Request::Subscribe {
             history_base: None,
             system_prompt: None,
+            tool_allowlist: None,
             supports_pdf_panels: false,
             supports_user_response: false,
             supports_server_failover: false,
@@ -373,6 +374,7 @@ impl WsTestClient {
             working_dir: Some(working_dir),
             selfdev: None,
             target_session_id: None,
+            require_live: false,
             client_instance_id: None,
             client_name: None,
             client_has_local_history: false,

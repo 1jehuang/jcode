@@ -26,14 +26,13 @@ pub(super) async fn wait_for_session_env_launch_gate(session_id: &str) {
 #[path = "bash_tests/session_environment.rs"]
 mod session_environment;
 
-#[cfg(not(windows))]
 #[test]
-fn bash_definition_prefers_repository_search_tools() {
+fn bash_definition_directs_searches_to_agentgrep() {
     let definition = BashTool::new().to_definition();
     assert_eq!(definition.name, "bash");
-    assert!(definition.description.contains("Prefer agentgrep/rg"));
-    assert!(definition.description.contains("hidden/ignored"));
-    assert!(definition.description.contains("--hidden --no-ignore"));
+    assert!(definition.description.contains("Use agentgrep"));
+    assert!(!definition.description.contains("/rg"));
+    assert!(!definition.description.contains("--no-ignore"));
 }
 
 #[test]

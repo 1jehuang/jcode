@@ -1,4 +1,5 @@
 use super::*;
+use input::prepend_queued_payload;
 
 /// How long queue dispatch waits for the server's by-id cancel answer before
 /// falling back to a clear-all request, whose Ack must precede replay.
@@ -56,7 +57,7 @@ impl App {
         }
         if !images.is_empty() {
             self.pending_soft_interrupt_images
-                .push((content.clone(), images));
+                .push((request_id, images));
         }
         self.sent_soft_interrupts
             .push((request_id, content.clone()));
@@ -79,9 +80,7 @@ impl App {
         {
             let mut recovered = Vec::new();
             for _ in 0..covered.min(self.pending_soft_interrupts.len()) {
-                let content = self.remove_pending_soft_interrupt(0);
-                let images = self.take_pending_soft_interrupt_images(&content);
-                recovered.push((content, images));
+                recovered.push(self.remove_pending_soft_interrupt(0));
             }
             self.soft_interrupt_recovery = None;
             for (content, images) in recovered.into_iter().rev() {
@@ -129,16 +128,21 @@ impl App {
         self.soft_interrupt_recovery = None;
     }
 
-    fn remove_pending_soft_interrupt(&mut self, index: usize) -> String {
+    /// Remove one pending interrupt with its tracking and request-keyed images.
+    fn remove_pending_soft_interrupt(&mut self, index: usize) -> (String, Vec<(String, String)>) {
         // Reloaded messages have no IDs and precede the tracked suffix.
         let unnamed = self
             .pending_soft_interrupts
             .len()
             .saturating_sub(self.sent_soft_interrupts.len());
+        // Reloaded text-only interrupts have no request ID. Never borrow
+        // attachments from a later request with the same prompt.
+        let mut images = Vec::new();
         if index >= unnamed {
             let (request_id, _) = self.sent_soft_interrupts.remove(index - unnamed);
             self.pending_soft_interrupt_requests
                 .retain(|(id, _)| *id != request_id);
+            images = self.take_pending_soft_interrupt_images(request_id);
         }
         if let Some(SoftInterruptRecovery::ClearAll(_, _, covered)) =
             &mut self.soft_interrupt_recovery
@@ -146,7 +150,30 @@ impl App {
         {
             *covered -= 1;
         }
-        self.pending_soft_interrupts.remove(index)
+        (self.pending_soft_interrupts.remove(index), images)
+    }
+
+    fn take_sent_soft_interrupt(&mut self, content: &str) -> Vec<(String, String)> {
+        let request_id = self
+            .sent_soft_interrupts
+            .iter()
+            .position(|(_, sent)| sent == content)
+            .map(|index| self.sent_soft_interrupts.remove(index).0);
+        if let Some(index) =
+            self.pending_soft_interrupt_requests
+                .iter()
+                .position(|(id, pending)| {
+                    request_id.map_or_else(|| pending == content, |request| request == *id)
+                })
+        {
+            self.pending_soft_interrupt_requests.remove(index);
+        }
+        match request_id {
+            Some(id) => self.take_pending_soft_interrupt_images(id),
+            // Reloaded text-only interrupts have no request ID. Never borrow
+            // attachments from a later request with the same prompt.
+            None => Vec::new(),
+        }
     }
 
     /// Server caller ids for every pending soft interrupt, or `None` when any
@@ -248,7 +275,7 @@ impl App {
                 continue;
             };
             self.pending_soft_interrupts.remove(pending);
-            let images = self.take_pending_soft_interrupt_images(&content);
+            let images = self.take_pending_soft_interrupt_images(request_id);
             if was_queued || unacked {
                 recovered.push((content, images));
             } else {
@@ -273,11 +300,30 @@ impl App {
         true
     }
 
-    fn take_pending_soft_interrupt_images(&mut self, content: &str) -> Vec<(String, String)> {
+    pub(in crate::tui::app) fn requeue_soft_interrupts(&mut self, interrupts: Vec<String>) {
+        if interrupts.is_empty() {
+            return;
+        }
+        // Take in FIFO order before prepending: identical marker-only prompts
+        // can have different payloads.
+        let prompts: Vec<_> = interrupts
+            .into_iter()
+            .map(|text| {
+                let images = self.take_sent_soft_interrupt(&text);
+                (text, images)
+            })
+            .collect();
+        self.clear_pending_soft_interrupt_tracking();
+        for (text, images) in prompts.into_iter().rev() {
+            prepend_queued_payload(self, text, images);
+        }
+    }
+
+    fn take_pending_soft_interrupt_images(&mut self, request_id: u64) -> Vec<(String, String)> {
         if let Some(index) = self
             .pending_soft_interrupt_images
             .iter()
-            .position(|(pending, _)| pending == content)
+            .position(|(pending, _)| *pending == request_id)
         {
             self.pending_soft_interrupt_images.remove(index).1
         } else {
@@ -303,8 +349,7 @@ impl App {
             .iter()
             .position(|pending| pending == content)
         {
-            drop(self.remove_pending_soft_interrupt(index));
-            injected_images = self.take_pending_soft_interrupt_images(content);
+            injected_images = self.remove_pending_soft_interrupt(index).1;
         }
 
         injected_images
@@ -325,8 +370,7 @@ impl App {
                 let count = index + 1;
                 let mut images = Vec::new();
                 for _ in 0..count {
-                    let removed_content = self.remove_pending_soft_interrupt(0);
-                    images.extend(self.take_pending_soft_interrupt_images(&removed_content));
+                    images.extend(self.remove_pending_soft_interrupt(0).1);
                 }
                 return Some(images);
             }
@@ -417,15 +461,6 @@ pub(super) fn recover_local_interleave_to_queue(app: &mut App, reason: &str) -> 
     let images = std::mem::take(&mut app.interleave_images);
     prepend_queued_payload(app, interleave, images);
     true
-}
-
-fn prepend_queued_payload(app: &mut App, text: String, mut images: Vec<(String, String)>) {
-    for queued in &mut app.queued_messages {
-        input::offset_image_markers(queued, app.queued_images.len(), images.len());
-    }
-    app.queued_messages.insert(0, text);
-    images.append(&mut app.queued_images);
-    app.queued_images = images;
 }
 
 pub(super) async fn recover_stranded_soft_interrupts(

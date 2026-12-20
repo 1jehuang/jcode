@@ -102,22 +102,30 @@ const QUEUED_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// A lane is ready when its plan item has no open blockers. It is unowned when
 /// no open member of the lane has `assigned_to` set.
 pub(crate) fn dispatchable_lanes(todos: &[TodoItem]) -> Vec<String> {
-    let open = |todo: &&TodoItem| !matches!(todo.status.as_str(), "completed" | "cancelled");
+    use crate::todo::stages::{lane_id, lane_requests_worker};
+
+    // Query ownership once per open task rather than rescanning the whole
+    // snapshot per candidate. Plan order, not hash iteration, awards slots.
+    let open = todos
+        .iter()
+        .filter(|t| !matches!(t.status.as_str(), "completed" | "cancelled"));
+    let mut wanted: HashSet<_> = open
+        .clone()
+        .filter(|t| lane_requests_worker(t))
+        .map(lane_id)
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    for todo in open.filter(|t| t.assigned_to.is_some()) {
+        wanted.remove(&lane_id(todo));
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+    }
     super::swarm_todo_link::plan_items_from_todos(todos)
         .into_iter()
-        .filter(|item| item.blocked_by.is_empty())
-        .filter(|item| {
-            let members: Vec<&TodoItem> = todos
-                .iter()
-                .filter(open)
-                .filter(|todo| crate::todo::stages::lane_id(todo) == item.id)
-                .collect();
-            !members.is_empty()
-                && members
-                    .iter()
-                    .any(|todo| crate::todo::stages::lane_requests_worker(todo))
-                && members.iter().all(|todo| todo.assigned_to.is_none())
-        })
+        .filter(|item| item.blocked_by.is_empty() && wanted.contains(&item.id))
         .map(|item| item.id)
         .collect()
 }

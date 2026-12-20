@@ -18,6 +18,60 @@ function priceOf(label) {
   return resolvePriceRows([{ model: label, provider: "x" }], buildPriceIndex(catalog)).get(label);
 }
 
+test("native standard rates cover current releases and snapshots without a catalog fallback guess", () => {
+  const index = buildPriceIndex({ reseller: { models: {
+    "gpt-6.3-astra": { cost: { input: 10, output: 50, cache_read: 1 } },
+    "claude-sonnet-5.5": { cost: { input: 0, output: 0 } },
+  } } });
+  const cases = [
+    ["openai/gpt-6.3-astra-2026-12-01[1m]", "gpt-6.3-astra", 8, 40, 0.4, 10],
+    ["gpt-6.2-astra", "gpt-6.2-astra", 8, 40, 0.4, 10],
+    ["gpt-6-astra", "gpt-6-astra", 10, 50, 1, 12.5],
+    ["gpt-6.2-sol", "gpt-6.2-sol", 2, 10, 0.1, 2.5],
+    ["gpt-6.1-terra", "gpt-6.1-terra", 1, 5, 0.05, 1.25],
+    ["gpt-5.6-sol", "gpt-5.6-sol", 5, 30, 0.5, 6.25],
+    ["claude-sonnet-5.5", "claude-sonnet-5-5", 2, 10, 0.1, 2.5],
+    ["anthropic/claude-haiku-5-5-20261201", "claude-haiku-5-5", 0.1, 0.5, 0.01, 0.125],
+    ["claude-fable-5-2", "claude-fable-5-2", 8, 40, 0.2, 10],
+    ["claude-opus-5-5", "claude-opus-5-5", 4, 20, 0.2, 5],
+  ];
+  const rows = resolvePriceRows(cases.map(([model]) => ({ model })), index);
+  for (const [label, id, ...rates] of cases) {
+    const row = rows.get(label);
+    assert.equal(row.kind, "catalog", label);
+    assert.equal(row.sourceModel, id, label);
+    assert.equal(row.sourceProvider, id.startsWith("gpt-") ? "openai" : "anthropic", label);
+    assert.deepEqual([row.input, row.output, row.cacheRead, row.cacheWrite], rates, label);
+  }
+  for (const suffix of ["-unpublished", "-20261201", "-fast", "-preview", "-highspeed"]) {
+    const model = `gpt-6.3-astra${suffix}`;
+    assert.notEqual(resolvePriceRows([{ model }], index).get(model).kind, "catalog", model);
+  }
+  assert.equal(priceOf("gpt-6.3-astra:free").kind, "free");
+});
+
+test("catalog rates are independent, finite and nonnegative, including explicit zero", () => {
+  const index = buildPriceIndex({ openai: { models: {
+    "future-model-1": { cost: { input: 5, output: 30 } },
+    "cache-only": { cost: { cache_read: 0, cache_write: 1.7 } },
+    "output-only": { cost: { input: -1, output: 0, cache_read: "0", cache_write: Infinity } },
+    "broken": { cost: { input: NaN, cache_read: -1, output: "bad" } },
+  } } });
+  const rows = resolvePriceRows(["future-model-1", "future-model-2", "cache-only", "output-only", "broken"]
+    .map(model => ({ model, provider: " Antigravity " })), index);
+  const rates = model => {
+    const row = rows.get(model);
+    assert.equal(row.cacheInclusive, 1);
+    return [row.input, row.output, row.cacheRead, row.cacheWrite];
+  };
+  assert.deepEqual(rates("future-model-1"), [5, 30, null, null]);
+  assert.equal(rows.get("future-model-2").kind, "family_estimate");
+  assert.deepEqual(rates("future-model-2"), [5, 30, null, null]);
+  assert.deepEqual(rates("cache-only"), [null, null, 0, 1.7]);
+  assert.deepEqual(rates("output-only"), [null, 0, null, null]);
+  assert.equal(rows.get("broken").kind, "unpriced");
+});
+
 test("Opus 5.5 labels from every observed gateway resolve to the Opus 5.5 price", () => {
   for (const label of [
     "claude-opus-5-5", "claude-opus-5.5", "cc/claude-opus-5-5(high)",
@@ -74,6 +128,24 @@ test("upsert repairs obsolete free classifications without erasing catalog rates
   put("catalog", 4);
   put("unpriced", null);
   assert.deepEqual({ ...get() }, { price_kind: "catalog", i: 4 });
+  db.close();
+});
+
+test("sync repairs a stale base-price guess but preserves a real variant price", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(new URL("../migrations/0023_model_prices.sql", import.meta.url), "utf8"));
+  const put = db.prepare(UPSERT_PRICE_SQL);
+  for (const suffix of ["-fast", "-highspeed", "-preview"]) {
+    const base = "gpt-6.3-astra";
+    const model = `gateway/${base}${suffix}`;
+    const get = () => db.prepare("SELECT price_kind FROM model_prices WHERE model=?").get(model).price_kind;
+    put.run(model, base, "openai", 8, 40, 0.4, 10, 1, "catalog");
+    put.run(model, base, "openai", 8, 40, 0.4, 10, 1, "family_estimate");
+    assert.equal(get(), "family_estimate");
+    put.run(model, base + suffix, "openai", 16, 80, 0.8, 20, 1, "catalog");
+    put.run(model, null, null, null, null, null, null, 1, "unpriced");
+    assert.equal(get(), "catalog");
+  }
   db.close();
 });
 
@@ -183,13 +255,13 @@ test("a new release missing from the catalog is priced from its family", () => {
   const index = buildPriceIndex(cat);
   const rows = resolvePriceRows([
     { model: "claude-opus-6" }, { model: "cc/claude-opus-6-1(high)" },
-    { model: "gpt-6.2-sol" }, { model: "coder" }, { model: "glm-9" }, { model: "claude-opus-4-1" },
+    { model: "gpt-9-sol" }, { model: "coder" }, { model: "glm-9" }, { model: "claude-opus-4-1" },
   ], index);
   assert.equal(rows.get("claude-opus-4-1").kind, "unpriced", "older releases do not borrow newer prices");
   assert.equal(rows.get("claude-opus-6").kind, "family_estimate");
   assert.equal(rows.get("claude-opus-6").sourceModel, "claude-opus-5-5", "newest family member");
   assert.equal(rows.get("cc/claude-opus-6-1(high)").input, 4);
-  assert.equal(rows.get("gpt-6.2-sol").sourceModel, "gpt-6.1-sol");
+  assert.equal(rows.get("gpt-9-sol").sourceModel, "gpt-6.1-sol");
   assert.equal(rows.get("coder").kind, "unpriced", "unversioned aliases are not guessed");
   assert.equal(rows.get("glm-9").kind, "unpriced", "no family, no guess");
 });
@@ -216,6 +288,7 @@ test("syncModelPrices prices recent labels and batches the upserts", async () =>
             }
             return { sql, args, all: async () => ({ results: [
               { model: "cc/claude-opus-5-5(high)", provider: "openrouter", tokens: 10 },
+              { model: "filler-1", provider: "openrouter", tokens: 3 },
               { model: "mystery", provider: "openrouter", tokens: 5 },
             ] }) };
           },
@@ -228,11 +301,13 @@ test("syncModelPrices prices recent labels and batches the upserts", async () =>
     fetchImpl: async () => ({ ok: true, json: async () => big }),
   });
   assert.equal(boundDays, "-3 days");
-  assert.deepEqual(result, { labels: 4, priced: 3 });
+  assert.deepEqual(result, { labels: 5, priced: 4 });
   assert.deepEqual(usageTables, ["v1", "v2"]);
   const opusRow = batches.flat().find((s) => s.args[0] === "cc/claude-opus-5-5(high)");
   assert.equal(opusRow.args[3], 4);
   assert.equal(opusRow.args[7], 1, "openrouter reports cache reads inside input");
+  const partial = batches.flat().find((s) => s.args[0] === "filler-1");
+  assert.deepEqual(partial.args.slice(3, 7), [1, null, null, null]);
 });
 
 test("usage price discovery includes delayed reports updated today", () => {

@@ -1,74 +1,39 @@
 //! Terminal light/dark theme detection.
 //!
-//! Resolves the initial theme before the TUI enters raw mode. Auto mode is
-//! refreshed by `terminal_events` during the session using the existing reader:
+//! Interactive startup and live refresh share the `terminal_events` reader.
+//! Only the standalone session picker uses a blocking probe before raw mode.
 //!
 //! 1. `JCODE_THEME=dark|light` env override (also accepts `auto`).
 //! 2. `display.theme` config: "dark", "light", or "auto"/empty.
-//! 3. Auto: query the terminal's background color (OSC 11 via
-//!    `terminal-colorsaurus`) and classify by perceived lightness. Terminals
-//!    known not to support OSC queries are rejected before the bounded query so
-//!    they do not add hundreds of milliseconds to startup.
+//! 3. Auto: query the terminal's background color (OSC 11) and classify
+//!    by perceived lightness. Skip terminals known not to support OSC.
 //! 4. Fallback: dark (jcode's native palette).
 //!
 //! The result is stored in `jcode_tui_style::theme_mode` where the renderer
 //! adapts colors for light backgrounds at frame time.
 
 use jcode_tui_style::ThemeMode;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Once;
 
-static DETECTED: OnceLock<ThemeMode> = OnceLock::new();
-
-/// In-flight prewarm of the (blocking) terminal background query. See
-/// [`prewarm_theme_mode`].
-static PREWARM: Mutex<Option<std::thread::JoinHandle<ThemeMode>>> = Mutex::new(None);
-
-/// Start resolving the theme mode on a background thread so the OSC 11 round
-/// trip overlaps other startup work (notably spawning/awaiting the server)
-/// instead of adding its full latency to the critical path.
-///
-/// Only safe before the terminal enters raw mode and while nothing else reads
-/// stdin, because the query writes an escape sequence and consumes the reply.
-/// Idempotent, and a no-op once the mode is already resolved.
-pub fn prewarm_theme_mode() {
-    if DETECTED.get().is_some() {
-        return;
-    }
-    let Ok(mut slot) = PREWARM.lock() else {
-        return;
-    };
-    if slot.is_some() {
-        return;
-    }
-    if let Ok(handle) = std::thread::Builder::new()
-        .name("jcode-theme-detect".to_string())
-        .spawn(resolve_theme_mode)
-    {
-        *slot = Some(handle);
-    }
-}
-
-/// Join a prewarm started by [`prewarm_theme_mode`], if any.
-fn take_prewarmed_theme_mode() -> Option<ThemeMode> {
-    let handle = PREWARM.lock().ok()?.take()?;
-    handle.join().ok()
-}
-
-/// Resolve and install the global theme mode. Idempotent; the first call does
-/// the (potentially blocking, sub-second) terminal query and later calls are
-/// free. Must be called before entering raw mode / the alternate screen.
-pub fn init_theme_mode() -> ThemeMode {
-    if DETECTED.get().is_some() {
-        init_palette();
-        return jcode_tui_style::theme_mode();
-    }
-    let mode = match take_prewarmed_theme_mode() {
-        Some(prewarmed) => *DETECTED.get_or_init(|| prewarmed),
-        None => *DETECTED.get_or_init(resolve_theme_mode),
-    };
-    jcode_tui_style::set_theme_mode(mode);
+fn install_initial_theme(resolve: impl FnOnce() -> ThemeMode) -> ThemeMode {
+    // Re-entering the TUI must not undo a subsequent live theme change.
+    static INITIALIZED: Once = Once::new();
+    INITIALIZED.call_once(|| jcode_tui_style::set_theme_mode(resolve()));
     init_palette();
-    mode
+    jcode_tui_style::theme_mode()
+}
+
+/// The standalone session picker does not use the live event stream. Call
+/// before raw mode, while it is safe for colorsaurus to own the terminal.
+pub fn init_theme_mode() -> ThemeMode {
+    install_initial_theme(|| resolve_configured_theme(true))
+}
+
+/// Call after entering raw mode. A separate OSC reader would discard input
+/// such as Ctrl+V while waiting for a reply from a slow or silent terminal.
+pub fn init_interactive_theme_mode() {
+    install_initial_theme(|| resolve_configured_theme(false));
+    super::terminal_events::request_initial_theme();
 }
 
 /// Resolve the theme while resuming an already-active TUI after an `exec` handoff.
@@ -79,26 +44,11 @@ pub fn init_theme_mode() -> ThemeMode {
 /// input. Prefer the theme captured by the previous process and otherwise resolve
 /// configuration without querying the terminal.
 pub fn init_theme_mode_for_resume(inherited_theme: Option<&str>) -> ThemeMode {
-    if DETECTED.get().is_some() {
-        init_palette();
-        return jcode_tui_style::theme_mode();
-    }
-    let inherited_theme = inherited_theme.and_then(|value| match value {
-        "dark" => Some(ThemeMode::Dark),
-        "light" => Some(ThemeMode::Light),
-        _ => None,
-    });
-    // A prewarm may already have queried the terminal; prefer its answer over a
-    // second query, but never start one on an inherited raw-mode terminal.
-    let prewarmed = take_prewarmed_theme_mode();
-    let mode = *DETECTED.get_or_init(|| {
-        inherited_theme
-            .or(prewarmed)
-            .unwrap_or_else(resolve_theme_mode_without_terminal_query)
-    });
-    jcode_tui_style::set_theme_mode(mode);
-    init_palette();
-    mode
+    install_initial_theme(|| match inherited_theme {
+        Some("dark") => ThemeMode::Dark,
+        Some("light") => ThemeMode::Light,
+        _ => resolve_configured_theme(false),
+    })
 }
 
 /// Install the user's configured color palette from `[display.colors]`.
@@ -124,14 +74,6 @@ pub fn current_theme_label() -> &'static str {
         ThemeMode::Dark => "dark",
         ThemeMode::Light => "light",
     }
-}
-
-fn resolve_theme_mode() -> ThemeMode {
-    resolve_configured_theme(true)
-}
-
-fn resolve_theme_mode_without_terminal_query() -> ThemeMode {
-    resolve_configured_theme(false)
 }
 
 fn configured_theme() -> String {
@@ -186,9 +128,6 @@ fn resolve_configured_theme(query_terminal: bool) -> ThemeMode {
     if query_terminal {
         detect_terminal_theme().unwrap_or(ThemeMode::Dark)
     } else {
-        crate::logging::info(
-            "Skipping terminal background query during reload handoff; preserving a safe theme",
-        );
         ThemeMode::Dark
     }
 }

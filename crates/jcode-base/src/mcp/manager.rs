@@ -21,6 +21,8 @@ const CONNECT_ON_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 type OwnedConnectionResult = Option<std::result::Result<(), String>>;
 type OwnedConnectionSender = watch::Sender<OwnedConnectionResult>;
 type OwnedConnecting = Arc<Mutex<HashMap<String, OwnedConnectionSender>>>;
+type LazyCatalogObserver =
+    Box<dyn Fn(String, Vec<McpToolDef>) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct McpManagerMemoryProfile {
@@ -48,6 +50,7 @@ pub struct McpManager {
     /// background startup and a manual connect from spawning two processes for
     /// the same session server at the same time.
     connecting: OwnedConnecting,
+    lazy_catalog_observer: Option<LazyCatalogObserver>,
     config: McpConfig,
     session_id: String,
     /// Project directory used to resolve project-local MCP config. `None`
@@ -115,6 +118,7 @@ impl McpManager {
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
+            lazy_catalog_observer: None,
             config: McpConfig::load_for_dir(project_dir.as_deref()),
             session_id: "owned".to_string(),
             project_dir,
@@ -139,6 +143,7 @@ impl McpManager {
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
+            lazy_catalog_observer: None,
             config: McpConfig::load_for_dir(project_dir.as_deref()),
             session_id,
             project_dir,
@@ -152,6 +157,7 @@ impl McpManager {
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
+            lazy_catalog_observer: None,
             config,
             session_id: "owned".to_string(),
             project_dir: None,
@@ -161,6 +167,11 @@ impl McpManager {
     /// Whether this manager has a shared pool available
     pub fn is_shared(&self) -> bool {
         self.pool.is_some()
+    }
+
+    /// Install a non-owning registry callback for proxy-initiated connections.
+    pub fn on_lazy_connect(&mut self, observer: LazyCatalogObserver) {
+        self.lazy_catalog_observer = Some(observer);
     }
 
     /// Connect to all configured servers.
@@ -453,9 +464,12 @@ impl McpManager {
     pub async fn searchable_tools(&self) -> Vec<(String, McpToolDef)> {
         let mut tools: BTreeMap<(String, String), McpToolDef> = BTreeMap::new();
         let schema_cache = super::McpSchemaCache::load();
+        let connected = self.connected_servers().await;
 
         for (server, config) in &self.config.servers {
-            if !config.is_enabled() {
+            // A live list replaces the entire cached catalog, including when
+            // the server has removed every tool since last discovery.
+            if !config.is_enabled() || connected.contains(server) {
                 continue;
             }
             if let Some(cached) = schema_cache.tools_for(server, config) {
@@ -518,6 +532,16 @@ impl McpManager {
             let connect = self.connect(server, &config);
             match tokio::time::timeout(CONNECT_ON_CALL_TIMEOUT, connect).await {
                 Ok(Ok(())) => {
+                    if config.is_enabled()
+                        && config.shared
+                        && config.is_stdio()
+                        && let Some(tools) = self.server_tools(server).await
+                    {
+                        super::McpSchemaCache::sync_server(server, &config, &tools);
+                        if let Some(observer) = &self.lazy_catalog_observer {
+                            observer(server.to_owned(), tools).await;
+                        }
+                    }
                     // Retry once now that we should be connected.
                     {
                         let handles = self.pool_handles.read().await;
