@@ -9,12 +9,21 @@ pub fn set_quiet_enabled(enabled: bool) {
 }
 
 pub fn quiet_enabled() -> bool {
-    std::env::var(QUIET_ENV)
+    jcode_env::var(QUIET_ENV)
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
 }
 
+/// Raw mode means the TUI owns the screen, so stray stderr would draw over it.
+fn tui_owns_terminal() -> bool {
+    crossterm::terminal::is_raw_mode_enabled().unwrap_or(false)
+}
+
 pub fn stderr_info(message: impl AsRef<str>) {
+    if tui_owns_terminal() {
+        crate::logging::info(message.as_ref());
+        return;
+    }
     if !quiet_enabled() {
         eprintln!("{}", crate::output_style::terminal_text(message.as_ref()));
     }
@@ -25,7 +34,7 @@ pub fn terminal_title(title: impl AsRef<str>) -> String {
 }
 
 pub fn stderr_blank_line() {
-    if !quiet_enabled() {
+    if !quiet_enabled() && !tui_owns_terminal() {
         eprintln!();
     }
 }

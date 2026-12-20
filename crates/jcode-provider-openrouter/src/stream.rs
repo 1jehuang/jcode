@@ -59,6 +59,7 @@ pub struct OpenRouterStream {
     provider_emitted: bool,
     /// Last actual upstream model, scoped to this stream attempt, not the requested alias.
     resolved_model: Option<String>,
+    service_tier: Option<String>,
     model: String,
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     reasoning_buffer: String,
@@ -92,6 +93,7 @@ impl OpenRouterStream {
             tool_call_accumulators: std::collections::BTreeMap::new(),
             provider_emitted: false,
             resolved_model: None,
+            service_tier: None,
             model,
             provider_pin,
             reasoning_buffer: String::new(),
@@ -379,6 +381,19 @@ impl OpenRouterStream {
                 });
             }
 
+            if let Some(tier) = parsed
+                .get("service_tier")
+                .and_then(Value::as_str)
+                .filter(|tier| !tier.trim().is_empty() && *tier != "auto")
+                && self.service_tier.as_deref() != Some(tier)
+            {
+                self.service_tier = Some(tier.to_owned());
+                self.pending.push_back(StreamEvent::ServiceTier {
+                    tier: tier.to_owned(),
+                    requested: None,
+                });
+            }
+
             // Extract upstream provider info (only emit once)
             // OpenRouter returns "provider" field indicating which provider handled the request
             if !self.provider_emitted
@@ -392,35 +407,44 @@ impl OpenRouterStream {
             }
 
             // Check for error
-            if let Some(error) = parsed.get("error") {
-                let mut message = error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .or_else(|| error.as_str())
-                    .unwrap_or("OpenRouter error")
-                    .to_string();
-                for field in ["type", "code"] {
-                    if let Some(value) = error
-                        .get(field)
-                        .filter(|value| value.is_string() || value.is_number())
-                    {
-                        message.push_str(&format!("\n{field}: {value}"));
-                    }
-                }
-                if let Some(status) = ["status", "status_code", "code"].iter().find_map(|field| {
-                    let value = error.get(field)?;
-                    let status = if let Some(value) = value.as_u64() {
-                        value
+            if let Some(error) = parsed.get("error").filter(|value| !value.is_null()) {
+                // A recovery marker replaces the message; plain errors keep type, code and status.
+                let message =
+                    if let Some(stop) = jcode_tool_types::recovery::error_envelope_stop(&parsed) {
+                        stop.marker().to_owned()
                     } else {
-                        let Ok(value) = value.as_str()?.parse::<u64>() else {
-                            return None;
-                        };
-                        value
+                        let mut message = error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .or_else(|| error.as_str())
+                            .unwrap_or("OpenRouter error")
+                            .to_string();
+                        for field in ["type", "code"] {
+                            if let Some(value) = error
+                                .get(field)
+                                .filter(|value| value.is_string() || value.is_number())
+                            {
+                                message.push_str(&format!("\n{field}: {value}"));
+                            }
+                        }
+                        if let Some(status) =
+                            ["status", "status_code", "code"].iter().find_map(|field| {
+                                let value = error.get(field)?;
+                                let status = if let Some(value) = value.as_u64() {
+                                    value
+                                } else {
+                                    let Ok(value) = value.as_str()?.parse::<u64>() else {
+                                        return None;
+                                    };
+                                    value
+                                };
+                                (100..600).contains(&status).then_some(status)
+                            })
+                        {
+                            message = format!("HTTP {status}: {message}");
+                        }
+                        message
                     };
-                    (100..600).contains(&status).then_some(status)
-                }) {
-                    message = format!("HTTP {status}: {message}");
-                }
                 return Some(StreamEvent::Error {
                     message,
                     retry_after_secs: jcode_provider_core::retry_after::retry_after_body_delay(
@@ -543,10 +567,17 @@ impl OpenRouterStream {
                             .and_then(|t| t.as_u64())
                     });
 
-                // Cache creation tokens (Anthropic-style, passed through for some providers)
+                // These are aliases, not independent writes. OpenRouter's
+                // prompt total includes the nested cache write subset.
                 let cache_creation_input_tokens = usage
                     .get("cache_creation_input_tokens")
-                    .and_then(|t| t.as_u64());
+                    .and_then(Value::as_u64)
+                    .or_else(|| {
+                        usage
+                            .pointer("/prompt_tokens_details/cache_write_tokens")
+                            .and_then(Value::as_u64)
+                    })
+                    .or_else(|| usage.get("cache_write_tokens").and_then(Value::as_u64));
 
                 // Refresh cache pin when we see cache activity
                 if (cache_read_input_tokens.is_some() || cache_creation_input_tokens.is_some())

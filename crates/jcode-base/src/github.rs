@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 /// Only send this token to `api.github.com` public read endpoints.
 pub fn github_public_api_token() -> Option<String> {
     let env_token = ["GH_TOKEN", "GITHUB_TOKEN"].iter().find_map(|name| {
-        std::env::var(name)
+        jcode_env::var(name)
             .ok()
             .map(|token| token.trim().to_string())
             .filter(|token| !token.is_empty())
@@ -37,7 +37,7 @@ fn gh_cli_token() -> Option<String> {
     if !crate::auth::command_exists("gh") {
         return None;
     }
-    let output = std::process::Command::new("gh")
+    let output = jcode_env::command("gh")
         .args(["auth", "token"])
         .output()
         .ok()?;

@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+pub mod account_routing;
 pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;
@@ -11,6 +13,7 @@ pub mod models;
 pub mod openai_schema;
 pub mod pricing;
 pub mod reasoning;
+pub mod recovery;
 pub mod request_compression;
 pub mod retry_after;
 pub mod selection;
@@ -18,6 +21,13 @@ pub mod service_tier;
 pub mod transport;
 pub mod ws_deflate;
 
+pub use account_routing::{
+    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
+    oauth_account_label, order_account_candidates, rotate_account_candidates,
+};
+
+pub use jcode_message_types::ServingAuth;
+pub use jcode_message_types::cache::input_includes_cache;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -33,14 +43,14 @@ pub use auth_mode::{
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 pub use failover::{
-    FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
-    is_definitive_usage_exhaustion, is_provider_overload_message, parse_failover_prompt_message,
-    parse_http_status_message,
+    AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
+    classify_failover_error_message, is_definitive_usage_exhaustion, is_provider_overload_message,
+    parse_failover_prompt_message, parse_http_status_message,
 };
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,
     pick_next_fallback_route, pick_next_fallback_route_with_options, rank_fallback_routes,
-    route_pool_key,
+    route_pool_key, route_pool_key_for_provider,
 };
 pub use fingerprint::{log_provider_canonical_input, stable_hash_json, stable_hash_str};
 pub use models::{
@@ -48,14 +58,14 @@ pub use models::{
     DEFAULT_CONTEXT_LIMIT, DEFAULT_OPENAI_MODEL, ModelCapabilities, OPENAI_API_ONLY_PRO_MODELS,
     context_limit_for_model, context_limit_for_model_with_provider,
     context_limit_for_model_with_provider_and_cache, is_listable_model_name,
-    is_openai_api_only_pro_model, normalize_copilot_model_name,
+    is_model_picker_placeholder, is_openai_api_only_pro_model, normalize_copilot_model_name,
     provider_for_model as core_provider_for_model,
     provider_for_model_with_hint as core_provider_for_model_with_hint, provider_key_from_hint,
 };
 pub use reasoning::{
     ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
-    OPENROUTER_SELECTABLE_EFFORTS, antigravity_efforts_from_catalog, canonical_reasoning_effort,
-    inferred_reasoning_efforts, split_antigravity_model_effort,
+    OPENROUTER_SELECTABLE_EFFORTS, anthropic_selectable_efforts, antigravity_efforts_from_catalog,
+    canonical_reasoning_effort, inferred_reasoning_efforts, split_antigravity_model_effort,
 };
 pub use selection::{
     ActiveProvider, ProviderAvailability, auto_default_provider, cli_provider_arg_for_session_key,
@@ -95,11 +105,39 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether streamed reasoning and tool events only mirror a remote agent
+    /// loop. The remote side executes the calls, the client mirrors receipts.
+    fn relays_remote_agent_activity(&self) -> bool {
+        false
+    }
+
+    /// Consume images already returned by the submitting device for this
+    /// completed remote call. A text receipt alone never authorizes a file read.
+    fn take_relayed_tool_images(
+        &self,
+        _call: &jcode_message_types::ToolCall,
+        _receipt: &str,
+    ) -> Vec<jcode_tool_types::ToolImage> {
+        Vec::new()
+    }
+
+    /// Hand the agent's soft interrupt queue to a provider that owns the
+    /// agent loop, so messages the user sends mid-turn can be forwarded into
+    /// the remote loop instead of waiting for the whole turn to finish.
+    fn set_soft_interrupt_queue(&self, _queue: jcode_agent_runtime::SoftInterruptQueue) {}
+
     /// Prepare provider-specific request state before the foreground completion.
     ///
     /// The default is intentionally a no-op. Implementations must not send user
     /// input through this hook or wait for a network warmup to finish.
     async fn prewarm(&self, _tools: &[ToolDefinition], _system_static: &str) {}
+
+    /// Reject a known missing inference runtime before a relay submits a turn.
+    /// Do not probe the model or change routes. A concrete runtime can be
+    /// usable without a key or a populated model catalog.
+    fn ensure_inference_ready(&self) -> Result<()> {
+        Ok(())
+    }
 
     /// Send messages and get a streaming response.
     /// resume_session_id: Optional session ID to resume a previous conversation (provider-specific).
@@ -161,6 +199,31 @@ pub trait Provider: Send + Sync {
         "unknown".to_string()
     }
 
+    /// Model confirmed by the latest inference, when a relay knows it. This
+    /// is display metadata, never the model to persist, pin or send next.
+    fn serving_model(&self) -> Option<String> {
+        None
+    }
+
+    /// Actual upstream family behind a runtime wrapper, not the transport's
+    /// name and not an inference from the model's spelling.
+    fn serving_provider(&self) -> Option<String> {
+        None
+    }
+
+    /// Non-billing method observed by the executing transport. No credential
+    /// probes here: this can be read on the display path. Dual-auth providers
+    /// already report their authoritative credential via ModelChanged.
+    fn serving_auth_method(&self) -> Option<ServingAuth> {
+        None
+    }
+
+    /// Display name of the workspace executor selected by a relay, when
+    /// confirmed by this session's active worker. Never a routing authority.
+    fn execution_machine(&self) -> Option<String> {
+        None
+    }
+
     /// Human-readable description of the auth method the active provider will
     /// actually use for the next request (e.g. "OAuth" or "API key"), or `None`
     /// when there is no meaningful OAuth-vs-API-key distinction. UI surfaces use
@@ -209,6 +272,20 @@ pub trait Provider: Send + Sync {
         Ok(())
     }
 
+    /// Authoritative API method for relay or dual-auth runtimes whose display
+    /// name does not identify the selected upstream. Never infer a billing
+    /// identity from a generic relay name or another account's global login.
+    fn active_route_api_method(&self) -> Option<String> {
+        None
+    }
+
+    /// Stable account-pool key of the credential that served the most recent
+    /// request (e.g. `claude:work`, `anthropic-api`), when the runtime rotates
+    /// across several accounts. Display and usage attribution only.
+    fn serving_account_key(&self) -> Option<String> {
+        None
+    }
+
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
         None
@@ -230,6 +307,11 @@ pub trait Provider: Send + Sync {
 
     /// Whether this provider path can safely receive `ContentBlock::Image` inputs.
     fn supports_image_input(&self) -> bool {
+        false
+    }
+
+    /// Whether this specific model and transport understand native video input.
+    fn supports_video_input(&self) -> bool {
         false
     }
 
@@ -256,6 +338,32 @@ pub trait Provider: Send + Sync {
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
     }
+
+    /// A quality-first onboarding route is not a manual model choice.
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        self.set_route_selection(selection)?;
+        self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+        Ok(())
+    }
+
+    /// Tenant policies are independent. Retrying on the same account is not consent to rotate.
+    fn set_automatic_account_failover(&self, _enabled: bool) {}
+    /// Some(true) identifies an automatic default. None means a legacy client
+    /// whose choice is unknown, never permission to change models silently.
+    fn set_automatic_model_fallback(&self, _enabled: Option<bool>) {}
+    fn automatic_model_fallback(&self) -> bool {
+        false
+    }
+    fn set_automatic_model_fallback_for(&self, _model: &str, _method: Option<&str>) {}
+    /// Selection intent, independent of the account's current availability.
+    fn automatic_account_failover(&self) -> bool {
+        false
+    }
+    /// Change relay policy only if this model and credential are still active.
+    fn set_account_failover_for(&self, _model: &str, _method: &str, _enabled: bool) -> bool {
+        false
+    }
+    fn set_retry_recoverable_rate_limits(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
@@ -599,12 +707,24 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
     let response = provider.complete(&messages, &[], system, None).await?;
     let mut result = String::new();
     let mut usage = SimpleCompletionUsage {
+        request_provider: Some(provider_name.clone()),
         requested_model: Some(model.clone()),
         ..Default::default()
     };
     tokio::pin!(response);
 
-    while let Some(event) = response.next().await {
+    let mut refusal = None;
+    let failure = loop {
+        let Some(event) = response.next().await else {
+            match refusal {
+                Some(reason) => {
+                    break anyhow::anyhow!(
+                        "simple completion stopped by provider guardrail (stop_reason={reason})"
+                    );
+                }
+                None => return Ok((result, usage)),
+            }
+        };
         match event {
             Ok(StreamEvent::TextDelta(text)) => result.push_str(&text),
             Ok(StreamEvent::TextSuffixReplace { old_text, new_text }) => {
@@ -616,7 +736,7 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
                 cache_read_input_tokens,
                 cache_creation_input_tokens,
             }) => {
-                usage.observe(
+                usage.observe_cumulative(
                     input_tokens,
                     output_tokens,
                     cache_read_input_tokens,
@@ -630,52 +750,25 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
             }
             Ok(StreamEvent::RetryRollback { .. }) => {
                 result.clear();
-                usage = SimpleCompletionUsage {
-                    requested_model: Some(model.clone()),
-                    ..Default::default()
-                };
+                refusal = None;
+                usage.rollback_attempt();
             }
-            Ok(StreamEvent::UpstreamProvider { .. }) => {}
+            Ok(StreamEvent::InputIncludesCache(inclusive)) => {
+                usage.input_includes_cache.get_or_insert(inclusive);
+            }
             Ok(StreamEvent::MessageEnd { stop_reason })
                 if is_guardrail_stop_reason(stop_reason.as_deref()) =>
             {
-                // A refusal or content-filter stop is not a usable answer. Callers
-                // such as compaction would otherwise persist the refusal text as
-                // if it were real output (issue #2089).
-                return Err(SimpleCompletionError {
-                    usage,
-                    provider: provider_name,
-                    model,
-                    source: anyhow::anyhow!(
-                        "simple completion stopped by provider guardrail (stop_reason={})",
-                        stop_reason.as_deref().unwrap_or("")
-                    ),
-                }
-                .into());
+                // Anthropic can report usage *after* MessageEnd. Drain the
+                // trailer without accepting refusal text as a summary (#2089).
+                refusal = stop_reason;
             }
-            Ok(StreamEvent::Error { message, .. }) => {
-                return Err(SimpleCompletionError {
-                    usage,
-                    provider: provider_name,
-                    model,
-                    source: anyhow::anyhow!(message),
-                }
-                .into());
-            }
+            Ok(StreamEvent::Error { message, .. }) => break anyhow::anyhow!(message),
             Ok(_) => {}
-            Err(source) => {
-                return Err(SimpleCompletionError {
-                    usage,
-                    provider: provider_name,
-                    model,
-                    source,
-                }
-                .into());
-            }
+            Err(source) => break source,
         }
-    }
-
-    Ok((result, usage))
+    };
+    Err(SimpleCompletionError::new(failure, usage, provider_name, model).into())
 }
 
 /// True when a provider stop reason is a model-side refusal, safety, or
@@ -731,58 +824,10 @@ impl std::error::Error for SimpleCompletionError {
     }
 }
 
-/// Provider-reported usage for a non-agent completion.
-///
-/// Streams may report usage more than once (for example a start event with
-/// input tokens and a final event with output tokens). Each field keeps the
-/// latest value reported, matching how the agent turn loop treats repeated
-/// `TokenUsage` events (they are cumulative snapshots, not deltas).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SimpleCompletionUsage {
-    /// Model requested before the call, including private routing aliases.
-    pub requested_model: Option<String>,
-    /// Actual model explicitly reported by this response, never inferred.
-    pub resolved_model: Option<String>,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub cache_read_input_tokens: Option<u64>,
-    pub cache_creation_input_tokens: Option<u64>,
-}
-
-/// Normalize optional response metadata without falling back to a configured ID.
-pub fn nonempty_response_model(model: Option<&str>) -> Option<&str> {
-    model.map(str::trim).filter(|model| !model.is_empty())
-}
-
-impl SimpleCompletionUsage {
-    pub fn observe(
-        &mut self,
-        input: Option<u64>,
-        output: Option<u64>,
-        cache_read: Option<u64>,
-        cache_creation: Option<u64>,
-    ) {
-        if input.is_some() {
-            self.input_tokens = input;
-        }
-        if output.is_some() {
-            self.output_tokens = output;
-        }
-        if cache_read.is_some() {
-            self.cache_read_input_tokens = cache_read;
-        }
-        if cache_creation.is_some() {
-            self.cache_creation_input_tokens = cache_creation;
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.input_tokens.is_none()
-            && self.output_tokens.is_none()
-            && self.cache_read_input_tokens.is_none()
-            && self.cache_creation_input_tokens.is_none()
-    }
-}
+mod completion_usage;
+pub use completion_usage::{
+    SimpleCompletionUsage, display_response_model, nonempty_response_model,
+};
 
 /// Premium request conservation mode for Copilot-compatible providers.
 /// 0 = normal (every user message is premium)
@@ -842,9 +887,9 @@ pub use native_tool_result::{NativeToolResult, NativeToolResultPayload, NativeTo
 pub const JCODE_USER_AGENT: &str = concat!("jcode/", env!("CARGO_PKG_VERSION"));
 #[path = "lib_http_client.rs"]
 mod http_client;
-pub use http_client::fresh_transport_client;
 pub use http_client::http_error_body;
 pub use http_client::shared_http_client;
+pub use http_client::{fresh_http1_transport_client, fresh_transport_client};
 
 #[derive(Debug, Clone)]
 pub struct NativeCompactionResult {
@@ -910,7 +955,7 @@ pub enum RuntimeKey {
 }
 
 impl RuntimeKey {
-    pub fn from_api_method(api_method: &ModelRouteApiMethod, _provider_label: &str) -> Self {
+    pub fn from_api_method(api_method: &ModelRouteApiMethod, provider_label: &str) -> Self {
         match api_method {
             ModelRouteApiMethod::JcodeSubscription => Self::JcodeSubscription,
             ModelRouteApiMethod::ClaudeOAuth => Self::ClaudeOAuth,
@@ -925,13 +970,18 @@ impl RuntimeKey {
             ModelRouteApiMethod::Cursor => Self::Cursor,
             ModelRouteApiMethod::Bedrock => Self::Bedrock,
             ModelRouteApiMethod::CodeAssistOAuth => Self::CodeAssistOAuth,
-            ModelRouteApiMethod::AntigravityHttps => Self::Antigravity,
+            ModelRouteApiMethod::Antigravity => Self::Antigravity,
             ModelRouteApiMethod::RemoteCatalog => Self::RemoteCatalog,
             ModelRouteApiMethod::Current => Self::Current,
             ModelRouteApiMethod::GrokBuild => Self::GrokBuild,
-            ModelRouteApiMethod::Other(method) => Self::Other {
-                method: method.clone(),
-            },
+            ModelRouteApiMethod::Other(method) => {
+                match ModelRouteApiMethod::parse_for_provider(method, provider_label) {
+                    ModelRouteApiMethod::Antigravity => Self::Antigravity,
+                    _ => Self::Other {
+                        method: method.clone(),
+                    },
+                }
+            }
         }
     }
 
@@ -1084,29 +1134,22 @@ pub enum ModelRouteApiMethod {
     OpenAIOAuth,
     OpenAIApiKey,
     OpenRouter,
-    OpenAiCompatible { profile_id: Option<String> },
+    OpenAiCompatible {
+        profile_id: Option<String>,
+    },
     Copilot,
     Cursor,
     Bedrock,
     CodeAssistOAuth,
-    AntigravityHttps,
+    /// Antigravity's own transport. Legacy catalogs spell it `https`; the
+    /// official agy runtime reports `acp` (and older builds `cli`). The latter
+    /// two are generic words, so they only resolve here through
+    /// [`ModelRouteApiMethod::parse_for_provider`] with an Antigravity label.
+    Antigravity,
     RemoteCatalog,
     Current,
     GrokBuild,
     Other(String),
-}
-
-/// Account-qualified OAuth method, preserving the case-sensitive saved label.
-pub fn oauth_account_label(method: &str) -> Option<&str> {
-    let (base, label) = method.trim().split_once('@')?;
-    if !matches!(base, "claude-oauth" | "openai-oauth")
-        || label.is_empty()
-        || label.contains([':', '@'])
-        || label.chars().any(char::is_control)
-    {
-        return None;
-    }
-    Some(label)
 }
 
 impl ModelRouteApiMethod {
@@ -1143,7 +1186,7 @@ impl ModelRouteApiMethod {
             "cursor" => Self::Cursor,
             "bedrock" => Self::Bedrock,
             "code-assist-oauth" => Self::CodeAssistOAuth,
-            "https" => Self::AntigravityHttps,
+            "https" => Self::Antigravity,
             "remote-catalog" => Self::RemoteCatalog,
             "current" => Self::Current,
             _ => {
@@ -1156,6 +1199,24 @@ impl ModelRouteApiMethod {
                     Self::Other(trimmed.to_string())
                 }
             }
+        }
+    }
+
+    /// Parse a route's api_method in the context of the provider that emitted
+    /// it. Antigravity's official ACP transport reports the generic `acp`
+    /// (older agy builds: `cli`), which must keep Antigravity's runtime, pool
+    /// and catalog identity instead of degrading to [`Self::Other`]. Without
+    /// the provider label those words stay generic so another ACP agent is
+    /// never mistaken for Antigravity.
+    pub fn parse_for_provider(value: &str, provider_label: &str) -> Self {
+        match Self::parse(value) {
+            Self::Other(method)
+                if matches!(method.to_ascii_lowercase().as_str(), "acp" | "cli")
+                    && parse_provider_hint(provider_label) == Some(ActiveProvider::Antigravity) =>
+            {
+                Self::Antigravity
+            }
+            parsed => parsed,
         }
     }
 
@@ -1212,7 +1273,7 @@ impl ModelRouteApiMethod {
             Self::Copilot => "copilot".to_string(),
             Self::Cursor => "cursor".to_string(),
             Self::Bedrock => "bedrock".to_string(),
-            Self::AntigravityHttps => "https".to_string(),
+            Self::Antigravity => "https".to_string(),
             Self::RemoteCatalog => "remote-catalog".to_string(),
             Self::Current => "current".to_string(),
             Self::GrokBuild => "grok-build-acp".to_string(),
@@ -1344,7 +1405,7 @@ pub fn model_route_metadata_is_recommended(
 
 impl ModelRoute {
     pub fn api_method_kind(&self) -> ModelRouteApiMethod {
-        ModelRouteApiMethod::parse(&self.api_method)
+        ModelRouteApiMethod::parse_for_provider(&self.api_method, &self.provider)
     }
 
     pub fn estimated_reference_cost_micros(&self) -> Option<u64> {
@@ -1429,148 +1490,12 @@ impl ResolvedCredential {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteBillingKind {
-    Metered,
-    Subscription,
-    IncludedQuota,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteCostSource {
-    PublicApiPricing,
-    PublicPlanPricing,
-    RuntimePlan,
-    OpenRouterEndpoint,
-    OpenRouterCatalog,
-    /// Live models.dev pricing catalog (https://models.dev/api.json).
-    ModelsDevCatalog,
-    Heuristic,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteCostConfidence {
-    Exact,
-    High,
-    Medium,
-    Low,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RouteCheapnessEstimate {
-    pub billing_kind: RouteBillingKind,
-    pub source: RouteCostSource,
-    pub confidence: RouteCostConfidence,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub monthly_price_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub included_requests_per_month: Option<u64>,
-    pub reference_input_tokens: u64,
-    pub reference_output_tokens: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimated_reference_cost_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-impl RouteCheapnessEstimate {
-    pub fn metered(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        input_price_per_mtok_micros: u64,
-        output_price_per_mtok_micros: u64,
-        cache_read_price_per_mtok_micros: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::Metered,
-            source,
-            confidence,
-            monthly_price_micros: None,
-            input_price_per_mtok_micros: Some(input_price_per_mtok_micros),
-            output_price_per_mtok_micros: Some(output_price_per_mtok_micros),
-            cache_read_price_per_mtok_micros,
-            included_requests_per_month: None,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros: Some(reference_request_cost_micros(
-                input_price_per_mtok_micros,
-                output_price_per_mtok_micros,
-            )),
-            note: note.into(),
-        }
-    }
-
-    pub fn subscription(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        monthly_price_micros: u64,
-        included_requests_per_month: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::Subscription,
-            source,
-            confidence,
-            monthly_price_micros: Some(monthly_price_micros),
-            input_price_per_mtok_micros: None,
-            output_price_per_mtok_micros: None,
-            cache_read_price_per_mtok_micros: None,
-            included_requests_per_month,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros: included_requests_per_month
-                .map(|count| monthly_price_micros / count.max(1)),
-            note: note.into(),
-        }
-    }
-
-    pub fn included_quota(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        monthly_price_micros: u64,
-        included_requests_per_month: Option<u64>,
-        estimated_reference_cost_micros: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::IncludedQuota,
-            source,
-            confidence,
-            monthly_price_micros: Some(monthly_price_micros),
-            input_price_per_mtok_micros: None,
-            output_price_per_mtok_micros: None,
-            cache_read_price_per_mtok_micros: None,
-            included_requests_per_month,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros,
-            note: note.into(),
-        }
-    }
-}
-
-fn reference_request_cost_micros(
-    input_price_per_mtok_micros: u64,
-    output_price_per_mtok_micros: u64,
-) -> u64 {
-    input_price_per_mtok_micros.saturating_mul(CHEAPNESS_REFERENCE_INPUT_TOKENS) / 1_000_000
-        + output_price_per_mtok_micros.saturating_mul(CHEAPNESS_REFERENCE_OUTPUT_TOKENS) / 1_000_000
-}
+mod route_pricing;
+pub use route_pricing::{
+    RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
+};
 
 #[cfg(test)]
-#[path = "saved_account_route_tests.rs"]
 mod saved_account_route_tests;
 
 #[cfg(test)]

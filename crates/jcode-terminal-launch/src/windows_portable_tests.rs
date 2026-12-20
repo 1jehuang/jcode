@@ -96,3 +96,23 @@ fn production_shared_launcher_honors_configured_terminal_before_cmd_fallback() {
     assert!(result);
     assert_eq!(attempted, expected_attempts);
 }
+
+#[test]
+fn windows_terminal_receives_the_project_directory_as_a_single_argument() {
+    let cwd = Path::new(r"C:\My Projects\portable");
+    let exe = r"C:\My Tools\jcode.exe";
+    let command = TerminalCommand::new(exe, vec!["--fresh-spawn".into()]).title("jcode");
+    let cmd = build_spawn_command("wt", &command, cwd).unwrap();
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "new-tab",
+            "--title",
+            "jcode",
+            "-d",
+            cwd.to_str().unwrap(),
+            exe,
+            "--fresh-spawn"
+        ]
+    );
+}

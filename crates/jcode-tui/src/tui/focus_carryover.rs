@@ -28,7 +28,7 @@ fn marker_matches(value: Option<&str>, pid: u32) -> bool {
 }
 
 fn environment_marker_matches(name: &str, pid: u32) -> bool {
-    match std::env::var(name) {
+    match jcode_env::var(name) {
         Ok(value) => marker_matches(Some(&value), pid),
         Err(std::env::VarError::NotPresent) => false,
         Err(std::env::VarError::NotUnicode(_)) => {
@@ -47,7 +47,7 @@ pub(crate) fn record(focused: bool) {
     }
     confirm();
     if focused {
-        if std::env::var_os(UNFOCUSED_ENV).is_some() {
+        if jcode_env::var_os(UNFOCUSED_ENV).is_some() {
             crate::env::remove_var(UNFOCUSED_ENV);
         }
     } else {

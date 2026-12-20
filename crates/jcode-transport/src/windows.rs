@@ -133,20 +133,10 @@ impl Stream {
         // connected synchronously, the server's connect future will resolve
         // on the first poll.
         use std::future::Future;
-        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-        fn dummy_raw_waker() -> RawWaker {
-            fn no_op(_: *const ()) {}
-            fn clone(p: *const ()) -> RawWaker {
-                RawWaker::new(p, &VTABLE)
-            }
-            const VTABLE: RawWakerVTable = RawWakerVTable::new(clone, no_op, no_op, no_op);
-            RawWaker::new(std::ptr::null(), &VTABLE)
-        }
-        let waker = unsafe { Waker::from_raw(dummy_raw_waker()) };
-        let mut cx = Context::from_waker(&waker);
-        let mut fut = server.connect();
-        let pinned = unsafe { std::pin::Pin::new_unchecked(&mut fut) };
-        match pinned.poll(&mut cx) {
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        let poll = std::pin::pin!(server.connect()).poll(&mut cx);
+        match poll {
             Poll::Ready(Ok(())) => {}
             Poll::Ready(Err(e)) => return Err(e),
             Poll::Pending => {
@@ -154,7 +144,6 @@ impl Stream {
                 // Drop the future and proceed - the pipe is still usable.
             }
         }
-        drop(fut);
 
         Ok((Stream::Server(server), Stream::Client(client)))
     }
@@ -316,8 +305,8 @@ struct SyncPipeState {
 
 impl SyncStream {
     pub fn connect(path: &Path) -> io::Result<Self> {
+        use jcode_sys::windows::overlapped::FILE_FLAG_OVERLAPPED;
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
 
         let handle = std::fs::OpenOptions::new()
             .read(true)
@@ -357,10 +346,6 @@ impl SyncStream {
     /// Like socket shutdown this affects all clones, and is irreversible.
     /// Named pipes do not support independent read/write half shutdown here.
     pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
-        use windows_sys::Win32::System::IO::CancelIoEx;
-
         if how != std::net::Shutdown::Both {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -371,14 +356,7 @@ impl SyncStream {
         state.shutdown = true;
         // Keep the submission gate locked until cancellation is requested so
         // no request can slip between the shutdown check and CancelIoEx.
-        let canceled = unsafe { CancelIoEx(self.inner.handle.as_raw_handle(), std::ptr::null()) };
-        if canceled == 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
-                return Err(error);
-            }
-        }
-        Ok(())
+        jcode_sys::windows::overlapped::cancel_all(&self.inner.handle)
     }
 
     fn state(&self) -> io::Result<std::sync::MutexGuard<'_, SyncPipeState>> {
@@ -390,167 +368,27 @@ impl SyncStream {
 
     fn transfer(
         &self,
-        reading: bool,
-        start: impl FnOnce(
-            windows_sys::Win32::Foundation::HANDLE,
-            *mut windows_sys::Win32::System::IO::OVERLAPPED,
-        ) -> windows_sys::Win32::Foundation::BOOL,
+        transfer: jcode_sys::windows::overlapped::Transfer<'_>,
     ) -> io::Result<usize> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, ERROR_MORE_DATA};
+        use jcode_sys::windows::overlapped::{Gate, Transfer};
 
-        let mut operation = SyncPipeOperation::new(&self.inner.handle)?;
-        let state = self.state()?;
-        if state.shutdown {
-            return if reading {
-                Ok(0)
-            } else {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe shut down"))
-            };
-        }
-        let timeout = if reading { state.read_timeout } else { None };
-        // The caller borrows its buffer for this entire blocking call. The
-        // boxed OVERLAPPED and owned event remain stable through completion.
-        let started = start(
-            self.inner.handle.as_raw_handle(),
-            operation.overlapped.get(),
-        );
-        if started == 0 {
-            let error = io::Error::last_os_error();
-            match error.raw_os_error() {
-                Some(code) if code == ERROR_IO_PENDING as i32 => operation.pending = true,
-                // Message-mode reads may complete with a valid short buffer.
-                Some(code) if code == ERROR_MORE_DATA as i32 => {}
-                _ => return Err(error),
-            }
-        }
-        drop(state);
-        operation.complete(timeout)
-    }
-}
-
-/// RAII cancellation is essential: even an error waiting for the event must
-/// drain pending I/O before its OVERLAPPED, event, or caller's buffer is freed.
-struct SyncPipeOperation<'a> {
-    handle: &'a std::fs::File,
-    event: std::os::windows::io::OwnedHandle,
-    // The kernel mutates this while requests are pending. Never manufacture a
-    // Rust reference to the contents during that time.
-    overlapped: Box<std::cell::UnsafeCell<windows_sys::Win32::System::IO::OVERLAPPED>>,
-    pending: bool,
-}
-
-impl<'a> SyncPipeOperation<'a> {
-    fn new(handle: &'a std::fs::File) -> io::Result<Self> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::System::Threading::CreateEventW;
-
-        // A distinct manual-reset event per operation permits simultaneous
-        // reads and writes on the same pipe handle.
-        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-        if event.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let event = unsafe { OwnedHandle::from_raw_handle(event) };
-        let mut overlapped: windows_sys::Win32::System::IO::OVERLAPPED =
-            unsafe { std::mem::zeroed() };
-        overlapped.hEvent = event.as_raw_handle();
-        Ok(Self {
-            handle,
-            event,
-            overlapped: Box::new(std::cell::UnsafeCell::new(overlapped)),
-            pending: false,
-        })
-    }
-
-    fn cancel(&self) {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::IO::CancelIoEx;
-        // Cancellation can race normal completion (ERROR_NOT_FOUND). Either
-        // way GetOverlappedResult must observe completion before cleanup.
-        unsafe { CancelIoEx(self.handle.as_raw_handle(), self.overlapped.get()) };
-    }
-
-    fn complete(&mut self, timeout: Option<std::time::Duration>) -> io::Result<usize> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::{
-            ERROR_MORE_DATA, ERROR_OPERATION_ABORTED, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-        };
-        use windows_sys::Win32::System::IO::GetOverlappedResult;
-        use windows_sys::Win32::System::Threading::WaitForSingleObject;
-
-        let mut timed_out = false;
-        if self.pending
-            && let Some(timeout) = timeout
-        {
-            let start = std::time::Instant::now();
-            loop {
-                // Round up sub-millisecond waits and never turn a finite
-                // timeout into INFINITE. Long timeouts are waited in chunks.
-                let remaining = timeout.saturating_sub(start.elapsed());
-                let millis = if remaining.is_zero() {
-                    0
-                } else {
-                    remaining
-                        .as_millis()
-                        .saturating_add(1)
-                        .min(u128::from(u32::MAX - 1)) as u32
-                };
-                let result = unsafe { WaitForSingleObject(self.event.as_raw_handle(), millis) };
-                match result {
-                    WAIT_OBJECT_0 => break,
-                    WAIT_TIMEOUT if start.elapsed() < timeout => continue,
-                    WAIT_TIMEOUT => {
-                        timed_out = true;
-                        self.cancel();
-                        break;
-                    }
-                    WAIT_FAILED => return Err(io::Error::last_os_error()),
-                    _ => return Err(io::Error::other("unexpected named-pipe wait result")),
+        let reading = matches!(transfer, Transfer::Read(_));
+        let result =
+            jcode_sys::windows::overlapped::transfer(&self.inner.handle, transfer, || {
+                let state = self.state()?;
+                if state.shutdown {
+                    return Ok(Gate::Skip);
                 }
-            }
-        }
-        let mut transferred = 0;
-        // Even after CancelIoEx, wait for terminal completion. Windows does
-        // not promise cancellation is instantaneous, so abandoning this wait
-        // at a deadline would leave the kernel using freed Rust memory.
-        let succeeded = unsafe {
-            GetOverlappedResult(
-                self.handle.as_raw_handle(),
-                self.overlapped.get(),
-                &mut transferred,
-                1,
-            )
-        };
-        self.pending = false;
-        if succeeded != 0 {
-            return Ok(transferred as usize);
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(code) if code == ERROR_MORE_DATA as i32 => Ok(transferred as usize),
-            Some(code) if code == ERROR_OPERATION_ABORTED as i32 => Err(io::Error::new(
-                if timed_out {
-                    io::ErrorKind::TimedOut
-                } else {
-                    io::ErrorKind::Interrupted
-                },
-                if timed_out {
-                    "named-pipe read timed out"
-                } else {
-                    "named-pipe operation canceled"
-                },
-            )),
-            _ => Err(error),
-        }
-    }
-}
-
-impl Drop for SyncPipeOperation<'_> {
-    fn drop(&mut self) {
-        if self.pending {
-            self.cancel();
-            let _ = self.complete(None);
+                let timeout = if reading { state.read_timeout } else { None };
+                Ok(Gate::Proceed {
+                    guard: state,
+                    timeout,
+                })
+            })?;
+        match result {
+            Some(transferred) => Ok(transferred),
+            None if reading => Ok(0),
+            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe shut down")),
         }
     }
 }
@@ -560,21 +398,11 @@ impl io::Read for SyncStream {
         use windows_sys::Win32::Foundation::{
             ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_PIPE_NOT_CONNECTED,
         };
-        use windows_sys::Win32::Storage::FileSystem::ReadFile;
 
         if buf.is_empty() {
             return Ok(0);
         }
-        let len = buf.len().min(u32::MAX as usize) as u32;
-        let result = self.transfer(true, |handle, overlapped| unsafe {
-            ReadFile(
-                handle,
-                buf.as_mut_ptr(),
-                len,
-                std::ptr::null_mut(),
-                overlapped,
-            )
-        });
+        let result = self.transfer(jcode_sys::windows::overlapped::Transfer::Read(buf));
         match result {
             Err(error)
                 if matches!(error.raw_os_error(), Some(code) if
@@ -590,15 +418,10 @@ impl io::Read for SyncStream {
 
 impl io::Write for SyncStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        use windows_sys::Win32::Storage::FileSystem::WriteFile;
-
         if buf.is_empty() {
             return Ok(0);
         }
-        let len = buf.len().min(u32::MAX as usize) as u32;
-        self.transfer(false, |handle, overlapped| unsafe {
-            WriteFile(handle, buf.as_ptr(), len, std::ptr::null_mut(), overlapped)
-        })
+        self.transfer(jcode_sys::windows::overlapped::Transfer::Write(buf))
     }
 
     fn flush(&mut self) -> io::Result<()> {

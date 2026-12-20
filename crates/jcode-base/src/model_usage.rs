@@ -376,10 +376,16 @@ pub fn serving_route(provider: &dyn Provider, selected_method: Option<&str>) -> 
             } else {
                 jcode_provider_core::model_route_provider_labels_match(&route.provider, &display)
             };
+            // The official catalog uses ACP/CLI while older catalogs used HTTPS.
+            // A Gemini model name alone cannot identify the serving runtime.
+            let antigravity_route = provider_name == "antigravity"
+                && jcode_provider_core::RuntimeKey::from_api_method(&method, &route.provider)
+                    == jcode_provider_core::RuntimeKey::Antigravity;
             same_provider
-                && expected_method
-                    .as_ref()
-                    .is_none_or(|expected| method == *expected)
+                && (antigravity_route
+                    || expected_method
+                        .as_ref()
+                        .is_none_or(|expected| method == *expected))
         })
         .collect();
     if candidates.len() > 1
@@ -477,7 +483,7 @@ mod tests {
     fn usage_aggregate_enrichment_tracks_external_writes_and_unknown_failures() {
         let _guard = crate::storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         assert!(
             usage_aggregate().is_err(),

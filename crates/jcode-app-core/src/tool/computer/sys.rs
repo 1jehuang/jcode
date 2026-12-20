@@ -4,13 +4,12 @@ use super::osa;
 use anyhow::{Result, bail};
 use jcode_tool_types::ToolOutput;
 use serde_json::json;
-use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 pub fn get_clipboard() -> Result<ToolOutput> {
     // pbpaste is the most reliable text read.
-    let out = Command::new("/usr/bin/pbpaste")
+    let out = jcode_env::command("/usr/bin/pbpaste")
         .output()
         .map_err(|e| anyhow::anyhow!("failed to run pbpaste: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -19,7 +18,7 @@ pub fn get_clipboard() -> Result<ToolOutput> {
 
 pub fn set_clipboard(text: &str) -> Result<ToolOutput> {
     use std::io::Write;
-    let mut child = Command::new("/usr/bin/pbcopy")
+    let mut child = jcode_env::command("/usr/bin/pbcopy")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| anyhow::anyhow!("failed to run pbcopy: {e}"))?;
@@ -129,13 +128,13 @@ end tell
 
 /// Read common system state (battery, display brightness, focus, etc.).
 pub fn system_state() -> Result<ToolOutput> {
-    let battery = Command::new("/usr/bin/pmset")
+    let battery = jcode_env::command("/usr/bin/pmset")
         .args(["-g", "batt"])
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    let date = Command::new("/bin/date")
+    let date = jcode_env::command("/bin/date")
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -153,7 +152,7 @@ pub fn set_brightness(level: f64) -> Result<ToolOutput> {
     // Try the `brightness` homebrew tool first.
     for path in ["/opt/homebrew/bin/brightness", "/usr/local/bin/brightness"] {
         if std::path::Path::new(path).exists() {
-            let ok = Command::new(path)
+            let ok = jcode_env::command(path)
                 .arg(format!("{level}"))
                 .status()
                 .map(|s| s.success())

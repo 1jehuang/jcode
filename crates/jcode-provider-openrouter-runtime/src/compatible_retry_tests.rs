@@ -43,7 +43,7 @@ fn every_5xx_status_including_529_is_retryable() {
 
 #[test]
 fn server_error_hint_points_at_provider_not_network() {
-    let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3");
+    let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3", "");
     assert!(hint.contains("overloaded"), "{hint}");
     assert!(!hint.contains("check network"), "{hint}");
 }
@@ -199,12 +199,14 @@ fn openference_429_body_delay_flows_to_retry_loop() {
             },
             false,
             "conv",
-            &serde_json::json!({"model": "glm-5.3", "messages": [], "stream": true}),
+            &mut serde_json::json!({"model": "glm-5.3", "messages": [], "stream": true}),
+            false, // No default output-limit correction.
             false, // Not Azure Responses.
             tx,
             Arc::new(Mutex::new(None)),
             "glm-5.3".to_string(),
             false, // Exercise chat-completions, not the Responses API.
+            &mut AttemptUsage::default(),
         )
         .await
         .expect_err("429 must surface as an error");
@@ -273,12 +275,14 @@ fn billing_402_stays_fatal_but_carries_reset_delay() {
             },
             false,
             "conv",
-            &serde_json::json!({"model": "glm-5.3", "messages": [], "stream": true}),
+            &mut serde_json::json!({"model": "glm-5.3", "messages": [], "stream": true}),
+            false, // No default output-limit correction.
             false, // Not Azure Responses.
             tx,
             Arc::new(Mutex::new(None)),
             "glm-5.3".to_string(),
             false, // Exercise chat-completions, not the Responses API.
+            &mut AttemptUsage::default(),
         )
         .await
         .expect_err("402 must surface as an error");
@@ -450,7 +454,7 @@ fn run_with_failing_first_attempt(first_body: String, cancel_on_rollback: bool) 
                 Client::new(), format!("http://{addr}/v1"),
                 ProviderAuth::None { label: "test".into() }, false, "conv".into(),
                 serde_json::json!({"model":"ntl/claude","messages":[],"stream":true}),
-                false, tx, Arc::new(Mutex::new(None)), "ntl/claude".into(), false,
+                false, tx, Arc::new(Mutex::new(None)), "ntl/claude".into(), false, None,
             ).await;
         });
         let mut result = RetryRun { text: String::new(), errors: Vec::new(), rollbacks: 0, connections: 0 };
@@ -568,7 +572,7 @@ fn provider_overload_529_is_retryable() {
         "openai-compatible stream error\n  error: we're experiencing heavy usage right now"
     ));
     // Hint names the provider, not the network.
-    let hint = http_status_hint(529, "https://api.openference.com/v1", "glm-5.3");
+    let hint = http_status_hint(529, "https://api.openference.com/v1", "glm-5.3", "");
     assert!(hint.contains("overloaded"), "{hint}");
     assert!(!hint.contains("network connectivity"), "{hint}");
 }
@@ -588,7 +592,7 @@ fn unavailable_429_gets_the_outage_hint_not_the_rate_limit_hint() {
     assert_eq!(via_proxy, PROVIDER_OUTAGE_HINT);
     // A real rate limit keeps the rate-limit hint.
     let limited = r#"{"error":"Rate limit exceeded. Too many requests per minute."}"#;
-    let rate_limit_hint = http_status_hint(429, api, "glm-5.3");
+    let rate_limit_hint = http_status_hint(429, api, "glm-5.3", "");
     assert_eq!(response_hint(429, limited, api, "glm-5.3"), rate_limit_hint);
     assert_eq!(response_hint(429, "", api, "glm-5.3"), rate_limit_hint);
 }
@@ -597,22 +601,24 @@ fn unavailable_429_gets_the_outage_hint_not_the_rate_limit_hint() {
 /// not send the user to check their network.
 #[test]
 fn status_hint_names_billing_for_402_not_network() {
-    let hint = http_status_hint(402, "https://apiduck.servepics.com/v1", "glm-5.3");
+    let hint = http_status_hint(402, "https://apiduck.servepics.com/v1", "glm-5.3", "");
     assert!(hint.contains("billing limit"), "{hint}");
     assert!(hint.contains("/model"), "{hint}");
     assert!(!hint.contains("network connectivity"), "{hint}");
 
     for status in [401u16, 403] {
-        let hint = http_status_hint(status, "https://api.example.com/v1", "m");
+        let hint = http_status_hint(status, "https://api.example.com/v1", "m", "");
         assert!(hint.contains("API key"), "{status}: {hint}");
         assert!(!hint.contains("network connectivity"), "{status}: {hint}");
     }
-    assert!(http_status_hint(404, "https://api.example.com/v1", "m").contains("/v1"));
+    assert!(http_status_hint(404, "https://api.example.com/v1", "m", "").contains("/v1"));
     // Local servers keep their own advice (e.g. `ollama pull` for a 404).
-    assert!(http_status_hint(404, "http://localhost:11434/v1", "llama3.2").contains("ollama pull"));
+    assert!(
+        http_status_hint(404, "http://localhost:11434/v1", "llama3.2", "").contains("ollama pull")
+    );
     // Server errors keep the endpoint-specific advice.
     assert!(
-        http_status_hint(503, "http://localhost:11434/v1", "llama3.2").contains("ollama serve")
+        http_status_hint(503, "http://localhost:11434/v1", "llama3.2", "").contains("ollama serve")
     );
 }
 
