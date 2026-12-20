@@ -142,6 +142,8 @@ mod tests {
 
     fn request() -> ProcessingMessage {
         ProcessingMessage {
+            prepared_agent: None,
+            success_status: "ready",
             inline_html: false,
             jarvis_voice: false,
             id: 10,
