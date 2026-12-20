@@ -3,6 +3,9 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
+#[path = "client_lifecycle_tests/video_delivery.rs"]
+mod video_delivery;
+
 #[derive(Clone, Default)]
 struct ContinuationProvider {
     calls: Arc<AtomicUsize>,
@@ -157,7 +160,7 @@ fn daemon_connections(
 }
 
 fn daemon_connections_with_state(
-    provider: ContinuationProvider,
+    provider: impl Provider + Clone + 'static,
     sessions: SessionAgents,
     client_connections: Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
     swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
