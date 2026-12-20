@@ -254,6 +254,12 @@ impl Agent {
         self.session.enable_account_failover(self.provider.as_ref())
     }
 
+    pub(crate) fn enable_account_failover_from_phone(&mut self) -> Result<()> {
+        self.ensure_session_lease()?;
+        self.session
+            .enable_account_failover_from_phone(self.provider.as_ref())
+    }
+
     pub fn set_model(&mut self, model: &str) -> Result<()> {
         self.set_inherited_model(model, None)
     }
