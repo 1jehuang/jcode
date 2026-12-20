@@ -306,6 +306,8 @@ root session, not a workstation daemon. A worker requires a live attached device
 and stays pinned to that named environment across reconnects. It inherits the
 provider route, runs with a restricted tool set, and consumes the same tenant's
 session-hour allowance. At most eight workers per tenant per gateway run at once.
+Completed, failed and stopped workers remain available for status and reports.
+They do not count against capacity, and there is no lifetime worker count limit.
 Only the coordinator can spawn, stop and wait. List, status and direct messages
 are room-local. Cross-room targeting, model overrides and nested spawn are not
 supported. A hosted spawn also inherits the attached workspace. Omit `model`
