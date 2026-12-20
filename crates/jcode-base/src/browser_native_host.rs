@@ -94,7 +94,7 @@ pub(super) fn register_windows_native_host_manifest(
 ) -> Result<()> {
     for root in kind.windows_native_host_registry_roots() {
         let key = format!(r"{}\{}", root, NATIVE_HOST_NAME);
-        let output = std::process::Command::new("reg")
+        let output = jcode_env::command("reg")
             .args([
                 "add",
                 &key,
@@ -129,7 +129,7 @@ pub(super) fn native_messaging_hosts_dirs_for(kind: BrowserKind) -> Result<Vec<P
     let mut dirs = kind.native_messaging_dirs();
     if kind.family() == BrowserFamily::Chromium {
         dirs.extend(extra_native_messaging_dirs(
-            std::env::var_os("JCODE_BROWSER_NATIVE_HOST_DIRS").as_deref(),
+            jcode_env::var_os("JCODE_BROWSER_NATIVE_HOST_DIRS").as_deref(),
         ));
     }
     if dirs.is_empty() {

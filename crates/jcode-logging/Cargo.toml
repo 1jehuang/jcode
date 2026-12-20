@@ -9,8 +9,12 @@ name = "jcode_logging"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt"] }
 jcode-core = { path = "../jcode-core" }
 jcode-storage = { path = "../jcode-storage" }
+
+[lints]
+workspace = true

@@ -84,7 +84,7 @@ mod tests {
                 }
             }
         }
-        let _home = Home(std::env::var_os("JCODE_HOME"));
+        let _home = Home(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", home.path());
         let ctx = ToolContext {
             session_id: "stats_test".into(),

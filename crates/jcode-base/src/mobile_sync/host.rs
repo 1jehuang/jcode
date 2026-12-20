@@ -2,9 +2,9 @@ use std::path::Path;
 
 /// `cloud` when running on a Jcode Cloud machine, `local` otherwise.
 pub fn session_source() -> &'static str {
-    if std::env::var_os("JCODE_CLOUD_ENV_SESSION").is_some()
-        || std::env::var_os("JCODE_CLOUD_MACHINE").is_some()
-        || std::env::var("JCODE_SERVER_NAME").as_deref() == Ok("jcode-cloud")
+    if jcode_env::var_os("JCODE_CLOUD_ENV_SESSION").is_some()
+        || jcode_env::var_os("JCODE_CLOUD_MACHINE").is_some()
+        || jcode_env::var("JCODE_SERVER_NAME").as_deref() == Ok("jcode-cloud")
         || Path::new("/opt/jcode-cloud/ready").exists()
     {
         "cloud"
@@ -14,7 +14,7 @@ pub fn session_source() -> &'static str {
 }
 
 pub(crate) fn host_name() -> Option<String> {
-    std::env::var_os("HOSTNAME")
+    jcode_env::var_os("HOSTNAME")
         .map(|value| value.to_string_lossy().into_owned())
         .or_else(|| match std::fs::read_to_string("/etc/hostname") {
             Ok(value) => Some(value),
@@ -26,4 +26,9 @@ pub(crate) fn host_name() -> Option<String> {
         })
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// Presence and layout must use exactly the same machine identifier.
+pub(crate) fn machine_name() -> String {
+    host_name().unwrap_or_else(|| "computer".to_string())
 }

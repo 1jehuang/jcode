@@ -165,7 +165,7 @@ fn local_popout_uses_shared_launcher_command_but_ssh_remains_client_mode() {
 #[test]
 fn swarm_popout_daemon_client_preserves_runtime_and_ssh_stays_context_free() {
     const CHILD: &str = "JCODE_TEST_SWARM_POPOUT_CHILD";
-    let scenario = std::env::var(CHILD).ok();
+    let scenario = jcode_env::var(CHILD).ok();
     if scenario.is_none() {
         let wrapper_home = tempfile::tempdir().expect("disposable wrapper home");
         let test_name = std::thread::current()
@@ -179,7 +179,7 @@ fn swarm_popout_daemon_client_preserves_runtime_and_ssh_stays_context_free() {
             std::fs::create_dir_all(&jcode_home).expect("create disposable JCODE_HOME");
             std::fs::create_dir_all(&runtime).expect("create disposable runtime");
             let socket = runtime.join("connected.sock");
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            let mut command = jcode_env::command(std::env::current_exe().unwrap());
             command
                 .args(["--exact", &test_name, "--nocapture"])
                 .env_clear()
@@ -290,9 +290,9 @@ fn swarm_popout_daemon_client_preserves_runtime_and_ssh_stays_context_free() {
         assert!(context.client_terminal_env.is_empty());
         println!("SWARM_POPOUT_ssh_VERIFIED");
     } else {
-        let runtime = std::env::var("JCODE_RUNTIME_DIR").unwrap();
-        let home = std::env::var("JCODE_HOME").unwrap();
-        let socket = std::env::var("JCODE_SOCKET").unwrap();
+        let runtime = jcode_env::var("JCODE_RUNTIME_DIR").unwrap();
+        let home = jcode_env::var("JCODE_HOME").unwrap();
+        let socket = jcode_env::var("JCODE_SOCKET").unwrap();
         let runtime_value = |key: &str| {
             context
                 .runtime_env

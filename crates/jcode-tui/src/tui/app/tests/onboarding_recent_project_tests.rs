@@ -1,6 +1,6 @@
 fn seed_onboarding_git_project(app: &mut App) -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("temporary project");
-    let status = std::process::Command::new("git")
+    let status = jcode_env::command("git")
         .args(["init", "-q"])
         .arg(directory.path())
         .status()
