@@ -664,9 +664,14 @@ impl Agent {
                         content,
                         display_role,
                         client_ids,
+                        local_attachments,
                     } => {
-                        let event =
-                            self.record_relayed_soft_interrupt(content, display_role, client_ids);
+                        let event = self.record_relayed_soft_interrupt(
+                            content,
+                            display_role,
+                            client_ids,
+                            local_attachments.0,
+                        );
                         if print_output
                             && let ServerEvent::SoftInterruptInjected {
                                 content,

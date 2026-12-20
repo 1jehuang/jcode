@@ -822,6 +822,18 @@ pub enum ServingAuth {
     Unknown,
 }
 
+/// Originals held by the submitting relay, never part of a gateway receipt.
+#[derive(Clone, Default)]
+pub struct RelayedAttachments(pub Vec<(String, String)>);
+
+impl std::fmt::Debug for RelayedAttachments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RelayedAttachments")
+            .field(&self.0.len())
+            .finish()
+    }
+}
+
 /// Streaming event from provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
@@ -834,6 +846,8 @@ pub enum StreamEvent {
         display_role: Option<String>,
         #[serde(default)]
         client_ids: Vec<String>,
+        #[serde(skip)]
+        local_attachments: RelayedAttachments,
     },
     /// Correct a completed message using late provider metadata. Only replace
     /// an exact trailing match, preserving earlier messages in the response.

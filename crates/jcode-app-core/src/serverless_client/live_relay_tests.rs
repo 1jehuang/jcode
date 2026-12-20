@@ -28,11 +28,13 @@ fn interleave_relay_preserves_roles_and_accepts_legacy_snapshots() {
                 content,
                 display_role,
                 client_ids,
+                local_attachments,
             } = event
             else {
                 panic!("not an interleave")
             };
             assert_eq!(content, "same");
+            assert!(local_attachments.0.is_empty());
             (
                 display_role.as_deref(),
                 client_ids.first().map(String::as_str),

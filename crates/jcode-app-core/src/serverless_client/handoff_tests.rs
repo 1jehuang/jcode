@@ -102,6 +102,50 @@ fn interleave_confirmation_never_consumes_human_input_for_machine_notices() {
 }
 
 #[test]
+fn interleave_attachments_belong_only_to_the_confirmed_input() {
+    use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptSource as S};
+    let fwd = InterleaveForwarder::new(Default::default());
+    for (id, content, data) in [
+        (None, "same", "unconfirmed"),
+        (Some("a"), "same\n\ncaption", "first"),
+        (Some("b"), "same", "second"),
+        (None, "", "third"),
+        (Some("c"), "", "last"),
+        (Some("d"), "local", "identified"),
+        (Some("e"), "legacy", "legacy-image"),
+    ] {
+        fwd.sent.lock().unwrap().push(SoftInterruptMessage {
+            content: content.into(),
+            images: vec![("image/jpeg".into(), data.into())],
+            source: S::User,
+            urgent: false,
+            client_id: id.map(str::to_owned),
+        });
+    }
+    let confirm = |content: &str, id: &str| {
+        fwd.confirm(content, Some("user"), &[id.into()])
+            .into_iter()
+            .map(|(_, data)| data)
+            .collect::<Vec<_>>()
+    };
+    for role in ["system", "jarvis_user", "background_task"] {
+        assert!(
+            fwd.confirm("same\n\ncaption", Some(role), &["a".into()])
+                .is_empty()
+        );
+    }
+    assert_eq!(confirm("same\n\ncaption", "a"), ["first"]);
+    assert!(confirm("same\n\ncaption", "a").is_empty());
+    assert_eq!(confirm("same\n\n", "b"), ["second", "third"]);
+    assert_eq!(confirm("", "c"), ["last"]);
+    assert_eq!(confirm("elsewhere\n\nlocal", "d"), ["identified"]);
+    assert_eq!(fwd.confirm("legacy", None, &[])[0].1, "legacy-image");
+    fwd.restore_unconfirmed();
+    assert_eq!(fwd.take_user_message().unwrap().images[0].1, "unconfirmed");
+    assert!(fwd.take_user_message().is_none());
+}
+
+#[test]
 fn only_unambiguous_terminal_200_can_authorize_resume() {
     let id = uuid::Uuid::new_v4().to_string();
     let token = json!({"handoff":id}).to_string();
