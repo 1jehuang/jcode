@@ -91,6 +91,17 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
             !value.trim().is_empty(),
             "Empty serverless launch setting: {key}"
         );
+        // Only a capable relay can attach account proof to a native turn.
+        // Keep older daemons running for existing connections, but never
+        // reuse them on a new eligible launch. Match the exact enrollment
+        // endpoint before the legacy URL normalization below.
+        if key == SERVERLESS_URL_ENV
+            && value == super::DEFAULT_SERVERLESS_URL
+            && jcode_env::var(SERVERLESS_PROVIDER_ENV)
+                .is_ok_and(|p| matches!(p.as_str(), "anthropic" | "openai"))
+        {
+            field(jcode_serverless::gateway::CAP_ENV_SANDBOX_V1.as_bytes());
+        }
         let value = if key == SERVERLESS_URL_ENV {
             value.trim_end_matches('/')
         } else {
@@ -266,6 +277,25 @@ mod tests {
             let _changed = Env::set(key, value);
             assert_ne!(pool_path("auto")?, socket, "{key}");
             assert!(launch_provider(&socket).is_err(), "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn managed_native_launches_do_not_reuse_an_unaware_relay() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        let canonical = super::super::DEFAULT_SERVERLESS_URL;
+        for provider in ["anthropic", "openai", "worker"] {
+            let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
+            let _url = Env::set(SERVERLESS_URL_ENV, canonical);
+            let fresh = pool_path("auto")?;
+            let _renewed = Env::set(SERVERLESS_GRANT_ENV, "other-grant");
+            assert_eq!(pool_path("auto")?, fresh);
+            // The old relay normalized a trailing slash away. Only an
+            // exact first-party native endpoint now gets the new pool key.
+            let _legacy = Env::set(SERVERLESS_URL_ENV, format!("{canonical}/"));
+            assert_eq!(pool_path("auto")? == fresh, provider == "worker");
         }
         Ok(())
     }
