@@ -6,6 +6,33 @@ use std::time::{Duration, Instant};
 #[path = "compaction/image_history_tests.rs"]
 mod image_history;
 
+#[test]
+fn semantic_cache_allocates_on_demand_and_preserves_recency() {
+    let mut manager = CompactionManager::new();
+    assert_eq!(manager.semantic_embed_cache.capacity(), 0);
+    assert_eq!(manager.embedding_history.capacity(), 0);
+    let key = semantic_cache_key("still in use");
+    manager.insert_semantic_embedding_cache(key, Some(vec![1.0]));
+    for offset in 1..SEMANTIC_EMBED_CACHE_CAPACITY as u64 {
+        manager.insert_semantic_embedding_cache(key.wrapping_add(offset), None);
+    }
+    assert_eq!(
+        manager.cached_semantic_embedding("still in use"),
+        Some(vec![1.0])
+    );
+    manager.insert_semantic_embedding_cache(key.wrapping_sub(1), None);
+    assert!(manager.semantic_embed_cache.contains_key(&key));
+    assert!(
+        !manager
+            .semantic_embed_cache
+            .contains_key(&key.wrapping_add(1))
+    );
+    assert_eq!(
+        manager.semantic_embed_cache.len(),
+        SEMANTIC_EMBED_CACHE_CAPACITY
+    );
+}
+
 struct MockSummaryProvider;
 
 #[async_trait::async_trait]
