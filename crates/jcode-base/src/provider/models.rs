@@ -575,7 +575,28 @@ pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> 
         .collect();
     let candidates: Vec<&str> = models.iter().map(String::as_str).collect();
     crate::auth::lifecycle::preferred_model_for_provider("openai", &candidates)
-        .or_else(|| models.into_iter().next())
+        .or_else(|| best_fallback_agent_model(models))
+}
+
+/// When no curated flagship matches, never default to whatever sorts first:
+/// Codex catalogs also list internal models such as `codex-auto-review`.
+fn best_fallback_agent_model(models: Vec<String>) -> Option<String> {
+    models
+        .into_iter()
+        .find(|model| is_agent_model_for_failover(model, "openai"))
+}
+
+#[test]
+fn openai_fallback_skips_internal_catalog_models() {
+    let models = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        best_fallback_agent_model(models(&["codex-auto-review", "gpt-6-luna"])).as_deref(),
+        Some("gpt-6-luna")
+    );
+    assert_eq!(
+        best_fallback_agent_model(models(&["codex-auto-review"])),
+        None
+    );
 }
 
 /// Return the context window size in tokens for a given model, if known.

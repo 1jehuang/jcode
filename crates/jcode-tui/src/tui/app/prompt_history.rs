@@ -148,7 +148,7 @@ fn dedupe_keep_last(entries: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut reversed: Vec<String> = Vec::with_capacity(entries.len());
     for entry in entries.into_iter().rev() {
-        if seen.insert(entry.clone()) {
+        if !crate::provider_catalog::is_standalone_api_key(&entry) && seen.insert(entry.clone()) {
             reversed.push(entry);
         }
     }
@@ -228,7 +228,10 @@ impl App {
         // Slash commands and input-line shell commands are not conversational
         // prompts; keep them out so Up-arrow recall semantics stay unchanged
         // (session recall only ever showed user display messages).
-        if trimmed.starts_with('/') || trimmed.starts_with('!') {
+        if trimmed.starts_with('/')
+            || trimmed.starts_with('!')
+            || crate::provider_catalog::is_standalone_api_key(trimmed)
+        {
             return;
         }
         self.ensure_persisted_prompt_history_loaded();
