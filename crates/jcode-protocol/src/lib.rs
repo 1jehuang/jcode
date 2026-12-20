@@ -36,6 +36,7 @@ impl std::fmt::Debug for ProviderOAuthEmail {
     }
 }
 
+pub mod builtin_commands;
 mod screen;
 pub use screen::*;
 mod comm_format;
@@ -128,6 +129,9 @@ pub const RECENT_HISTORY_MARKER_PREFIX: &str = "Earlier remote history - ";
 
 /// `Pong.capabilities` entry of servers that accept `Request::ClientFocus`.
 pub const CLIENT_FOCUS_CAPABILITY: &str = "client_focus";
+
+/// The daemon distinguishes videos from still images in MIME-tagged `images` pairs.
+pub const VIDEO_INPUT_CAPABILITY: &str = "video_input.v1";
 
 impl HistoryBase {
     /// Request a bounded initial view. Older servers ignore this hint and
@@ -291,22 +295,8 @@ pub struct SessionActivitySnapshot {
     pub current_tool_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TokenUsageTotals {
-    /// Sum of full prompt sizes for requests with cache telemetry. None means
-    /// legacy records lack per-request accounting, not that the total is zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_prompt_tokens: Option<u64>,
-    pub messages_with_token_usage: usize,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    /// Input tokens from requests where the provider reported cache telemetry.
-    /// This may be lower than `input_tokens` for providers or older sessions that
-    /// did not expose cache-read/cache-write fields.
-    pub cache_reported_input_tokens: u64,
-    pub cache_read_input_tokens: u64,
-    pub cache_creation_input_tokens: u64,
-}
+mod usage;
+pub use usage::{TokenUsageTotals, UsagePricingStatus};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]

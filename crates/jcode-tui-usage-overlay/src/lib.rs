@@ -701,7 +701,12 @@ fn provider_subtitle(report: &jcode_usage_types::ProviderUsage) -> String {
         return truncate_with_ellipsis(error, 72);
     }
     if report.hard_limit_reached {
-        return "Hard limit reached".to_string();
+        return if report.openai_credits.is_some() {
+            "Included limit reached"
+        } else {
+            "Hard limit reached"
+        }
+        .to_string();
     }
     let mut parts = Vec::new();
     if let Some(limit) = report
@@ -719,7 +724,9 @@ fn provider_subtitle(report: &jcode_usage_types::ProviderUsage) -> String {
         }
         parts.push(part);
     }
-    if let Some((key, value)) = report.extra_info.first() {
+    if let Some(credits) = &report.openai_credits {
+        parts.push(format!("{}: {}", credits.label(), credits.display_value()));
+    } else if let Some((key, value)) = report.extra_info.first() {
         parts.push(format!("{}: {}", key, value));
     }
     if parts.is_empty() {
@@ -803,7 +810,7 @@ fn provider_detail_lines(report: &jcode_usage_types::ProviderUsage) -> Vec<Strin
 
     lines.push(format!("• {}", provider_status(report).label()));
     if report.hard_limit_reached {
-        lines.push("• Hard limit reached.".to_string());
+        lines.push(format!("• {}.", provider_subtitle(report)));
     }
 
     if !report.limits.is_empty() {
@@ -832,15 +839,22 @@ fn provider_detail_lines(report: &jcode_usage_types::ProviderUsage) -> Vec<Strin
         }
     }
 
-    if !report.extra_info.is_empty() {
+    if !report.extra_info.is_empty() || report.openai_credits.is_some() {
         lines.push("".to_string());
         lines.push("## Details".to_string());
+        if let Some(credits) = &report.openai_credits {
+            lines.push(format!(
+                "• {}: {}",
+                credits.label(),
+                credits.display_value()
+            ));
+        }
         for (key, value) in &report.extra_info {
             lines.push(format!("• {}: {}", key, value));
         }
     }
 
-    if report.limits.is_empty() && report.extra_info.is_empty() {
+    if report.limits.is_empty() && report.extra_info.is_empty() && report.openai_credits.is_none() {
         lines.push("• No usage data available from this provider.".to_string());
     }
 
@@ -918,9 +932,11 @@ mod tests {
                 }],
                 extra_info: vec![("plan".to_string(), "max".to_string())],
                 hard_limit_reached: false,
+                openai_credits: None,
                 openai_reset_credits: None,
                 anthropic_limit_reset: None,
                 error: None,
+                oauth_source_key: None,
                 last_used_unix_secs: None,
             }],
             false,

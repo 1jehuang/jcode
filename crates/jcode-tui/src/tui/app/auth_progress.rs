@@ -85,7 +85,12 @@ pub(in crate::tui::app) fn encode_oauth_login_card(
         "✓ Sign-in link ready · {browser}\n◌ {waiting}\n[Open {provider_label} sign-in]({url})\n{paste_hint} · /cancel"
     );
     let account_section = account_label
-        .map(|label| format!("Account: {label}\n\n"))
+        .map(|label| {
+            format!(
+                "Account: {}\n\n",
+                crate::auth::account_store::account_display_name(label)
+            )
+        })
         .unwrap_or_default();
     let trimmed_details = details.trim();
     let extra = if trimmed_details.is_empty() {
@@ -169,7 +174,10 @@ impl App {
     ) {
         let text = match account_label {
             Some(label) => {
-                format!("{title} [{label}]: callback received, exchanging credentials...")
+                format!(
+                    "{title} [{}]: callback received, exchanging credentials...",
+                    crate::auth::account_store::account_display_name(label)
+                )
             }
             None => format!("{title}: callback received, exchanging credentials..."),
         };
