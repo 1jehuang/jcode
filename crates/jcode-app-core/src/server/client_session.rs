@@ -32,6 +32,33 @@ use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
+/// A failed live turn ends with a display-only error, not a provider message.
+/// An idle reload must not treat that user row as permission to try again,
+/// including after a later system notice acknowledging an account change.
+pub(super) fn failed_user_tail(session: &crate::session::Session) -> bool {
+    let Some(message) = session.messages.last() else {
+        return false;
+    };
+    if message.role != crate::message::Role::User
+        || message.has_context_display_role()
+        || message
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+    {
+        return false;
+    }
+    let Some(sent) = message.timestamp else {
+        return false;
+    };
+    session.replay_events.iter().rev().any(|event| {
+        event.timestamp >= sent
+            && matches!(&event.kind,
+                crate::session::StoredReplayEventKind::DisplayMessage { role, title: None, .. }
+                    if role == "error")
+    })
+}
+
 pub(super) fn pending_at_reload(id: &str, last: Option<&crate::session::StoredMessage>) -> bool {
     let Some(m) = last else { return false };
     match m.role {
@@ -73,6 +100,9 @@ pub(super) fn restored_session_was_interrupted(
     previous_status: &crate::session::SessionStatus,
     agent: &Agent,
 ) -> bool {
+    if failed_user_tail(agent.session_for_history()) {
+        return false;
+    }
     let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
     let pending_turn = pending_at_reload(session_id, agent.messages().last());
     let closed_pending_turn_during_reload =

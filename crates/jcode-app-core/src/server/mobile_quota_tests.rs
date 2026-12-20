@@ -256,6 +256,26 @@ async fn rejected_session() -> Result<Fixture<ServerlessGatewayProvider>> {
 }
 
 #[tokio::test]
+async fn restore_does_not_resubmit_a_quota_rejected_prompt() -> Result<()> {
+    use crate::server::client_session::restored_session_was_interrupted;
+    use crate::session::SessionStatus;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let _env = relay_env(&listener, "openai:primary")?;
+    let f = rejected_session().await?;
+    let id = &f.session_id;
+    let interrupted =
+        |agent: &Agent| restored_session_was_interrupted(id, &SessionStatus::Active, agent);
+    assert!(!interrupted(&*f.agent.lock().await));
+    f.host.deliver(id, OPT_IN).await?;
+    let mut agent = f.agent.lock().await;
+    assert!(!interrupted(&agent));
+    agent.append_user_context_message("New request", vec![])?;
+    assert!(interrupted(&agent));
+    Ok(())
+}
+
+#[tokio::test]
 async fn phone_quota_rejection_requires_an_idle_live_owner_and_plain_control() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
