@@ -587,6 +587,24 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
         assert_eq!(crate::todo::load_todos(root)?, before);
         assert!(room.state.lock().unwrap().saved.members.is_empty());
     }
+    // A long-lived room at the former history ceiling must still be able to
+    // launch and stop workers without discarding earlier completion reports.
+    {
+        let mut state = room.state.lock().unwrap();
+        for i in 0..256 {
+            let session_id = format!("gateway-swarm:::past-{i}");
+            state.saved.members.insert(
+                session_id.clone(),
+                AgentInfo {
+                    session_id,
+                    status: Some("completed".into()),
+                    latest_completion_report: Some(format!("report {i}")),
+                    ..Default::default()
+                },
+            );
+        }
+        room.save(&state)?;
+    }
     for (label, expected) in [("Todo hello", "completed"), ("block-worker", "stopped")] {
         let input = json!({"action":"spawn", "intent":"test worker", "label":label,
             "working_dir":null, "model":null,
@@ -655,8 +673,16 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
     drop(room);
     // Keeping the old registry must not pin an idle room.
     let next = Hub::default();
-    let _resumed =
+    let resumed =
         tokio::time::timeout(Duration::from_secs(2), next.acquire_room(&ctx, "real")).await??;
+    let state = resumed.state.lock().unwrap();
+    assert_eq!(state.saved.members.len(), 258);
+    assert_eq!(
+        state.saved.members["gateway-swarm:::past-0"]
+            .latest_completion_report
+            .as_deref(),
+        Some("report 0")
+    );
     drop(registry);
     Ok(())
 }

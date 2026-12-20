@@ -891,6 +891,8 @@ impl Endpoint {
             .as_ref()
             .context("only a coordinator can spawn")?;
         let room = self.room.clone();
+        // Limit simultaneous work, not the lifetime of a session. Terminal
+        // members remain in the journal for status, reports and waits.
         let permit = room
             .limit
             .clone()
@@ -910,10 +912,6 @@ impl Endpoint {
                 .keys()
                 .any(|key| state.saved.members[key].detail.as_ref() == Some(&lane)),
             "lane already active"
-        );
-        ensure!(
-            state.saved.members.len() < 256,
-            "session worker history limit reached"
         );
         let mut todos = crate::todo::load_todos(&room.root)?;
         // A manual retry can name an existing lane after it finished. Linking
