@@ -96,7 +96,10 @@ pub fn deserialize_execution_environments<'de, D: Deserializer<'de>>(
                     }
                     break;
                 };
-                if value.is_object()
+                // Derived serde enums can also accept {"device":null}. The
+                // display contract only permits literal strings in an object.
+                if value["kind"].is_string()
+                    && value["state"].is_string()
                     && let Ok(row) = serde_json::from_value(value)
                 {
                     rows.push(row);
@@ -236,6 +239,8 @@ mod tests {
             {"kind":"device","name":"xps14","state":"busy"},
             {"kind":"device","name":["desk"],"state":"busy"},
             {"kind":"unknown","name":"desk","state":"busy"},
+            {"kind":{"device":null},"name":"desk","state":"busy"},
+            {"kind":"device","name":"desk","state":{"idle":null}},
             {"kind":"sandbox","name":"Sandbox 4","state":"future"},
             sandbox
         ]);
