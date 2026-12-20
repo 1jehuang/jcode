@@ -12,7 +12,7 @@ fn write_auth_file(path: &std::path::Path, value: serde_json::Value) {
 fn novita_api_key_import_requires_trust() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::OpenCode.path().unwrap();
@@ -38,7 +38,7 @@ fn novita_api_key_import_requires_trust() {
 fn opencode_api_key_imports_from_trusted_file() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::OpenCode.path().unwrap();
@@ -67,8 +67,8 @@ fn opencode_api_key_imports_from_trusted_file() {
 fn pi_api_key_env_reference_uses_named_env_var() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_key = std::env::var_os("PI_OPENAI_KEY");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_key = jcode_env::var_os("PI_OPENAI_KEY");
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("PI_OPENAI_KEY", "sk-from-env-ref");
 
@@ -102,7 +102,7 @@ fn pi_api_key_env_reference_uses_named_env_var() {
 fn pi_shell_command_api_keys_are_not_executed() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::Pi.path().unwrap();
@@ -127,7 +127,7 @@ fn pi_shell_command_api_keys_are_not_executed() {
 fn load_copilot_oauth_token_from_pi_auth() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::Pi.path().unwrap();
@@ -157,7 +157,7 @@ fn load_copilot_oauth_token_from_pi_auth() {
 fn unconsented_source_detects_supported_api_key_files() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::OpenCode.path().unwrap();
@@ -184,7 +184,7 @@ fn unconsented_source_detects_supported_api_key_files() {
 fn source_provider_labels_reports_supported_oauth_and_api_key_imports() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::OpenCode.path().unwrap();
@@ -223,7 +223,7 @@ fn source_provider_labels_reports_supported_oauth_and_api_key_imports() {
 fn openclaw_api_key_imports_from_trusted_file() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::OpenClaw.path().unwrap();
@@ -252,7 +252,7 @@ fn openclaw_api_key_imports_from_trusted_file() {
 fn openclaw_oauth_tokens_import_like_pi() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::OpenClaw.path().unwrap();
@@ -285,7 +285,7 @@ fn openclaw_oauth_tokens_import_like_pi() {
 fn hermes_api_key_imports_from_credential_pool() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::Hermes.path().unwrap();
@@ -327,7 +327,7 @@ fn hermes_api_key_imports_from_credential_pool() {
 fn hermes_oauth_tokens_import_from_credential_pool() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let path = ExternalAuthSource::Hermes.path().unwrap();
@@ -369,7 +369,7 @@ fn hermes_oauth_tokens_import_from_credential_pool() {
 fn hermes_oauth_tokens_parse_rfc3339_expiry() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     let future = chrono::Utc::now() + chrono::Duration::minutes(5);
@@ -407,7 +407,7 @@ fn hermes_oauth_tokens_parse_rfc3339_expiry() {
 fn openclaw_auth_profiles_store_resolves_and_flattens() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     // No legacy ~/.openclaw/agent/auth.json: the current per-agent
@@ -464,7 +464,7 @@ fn openclaw_auth_profiles_store_resolves_and_flattens() {
 fn openclaw_legacy_flat_auth_json_still_wins_when_present() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
     // Both layouts exist: the original pi-fork path must take precedence so

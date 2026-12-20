@@ -78,10 +78,19 @@ impl RemoteDiffTracker {
             .map(|start| start.elapsed().as_secs_f32())
     }
 
-    pub(crate) fn finish_tool(&mut self, id: &str, name: &str, output: &str) -> String {
+    /// End tracking even if ToolExec was skipped. Only a successful completion
+    /// should render the returned snapshot.
+    pub(crate) fn take_pending_diff(&mut self, id: &str) -> Option<PendingFileDiff> {
         self.tool_inputs.remove(id);
         self.tool_exec_starts.remove(id);
-        if let Some(pending) = self.pending_diffs.remove(id) {
+        if self.current_tool_id.as_deref() == Some(id) {
+            self.current_tool_id = None;
+        }
+        self.pending_diffs.remove(id)
+    }
+
+    pub(crate) fn finish_tool(&mut self, id: &str, name: &str, output: &str) -> String {
+        if let Some(pending) = self.take_pending_diff(id) {
             let new_content = std::fs::read_to_string(&pending.file_path).unwrap_or_default();
             let diff =
                 generate_unified_diff(&pending.original_content, &new_content, &pending.file_path);
@@ -103,7 +112,7 @@ impl RemoteDiffTracker {
 
 /// Check if client-side diff generation is enabled.
 pub(crate) fn show_diffs_enabled() -> bool {
-    std::env::var("JCODE_SHOW_DIFFS")
+    jcode_env::var("JCODE_SHOW_DIFFS")
         .map(|v| v != "0" && v.to_lowercase() != "false")
         .unwrap_or(true)
 }
@@ -112,7 +121,7 @@ pub(crate) fn show_diffs_enabled() -> bool {
 /// Expands `~` to home directory and resolves relative paths against cwd.
 pub(crate) fn resolve_diff_path(raw: &str) -> PathBuf {
     let expanded = if let Some(stripped) = raw.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = jcode_env::home_dir() {
             home.join(stripped)
         } else {
             PathBuf::from(raw)

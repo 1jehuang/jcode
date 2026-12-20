@@ -18,7 +18,7 @@ use std::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: single-threaded before any other thread starts.
-    unsafe { std::env::set_var("JCODE_VOICE_TIMING", "1") };
+    jcode_env::set_var("JCODE_VOICE_TIMING", "1");
     let mut args = std::env::args().skip(1);
     let secs: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(4);
     let recorder = args.next();
