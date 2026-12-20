@@ -176,17 +176,55 @@ impl Drop for ReloadTestEnv {
     }
 }
 
+#[test]
+fn per_run_replacement_keeps_ownership_after_local_fallback() {
+    let _guard = crate::storage::lock_test_env();
+    let _owner = jcode_env::EnvVarGuard::capture("JCODE_PER_RUN_SERVER_OWNER_PID");
+    let _socket = jcode_env::EnvVarGuard::capture("JCODE_SOCKET");
+    let _runtime = jcode_env::EnvVarGuard::remove("JCODE_SERVERLESS_RUNTIME");
+    let temp = tempfile::tempdir().unwrap();
+    let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", temp.path());
+    let private = server::use_per_run_socket();
+    let replacement = ServerLifetime::Shared.on_socket(&server::socket_path());
+    assert_eq!(replacement, ServerLifetime::OwnedBy(std::process::id()));
+    assert_eq!(
+        ServerLifetime::OwnedBy(123).on_socket(&server::socket_path()),
+        replacement
+    );
+    assert_eq!(
+        serve_subcommand_args(replacement)[3],
+        std::process::id().to_string()
+    );
+    // Neither an inherited owner nor a matching basename in another directory
+    // may change the lifetime of an ordinary custom or shared daemon.
+    for socket in [
+        server::default_socket_path(),
+        temp.path().join("custom.sock"),
+        temp.path()
+            .join(std::path::Path::new(&private).file_name().unwrap()),
+    ] {
+        assert_eq!(
+            ServerLifetime::Shared.on_socket(&socket),
+            ServerLifetime::Shared
+        );
+        assert_eq!(
+            ServerLifetime::OwnedBy(123).on_socket(&socket),
+            ServerLifetime::OwnedBy(123)
+        );
+    }
+}
+
 /// The shared daemon must keep its plain `serve` argv; an owned server must
 /// ask for the temporary lifecycle and name its owner, or the ephemeral server
 /// a headless `run` starts would outlive the run (#1748).
 #[test]
 fn owned_server_argv_requests_the_temporary_lifecycle() {
     assert_eq!(
-        serve_subcommand_args(ServerLifetime::Shared, 4321),
+        serve_subcommand_args(ServerLifetime::Shared),
         vec!["serve".to_string()]
     );
     assert_eq!(
-        serve_subcommand_args(ServerLifetime::OwnedByThisProcess, 4321),
+        serve_subcommand_args(ServerLifetime::OwnedBy(4321)),
         vec![
             "serve".to_string(),
             "--temporary-server".to_string(),
@@ -197,21 +235,27 @@ fn owned_server_argv_requests_the_temporary_lifecycle() {
 
     // The argv must parse back into the flags `serve` actually reads.
     let argv = std::iter::once("jcode".to_string())
-        .chain(serve_subcommand_args(
-            ServerLifetime::OwnedByThisProcess,
-            4321,
-        ))
+        .chain(serve_subcommand_args(ServerLifetime::OwnedBy(4321)))
         .collect::<Vec<_>>();
-    let parsed = <crate::cli::args::Args as clap::Parser>::try_parse_from(argv)
-        .expect("parse owned serve argv");
-    assert!(matches!(
-        parsed.command,
-        Some(Command::Serve {
-            temporary_server: true,
-            owner_pid: Some(4321),
-            ..
+    // As in the other full-CLI parsing tests, clap's debug parser needs a
+    // larger stack than the default test thread.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let parsed =
+                <Args as clap::Parser>::try_parse_from(argv).expect("parse owned serve argv");
+            assert!(matches!(
+                parsed.command,
+                Some(Command::Serve {
+                    temporary_server: true,
+                    owner_pid: Some(4321),
+                    ..
+                })
+            ));
         })
-    ));
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[cfg(unix)]

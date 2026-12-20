@@ -1,4 +1,14 @@
 use super::*;
+use crate::server::session_manager::FailureCategory;
+
+// A client request ID is not a turn identity: clients can reuse it after cancel.
+pub(super) type ProcessingCompletion = (
+    u64,
+    Result<()>,
+    Option<String>,
+    tokio::task::Id,
+    Option<crate::agent::TurnPublicationPin>,
+);
 
 /// Retire finished turns before interpreting a request against client-local state.
 /// The task publishes completion before its terminal event, and never waits on
@@ -183,8 +193,11 @@ mod delivered_replay_tests {
     }
 }
 
+/// Return true when an already echoed input was reused on a new route.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_processing_message(
+    sessions: &SessionAgents,
+    retry: Option<&mut account_retry::AccountRetry>,
     message: ProcessingMessage,
     client_session_id: &str,
     state: &mut ProcessingState<'_>,
@@ -193,23 +206,15 @@ pub(super) async fn start_processing_message(
     processing_done_tx: &mpsc::UnboundedSender<ProcessingCompletion>,
     client_terminal_env: Vec<(String, String)>,
     swarm: &SwarmStatusRefs<'_>,
-) {
-    let ProcessingMessage {
-        jarvis_voice,
-        id,
-        content,
-        images,
-        mut system_reminder,
-        active_skill,
-        server_failover,
-    } = message;
+) -> bool {
+    let id = message.id;
     if server_reload_starting() {
         crate::logging::info(&format!(
             "Rejecting new message for session {} because server reload is starting",
             client_session_id
         ));
         let _ = client_event_tx.send(ServerEvent::Reloading { new_socket: None });
-        return;
+        return false;
     }
 
     if *state.client_is_processing {
@@ -218,7 +223,7 @@ pub(super) async fn start_processing_message(
             message: "Already processing a message".to_string(),
             retry_after_secs: None,
         });
-        return;
+        return false;
     }
 
     // Serialize recovery acceptance with the agent lock across connections.
@@ -232,9 +237,38 @@ pub(super) async fn start_processing_message(
                 message: error.to_string(),
                 retry_after_secs: None,
             });
-            return;
+            return false;
         }
     };
+    let attempt = match retry {
+        Some(retry) => match retry.begin(&agent_guard, &message) {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                if let Err(error) = client_event_tx.send(ServerEvent::Error {
+                    id,
+                    message: error.to_string(),
+                    retry_after_secs: None,
+                }) {
+                    crate::logging::debug(&format!(
+                        "Client disconnected before account retry error delivery: {error}"
+                    ));
+                }
+                return false;
+            }
+        },
+        None => None,
+    };
+    let reuse = attempt.as_ref().is_some_and(|a| a.reuse);
+    let ProcessingMessage {
+        inline_html,
+        jarvis_voice,
+        id,
+        content,
+        images,
+        mut system_reminder,
+        active_skill,
+        server_failover,
+    } = message;
     let reminder_already_delivered = match system_reminder.as_deref() {
         Some(reminder) => {
             match super::super::reload_recovery::is_delivered_continuation(
@@ -260,7 +294,7 @@ pub(super) async fn start_processing_message(
                 client_session_id, id
             ));
             let _ = client_event_tx.send(ServerEvent::Done { id });
-            return;
+            return false;
         }
         // After a reload the client combines a queued user follow-up with the
         // reload continuation reminder into one send. Only the reminder is a
@@ -282,7 +316,7 @@ pub(super) async fn start_processing_message(
             message: format!("Skill '{skill_name}' is not installed on the server"),
             retry_after_secs: None,
         });
-        return;
+        return false;
     }
 
     if let Some(reminder) = system_reminder.as_deref()
@@ -297,6 +331,11 @@ pub(super) async fn start_processing_message(
             client_session_id, id, error
         ));
     }
+    // A rejected request or a suppressed replay does not supersede the error.
+    if agent_guard.session_id() == client_session_id {
+        sessions.forget_turn_failure(client_session_id, None);
+    }
+    let sessions = Arc::downgrade(sessions);
     let status_title = agent_guard.session_display_title_or_name();
     drop(agent_guard);
 
@@ -357,15 +396,19 @@ pub(super) async fn start_processing_message(
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let result = match std::panic::AssertUnwindSafe(crate::hooks::with_client_terminal_env(
             client_terminal_env,
-            super::super::turn_failover::process_reserved_message_with_server_failover(
-                agent,
-                &turn_lease,
-                &content,
-                images,
-                system_reminder,
-                event_tx,
-                server_failover,
-                jarvis_voice.then_some(crate::session::StoredDisplayRole::JarvisUser),
+            crate::tool::inline_html::ISSUER.scope(
+                inline_html.then(|| push_session_id.clone()),
+                super::super::turn_failover::process_reserved_message_with_server_failover(
+                    agent,
+                    &turn_lease,
+                    &content,
+                    images,
+                    system_reminder,
+                    event_tx,
+                    server_failover,
+                    reuse,
+                    jarvis_voice.then_some(crate::session::StoredDisplayRole::JarvisUser),
+                ),
             ),
         ))
         .catch_unwind()
@@ -401,15 +444,43 @@ pub(super) async fn start_processing_message(
         let _ = tx.send(ServerEvent::StatusDetail {
             detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
         });
-        let (completion_report, push_body, push_title, push_dir) = {
+        let failure = result
+            .as_ref()
+            .err()
+            .filter(|_| !server_reload_starting())
+            .and_then(|error| FailureCategory::classify(stop_reason, error));
+        let mut retry_ready = false;
+        let (completion_report, push_body, push_title, push_dir, push_prompt) = {
             let agent = report_agent.lock().await;
+            // EOF can discard the actor's completion queue. Capture the final
+            // result here, before publishing the terminal, while this producer
+            // still owns both the lease and the exact transcript tail.
+            if let Some(category) = failure
+                && (reuse || agent.message_count() > start_message_index)
+                && let Some(sessions) = sessions.upgrade()
+            {
+                sessions.record_turn_failure(&push_session_id, &agent, &turn_lease, category);
+            }
+            if let (Some(attempt), Err(error)) = (attempt, &result) {
+                retry_ready = attempt.failed(
+                    &agent,
+                    start_message_index,
+                    &crate::util::format_error_chain(error),
+                );
+            }
+            let session = agent.session_for_split();
+            let plan = crate::agents_status::plan_title(&push_session_id);
+            let title = crate::mobile_sync::synced_session_title(session, plan.as_deref())
+                .unwrap_or_else(|| session.display_name());
+            let messages = session.messages.get(start_message_index..).unwrap_or(&[]);
             (
                 agent.recent_assistant_output_tail_after(start_message_index),
                 agent
                     .final_assistant_text_after(start_message_index)
                     .unwrap_or_default(),
-                agent.session_display_title_or_name(),
+                title.to_owned(),
                 agent.working_dir().map(str::to_string),
+                crate::mobile_push::turn_prompt(messages, &content),
             )
         };
         crate::agents_status::turn_finished(
@@ -423,11 +494,15 @@ pub(super) async fn start_processing_message(
         // Mobile push: fire-and-forget, skipped for user cancellation and for
         // swarm worker sessions (their coordinator reports instead).
         if !owned_worker && !crate::mobile_push::take_cancelled(&push_session_id) {
+            let turn = crate::mobile_push::TurnDetails {
+                elapsed: turn_started.elapsed(),
+                prompt: push_prompt,
+            };
             match &result {
                 Ok(())
                     if crate::mobile_push::should_push_turn_done(
                         &push_session_id,
-                        turn_started.elapsed(),
+                        turn.elapsed,
                     ) =>
                 {
                     crate::mobile_push::notify_turn(
@@ -437,14 +512,14 @@ pub(super) async fn start_processing_message(
                         &push_body,
                         Some(id),
                         push_dir.as_deref(),
-                        Some(turn_started.elapsed()),
+                        Some(turn),
                     );
                 }
                 Ok(()) => crate::mobile_push::note_skipped(
                     crate::mobile_push::PushKind::TurnDone,
                     &format!(
                         "turn too short ({}s) for a non-iOS session",
-                        turn_started.elapsed().as_secs()
+                        turn.elapsed.as_secs()
                     ),
                 ),
                 Err(error) => crate::mobile_push::notify_turn(
@@ -454,9 +529,24 @@ pub(super) async fn start_processing_message(
                     &crate::util::format_error_chain(error),
                     Some(id),
                     push_dir.as_deref(),
-                    Some(turn_started.elapsed()),
+                    Some(turn),
                 ),
             }
+        }
+        // The initial History can omit detailed routes. A fast gateway rejection
+        // can beat GetModelCatalog, leaving no named account to switch to. Put
+        // the local snapshot ahead of that error on the same ordered channel.
+        // Never hold the agent lock or delay an error on a slow catalog build.
+        if retry_ready
+            && let Ok(Some(catalog)) = tokio::time::timeout(
+                Duration::from_millis(250),
+                try_available_models_catalog_offloaded(&report_agent),
+            )
+            .await
+            && let Some(event) = catalog.live_event()
+            && tx.send(event.clone()).is_err()
+        {
+            crate::logging::debug("Client disconnected before account retry catalog delivery");
         }
         // Keep the terminal event on the same ordered fanout channel as the
         // stream. Sending it later from the owning client's event loop could
@@ -506,6 +596,7 @@ pub(super) async fn start_processing_message(
         events.finish().await;
         drop(turn_lease);
     });
+    reuse
 }
 
 pub(super) async fn cancel_processing_message(
@@ -543,6 +634,13 @@ pub(super) async fn cancel_processing_message(
         .as_deref()
         .unwrap_or(session_control.session_id.as_str())
         .to_string();
+    // Stop can race reporting after the stream's guard has gone. Only discard
+    // this turn's record, never a successor's failure.
+    let forget_cancelled_failure = || {
+        if let (Some(sessions), Some(owner)) = (sessions, identity.as_ref()) {
+            sessions.forget_turn_failure(&session_label, Some(owner));
+        }
+    };
     // Cancel only the addressed session. Workers have independent turns.
     crate::logging::info(&format!(
         "SERVER_INTERRUPT_CANCEL_RECEIVED request_id={:?} session={} control_session={} client_processing={} message_id={:?} has_task={} decoded_age_ms={:?}",
@@ -619,6 +717,7 @@ pub(super) async fn cancel_processing_message(
                 }
             }
         }
+        forget_cancelled_failure();
         // Only clear the cancel we fired: a newer cancel (repeated Esc, jade
         // relay, another connection) must not be erased before its target
         // observes it (issue #428).
@@ -691,6 +790,7 @@ pub(super) async fn cancel_processing_message(
             let _ = client_event_tx.send(stopped);
         }
         let cancel_epoch = session_control.request_cancel();
+        forget_cancelled_failure();
         let reset_control = session_control.clone();
         tokio::spawn(async move {
             // The running turn is not owned by this connection (post-reload
@@ -777,9 +877,6 @@ pub(super) fn queue_soft_interrupt(
     ));
     let queued =
         session_control.queue_soft_interrupt_with_id(content, images, urgent, source, client_id);
-    if queued {
-        crate::wait_registry::notify_user_input(&session_control.session_id);
-    }
     let ack_queued = client_event_tx.send(ServerEvent::Ack { id }).is_ok();
     crate::logging::info(&format!(
         "SERVER_SOFT_INTERRUPT_QUEUE_RESULT id={} session={} queued={} ack_queued={}",

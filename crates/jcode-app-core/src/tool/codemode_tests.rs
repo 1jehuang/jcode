@@ -1,6 +1,7 @@
 use super::*;
 use crate::tool::Registry;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn description_is_compact_and_preserves_execution_contract() {
@@ -10,6 +11,8 @@ fn description_is_compact_and_preserves_execution_contract() {
     for clause in [
         "async function body",
         "await/return",
+        "large or repeated searches",
+        "filter tools.agentgrep results",
         "tools.<name>(args)",
         "callTool(name, args)",
         "failures throw",
@@ -28,7 +31,8 @@ fn description_is_compact_and_preserves_execution_contract() {
     assert!(description.len() <= 750);
 }
 
-struct JsonTool;
+#[derive(Default)]
+struct JsonTool(AtomicUsize);
 
 #[async_trait::async_trait]
 impl Tool for JsonTool {
@@ -45,10 +49,104 @@ impl Tool for JsonTool {
     }
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        if input["lost"] == true {
+            return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
+        }
         let id = input["id"].as_i64().unwrap_or_default();
         Ok(ToolOutput::new(
             json!({ "id": id, "square": id * id }).to_string(),
         ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caught_javascript_error_cannot_hide_lost_dispatch() {
+    let registry = registry().await;
+    let counter = Arc::new(JsonTool::default());
+    registry.register("lookup".into(), counter.clone()).await;
+    let error = registry
+        .execute(
+            "codemode",
+            json!({"code": r#"
+                try { await tools.lookup({lost:true}); } catch (_) {}
+                try { await tools.lookup({id:2}); } catch (_) {}
+                return 'done';
+            "#}),
+            ctx("codemode-lost-receipt"),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error.is::<crate::tool::remote_exec::UnknownToolOutcome>(),
+        "{error:#}"
+    );
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}
+
+struct ParallelTool {
+    started: tokio::sync::Barrier,
+    finished: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Tool for ParallelTool {
+    fn name(&self) -> &str {
+        "parallel"
+    }
+
+    fn description(&self) -> &str {
+        "Reject one call while sibling receipts are pending"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput> {
+        self.started.wait().await;
+        if input["id"] == 0 {
+            anyhow::bail!("invalid workspace override");
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        if input["lost"] == true {
+            return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
+        }
+        Ok(ToolOutput::new("done"))
+    }
+}
+
+#[tokio::test]
+async fn parallel_rejection_drains_siblings_and_preserves_real_receipt_loss() {
+    let registry = registry().await;
+    for lost in [false, true] {
+        let tool = Arc::new(ParallelTool {
+            started: tokio::sync::Barrier::new(5),
+            finished: AtomicUsize::new(0),
+        });
+        registry.register("parallel".into(), tool.clone()).await;
+        let code = format!(
+            "return Promise.all([0,1,2,3,4].map(id => tools.parallel({{id, lost: {lost} && id === 1}})));"
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            registry.execute("codemode", json!({"code":code}), ctx("codemode-parallel")),
+        )
+        .await
+        .expect("parallel calls should settle");
+        if lost {
+            let error = result.unwrap_err();
+            assert!(error.is::<crate::tool::remote_exec::UnknownToolOutcome>());
+        } else {
+            let report = result.expect("ordinary rejection is not a lost receipt");
+            assert!(
+                report.output.contains("invalid workspace override"),
+                "{report:?}"
+            );
+        }
+        assert_eq!(tool.finished.load(Ordering::SeqCst), 4);
     }
 }
 
@@ -90,7 +188,7 @@ fn ctx(session: &str) -> ToolContext {
 async fn registry() -> Registry {
     let registry = Registry::empty();
     let mut tools = registry.tools.write().await;
-    tools.insert("lookup".to_string(), Arc::new(JsonTool));
+    tools.insert("lookup".to_string(), Arc::new(JsonTool::default()));
     tools.insert("shout".to_string(), Arc::new(TextTool));
     tools.insert(
         "codemode".to_string(),

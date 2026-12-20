@@ -117,3 +117,5 @@ a separate acceptance requirement.
 * [Kani standalone usage and harnesses](https://model-checking.github.io/kani/usage.html)
 * [Kani loop unwinding](https://model-checking.github.io/kani/tutorial-loop-unwinding.html)
 * [Official TLA+ tools](https://github.com/tlaplus/tlaplus)
+
+See [shared hosted runtime isolation](hosted/README.md) for the separate tenant proofs, tests and remaining assumptions.

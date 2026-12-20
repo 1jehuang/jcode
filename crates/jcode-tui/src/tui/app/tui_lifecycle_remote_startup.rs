@@ -3,7 +3,24 @@
 use super::*;
 
 impl App {
+    /// Create an App instance for remote mode (connecting to server)
+    pub fn new_for_remote(resume_session: Option<String>) -> Self {
+        Self::new_for_remote_with_options(resume_session, false)
+    }
+
     pub fn new_for_remote_with_options(resume_session: Option<String>, fresh_spawn: bool) -> Self {
+        Self::new_remote_client(resume_session, fresh_spawn, None)
+    }
+
+    pub fn new_for_local_resume(session_id: String, owner: u32) -> Self {
+        Self::new_remote_client(Some(session_id), false, Some(owner))
+    }
+
+    fn new_remote_client(
+        resume_session: Option<String>,
+        fresh_spawn: bool,
+        local_resume_from: Option<u32>,
+    ) -> Self {
         let new_start = Instant::now();
         let mut lap = Instant::now();
         let mut laps: Vec<(&'static str, u128)> = Vec::new();
@@ -146,10 +163,14 @@ impl App {
                     session_id
                 ));
             }
-            let restored_input = Self::restore_input_for_reload(session_id);
-            mark("input_read", &mut laps);
-            if let Some(restored) = restored_input {
-                app.apply_restored_reload_input(restored);
+            if let Some(owner) = local_resume_from {
+                app.restore_local_resume(session_id, owner);
+            } else {
+                let restored_input = Self::restore_input_for_reload(session_id);
+                mark("input_read", &mut laps);
+                if let Some(restored) = restored_input {
+                    app.apply_restored_reload_input(restored);
+                }
             }
             mark("input_apply", &mut laps);
         }
@@ -160,7 +181,11 @@ impl App {
         app.refresh_pinned_todos_now();
         // After `resume_session_id`: the hint needs to know whether this is a
         // new session (configured effort applies) or a resumed one.
-        app.apply_remote_header_hint();
+        if local_resume_from.is_none() {
+            app.apply_remote_header_hint();
+        } else {
+            crate::usage::clear_remote_account_usage();
+        }
         mark("header_hint", &mut laps);
         crate::logging::info(&format!(
             "[TIMING] app_new_for_remote: total={}ms, {}",
@@ -175,10 +200,6 @@ impl App {
 }
 
 impl App {
-    pub(in super::super) fn schedule_pending_remote_retry(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_retry_with_limit(reason, Self::AUTO_RETRY_MAX_ATTEMPTS)
-    }
-
     pub(in super::super) fn schedule_pending_remote_retry_with_limit(
         &mut self,
         reason: &str,
@@ -280,13 +301,7 @@ impl App {
         }
     }
 
-    /// Create an App instance for remote mode (connecting to server)
-    pub fn new_for_remote(resume_session: Option<String>) -> Self {
-        Self::new_for_remote_with_options(resume_session, false)
-    }
-
-    /// Mark that a server was just spawned - run_remote will retry initial connection
-    /// instead of failing fatally, allowing the TUI to show while the server starts.
+    /// Keep the TUI interactive and retry the connection while the spawned server starts.
     pub fn set_server_spawning(&mut self) {
         self.server_spawning = true;
         self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);

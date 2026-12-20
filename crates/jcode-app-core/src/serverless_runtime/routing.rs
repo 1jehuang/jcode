@@ -77,25 +77,7 @@ impl RoutingState {
             sticky: self.sticky.clone(),
         };
         let bytes = serde_json::to_vec(&snapshot)?;
-        let temporary = format!("routing/account-health-{}.tmp", uuid::Uuid::new_v4());
-        let path = store.write_scoped(&temporary, &bytes)?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)?
-            .sync_all()?;
-        let target = store.resolve(HEALTH_PATH)?;
-        if let Err(error) = std::fs::rename(&path, target) {
-            if let Err(cleanup) = std::fs::remove_file(&path)
-                && cleanup.kind() != std::io::ErrorKind::NotFound
-            {
-                crate::logging::warn("Could not remove temporary routing health snapshot");
-            }
-            return Err(error.into());
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::File::open(parent)?.sync_all()?;
-        }
-        Ok(())
+        store.replace_scoped(HEALTH_PATH, &bytes)
     }
 
     pub fn mark_unavailable(&mut self, route: &VaultAccountRoute, until: u64, observed_at: u64) {
@@ -122,7 +104,14 @@ impl RoutingState {
     }
 
     pub fn ready(&self, route: &VaultAccountRoute, now: u64) -> bool {
-        route.eligible_for_failover(now)
+        route.auto_switch && self.healthy(route, now)
+    }
+
+    pub fn healthy(&self, route: &VaultAccountRoute, now: u64) -> bool {
+        !route.known_exhausted
+            && route
+                .unavailable_until_unix_ms
+                .is_none_or(|until| until <= now)
             && self
                 .unavailable_until
                 .get(&(route.provider.clone(), route.account_key.clone()))

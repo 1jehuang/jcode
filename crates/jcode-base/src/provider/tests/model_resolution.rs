@@ -1770,11 +1770,11 @@ fn test_explicit_copilot_prefix_treats_claude_like_model_as_provider_local() {
         };
 
         provider
-            .set_model("copilot:claude-opus-4.6")
+            .set_model("copilot:claude-sonnet-4.6")
             .expect("explicit Copilot route should accept Copilot's dotted Claude model ID");
 
         assert_eq!(provider.active_provider(), ActiveProvider::Copilot);
-        assert_eq!(provider.model(), "claude-opus-4.6");
+        assert_eq!(provider.model(), "claude-sonnet-4.6");
     });
 }
 
