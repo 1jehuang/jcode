@@ -353,6 +353,7 @@ fn benchmark_exact_state_reuse() {
                     mtime_ms: 123456789,
                     revision: Some([123456789, 10000, 123456790, 1000]),
                     fingerprint: Some(123456789),
+                    turn_notice: None,
                 },
             );
         }

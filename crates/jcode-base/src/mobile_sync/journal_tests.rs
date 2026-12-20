@@ -15,6 +15,7 @@ fn checkpoint(path: &Path, prepared: &Prepared) -> SessionProgress {
         uploaded: prepared.uploaded,
         fingerprint: Some(prepared.fingerprint),
         mtime_ms: session_mtime_ms(path),
+        turn_notice: None,
     }
 }
 
@@ -44,6 +45,95 @@ fn seed(mebibytes: usize) -> (Session, PathBuf, SessionProgress, Cursor) {
     assert_eq!(prepared.uploaded, 2);
     let progress = checkpoint(&path, &prepared);
     (session, path, progress, prepared.cursor.unwrap())
+}
+
+#[test]
+fn peer_and_pending_replay_only_notices_never_reload_or_rehash_the_snapshot() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress, base) = seed(1);
+    let loads = SNAPSHOT_LOADS.get();
+    let advance = |cursor, ack: &SessionProgress| {
+        let mut next = prepare(
+            &path,
+            "append-sync",
+            session_revision(&path),
+            ack,
+            Some(cursor),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!next.loaded_snapshot);
+        let mut progress = checkpoint(&path, &next);
+        progress.turn_notice = next.tail.project(&mut next.messages, next.uploaded, ack);
+        (next, progress)
+    };
+
+    // The writer ACKs a prompt while the periodic daemon has an older cursor.
+    session.provider_key = Some("serverless".into());
+    session.route_api_method = Some("claude-oauth@PRIVATE".into());
+    session.model = Some("test-model".into());
+    session.add_message(Role::User, vec![text("work")]);
+    session.save().unwrap();
+    let (prompt, ack) = advance(base.clone(), &progress);
+    assert_eq!(prompt.messages[0].seq, 2);
+    session.record_replay_display_message(
+        "error",
+        None,
+        "selected serverless account has exhausted its usage quota",
+    );
+    session.save().unwrap();
+    let (failure, failed) = advance(base.clone(), &ack);
+    assert_eq!(failed.uploaded, ack.uploaded);
+    assert_eq!(failed.fingerprint, ack.fingerprint);
+    assert_eq!(failure.messages.len(), 1);
+    assert_eq!(failure.messages[0].seq, 3);
+    assert!(failure.messages[0].text.contains("/model auto-account"));
+
+    // Rebuild the peer's replay-only ACK as well. A later unrelated event
+    // should neither resurrect nor drop the acknowledged provisional row.
+    session.record_replay_display_message("system", None, "PRIVATE");
+    session.save().unwrap();
+    let (unrelated, ack) = advance(base, &failed);
+    assert!(unrelated.messages.is_empty());
+    assert_eq!(ack.turn_notice, failed.turn_notice);
+
+    session.record_replay_display_message(
+        "error",
+        Some("PRIVATE".into()),
+        "turn failed (409 Conflict): hosted turn not replayable: PRIVATE usage_limit_reached",
+    );
+    session.save().unwrap();
+    let (stopped, ack) = advance(unrelated.cursor.unwrap(), &ack);
+    assert_eq!(stopped.messages.len(), 1);
+    assert_eq!(stopped.messages[0].seq, 3);
+    assert_eq!(
+        stopped.messages[0].text,
+        "This turn cannot be replayed.\nCheck the session on the computer."
+    );
+    assert_eq!(ack.fingerprint, failed.fingerprint);
+
+    session.record_replay_display_message("error", None, "PRIVATE /tmp/token <html>secret</html>");
+    session.save().unwrap();
+    let (generic, ack) = advance(stopped.cursor.unwrap(), &ack);
+    assert_eq!(generic.messages.len(), 1);
+    assert_eq!(generic.messages[0].seq, 3);
+    assert_eq!(
+        generic.messages[0].text,
+        "Turn stopped.\nCheck the session on the computer for details."
+    );
+    session.add_message(Role::Assistant, vec![text("recovered")]);
+    session.save().unwrap();
+    let (reply, ack) = advance(generic.cursor.unwrap(), &ack);
+    assert_eq!(reply.messages, wire_messages(&session, 3));
+    assert_eq!(ack.turn_notice, None);
+    assert_eq!(
+        ack.fingerprint,
+        Some(wire_fingerprint(&wire_messages(&session, 0), 4))
+    );
+    assert_eq!(SNAPSHOT_LOADS.get(), loads);
+    DIRTY_SESSIONS.lock().unwrap().clear();
 }
 
 #[test]

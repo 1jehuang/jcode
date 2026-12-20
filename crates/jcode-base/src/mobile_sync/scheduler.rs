@@ -113,6 +113,7 @@ impl Job {
         let journal::Prepared {
             session,
             mut messages,
+            tail,
             loaded_snapshot,
             uploaded,
             fingerprint,
@@ -127,6 +128,7 @@ impl Job {
             messages = Vec::new();
         } else if target.source == "local" && session.id == self.id {
             commits::observe(&session, uploaded);
+            next.turn_notice = tail.project(&mut messages, uploaded, &self.progress);
         }
         next.uploaded = uploaded;
         next.fingerprint = Some(fingerprint);

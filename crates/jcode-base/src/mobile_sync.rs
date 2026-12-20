@@ -12,7 +12,8 @@
 //! one-line summary, and tool results truncated. Assistant markdown images in
 //! the generated-image store and visible image attachments become bounded
 //! thumbnails. Hidden reasoning, arbitrary local files and provider-native
-//! blobs are never sent.
+//! blobs are never sent. A local turn that stopped can also show a fixed
+//! system notice. The original replay error never goes on the wire.
 
 use crate::session::Session;
 use crate::storage;
@@ -61,6 +62,9 @@ impl Drop for SyncTiming {
 }
 
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
+/// Exact, display-only acknowledgement of an explicit session opt-in. No
+/// other replayed system text is eligible for mobile publication.
+pub const AUTO_ACCOUNT_ENABLED: &str = "Automatic account switching enabled.\nSend your next message to continue. No previous message was resent.";
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
 const MAX_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 // The 3 MiB message budget leaves room for four JSON-escaped metadata
@@ -206,6 +210,10 @@ pub struct SessionProgress {
     /// high-water mark must be replayed, not mistaken for metadata-only saves.
     #[serde(default)]
     pub fingerprint: Option<u64>,
+    /// Provisional turn notice (sequence, digest of sanitized wire fields).
+    /// Not part of `uploaded` or `fingerprint`, even across a hidden append.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_notice: Option<(usize, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Hash)]
@@ -760,6 +768,8 @@ fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
 #[path = "mobile_sync_incremental_cache.rs"]
 mod incremental_cache;
 mod journal;
+mod turn_notice;
+pub use turn_notice::{is_account_quota_rejection, pinned_hosted_subscription};
 
 #[cfg(test)]
 fn incremental_messages(session: &Session, progress: &SessionProgress) -> (Vec<WireMessage>, u64) {
