@@ -9,12 +9,19 @@ consumed by jcode.sh and the GitHub release body.
 - `v<version>.json` - one entry per release (e.g. `v0.34.0.json`).
 - `index.json` - newest-first list of released versions with dates, so
   consumers can discover entries without directory listings.
+- `visuals/v<version>/<bullet-slug>.json` - a reproducible, synthetic session
+  for a [Kitty before/after comparison](../scripts/release_visuals/README.md).
+  Keep scene inputs here, not the generated website files.
 - `discord/v<version>.json` - optional custom Discord announcement override.
-  Omit it for normal single-message releases so Discord automatically posts the
-  full GitHub release notes rendered from `v<version>.json`. Only add one when
-  a custom (usually multi-part) Discord post is genuinely needed, and if one
-  already exists when editing `v<version>.json`, update or remove it in the same
-  commit so Discord never posts a stale override.
+  Omit it unless you need custom copy or before/after images. If an override
+  exists when editing `v<version>.json`, update or remove it in the same commit
+  so Discord never posts stale notes.
+
+Discord gets **one message per release**. Put the most important changes first.
+The sender uses the GitHub notes or joins the override's `messages` sections
+in order. Do not split notes to fit Discord or add continuation headings. If
+the result exceeds 2,000 UTF-16 units, the post keeps a short digest and a link
+to the full release. The full changelog belongs on GitHub.
 
 ## Entry schema
 
@@ -66,6 +73,54 @@ consumed by jcode.sh and the GitHub release body.
   before **Improvements**. Like the other sections, it is an array of strings.
   Older entries without it render unchanged. Avoid repeating an item across
   sections.
+- For each visible CLI change, including ones in `highlights`, add one scene
+  to the release metadata. Use matching example data, keys and terminal size.
+  Assert what should be visible in each version and crop to the relevant rows.
+  See the [scene examples and capture instructions](../scripts/release_visuals/README.md).
+  Do not invent a visible difference for nonvisual changes.
+- For Discord, each `visual_ui` bullet still needs a separate reviewed PNG
+  **before tagging**. When both versioned executables are already available,
+  the Kitty renderer's `--bin-dir` and `--discord-dir changelog/discord`
+  can generate it from the same scene. Otherwise, capture matching TUI frames
+  (`client:cells:64x34`) showing that change. Use `cargo run --locked -p jcode-compose --`
+  with `--before-cells` and `--after-cells` to make and inspect a separate
+  `changelog/discord/v<version>-<bullet-slug>-before-after.png` for each pair.
+  Use `--sanitize` for cell captures and give each comparison a short `--title`.
+  Keep unrelated state fixed. Crop away live counters with `--before-crop-rows`
+  and `--after-crop-rows` (`start:end`, zero-based), or limit the diff with
+  `--focus LEFT TOP RIGHT BOTTOM` in rendered panel pixels. Use `--highlight-side
+  after` for additions or `--highlight-side before` for removals. Verify that
+  only the intended change is highlighted and no private data is visible.
+  Create `changelog/discord/v<version>.json` with the current `changelog_sha256`
+  and full notes. Use `{"content": "...", "attachments": ["...png"]}` entries
+  in `messages`. Copy visual bullets verbatim and attach one distinct comparison
+  per bullet in order on the entry containing it. Top-level attachments come
+  first. Up to ten files appear directly. For larger sets, the first nine
+  previews and a ZIP of the remaining comparisons share the same post.
+  Check with `python3 -m unittest scripts/test_post_discord_release.py`.
+- **After verifying publication**, render the website comparisons from the
+  actual published releases, not drafts, development builds or Discord PNGs:
+  `python3 scripts/release_visuals/render.py --output "$out" changelog/visuals/v<version>/*.json`
+  (set `out` to a scratch directory and substitute the tag). Inspect each
+  pair and follow the [website publication checklist](../scripts/release_visuals/README.md#publish-after-the-release-is-public).
+  Verify the live [Visual changes](https://jcode.sh/releases#visual-changes)
+  links on desktop and mobile. Skip this step if there are no scenes.
 - `title` is optional. Use it only when a release has an obvious theme.
 - Keep the full commit log as the source of truth; the changelog is a
   user-facing layer over it, never a replacement.
+
+## Discord after website review
+
+New public stable posts also embed every reviewed `jcode` comparison for the
+exact tag from `https://jcode.sh/release-visuals/discord.json`. This does not
+replace the pre-tag attachments. A missing or unavailable gallery never blocks
+posting. Only new deliveries receive a `jcode-discord-gallery` receipt alongside
+the existing single-message acknowledgement.
+
+Every six hours `discord-gallery.yml` checks up to five matching opted-in stable
+releases on the most recent GitHub releases page. For faster review or a tag
+outside that page, dispatch **Refresh stable CLI Discord comparisons** on
+`master` with `tag=vX.Y.Z`. It can only edit the acknowledged message's embeds,
+not create a post, rewrite its text or replace files. It skips unchanged cards
+and refuses mismatched receipts, webhooks or changed text. Never add a receipt
+to a historical post or rerun the announcement workflow to attach late images.

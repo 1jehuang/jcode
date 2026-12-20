@@ -74,6 +74,7 @@ fn redacted_field(block: &ContentBlock) -> Option<RedactedField> {
             redacted_json_value(item).map(RedactedField::Json)
         }
         ContentBlock::Image { .. }
+        | ContentBlock::Video { .. }
         | ContentBlock::OpenAICompaction { .. }
         | ContentBlock::ToolReference { .. } => None,
     }

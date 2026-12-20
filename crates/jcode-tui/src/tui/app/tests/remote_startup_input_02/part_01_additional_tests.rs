@@ -2,6 +2,11 @@ use super::*;
 
 #[test]
 fn test_model_picker_copilot_selection_prefixes_model() {
+    // Enter persists picker usage. Do not write into another test's home.
+    with_temp_jcode_home(check_copilot_selection_prefix);
+}
+
+fn check_copilot_selection_prefix() {
     let mut app = create_test_app();
     configure_test_remote_models_with_copilot(&mut app);
 

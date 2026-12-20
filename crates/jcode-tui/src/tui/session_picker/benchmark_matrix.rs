@@ -30,7 +30,7 @@ pub(super) fn distribution_ms(samples: &[Duration]) -> Value {
 }
 
 pub(super) fn sample_count() -> usize {
-    std::env::var("JCODE_RESUME_BENCH_SAMPLES")
+    jcode_env::var("JCODE_RESUME_BENCH_SAMPLES")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(20usize)

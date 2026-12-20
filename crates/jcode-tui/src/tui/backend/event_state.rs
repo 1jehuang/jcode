@@ -1,7 +1,7 @@
 use super::*;
 
 impl RemoteEventState for RemoteConnection {
-    fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> bool {
+    fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> Option<bool> {
         Self::finish_local_tools_request(self, id, accepted)
     }
     fn finish_runtime_command(&mut self, id: u64) -> bool {
@@ -26,6 +26,10 @@ impl RemoteEventState for RemoteConnection {
 
     fn handle_tool_done(&mut self, id: &str, name: &str, output: &str) -> String {
         Self::handle_tool_done(self, id, name, output)
+    }
+
+    fn discard_tool(&mut self, id: &str) {
+        self.tool_diff.take_pending_diff(id);
     }
 
     fn take_tool_duration(&mut self, id: &str) -> Option<f32> {
@@ -76,6 +80,10 @@ impl RemoteEventState for ReplayRemoteState {
 
     fn handle_tool_done(&mut self, id: &str, name: &str, output: &str) -> String {
         self.tool_diff.finish_tool(id, name, output)
+    }
+
+    fn discard_tool(&mut self, id: &str) {
+        self.tool_diff.take_pending_diff(id);
     }
 
     fn clear_pending(&mut self) {

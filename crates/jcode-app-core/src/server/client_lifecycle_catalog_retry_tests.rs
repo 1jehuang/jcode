@@ -28,7 +28,7 @@ impl Provider for TestProvider {
 async fn queued_catalog_retry_recovers_after_agent_unlocks() {
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     struct RestoreHome(Option<std::ffi::OsString>);
     impl Drop for RestoreHome {
         fn drop(&mut self) {

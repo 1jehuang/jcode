@@ -69,7 +69,7 @@ impl Sandbox {
     fn new() -> Self {
         let lock = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().unwrap();
-        let saved = std::env::var_os("JCODE_HOME");
+        let saved = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         Self {
             _lock: lock,

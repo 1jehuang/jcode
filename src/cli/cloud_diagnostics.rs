@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const MAX_PROBLEMS: usize = 100;
@@ -239,7 +239,7 @@ fn version_probe(host: &str, binary: &str) -> (&'static str, Option<String>) {
     if host.starts_with('-') || host.trim().is_empty() {
         return ("invalid target", None);
     }
-    let mut command = Command::new("ssh");
+    let mut command = jcode_env::command("ssh");
     command.args([
         "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
         "-o", "ConnectionAttempts=1", "-o", "ProxyCommand=none",
