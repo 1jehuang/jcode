@@ -464,28 +464,31 @@ impl AccountPool {
     }
 }
 
+/// Shared by local ordering and the serverless manifest. Room in one window
+/// cannot compensate for a full one. A rounded 100% is not a hard denial:
+/// the account stays eligible but loses the healthy tie-break.
+pub fn has_known_headroom(kind: crate::usage::MultiAccountProviderKind, label: &str) -> bool {
+    let Some(usage) = crate::usage::cached_account_usage_snapshot(kind, label) else {
+        return false;
+    };
+    let windows = [usage.five_hour_ratio, usage.seven_day_ratio];
+    !usage.exhausted
+        && windows.iter().any(Option::is_some)
+        && windows
+            .into_iter()
+            .flatten()
+            .all(|r| (0.0..0.99).contains(&r))
+}
+
 impl AccountPool {
-    /// Local-only routing preference. Unknown quota remains eligible, but a
-    /// healthy fresh report wins within the same user-selected priority tier.
     fn routing_rank(&self, key: &str) -> (u32, bool) {
-        let known_available = key
-            .split_once(':')
-            .and_then(|(provider, label)| {
-                let kind = match provider {
-                    "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
-                    "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
-                    _ => return None,
-                };
-                crate::usage::cached_account_usage_snapshot(kind, label)
-            })
-            .is_some_and(|usage| {
-                !usage.exhausted
-                    && [usage.five_hour_ratio, usage.seven_day_ratio]
-                        .into_iter()
-                        .flatten()
-                        .any(|ratio| ratio.is_finite() && ratio < 0.99)
-            });
-        account_routing_rank(self.priority(key), known_available)
+        use crate::usage::MultiAccountProviderKind as Kind;
+        let healthy = match key.split_once(':') {
+            Some(("claude", label)) => has_known_headroom(Kind::Anthropic, label),
+            Some(("openai", label)) => has_known_headroom(Kind::OpenAI, label),
+            _ => false,
+        };
+        account_routing_rank(self.priority(key), healthy)
     }
 
     /// Explicit pool members in effective priority and quota-health order.
