@@ -715,13 +715,7 @@ async fn dispatch_prepared(
                 )));
                 return Ok(());
             };
-            app.remote_reasoning_effort = Some(level.to_string());
-            app.invalidate_model_picker_cache();
-            app.set_status_notice(format!(
-                "Effort: {} (will apply to next request)",
-                app_mod::effort_display_label(level)
-            ));
-            remote.set_reasoning_effort(level).await?;
+            request_remote_effort(app, remote, level).await?;
             return Ok(());
         }
 

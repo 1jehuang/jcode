@@ -1287,6 +1287,13 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::SessionId { session_id } => {
+            if app
+                .remote_session_id
+                .as_deref()
+                .is_some_and(|old| old != session_id)
+            {
+                app.reset_remote_effort_for_session();
+            }
             remote.set_session_id(session_id.clone());
             app.bind_remote_session(&session_id);
             crate::set_current_session(&session_id);
@@ -1648,6 +1655,10 @@ fn handle_server_event_inner(
             } else {
                 app.note_client_session_only();
             }
+            // `session_changed` is computed above, before History binds the session.
+            if session_changed && prev_session_id.is_some() {
+                app.reset_remote_effort_for_session();
+            }
             if session_changed {
                 // Keep only this attach's early snapshot and its poll deadline.
                 if app
@@ -1778,7 +1789,7 @@ fn handle_server_event_inner(
                 app.status_detail = status_detail;
             }
             if session_changed || reasoning_effort.is_some() {
-                app.remote_reasoning_effort = reasoning_effort;
+                app.observe_remote_effort(reasoning_effort, None);
             }
             app.remote_service_tier = service_tier;
             app.remote_compaction_mode = Some(compaction_mode);
@@ -2568,7 +2579,7 @@ fn handle_server_event_inner(
                 // Always replace: the server reports the effort the new model
                 // runs with (`None` = cleared), so the chip must not keep the
                 // previous model's level.
-                app.remote_reasoning_effort = reasoning_effort;
+                app.observe_remote_effort(reasoning_effort, Some(id));
                 app.invalidate_model_picker_cache();
                 app.persist_remote_header_hint();
                 if model_actually_changed && !app.auth_catalog_refresh_pending {
@@ -2690,46 +2701,11 @@ fn handle_server_event_inner(
             true
         }
         ServerEvent::ReasoningEffortChanged {
+            id,
             effort,
             model,
             error,
-            ..
-        } => {
-            if let Some(err) = error {
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Failed to set effort: {}",
-                    err
-                )));
-                false
-            } else {
-                app.remote_reasoning_effort = effort.clone();
-                let model_changed = if let Some(new_model) = model {
-                    let changed = app.remote_provider_model.as_deref() != Some(new_model.as_str());
-                    app.remote_provider_model = Some(new_model.clone());
-                    app.session.model = Some(new_model);
-                    changed
-                } else {
-                    false
-                };
-                app.invalidate_model_picker_cache();
-                app.persist_remote_header_hint();
-                if model_changed {
-                    crate::tui::ui::prepare::invalidate_header_prep_cache();
-                }
-                let label = effort
-                    .as_deref()
-                    .map(app_mod::effort_display_label)
-                    .unwrap_or("default");
-                if !std::mem::take(&mut app.suppress_next_reasoning_effort_message) {
-                    app.push_display_message(DisplayMessage::system(format!(
-                        "✓ Reasoning effort → {}",
-                        label
-                    )));
-                }
-                app.set_status_notice(format!("Effort: {}", label));
-                true
-            }
-        }
+        } => super::effort::handle_effort_changed(app, id, effort, model, error),
         ServerEvent::ServiceTierChanged {
             service_tier,
             error,
