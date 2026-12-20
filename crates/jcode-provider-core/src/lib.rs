@@ -231,9 +231,9 @@ pub trait Provider: Send + Sync {
         None
     }
 
-    /// Display-only workspaces used by this session, in gateway order. None
-    /// means no snapshot support, while an empty list explicitly means none used.
-    fn execution_environments(&self) -> Option<Vec<ExecutionEnvironment>> {
+    /// Display-only workspaces in gateway order. Return None for a stale
+    /// session binding or legacy gateway, and an empty list for none used.
+    fn execution_environments(&self, _session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
         None
     }
 
