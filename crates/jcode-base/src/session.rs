@@ -1698,16 +1698,15 @@ request in this new forked session, using the inherited conversation only as con
         self.provider_messages().to_vec()
     }
 
-    /// Drop heavyweight transcript vectors after remote startup has rendered the
-    /// optimistic local history. The authoritative transcript comes from the
-    /// server once the connection is established, so keeping another owned copy
-    /// in the client only inflates memory during idle remote sessions.
+    /// Keep only the client's metadata stub after rendering local history or
+    /// saving authoritative metadata. The server owns the transcript. Release
+    /// the backing allocations too, since the stub will not refill them.
     pub fn strip_transcript_for_remote_client(&mut self) {
-        self.messages.clear();
+        self.messages = Vec::new();
         self.compaction = None;
-        self.env_snapshots.clear();
-        self.memory_injections.clear();
-        self.replay_events.clear();
+        self.env_snapshots = Vec::new();
+        self.memory_injections = Vec::new();
+        self.replay_events = Vec::new();
         self.rebuild_memory_profile_cache();
         self.reset_provider_messages_cache();
         self.reset_persist_state(true);
