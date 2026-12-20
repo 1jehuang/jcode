@@ -15,10 +15,45 @@ fn sync_output_style_from_config() {
     crate::output_style::set_emoji_enabled(crate::config::config().display.emoji);
 }
 
-pub async fn run() -> Result<()> {
-    // Parse once, before startup side effects. Invalid arguments and --help
-    // must not harden credential files or create configuration/telemetry state.
+fn runtime_worker_threads(args: &Args) -> Option<usize> {
+    let Some(Command::Serve {
+        temporary_server, ..
+    }) = &args.command
+    else {
+        return None;
+    };
+    // Each private launch has its own daemon. Bound only its async pool, not
+    // blocking work, and leave explicit sizing (including validation) to Tokio.
+    if args.ssh.is_some()
+        || !(*temporary_server || server::temporary_server_enabled())
+        || jcode_env::var_os("TOKIO_WORKER_THREADS").is_some()
+    {
+        return None;
+    }
+    Some(
+        std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4),
+    )
+}
+
+/// Parse once before creating workers. Global options may precede `serve`,
+/// and clients can inherit a daemon's environment without being servers.
+pub fn run_with_runtime() -> Result<()> {
     let args = Args::parse();
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if let Some(workers) = runtime_worker_threads(&args) {
+        builder.worker_threads(workers);
+    }
+    builder.enable_all().build()?.block_on(run_with_args(args))
+}
+
+/// Entry point for callers that already own a Tokio runtime.
+pub async fn run() -> Result<()> {
+    run_with_args(Args::parse()).await
+}
+
+async fn run_with_args(args: Args) -> Result<()> {
     // Data belongs to the executable, not to the application/TUI dependency
     // chain. Every entrypoint using this startup path gets version-matched docs.
     crate::register_bundled_docs();
@@ -334,12 +369,16 @@ fn parse_and_prepare_args(args: Args) -> Result<Args> {
     output::set_quiet_enabled(args.quiet);
     if args.jarvis || args.jarvis_always_on || args.jarvis_screen {
         anyhow::ensure!(
-            args.command.is_none(),
+            matches!(args.command, None | Some(Command::SelfDev { build: false })),
             "--jarvis currently supports the interactive TUI only"
         );
         // Validate the selected backend before entering raw terminal mode.
         drop(crate::tui::jarvis::create_speech_player()?);
-        crate::tui::jarvis::enable();
+        if args.jarvis_session_only {
+            crate::tui::jarvis::enable_for_session();
+        } else {
+            crate::tui::jarvis::enable();
+        }
         if args.jarvis_always_on {
             crate::tui::jarvis::enable_always_on();
         }
@@ -530,6 +569,11 @@ fn should_spawn_background_update_check(args: &Args) -> bool {
 }
 
 fn should_spawn_background_update_check_with_config(args: &Args, check_updates: bool) -> bool {
+    // An update can exec the client, breaking the bridge's live SDK streams.
+    #[cfg(unix)]
+    if matches!(args.command, Some(Command::ApiBridge { .. })) {
+        return false;
+    }
     check_updates
         && args.ssh.is_none()
         && !args.quiet
@@ -567,7 +611,76 @@ mod tests {
     use clap::Parser;
 
     fn parse_args(argv: &[&str]) -> Args {
-        Args::parse_from(argv)
+        // The debug clap parser outgrows the default libtest thread stack.
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || Args::parse_from(argv))
+                .unwrap()
+                .join()
+                .unwrap()
+        })
+    }
+
+    #[test]
+    fn private_server_runtime_bounds_spawn_and_reload_but_respects_tokio() {
+        let _lock = storage::lock_test_env();
+        let _threads = jcode_env::EnvVarGuard::remove("TOKIO_WORKER_THREADS");
+        let _temp = jcode_env::EnvVarGuard::remove("JCODE_TEMP_SERVER");
+        let _scope = jcode_env::EnvVarGuard::remove("JCODE_SERVER_SCOPE");
+        let spawn = parse_args(&[
+            "jcode",
+            "--provider",
+            "auto",
+            "--model",
+            "test",
+            "serve",
+            "--temporary-server",
+            "--owner-pid",
+            "42",
+        ]);
+        let reload = parse_args(&[
+            "jcode",
+            "serve",
+            "--socket",
+            "private.sock",
+            "--temporary-server",
+            "--owner-pid",
+            "42",
+        ]);
+        let workers = runtime_worker_threads(&spawn).unwrap();
+        assert!((1..=4).contains(&workers));
+        assert_eq!(
+            workers,
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+        );
+        assert_eq!(runtime_worker_threads(&reload), Some(workers));
+
+        let _override = jcode_env::EnvVarGuard::set("TOKIO_WORKER_THREADS", "12");
+        assert_eq!(runtime_worker_threads(&spawn), None);
+    }
+
+    #[test]
+    fn private_server_runtime_requires_a_temporary_serve_command() {
+        let _lock = storage::lock_test_env();
+        let _threads = jcode_env::EnvVarGuard::remove("TOKIO_WORKER_THREADS");
+        let _temp = jcode_env::EnvVarGuard::remove("JCODE_TEMP_SERVER");
+        let _scope = jcode_env::EnvVarGuard::remove("JCODE_SERVER_SCOPE");
+        let shared = parse_args(&["jcode", "serve", "--socket", "custom.sock"]);
+        assert_eq!(runtime_worker_threads(&shared), None);
+
+        let _temporary = jcode_env::EnvVarGuard::set("JCODE_TEMP_SERVER", "1");
+        assert!(runtime_worker_threads(&shared).is_some());
+        for argv in [
+            &["jcode", "--serverless"][..],
+            &["jcode", "run", "--", "--temporary-server"],
+            &["jcode", "server", "serverless-gateway"],
+            &["jcode", "--ssh", "remote", "serve"],
+            #[cfg(unix)]
+            &["jcode", "api-bridge"],
+        ] {
+            assert_eq!(runtime_worker_threads(&parse_args(argv)), None, "{argv:?}");
+        }
     }
 
     #[test]
@@ -790,6 +903,23 @@ mod tests {
         assert!(matches!(args.command, Some(Command::Update { .. })));
         assert!(!should_spawn_background_update_check(&args));
         assert!(should_auto_install_update(&args));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_bridge_skips_background_update_checks() {
+        for argv in [
+            &["jcode", "api-bridge"][..],
+            &["jcode", "api-bridge", "--stdio"],
+            &["jcode", "api", "--api-socket", "/tmp/bridge.sock"],
+        ] {
+            let args = parse_args(argv);
+            assert!(matches!(args.command, Some(Command::ApiBridge { .. })));
+            assert!(
+                !should_spawn_background_update_check_with_config(&args, true),
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]

@@ -265,15 +265,7 @@ pub(super) fn humanize_secs(value: &str) -> String {
     let Ok(secs) = value.trim_end_matches('s').parse::<f64>() else {
         return value.to_string();
     };
-    let secs = secs.round() as u64;
-    match secs {
-        0..=59 => format!("{secs}s"),
-        60..=3599 => match secs % 60 {
-            0 => format!("{}m", secs / 60),
-            s => format!("{}m {s}s", secs / 60),
-        },
-        _ => format!("{}h {}m", secs / 3600, (secs % 3600) / 60),
-    }
+    jcode_core::notification::duration_label(secs.round() as u64)
 }
 
 /// Truncate at a word boundary so previews never end mid-word.
