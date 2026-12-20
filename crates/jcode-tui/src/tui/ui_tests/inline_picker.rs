@@ -53,6 +53,7 @@ fn model_picker_entry() -> crate::tui::PickerEntry {
 fn model_picker_state() -> TestState {
     TestState {
         inline_interactive_state: Some(crate::tui::InlineInteractiveState {
+            scoped_route_restore: Vec::new(),
             kind: crate::tui::PickerKind::Model,
             filtered: vec![0],
             selected: 0,
@@ -119,7 +120,8 @@ fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
         let mut state = model_picker_state();
         state.inline_interactive_state.as_mut().unwrap().preview = preview;
         assert_eq!(crate::tui::ui::inline_ui::inline_ui_height(&state), 0);
-        let lines = render_model_suggestions(&state, 120, 20, 12);
+        // Wide enough for the whole hint, which also names Ctrl+P provider.
+        let lines = render_model_suggestions(&state, 160, 20, 12);
         let text = lines.join("\n");
         assert!(text.contains("GPT-5.4"), "{text}");
         assert!(text.contains("openai"), "{text}");
@@ -144,17 +146,29 @@ fn model_suggestions_show_up_to_sixteen_options_and_keep_selection_visible() {
         .collect();
     picker.filtered = (0..20).collect();
     picker.selected = 17;
-    for (height, options) in [(1, 1), (2, 1), (3, 2), (10, 9), (17, 16), (30, 16)] {
-        let lines = render_model_suggestions(&state, 120, 32, height);
-        let text = lines.join("\n");
-        assert_eq!(text.matches("custom-model-").count(), options, "{text}");
-        assert!(text.contains("▸ custom-model-17"), "{text}");
-        assert!(text.contains("+2 more"), "{text}");
-        assert!(
-            lines[height as usize..]
-                .iter()
-                .all(|line| line.trim().is_empty())
-        );
+    // The focused browser spends one row on its search line once two rows fit.
+    for (height, preview_options, browse_options) in [
+        (1, 1, 1),
+        (2, 1, 1),
+        (3, 2, 1),
+        (10, 9, 8),
+        (17, 16, 15),
+        (18, 16, 16),
+        (30, 16, 16),
+    ] {
+        for (preview, options) in [(true, preview_options), (false, browse_options)] {
+            state.inline_interactive_state.as_mut().unwrap().preview = preview;
+            let lines = render_model_suggestions(&state, 120, 32, height);
+            let text = lines.join("\n");
+            assert_eq!(text.matches("custom-model-").count(), options, "{text}");
+            assert!(text.contains("▸ custom-model-17"), "{text}");
+            assert!(text.contains("+2 more"), "{text}");
+            assert!(
+                lines[height as usize..]
+                    .iter()
+                    .all(|line| line.trim().is_empty())
+            );
+        }
     }
     assert!(
         render_model_suggestions(&state, 120, 20, 0)
@@ -258,13 +272,50 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("Filter: gpt"), "{text}");
+    assert!(text.contains("Search: gpt"), "{text}");
     assert!(text.contains("↑↓ route"), "{text}");
     assert!(
-        lines[0]
-            .spans
+        lines
             .iter()
+            .flat_map(|line| &line.spans)
             .any(|span| span.content.contains("openai")
                 && span.style.add_modifier.contains(Modifier::UNDERLINED))
     );
+}
+
+#[test]
+fn model_browser_chrome_fits_narrow_unicode_terminals() {
+    for width in [1, 2, 8, 24, 48, 120] {
+        for height in [1, 2, 3, 4, 12] {
+            let mut state = model_picker_state();
+            let picker = state.inline_interactive_state.as_mut().unwrap();
+            picker.filter = "@超長供應商 模型模型模型".repeat(10);
+            let lines = render_model_suggestions(&state, width, 20, height);
+            assert!(
+                lines[height as usize..]
+                    .iter()
+                    .all(|line| line.trim().is_empty())
+            );
+            let raw = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(
+                state.inline_interactive_state.as_ref().unwrap(),
+                height as usize,
+            );
+            for (index, line) in raw.iter().enumerate() {
+                if line.width() > width as usize {
+                    assert!(
+                        lines[height as usize - raw.len() + index]
+                            .trim_end()
+                            .ends_with('…'),
+                        "{width}/{height}: {lines:?}"
+                    );
+                }
+            }
+        }
+    }
+    let mut state = model_picker_state();
+    state.inline_interactive_state.as_mut().unwrap().filter = "@openai future".into();
+    let text = render_model_suggestions(&state, 120, 20, 12).join("\n");
+    assert!(text.contains("Search: future▏"), "{text}");
+    assert!(text.contains("Provider: openai"), "{text}");
+    assert!(text.contains("Ctrl+P provider"), "{text}");
 }
