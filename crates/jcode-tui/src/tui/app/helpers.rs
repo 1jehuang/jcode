@@ -318,7 +318,7 @@ pub(super) fn debug_response_path() -> PathBuf {
 
 #[path = "helpers_rate_limit_parse.rs"]
 mod rate_limit_parse;
-pub(super) use rate_limit_parse::{MAX_TURN_HOLD_SECS, parse_rate_limit_error};
+pub(super) use rate_limit_parse::rate_limit_hold;
 
 pub(super) fn is_context_limit_error(error: &str) -> bool {
     crate::network_retry::hosted_turn_stop(error).is_none()
