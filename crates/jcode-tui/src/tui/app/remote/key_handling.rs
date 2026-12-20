@@ -661,6 +661,10 @@ async fn dispatch_prepared(
             app.upstream_provider = None;
             app.cancel_pending_provider_failover("Provider auto-switch canceled");
             remote.set_model(model_name).await?;
+            // A manual model choice (including /model auto-account) replaces
+            // the old offer. It is not approval to resend a held prompt.
+            app.clear_pending_fallback_offer();
+            app.expire_local_resume_offer();
             app.remote_model_switch_in_flight = true;
             return Ok(());
         }
