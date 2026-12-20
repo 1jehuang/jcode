@@ -47,6 +47,8 @@ fn test_reset_available_hint_renders_and_keeps_redrawing_at_deep_idle() {
 
 #[test]
 fn test_redraw_interval_uses_low_frequency_during_remote_startup_phase() {
+    let _lock = viewport_snapshot_test_lock();
+    clear_flicker_frame_history_for_tests();
     let idle = TestState {
         anim_elapsed: 10.0,
         display_messages: vec![DisplayMessage::system("seed".to_string())],
@@ -68,6 +70,8 @@ fn test_redraw_interval_uses_low_frequency_during_remote_startup_phase() {
 
 #[test]
 fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
+    let _lock = viewport_snapshot_test_lock();
+    clear_flicker_frame_history_for_tests();
     // Regression: the notification line renders a `🧊 cache cold` warning once
     // the prompt cache TTL expires, but the cache only goes cold long after the
     // 30s deep-idle cutoff. Without a dedicated wakeup the idle loop short-
@@ -169,6 +173,8 @@ fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
 
 #[test]
 fn test_active_swarm_spinner_keeps_redrawing_at_deep_idle() {
+    let _lock = viewport_snapshot_test_lock();
+    clear_flicker_frame_history_for_tests();
     // Regression: the swarm strip/dock animates a 12.5 fps status spinner for
     // active agents off the wall clock. A coordinator that is just watching
     // its agents goes deep-idle itself, and without a dedicated wakeup the

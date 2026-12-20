@@ -1,7 +1,10 @@
 use crate::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
-use crate::provider::ModelRoute;
 use crate::provider::activation::{ProviderActivation, RuntimeProviderId};
+use crate::provider::{ModelRoute, copilot::selectable_route};
 use jcode_provider_core::ActiveProvider;
+
+#[path = "model_routing_policy.rs"]
+mod model_routing_policy;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AuthActivationRequest {
@@ -114,7 +117,7 @@ pub fn validate_catalog_invariants(
 
     let matching_routes = routes
         .iter()
-        .filter(|route| route.available && route_matches_activation(route, activation))
+        .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
     let selected_model_matches_provider_route = selected_model
         .as_ref()
@@ -143,7 +146,7 @@ pub fn provider_model_to_select_after_auth(
 ) -> Option<String> {
     let matching_routes = routes
         .iter()
-        .filter(|route| route.available && route_matches_activation(route, activation))
+        .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
     if matching_routes.is_empty() {
         return None;
@@ -156,7 +159,7 @@ pub fn provider_model_to_select_after_auth(
         && matching_routes.iter().any(|route| route.model == selected)
     {
         let same_model_wrong_route_exists = routes.iter().any(|route| {
-            route.available
+            selectable_route(route)
                 && route.model == selected
                 && !route_matches_activation(route, activation)
         });
@@ -242,7 +245,7 @@ pub fn provider_model_to_select_after_auth_with_configured_default(
     });
     if let Some(configured) = configured_bare
         && routes.iter().any(|route| {
-            route.available
+            selectable_route(route)
                 && route.model == configured
                 && route_matches_activation(route, activation)
         })
@@ -295,6 +298,7 @@ pub fn ranked_flagship_for_provider(provider_id: &str, models: &[&str]) -> Optio
             usage: None,
             cheapness: None,
         })
+        .filter(selectable_route)
         .collect();
     let route_refs: Vec<&ModelRoute> = routes.iter().collect();
     if let Some(newer) = newest_frontier_release(&activation, &route_refs) {
@@ -341,7 +345,9 @@ pub fn onboarding_default_selection(provider_ids: &[&str]) -> Option<(String, St
             default_model_for_provider(id).map(|model| ModelRoute {
                 model: model.to_string(),
                 provider: id.trim().to_string(),
-                api_method: String::new(),
+                api_method: jcode_provider_core::AuthRoute::parse(id)
+                    .map_or("", |r| r.route_api_method())
+                    .to_owned(),
                 available: true,
                 detail: String::new(),
                 usage: None,
@@ -360,10 +366,25 @@ pub fn onboarding_default_selection(provider_ids: &[&str]) -> Option<(String, St
 /// accounts. Returning the complete route preserves OAuth/API-key/profile
 /// identity when the caller applies the selection.
 pub fn globally_preferred_default_route(routes: &[ModelRoute]) -> Option<ModelRoute> {
+    use jcode_provider_core::ModelRouteApiMethod::{
+        AnthropicApiKey, ClaudeOAuth, OpenAIApiKey, OpenAIOAuth,
+    };
+    // Importing both credential types isn't permission to upgrade from a
+    // subscription to metered requests when the catalogs differ or a login
+    // is cooling down. Explicit picker and API-only routes remain available.
+    let openai_login = routes.iter().any(|r| r.api_method_kind() == OpenAIOAuth);
+    let claude_login = routes.iter().any(|r| r.api_method_kind() == ClaudeOAuth);
     routes
         .iter()
         .enumerate()
-        .filter(|(_, route)| route.available)
+        .filter(|(_, route)| {
+            selectable_route(route)
+                && match route.api_method_kind() {
+                    OpenAIApiKey => !openai_login,
+                    AnthropicApiKey => !claude_login,
+                    _ => true,
+                }
+        })
         .min_by_key(|(catalog_index, route)| {
             (globally_preferred_model_rank(&route.model), *catalog_index)
         })
@@ -375,8 +396,15 @@ fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
     let openai_default = normalize_model_for_preference(jcode_provider_core::DEFAULT_OPENAI_MODEL);
     let claude_default = normalize_model_for_preference(jcode_provider_core::DEFAULT_CLAUDE_MODEL);
 
-    if normalized == openai_default {
-        return (0, 0);
+    // Future discovered GPT flagships rank ahead of the bundled default,
+    // exactly as they do for provider/account fallback selection.
+    let generation = jcode_provider_core::model_generation_rank(model);
+    let default_generation =
+        jcode_provider_core::model_generation_rank(jcode_provider_core::DEFAULT_OPENAI_MODEL);
+    let newer_gpt = model_routing_policy::parse_gpt_frontier_version(&normalized).is_some()
+        && generation < default_generation;
+    if newer_gpt || normalized == openai_default {
+        return (0, generation);
     }
     // Previous OpenAI flagship profile, then the clean release id some catalogs
     // expose instead of jcode's Sol route. Both still outrank the Claude default.
@@ -627,8 +655,9 @@ fn strip_trailing_bedrock_version(id: &str) -> Option<String> {
 /// or `gpt`) plus an ordered version vector parsed from the trailing numeric
 /// components, used to compare releases within a family.
 ///
-/// Only *pure* flagship ids parse successfully: ids carrying a cheaper or
-/// specialized tier word (`mini`, `nano`, `haiku`, `flash`, `codex`, `pro`,
+/// Only general flagship ids parse successfully, including named GPT profiles.
+/// Ids carrying a cheaper or specialized tier word (`mini`, `nano`, `haiku`,
+/// `flash`, `codex`, `pro`,
 /// `chat`, ...) are rejected so a new cheap/specialized model never auto-promotes
 /// over the flagship.
 struct FrontierModel {
@@ -642,8 +671,9 @@ struct FrontierModel {
 /// because they share a (possibly higher) version number.
 ///
 /// NOTE: this list is used for families whose flagship id is *bare* (no tier
-/// word), e.g. `claude-opus-4-8`, `gpt-5.5`. Families like Gemini, whose flagship
-/// id contains a tier word (`gemini-3-pro`), use a family-specific rule instead
+/// word), e.g. `claude-opus-4-8`, `gpt-5.5`. Named GPT profiles have a separate
+/// production eligibility policy in `model_routing_policy`. Families like Gemini,
+/// whose flagship id contains a tier word (`gemini-3-pro`), use a family-specific rule instead
 /// (see [`frontier_families`]).
 const NON_FLAGSHIP_TIER_WORDS: &[&str] = &[
     "mini", "nano", "haiku", "flash", "lite", "small", "tiny", "instant", "codex", "pro", "chat",
@@ -708,13 +738,17 @@ fn frontier_families(activation: &AuthActivationResult) -> &'static [FrontierFam
 /// Parse a model version within one known frontier family. Curated defaults may
 /// carry a quality-profile suffix such as `gpt-5.6-sol`; when `allow_suffix` is
 /// true, the leading numeric release is still used as the promotion baseline.
-/// Live promotion candidates remain strict, so cheap/specialized variants never
-/// self-promote merely because they contain a higher version number.
+/// Live GPT candidates may carry a named general profile; other families stay
+/// numeric-only. Cheap/specialized variants never self-promote merely because
+/// they contain a higher version number.
 fn parse_frontier_version_for_family(
     normalized_model: &str,
     family: FrontierFamily,
     allow_suffix: bool,
 ) -> Option<Vec<u64>> {
+    if family.prefix == "gpt" && !allow_suffix {
+        return model_routing_policy::parse_gpt_frontier_version(normalized_model);
+    }
     if !normalized_model.starts_with(family.prefix) {
         return None;
     }
@@ -975,7 +1009,7 @@ fn route_matches_activation(route: &ModelRoute, activation: &AuthActivationResul
             // native credential routes above.
             return matches!(
                 api_method,
-                crate::provider::ModelRouteApiMethod::AntigravityHttps
+                crate::provider::ModelRouteApiMethod::Antigravity
             ) || route.provider.eq_ignore_ascii_case("Antigravity");
         }
         "jcode" => {

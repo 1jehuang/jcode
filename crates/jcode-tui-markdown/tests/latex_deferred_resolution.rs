@@ -41,12 +41,10 @@ fn assert_formula_resolves(text: impl Into<String>) {
     }
     // Ensure the real toolchain is used even if an earlier test in this binary
     // pointed the renderer at a stub.
-    unsafe {
-        std::env::remove_var("JCODE_LATEX_COMMAND");
-        std::env::remove_var("JCODE_DVIPNG_COMMAND");
-        std::env::remove_var("JCODE_PDFLATEX_COMMAND");
-        std::env::remove_var("JCODE_PDFTOCAIRO_COMMAND");
-    }
+    jcode_env::remove_var("JCODE_LATEX_COMMAND");
+    jcode_env::remove_var("JCODE_DVIPNG_COMMAND");
+    jcode_env::remove_var("JCODE_PDFLATEX_COMMAND");
+    jcode_env::remove_var("JCODE_PDFTOCAIRO_COMMAND");
 
     let text = text.into();
 
@@ -118,7 +116,7 @@ fn rendered_a_formula_image(lines: &[ratatui::text::Line<'static>]) -> bool {
 }
 
 fn which(bin: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| {
+    jcode_env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .map(|dir| dir.join(bin))
             .find(|candidate| candidate.is_file())
