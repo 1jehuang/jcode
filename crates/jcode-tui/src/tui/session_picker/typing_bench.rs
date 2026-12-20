@@ -154,3 +154,33 @@ fn benchmark_resume_typing_experience() {
         })
     );
 }
+
+#[test]
+fn list_refresh_keeps_current_search_results_visible() {
+    let mut picker = large_history(12, 1);
+    picker.activate_search();
+    for ch in "performance session 7".chars() {
+        picker
+            .handle_overlay_key(KeyCode::Char(ch), KeyModifiers::NONE)
+            .unwrap();
+    }
+    let start = Instant::now();
+    while (picker.search_edit_pending || picker.transcript_search.pending())
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        picker.poll_transcript_search();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let top = picker.selected_session().map(|s| s.id.clone());
+    assert!(top.is_some(), "search should produce a result");
+    assert!(!picker.visible_sessions.is_empty());
+
+    // A background session-list refresh lands with the same query active.
+    let sessions = picker.all_sessions.clone();
+    picker.reseed_grouped(Vec::new(), sessions);
+    assert!(
+        !picker.visible_sessions.is_empty(),
+        "refresh must not blank results while the search restarts"
+    );
+    assert_eq!(picker.selected_session().map(|s| s.id.clone()), top);
+}

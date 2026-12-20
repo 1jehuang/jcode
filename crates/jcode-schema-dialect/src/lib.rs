@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Provider JSON Schema compatibility, as a system rather than a patch queue.
 //!
 //! # The recurring bug

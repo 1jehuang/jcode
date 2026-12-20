@@ -15,8 +15,8 @@ impl TestHome {
     fn new() -> Self {
         let lock = storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let home = std::env::var_os("JCODE_HOME");
-        let runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let home = jcode_env::var_os("JCODE_HOME");
+        let runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", dir.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path().join("runtime"));
         Self {

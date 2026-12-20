@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     fmt,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -136,7 +136,7 @@ impl SpeechPlayer {
         for executable in ["espeak-ng", "espeak"] {
             if probe(executable) {
                 return Self::with_backend(Arc::new(move |text| {
-                    Command::new(executable)
+                    jcode_env::command(executable)
                         .args(["-b", "1"])
                         // A leading space makes arbitrary text a positional argument,
                         // even when the supplied utterance starts with an option.
@@ -324,7 +324,7 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, backend: Backend) {
 }
 
 fn probe(executable: &str) -> bool {
-    let Ok(child) = Command::new(executable)
+    let Ok(child) = jcode_env::command(executable)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn bounded_cancel_reusable_and_drop_reaps_real_fake_child() {
         let player =
-            SpeechPlayer::with_backend(Arc::new(|_| Command::new("sleep").arg("30").spawn()))
+            SpeechPlayer::with_backend(Arc::new(|_| jcode_env::command("sleep").arg("30").spawn()))
                 .unwrap();
         player.enqueue("active").unwrap();
         wait_until(|| player.shared.0.lock().unwrap().active.is_some());
@@ -429,7 +429,7 @@ mod tests {
         let observed = seen.clone();
         let player = SpeechPlayer::with_backend(Arc::new(move |text| {
             observed.lock().unwrap().push(text.to_owned());
-            Command::new("true").spawn()
+            jcode_env::command("true").spawn()
         }))
         .unwrap();
         player.enqueue("first").unwrap();
@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn awaiting_quiet_elapsed_tracks_gated_wait_until_authorized() {
         let player =
-            SpeechPlayer::with_backend(Arc::new(|_| Command::new("true").spawn())).unwrap();
+            SpeechPlayer::with_backend(Arc::new(|_| jcode_env::command("true").spawn())).unwrap();
         assert!(player.awaiting_quiet_elapsed().is_none());
         player
             .enqueue_gated(
