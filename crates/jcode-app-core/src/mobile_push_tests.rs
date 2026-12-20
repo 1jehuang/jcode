@@ -166,8 +166,7 @@ fn mobile_push_payload_serializes_per_contract() {
         serde_json::json!({
             "kind": "turn_done",
             "session_id": "session_x",
-            "session_title": "\u{2705} Done",
-            "session_name": "Fix login",
+            "session_title": "Fix login",
             "body": "Done. All tests pass",
             "turn_id": 42
         })
@@ -175,18 +174,23 @@ fn mobile_push_payload_serializes_per_contract() {
 }
 
 #[test]
-fn mobile_push_title_leads_with_origin_repo_and_run_time() {
+fn mobile_push_session_and_time_then_progress_and_prompt_then_reply() {
     let labels = PushLabels {
         origin: Some("XPS 14".to_string()),
         repo: Some("jcode-mobile".to_string()),
         elapsed: Some(Duration::from_secs(252)),
-        todos: None,
+        todos: Some(crate::agents_status::TodoProgress {
+            done: 3,
+            active: 1,
+            total: 4,
+        }),
+        prompt: Some("Can you fix\n the login bug?".into()),
     };
     let p = build_payload_with(
         PushKind::TurnDone,
         "session_x",
-        Some("Fix login"),
-        "Done.",
+        Some("🔑 Fix login"),
+        "Fixed token refresh. All 12 tests pass.",
         Some(7),
         &labels,
     );
@@ -195,9 +199,9 @@ fn mobile_push_title_leads_with_origin_repo_and_run_time() {
         serde_json::json!({
             "kind": "turn_done",
             "session_id": "session_x",
-            "session_title": "XPS 14 \u{00B7} jcode-mobile \u{00B7} \u{2705} 4m 12s",
-            "session_name": "Fix login",
-            "body": "Done.",
+            "session_title": "Fix login · 4m 12s",
+            "session_name": "3/4 Can you fix the login bug?",
+            "body": "Fixed token refresh. All 12 tests pass.",
             "turn_id": 7,
             "origin": "XPS 14",
             "repo": "jcode-mobile",
@@ -210,11 +214,8 @@ fn mobile_push_title_leads_with_origin_repo_and_run_time() {
         ..PushLabels::default()
     };
     let p = build_payload_with(PushKind::Wake, "s", Some("Nightly"), "x", None, &cloud);
-    assert_eq!(
-        p.session_title.as_deref(),
-        Some("Cloud \u{00B7} \u{23F0} Update")
-    );
-    assert_eq!(p.session_name.as_deref(), Some("Nightly"));
+    assert_eq!(p.session_title.as_deref(), Some("Nightly"));
+    assert_eq!(p.subtitle, None);
     assert_eq!(p.duration_secs, None);
     // A question at the end still reports how long the turn ran.
     let p = build_payload_with(
@@ -226,19 +227,22 @@ fn mobile_push_title_leads_with_origin_repo_and_run_time() {
         &labels,
     );
     assert_eq!(p.kind, PushKind::NeedsInput);
+    assert_eq!(p.session_title.as_deref(), Some("T · 4m 12s"));
     assert_eq!(
-        p.session_title.as_deref(),
-        Some("XPS 14 \u{00B7} jcode-mobile \u{00B7} \u{2753} Needs input \u{00B7} 4m 12s")
+        p.subtitle.as_deref(),
+        Some("3/4 Can you fix the login bug?")
     );
     assert_eq!(p.body, "Should I deploy it now?");
     // Labels never push the title or body past the API's limits.
     let long = "word ".repeat(60);
     let p = build_payload_with(PushKind::TurnError, "s", Some(&long), &long, None, &labels);
+    let title = p.session_title.unwrap();
+    assert!(title.chars().count() <= 120);
+    assert!(title.ends_with("… · 4m 12s"));
     assert_eq!(
-        p.session_title.as_deref(),
-        Some("XPS 14 \u{00B7} jcode-mobile \u{00B7} \u{274C} Failed \u{00B7} 4m 12s")
+        p.subtitle.as_deref(),
+        Some("3/4 Can you fix the login bug?")
     );
-    assert!(p.session_name.unwrap().chars().count() <= TITLE_MAX_CHARS);
     assert!(p.body.chars().count() <= BODY_MAX_CHARS);
     assert!(p.body.starts_with("word word"));
 }
@@ -329,7 +333,7 @@ fn mobile_push_payload_defaults_and_truncation() {
     let p = build_payload(PushKind::NeedsInput, "s", Some("  "), "", None);
     let v = serde_json::to_value(&p).unwrap();
     assert_eq!(v["kind"], "needs_input");
-    assert_eq!(v["session_title"], "\u{2753} Needs input");
+    assert_eq!(v["session_title"], "jcode");
     assert!(v.get("session_name").is_none());
     assert!(v.get("turn_id").is_none());
     assert_eq!(v["body"], "Waiting for your input");
@@ -363,19 +367,8 @@ fn mobile_push_answer_uses_lead_paragraph_as_plain_text() {
     let answer = "## Summary\n\nFixed the **login** bug in `auth.rs`; all 12 tests pass.\n\n- detail one\n- detail two\n\n```rust\nfn x() {}\n```";
     let p = build_payload(PushKind::TurnDone, "s", Some("Fix `login`"), answer, None);
     assert_eq!(p.body, "Fixed the login bug in auth.rs; all 12 tests pass.");
-    assert_eq!(p.session_title.as_deref(), Some("\u{2705} Done"));
-    assert_eq!(p.session_name.as_deref(), Some("Fix login"));
-    for (kind, body, marker) in [
-        (PushKind::TurnDone, "done", "\u{2705} Done"),
-        (PushKind::TurnDone, "Should I push?", "\u{2753} Needs input"),
-        (PushKind::TurnError, "boom", "\u{274C} Failed"),
-        (PushKind::Wake, "bash completed", "\u{23F0} Update"),
-    ] {
-        let t = build_payload(kind, "s", Some("T"), body, None)
-            .session_title
-            .unwrap();
-        assert_eq!(t, marker);
-    }
+    assert_eq!(p.session_title.as_deref(), Some("Fix login"));
+    assert_eq!(p.subtitle, None);
     let bullets = "- Updated parser\n- Added tests\n- Shipped v2 to production servers today";
     assert_eq!(
         build_payload(PushKind::TurnDone, "s", None, bullets, None).body,
@@ -475,28 +468,6 @@ fn mobile_push_ios_sessions_and_cancel_markers() {
 }
 
 #[test]
-fn mobile_push_todo_indicators_are_bounded_and_keep_counts() {
-    use crate::agents_status::TodoProgress;
-    for (done, active, total, expected) in [
-        (0, 0, 0, None),
-        (2, 1, 5, Some("●●◐○○ 2/5")),
-        (8, 0, 8, Some("●●●●●●●● 8/8")),
-        (50, 1, 100, Some("▰▰▰▰▱▱▱▱ 50/100")),
-        (100, 0, 100, Some("▰▰▰▰▰▰▰▰ 100/100")),
-    ] {
-        assert_eq!(
-            todo_indicator(TodoProgress {
-                done,
-                active,
-                total
-            })
-            .as_deref(),
-            expected
-        );
-    }
-}
-
-#[test]
 fn mobile_push_todos_exclude_cancelled_and_empty_plans() {
     use crate::agents_status::TodoProgress;
     use jcode_task_types::TodoItem;
@@ -507,10 +478,27 @@ fn mobile_push_todos_exclude_cancelled_and_empty_plans() {
             ..Default::default()
         })
         .collect();
-    let progress = TodoProgress::from_items(&items).unwrap();
-    assert_eq!(todo_indicator(progress).as_deref(), Some("●◐○ 1/3"));
-    assert_eq!(TodoProgress::from_items(&items[3..]), None);
-    assert_eq!(TodoProgress::from_items(&[]), None);
+    for (items, expected) in [
+        (&items[..], "1/3 Retry"),
+        (&items[3..], "Retry"),
+        (&[][..], "Retry"),
+    ] {
+        let labels = PushLabels {
+            todos: TodoProgress::from_items(items),
+            prompt: Some("Retry".into()),
+            ..Default::default()
+        };
+        let p = build_payload_with(
+            PushKind::TurnDone,
+            "s",
+            Some("Task"),
+            "Fixed.",
+            None,
+            &labels,
+        );
+        assert_eq!(p.subtitle.as_deref(), Some(expected));
+        assert_eq!(p.body, "Fixed.");
+    }
     assert_eq!(
         PushLabels::for_session("not-a-real-session", None, None),
         PushLabels::default()
@@ -518,9 +506,9 @@ fn mobile_push_todos_exclude_cancelled_and_empty_plans() {
 }
 
 #[test]
-fn mobile_push_progress_only_labels_requested_finished_turns() {
+fn mobile_push_wakes_do_not_repeat_turn_details() {
     let labels = PushLabels {
-        elapsed: Some(Duration::from_secs(252)),
+        prompt: Some("Last question".into()),
         todos: Some(crate::agents_status::TodoProgress {
             done: 1,
             active: 1,
@@ -528,24 +516,78 @@ fn mobile_push_progress_only_labels_requested_finished_turns() {
         }),
         ..Default::default()
     };
-    for body in ["Finished.", "Should I deploy now?"] {
-        let payload = build_payload_with(PushKind::TurnDone, "s", None, body, None, &labels);
-        let headline = payload.session_title.unwrap();
-        assert!(headline.contains("●◐○ 1/3"), "{headline}");
-        assert!(headline.ends_with("4m 12s"), "{headline}");
-        assert_eq!(
-            payload.kind,
-            if body.ends_with('?') {
-                PushKind::NeedsInput
-            } else {
-                PushKind::TurnDone
-            }
-        );
-    }
-    for kind in [PushKind::Wake, PushKind::TurnError, PushKind::NeedsInput] {
-        let payload = build_payload_with(kind, "s", None, "Update", None, &labels);
-        assert!(!payload.session_title.unwrap().contains("1/3"));
-    }
+    let p = build_payload_with(PushKind::Wake, "s", Some("Task"), "Update", None, &labels);
+    assert_eq!(p.session_title.as_deref(), Some("Task"));
+    assert_eq!(p.subtitle, None);
+}
+
+#[test]
+fn mobile_push_prompt_is_latest_human_input_not_internal_continuation() {
+    use crate::message::{ContentBlock, Role};
+    use crate::session::{Session, StoredDisplayRole};
+    let text = |value: &str| ContentBlock::Text {
+        text: value.to_string(),
+        cache_control: None,
+    };
+    let mut session = Session::create_with_id("session_push_prompt".into(), None, None);
+    session.add_message(Role::User, vec![text("Old question")]);
+    let start = session.messages.len();
+    session.add_message(Role::User, vec![text("First request")]);
+    session.add_message(
+        Role::User,
+        vec![text(&crate::prompt::with_swarm_user_message_reminder(
+            "<transcription>Also check\n the tests</transcription>",
+            Some("swarm"),
+        ))],
+    );
+    session.add_message_with_display_role(
+        Role::User,
+        vec![text("Internal context")],
+        Some(StoredDisplayRole::System),
+    );
+    session.add_message(
+        Role::User,
+        vec![text(&crate::todo::build_auto_poke_message(1))],
+    );
+    session.add_message(Role::User, vec![text("[Scheduled task]\ncheck later")]);
+    session.add_message(
+        Role::User,
+        vec![text("🐝 **Swarm await finished**\n\nAll done.")],
+    );
+    session.add_message(
+        Role::User,
+        vec![
+            text("tool metadata"),
+            ContentBlock::ToolResult {
+                tool_use_id: "call".into(),
+                content: "tool output".into(),
+                is_error: None,
+            },
+        ],
+    );
+    session.add_message(Role::Assistant, vec![text("Tests passed.")]);
+    assert_eq!(
+        turn_prompt(&session.messages[start..], "First request").as_deref(),
+        Some("Also check the tests")
+    );
+    assert_eq!(turn_prompt(&session.messages[start + 2..], ""), None);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::attachment("image/png".into(), "AA==".into())],
+    );
+    assert_eq!(
+        turn_prompt(&session.messages[start..], "First request"),
+        None
+    );
+    assert_eq!(
+        turn_prompt(&[], "Early failure").as_deref(),
+        Some("Early failure")
+    );
+    assert_eq!(
+        turn_prompt(&[], "<system-reminder>hidden</system-reminder>"),
+        None
+    );
+    assert_eq!(turn_prompt(&[], "<system-reminder>hidden"), None);
 }
 
 #[test]
@@ -553,6 +595,7 @@ fn mobile_push_long_labels_preserve_progress_and_runtime() {
     let labels = PushLabels {
         origin: Some(" machine\n\t".repeat(100)),
         repo: Some(" repository\n\t".repeat(100)),
+        prompt: Some("long prompt\n".repeat(60)),
         elapsed: Some(Duration::from_secs(u64::MAX)),
         todos: Some(crate::agents_status::TodoProgress {
             done: u32::MAX,
@@ -560,17 +603,23 @@ fn mobile_push_long_labels_preserve_progress_and_runtime() {
             total: u32::MAX,
         }),
     };
-    let payload = build_payload_with(PushKind::TurnDone, "s", None, "Continue?", None, &labels);
+    let payload = build_payload_with(
+        PushKind::TurnDone,
+        "s",
+        Some("Build"),
+        "Continue?",
+        None,
+        &labels,
+    );
     let headline = payload.session_title.unwrap();
-    assert!(headline.chars().count() <= TITLE_MAX_CHARS, "{headline}");
-    assert!(!headline.contains(['\n', '\t']));
-    assert!(
-        headline.contains("▰▰▰▰▰▰▰▰ 4294967295/4294967295"),
-        "{headline}"
+    assert_eq!(
+        headline,
+        format!("Build · {}", notification::duration_label(u64::MAX))
     );
-    assert!(
-        headline.ends_with(&humanize_duration(labels.elapsed.unwrap())),
-        "{headline}"
-    );
-    assert!(headline.contains("Needs input"));
+    let subtitle = payload.subtitle.unwrap();
+    assert!(subtitle.starts_with("4294967295/4294967295 long prompt "));
+    assert!(subtitle.chars().count() <= 120);
+    assert!(subtitle.ends_with('…'));
+    assert!(!subtitle.contains(['\n', '\t']));
+    assert_eq!(payload.body, "Continue?");
 }

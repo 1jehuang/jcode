@@ -1199,6 +1199,16 @@ async function insertConcurrencyDetails(env, body) {
   }
 }
 
+// Bind NULL explicitly: omitting a column would apply D1's DEFAULT 0. Lifecycle
+// counts may span many responses, so do not apply the per-report limit or infer
+// a total from potentially partial buckets. Each table filters to its columns.
+function lifecycleTokenEntries(body) {
+  return USAGE_TOKEN_FIELDS.map((name) => {
+    const value = body[name];
+    return [name, Number.isSafeInteger(value) && value >= 0 ? value : null];
+  });
+}
+
 async function insertEvent(env, body) {
   // usage_report is high volume (one per provider response). It is kept in
   // the firehose for per-session detail and rolled up here; no raw events row.
@@ -1462,11 +1472,7 @@ async function insertEvent(env, body) {
       ["turn_active_duration_ms", body.turn_active_duration_ms ?? null],
       ["idle_before_turn_ms", body.idle_before_turn_ms ?? null],
       ["idle_after_turn_ms", body.idle_after_turn_ms ?? null],
-      ["input_tokens", body.input_tokens || 0],
-      ["output_tokens", body.output_tokens || 0],
-      ["cache_read_input_tokens", body.cache_read_input_tokens || 0],
-      ["cache_creation_input_tokens", body.cache_creation_input_tokens || 0],
-      ["total_tokens", body.total_tokens || 0],
+      ...lifecycleTokenEntries(body),
       ["turn_success", boolToInt(body.turn_success)],
       ["turn_abandoned", boolToInt(body.turn_abandoned)],
       ["turn_end_reason", body.turn_end_reason || null],
@@ -1512,11 +1518,7 @@ async function insertEvent(env, body) {
       ["file_write_calls", body.file_write_calls || 0],
       ["tests_run", body.tests_run || 0],
       ["tests_passed", body.tests_passed || 0],
-      ["input_tokens", body.input_tokens || 0],
-      ["output_tokens", body.output_tokens || 0],
-      ["cache_read_input_tokens", body.cache_read_input_tokens || 0],
-      ["cache_creation_input_tokens", body.cache_creation_input_tokens || 0],
-      ["total_tokens", body.total_tokens || 0],
+      ...lifecycleTokenEntries(body),
       ["feature_memory_used", boolToInt(body.feature_memory_used)],
       ["feature_swarm_used", boolToInt(body.feature_swarm_used)],
       ["feature_web_used", boolToInt(body.feature_web_used)],
@@ -1609,9 +1611,7 @@ async function insertTurnDetails(env, body, columns) {
     ["turn_success", boolToInt(body.turn_success)],
     ["turn_abandoned", boolToInt(body.turn_abandoned)],
     ["turn_end_reason", body.turn_end_reason || null],
-    ["input_tokens", body.input_tokens || 0],
-    ["output_tokens", body.output_tokens || 0],
-    ["total_tokens", body.total_tokens || 0],
+    ...lifecycleTokenEntries(body),
     ["assistant_responses", body.assistant_responses || 0],
     ["first_assistant_response_ms", body.first_assistant_response_ms ?? null],
     ["first_tool_call_ms", body.first_tool_call_ms ?? null],

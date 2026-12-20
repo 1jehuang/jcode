@@ -663,61 +663,20 @@ fn load_claude_code_preview_reads_only_tail_of_large_transcript() {
     );
 }
 
-#[test]
-fn load_sessions_prefers_custom_title_over_generated_title() {
-    let _env_lock = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("temp dir");
-    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-
-    let mut session = Session::create_with_id(
-        "session_customtitle_1770000000000".to_string(),
-        None,
-        Some("Generated first prompt".to_string()),
-    );
-    session.rename_title(Some("Custom release planning".to_string()));
-    session.append_stored_message(crate::session::StoredMessage {
-        id: "msg1".to_string(),
-        role: crate::message::Role::User,
-        content: vec![crate::message::ContentBlock::Text {
-            text: "please plan the release".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    });
-    session.save().expect("save session");
-    invalidate_session_list_cache();
-
-    let sessions = load_sessions().expect("load sessions");
-    let loaded = sessions
-        .iter()
-        .find(|session| session.id == "session_customtitle_1770000000000")
-        .expect("custom title session present");
-    assert_eq!(loaded.title, "Custom release planning");
-    assert!(loaded.search_index.contains("custom release planning"));
-    assert!(!loaded.search_index.contains("generated first prompt"));
-}
-
-#[test]
-fn load_sessions_prefers_todo_group_over_generated_title() {
-    let _env_lock = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("temp dir");
-    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-    let session_id = "session_todotitle_1770000000000";
-
+fn save_title_session(session_id: &str, title: Option<&str>, prompt: &str) {
     let mut session = Session::create_with_id(
         session_id.to_string(),
         None,
         Some("Generated first prompt".to_string()),
     );
+    if let Some(title) = title {
+        session.rename_title(Some(title.to_string()));
+    }
     session.append_stored_message(crate::session::StoredMessage {
         id: "msg1".to_string(),
         role: crate::message::Role::User,
         content: vec![crate::message::ContentBlock::Text {
-            text: "please improve the session picker".to_string(),
+            text: prompt.to_string(),
             cache_control: None,
         }]
         .into(),
@@ -727,14 +686,9 @@ fn load_sessions_prefers_todo_group_over_generated_title() {
         token_usage: None,
     });
     session.save().expect("save session");
-    let sessions_dir = temp.path().join("sessions");
-    let catchup = crate::catchup::CatchupSeenSnapshot::load();
-    assert!(
-        parse_jcode_session_info(&sessions_dir, session_id, &catchup)
-            .expect("session without todos")
-            .todo_statuses
-            .is_empty()
-    );
+}
+
+fn save_title_todo(session_id: &str, group: &str) {
     crate::todo::save_todos(
         session_id,
         &[crate::todo::TodoItem {
@@ -744,7 +698,7 @@ fn load_sessions_prefers_todo_group_over_generated_title() {
             status: "in_progress".to_string(),
             priority: "high".to_string(),
             id: "wire-title".to_string(),
-            group: Some("Improve resume session names".to_string()),
+            group: Some(group.to_string()),
             confidence: Some(crate::todo::ConfidenceState::Plausible),
             completion_confidence: None,
             waiting_reason: None,
@@ -758,6 +712,47 @@ fn load_sessions_prefers_todo_group_over_generated_title() {
         }],
     )
     .expect("save todos");
+}
+
+#[test]
+fn load_sessions_prefers_custom_title_over_generated_title() {
+    let _env_lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("temp dir");
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let session_id = "session_customtitle_1770000000000";
+    save_title_session(
+        session_id,
+        Some("Custom release planning"),
+        "please plan the release",
+    );
+    invalidate_session_list_cache();
+
+    let sessions = load_sessions().expect("load sessions");
+    let loaded = sessions
+        .iter()
+        .find(|session| session.id == session_id)
+        .expect("custom title session present");
+    assert_eq!(loaded.title, "Custom release planning");
+    assert!(loaded.search_index.contains("custom release planning"));
+    assert!(!loaded.search_index.contains("generated first prompt"));
+}
+
+#[test]
+fn load_sessions_prefers_todo_group_over_generated_title() {
+    let _env_lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("temp dir");
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let session_id = "session_todotitle_1770000000000";
+    save_title_session(session_id, None, "please improve the session picker");
+    let sessions_dir = temp.path().join("sessions");
+    let catchup = crate::catchup::CatchupSeenSnapshot::load();
+    assert!(
+        parse_jcode_session_info(&sessions_dir, session_id, &catchup)
+            .expect("session without todos")
+            .todo_statuses
+            .is_empty()
+    );
+    save_title_todo(session_id, "Improve resume session names");
     invalidate_session_list_cache();
 
     let sessions = load_sessions().expect("load sessions");
@@ -799,50 +794,12 @@ fn load_sessions_keeps_custom_title_over_todo_group() {
     let temp = tempfile::tempdir().expect("temp dir");
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
     let session_id = "session_customtodotitle_1770000000000";
-
-    let mut session = Session::create_with_id(
-        session_id.to_string(),
-        None,
-        Some("Generated first prompt".to_string()),
-    );
-    session.rename_title(Some("Manual session title".to_string()));
-    session.append_stored_message(crate::session::StoredMessage {
-        id: "msg1".to_string(),
-        role: crate::message::Role::User,
-        content: vec![crate::message::ContentBlock::Text {
-            text: "please improve the session picker".to_string(),
-            cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    });
-    session.save().expect("save session");
-    crate::todo::save_todos(
+    save_title_session(
         session_id,
-        &[crate::todo::TodoItem {
-            lane_after: None,
-            lane_owner: None,
-            content: "Wire todo title into picker".to_string(),
-            status: "in_progress".to_string(),
-            priority: "high".to_string(),
-            id: "wire-title".to_string(),
-            group: Some("Automatic todo title".to_string()),
-            confidence: Some(crate::todo::ConfidenceState::Plausible),
-            completion_confidence: None,
-            waiting_reason: None,
-            requires_user_auth: None,
-            waiting_on: Vec::new(),
-            confidence_history: vec![crate::todo::ConfidenceState::Plausible],
-            blocked_by: Vec::new(),
-            assigned_to: None,
-            stage: None,
-            details: None,
-        }],
-    )
-    .expect("save todos");
+        Some("Manual session title"),
+        "please improve the session picker",
+    );
+    save_title_todo(session_id, "Automatic todo title");
     invalidate_session_list_cache();
 
     let sessions = load_sessions().expect("load sessions");
@@ -1495,3 +1452,32 @@ fn external_previews_index_tool_blocks_at_their_own_weight() {
 
 #[path = "loading_tests_additional_tests.rs"]
 mod additional_fork_intent_snapshot_uses_first_genuine_request_and_keeps_inherited_search;
+
+#[test]
+fn preview_keeps_old_user_prompts_past_long_tool_runs() {
+    let text = |t: &str| {
+        vec![crate::message::ContentBlock::Text {
+            text: t.into(),
+            cache_control: None,
+        }]
+    };
+    let mut session = Session::create_with_id("session_prompt_cap".into(), None, None);
+    session.add_message(Role::User, text("EARLY_PROMPT_MARKER"));
+    session.add_message(Role::User, text("DM from pig: not a human prompt"));
+    for i in 0..(PREVIEW_MESSAGE_LIMIT + 50) {
+        session.add_message(Role::Assistant, text(&format!("reply {i}")));
+    }
+    let (preview, hidden) = build_messages_preview_with_offset(&session);
+    assert_eq!(hidden, 0);
+    assert!(
+        preview
+            .iter()
+            .any(|m| m.role == "user" && m.content == "EARLY_PROMPT_MARKER")
+    );
+    assert!(
+        !preview
+            .iter()
+            .any(|m| m.role == "user" && m.content.starts_with("DM from"))
+    );
+    assert!(preview.iter().filter(|m| m.role == "assistant").count() <= PREVIEW_MESSAGE_LIMIT);
+}

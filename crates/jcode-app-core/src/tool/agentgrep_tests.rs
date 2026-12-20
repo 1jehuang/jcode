@@ -627,6 +627,17 @@ fn build_args_for_trace_still_requires_terms() {
 }
 
 #[test]
+fn agentgrep_definition_prefers_search_over_shell_commands() {
+    let definition = AgentGrepTool::new().to_definition();
+    assert!(
+        definition
+            .description
+            .contains("Prefer this tool over shell commands")
+    );
+    assert!(definition.description.contains("Defaults to grep mode"));
+}
+
+#[test]
 fn schema_only_advertises_common_public_fields() {
     let schema = AgentGrepTool::new().parameters_schema();
     let props = schema["properties"]

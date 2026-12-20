@@ -49,7 +49,9 @@ impl Session {
 
     /// Reload lock-independent routing metadata, including explicit clears.
     pub fn refresh_agent_model_overrides(&mut self) -> Result<()> {
-        if let Some(saved) = read_saved(&path(&self.id)?) {
+        if !self.externally_stored
+            && let Some(saved) = read_saved(&path(&self.id)?)
+        {
             self.agent_model_overrides = saved;
         }
         Ok(())
@@ -77,7 +79,9 @@ impl Session {
                 overrides.remove(target);
             }
         }
-        crate::storage::write_json(&path(&self.id)?, &overrides)?;
+        if !self.externally_stored {
+            crate::storage::write_json(&path(&self.id)?, &overrides)?;
+        }
         self.agent_model_overrides = overrides;
         Ok(())
     }

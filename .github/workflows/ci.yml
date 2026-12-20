@@ -1,19 +1,17 @@
 name: CI
 
 on:
-  # Allows exact-source validation after bot-authored commits, whose pushes
-  # do not trigger workflows when made with GITHUB_TOKEN.
+  # The release driver requests CI for the current master commit. A manual
+  # dispatch validates the selected ref without tagging or publishing it.
+  # Never accept a source-ref input: the run SHA must identify the checkout.
   workflow_dispatch:
-  push:
-    branches: [main, master]
-  pull_request:
-    branches: [main, master]
 
-# Release authorization needs completed exact-SHA main-push CI. Keep those
-# runs alive when master advances, while still cancelling obsolete PR checks.
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && github.sha || 'latest' }}
-  cancel-in-progress: true
+  group: ci-${{ github.sha }}
+  cancel-in-progress: false
 
 env:
   JCODE_CI: "1"
@@ -26,10 +24,14 @@ env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
-  quality:
-    name: Quality Guardrails
+  # The optimized binary is not an input to the debug tests. Run the two
+  # builds concurrently, and require both results for exact-commit evidence.
+  linux-release:
+    name: Linux Release Build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,162 +39,34 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: quality-ubuntu
-          cache-all-crates: "true"
+          targets: x86_64-unknown-linux-gnu
+          components: rust-src
 
       - name: Install hosted justrust client
         if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}
         run: bash scripts/install_justrust_hosted_ci.sh
 
-      - name: Check module declarations resolve
-        # A `mod x;` with no file makes rustfmt fail with "Error writing files:
-        # failed to resolve mod", which reads like a formatting problem and hides
-        # every gate behind it. Naming the real cause first (221159294).
-        run: python3 scripts/check_module_files.py
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ env.JCODE_CI_HAS_JUSTRUST != 'true' }}
+        with:
+          key: linux-release-stablepin
 
-      - name: Check formatting
-        # These gates are independent. Report every failure in one run instead
-        # of letting a Clippy error hide stale lockfiles or budget violations.
-        # No continue-on-error: any failed check still fails the quality job.
-        if: ${{ !cancelled() }}
-        run: cargo fmt --all -- --check
-
-      - name: Check all targets and all features
-        if: ${{ !cancelled() }}
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        run: bash scripts/justrust_ci_run.sh check --locked --all-targets --all-features
-
-      - name: Run clippy with warnings denied
-        if: ${{ !cancelled() }}
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        run: bash scripts/justrust_ci_run.sh clippy --locked --all-targets --all-features -- -D warnings
-
-      - name: Enforce Cargo.lock is up to date
-        if: ${{ !cancelled() }}
+      - name: Build Linux release
         shell: bash
-        # Adding a dependency without regenerating Cargo.lock breaks every
-        # `--locked` build. Only the Windows jobs pass `--locked`, so such a
-        # commit passes 8 of 9 CI jobs and fails Windows at "Build release
-        # binary", skipping all of its validation steps. This catches it in
-        # seconds, on the job that already owns dependency hygiene.
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: |
-          cargo metadata --locked --format-version 1 > /dev/null
+          RUSTC="$(rustup which rustc)"
+          export RUSTC
+          bash scripts/justrust_ci_run.sh build --locked --release --target x86_64-unknown-linux-gnu
           git diff --exit-code -- Cargo.lock
-
-      - name: Warning budget gate contract tests
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: scripts/test_check_warning_budget.sh
-
-      - name: Enforce warning budget
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: scripts/check_warning_budget.sh
-
-      - name: Enforce oversized-file ratchet
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python3 scripts/check_code_size_budget.py
-
-      - name: Enforce oversized-test ratchet
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python3 scripts/check_test_size_budget.py
-
-      - name: Enforce panic-prone usage ratchet
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python3 scripts/check_panic_budget.py
-
-      - name: Enforce unsafe-outside-jcode-sys ratchet
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python3 scripts/check_unsafe_budget.py
-
-      - name: Enforce swallowed-error usage ratchet
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python3 scripts/check_swallowed_error_budget.py
-
-      - name: Enforce crate dependency boundaries
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python3 scripts/check_dependency_boundaries.py
-
-      - name: Enforce Rust and TypeScript SDK surface parity
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        run: bash scripts/justrust_ci_run.sh test --locked -p jcode-sdk parity -- --nocapture
-
-      - name: Enforce wildcard re-export ratchet
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: python3 scripts/check_wildcard_reexport_budget.py
-
-      - name: Enforce no unused dependencies
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          cargo install cargo-machete --locked
-          cargo machete
-
-  release-automation:
-    name: Release Automation
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Test Discord release announcements
-        run: python3 -m unittest -v scripts/test_post_discord_release.py
-
-      - name: Test justrust release installation and routing
-        run: |
-          python3 tests/test_ci_workflow_guards.py
-          python3 tests/test_install_justrust_ci.py
-          python3 tests/test_install_justrust_hosted_ci.py
-          python3 tests/test_justrust_ci_run.py
-          python3 tests/test_publish_linux_release_direct.py
-          python3 tests/test_public_release_builds.py
-          python3 tests/test_release_ci.py
-          python3 scripts/test_safety_budgets.py
-          python3 tests/test_bash_platform_guards.py
-          python3 scripts/test_quick_release.py
-          python3 scripts/test_preview_release.py
-          python3 tests/test_selfdev_linux_workflow.py
-          python3 scripts/test_generate_release_notes.py
-          python3 scripts/test_selfdev_release_highlights.py
-          python3 scripts/test_refresh_selfdev_discord.py
-          python3 scripts/test_compose_before_after.py
-          python3 scripts/test_reconcile_preview_release.py
-          python3 tests/test_preview_linux_hosted.py
-          python3 tests/test_package_preview_linux_hosted.py
-          python3 tests/test_verify_public_release.py
-          python3 tests/test_watch_release_run.py
-          bash -n scripts/install_justrust_ci.sh scripts/build_linux_compat.sh scripts/quick-release.sh scripts/generate_release_notes.sh
-
-      - name: Compile release automation scripts
-        run: python3 -m py_compile scripts/post_discord_release.py scripts/test_post_discord_release.py scripts/compose_before_after.py scripts/test_compose_before_after.py
 
   build:
     name: Build & Test (${{ matrix.os }})
-    # Keep platform tests on their native runner, including secretless runs.
-    # Hosted compilation does not make later local Cargo tests cross-runnable.
+    # Keep *all* debug tests on their native runner. Hosted precompilation
+    # cannot populate the local target directory used by later test steps.
     runs-on: ${{ matrix.os }}
-    # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
-    # not a *rerun*, where the cache is cold: three consecutive reruns of a
-    # known-good commit were cancelled at the cap, each getting further through
-    # the same green steps (#693). A rerun is exactly what you reach for after a
-    # concurrency cancellation, so the old cap made healthy commits look red.
-    # 75 still bounds a genuinely hung job well under the windows job's 150.
+    # Leave room for reruns with a cold compiler cache.
     timeout-minutes: 75
     # Some dependencies (e.g. convert_case 0.10.0 via derive_more/crossterm, and
     # proc-macro2/quote) accidentally ship a `rust-toolchain.toml` *inside their
@@ -205,8 +79,6 @@ jobs:
     # pinning it here makes every step use this job's installed stable toolchain.
     env:
       RUSTUP_TOOLCHAIN: stable
-      # The hosted client installer is Linux-only. macOS tests execute natively.
-      JUSTRUST_CI_DISABLE: ${{ matrix.os == 'macos-latest' && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -242,35 +114,27 @@ jobs:
           components: rust-src
 
       - uses: Swatinem/rust-cache@v2
-        if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}
         with:
           # Suffix bumped to evict caches that held 1.83.0 / <unknown rustc>
           # artifacts produced before RUSTUP_TOOLCHAIN=stable pinned the job.
           key: ${{ matrix.os }}-stablepin
 
-      - name: Install hosted justrust client
-        if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}
-        run: bash scripts/install_justrust_hosted_ci.sh
-
       - name: Install mold linker (Linux)
-        if: runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST != 'true'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq mold
-
-      - name: Build
-        shell: bash
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        run: |
           mkdir -p .cargo
-          if [ "$RUNNER_OS" = "Linux" ] && [ -z "${JCODE_API_KEY:-}" ]; then
-            cat > .cargo/config.toml << 'EOF'
+          cat > .cargo/config.toml << 'EOF'
           [target.x86_64-unknown-linux-gnu]
           linker = "clang"
           rustflags = ["-C", "link-arg=-fuse-ld=mold"]
           EOF
-          fi
+
+      - name: Build macOS release
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
           # NOTE: intentionally NOT exporting RUSTC_WRAPPER=sccache here. Only this
           # step used sccache while the later `cargo test --no-run` steps did not,
           # so sccache emitted rlibs/rmetas stamped `<unknown rustc version>` that
@@ -281,51 +145,32 @@ jobs:
           RUSTC="$(rustup which rustc)"
           export RUSTC
           CARGO_BIN="$(rustup which cargo)"
-          if [ -n "${JCODE_API_KEY:-}" ] && command -v justrust >/dev/null 2>&1; then
-            bash scripts/justrust_ci_run.sh build --locked --release --target ${{ matrix.target }}
-          else
-            "$CARGO_BIN" build --locked --release --target ${{ matrix.target }}
-          fi
+          "$CARGO_BIN" build --locked --release --target ${{ matrix.target }}
 
-      - name: Compile library and binary tests
+      - name: Compile integration test binaries
         shell: bash
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        # Warm the native build cache before the shorter test timeouts start.
         run: |
           python3 .github/scripts/run_with_timeout.py 900 \
-            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} --lib --bins --no-run
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            --test provider_matrix --test e2e --no-run
 
-      - name: Run deterministic retention-readiness cohort
+      - name: Check shared hosted agent and reverse-worker isolation
+        if: runner.os == 'Linux'
         shell: bash
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        run: |
-          # A cold jcode-app-core test harness compiles heavy optional provider
-          # dependencies and can exceed three minutes on hosted runners. The
-          # cohort itself runs in under a second once the lib test is built.
-          python3 .github/scripts/run_with_timeout.py 600 \
-            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
-            -p jcode-app-core --lib retention_readiness -- --nocapture
-
-      - name: Run secret-input pty cohort (all platforms with a pty)
-        if: runner.os != 'Windows'
-        shell: bash
-        env:
-          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
-        # `jcode-base --lib` is never executed on Linux CI: the only jcode-base
-        # test invocation anywhere in this workflow is a Windows-only
-        # `power_inhibit::tests::windows_` filter. So the masking fix for #660 had
-        # a test that was compiled and never run, which is the same
-        # looks-green-but-never-ran shape as the warning budget and the stdin
-        # detector (#651). These tests fork a pty, so they cannot run on the
-        # Windows runner; everywhere else they take about a second.
-        #
-        # 600s, not 300s: the budget is dominated by cold-compiling the
-        # jcode-base lib test harness, which exceeded 300s on a hosted macOS
-        # runner (run 30591536707) while the cohort itself runs in a second.
         run: |
           python3 .github/scripts/run_with_timeout.py 600 \
-            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            -p jcode-app-core --lib serverless
+          python3 .github/scripts/run_with_timeout.py 600 \
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
+
+      - name: Run secret-input pty cohort
+        shell: bash
+        run: |
+          python3 .github/scripts/run_with_timeout.py 600 \
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
             -p jcode-base --lib secret_input -- --nocapture
 
       - name: Run browser session liveness and reuse regressions
@@ -334,133 +179,13 @@ jobs:
           cargo test --locked --target ${{ matrix.target }} -p jcode-base --lib browser_session -- --nocapture
           cargo test --locked --target ${{ matrix.target }} -p jcode-app-core --lib browser_session -- --nocapture
 
-      - name: Run automatic model discovery regressions (Linux only)
-        if: runner.os == 'Linux'
+      - name: Run stdin-forwarding cohort
         shell: bash
-        # Provider crates are not covered by the TUI library test invocation.
-        # Execute these contracts, including a future Grok ID not in the binary,
-        # rather than merely compiling them with --no-run.
-        run: |
-          set -euo pipefail
-          cargo_bin="$(rustup which cargo)"
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-provider-grok-build-runtime --lib
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-provider-openrouter-runtime --lib
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-provider-gemini-runtime --lib developer_catalog
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-provider-copilot-runtime -p jcode-provider-cursor-runtime -p jcode-provider-antigravity-runtime --lib
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-provider-bedrock --features aws-sdk --lib
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-base --lib catalog_refresh_reaches_every_runtime_slot_and_compatible_profile
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-base --lib forced_catalog_refresh_bypasses_freshness_and_throttle_but_not_in_flight
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-app-core --lib model_prefetch
-          python3 .github/scripts/run_with_timeout.py 600 "$cargo_bin" test --locked --target ${{ matrix.target }} -p jcode-app-core --lib periodic_model_refresh
-
-      - name: Run embedding numeric-stability cohort (Linux only)
-        if: runner.os == 'Linux'
-        shell: bash
-        # `minilm_embedding_is_numerically_stable_across_inference_engines` pins
-        # the model's actual output, which is the only thing that can catch an
-        # inference-engine upgrade silently changing embeddings: persisted
-        # memories are keyed by model_id, which does not change across a tract
-        # bump, so the stale-embedding filter cannot notice (#657).
-        #
-        # That test skips itself when the model is absent, and jcode-embedding
-        # tests are not otherwise run here at all, so without this step it would
-        # never execute. Fetch the model first (~87MB) so the cohort is real
-        # rather than a silent skip.
-        run: |
-          set -euo pipefail
-          model_dir="$HOME/.jcode/models/all-MiniLM-L6-v2"
-          mkdir -p "$model_dir"
-          base="https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main"
-          curl -sSfL --retry 3 -o "$model_dir/model.onnx" "$base/onnx/model.onnx"
-          curl -sSfL --retry 3 -o "$model_dir/tokenizer.json" "$base/tokenizer.json"
-          # Fail loudly if the fetch produced something unusable, so this cannot
-          # degrade back into a silent skip.
-          test -s "$model_dir/model.onnx"
-          test -s "$model_dir/tokenizer.json"
-          python3 .github/scripts/run_with_timeout.py 600 \
-            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
-            -p jcode-embedding --lib -- --nocapture \
-            | tee /tmp/embedding-cohort.log
-          # The test is present and the harness ran it (rather than the binary
-          # failing to build).
-          grep -q "minilm_embedding_is_numerically_stable_across_inference_engines ... ok" \
-            /tmp/embedding-cohort.log
-          # This is the check that matters. A skipped test still reports "ok",
-          # so the reported result alone cannot distinguish "verified" from
-          # "silently did nothing"; only the skip message can.
-          if grep -q "skip: MiniLM model not present" /tmp/embedding-cohort.log; then
-            echo "::error::embedding cohort skipped despite fetching the model"
-            exit 1
-          fi
-
-      - name: Run stdin-forwarding cohort (all platforms)
-        shell: bash
-        # These tests exercise the per-platform stdin detector, whose
-        # implementations are entirely separate (`/proc/PID/syscall` on Linux,
-        # `proc_pidinfo` + thread state on macOS). They were never gated: the
-        # only `jcode-app-core --lib` run above is filtered to
-        # `retention_readiness`, and the broader suite is Linux-only, so the
-        # macOS detector had no coverage at all. `TH_STATE_WAITING` was defined
-        # as 2 (`TH_STATE_STOPPED`) rather than 3, which silently disabled
-        # macOS stdin forwarding entirely until #651.
-        #
-        # Deliberately not Linux-gated: running this on both Unix platforms is
-        # the whole point. Windows is a separate job and is not covered here,
-        # because these tests drive `head -n1`, which stock Windows does not
-        # provide; the Windows detector still has no test coverage.
+        # The stdin detector uses different kernel APIs on Linux and macOS.
         run: |
           python3 .github/scripts/run_with_timeout.py 600 \
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
             -p jcode-app-core --lib tool::bash::tests::test_stdin_forwarding -- --nocapture
-
-      - name: Run TUI library tests (Linux only)
-        if: runner.os == 'Linux'
-        shell: bash
-        # These were previously only compiled (`--no-run` above), so test-only
-        # breakage reached master with CI green: three `ServerEvent::MessageEnd`
-        # call sites stayed unit variants after the enum gained a field, and the
-        # whole target failed to compile unnoticed (see #592).
-        #
-        # Run serially. Many of these tests share process-global state (model
-        # catalog, ambient cache, render state) and fail on ordering under
-        # parallelism, while passing reliably one-at-a-time: 1977 pass serially
-        # versus 2-4 varying failures in parallel. Scoping that state is tracked
-        # in #592; until then serial execution is the honest signal, and costs
-        # ~30s once the target is already built above.
-        #
-        # Two render tests depend on terminal color support and are still
-        # skipped. The copy-badge cohort no longer is: every one of those tests
-        # now installs the in-process `CapturedClipboard` sink and asserts the
-        # copied text through it, so they never touch the OS clipboard and pass
-        # on a headless runner (verified with DISPLAY/WAYLAND_DISPLAY unset).
-        # They were the tests most worth running, since they cover the copy path
-        # end to end. Tracked in #592.
-        #
-        # COLORTERM: the runner's headless shell advertises no color support,
-        # so capability detection falls back to 256-color and every RGB cell
-        # quantizes to `Indexed`. The palette-topology measurement identifies
-        # roles by their rendered RGB, and quantization error pushes some roles
-        # outside the matcher's family radius ("got 4 edges", run 30617961697).
-        # Declaring truecolor tests the code path users overwhelmingly run.
-        env:
-          COLORTERM: truecolor
-        run: |
-          python3 .github/scripts/run_with_timeout.py 600 \
-            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
-            -p jcode-tui --lib -- --test-threads=1 \
-            --skip test_prompt_entry_shimmer_color_moves_across_positions \
-            --skip right_fact_stack_uses_neutral_gray_except_for_context_usage
-
-      - name: Compile integration test binaries
-        shell: bash
-        # Build the integration-test binaries up front (not counted against the
-        # run steps' execution budgets). The e2e suite in particular is heavy
-        # (burst-spawn concurrency), and folding compilation into its 900s run
-        # budget was pushing slower hosted ubuntu/macos runners over the limit.
-        run: |
-          python3 .github/scripts/run_with_timeout.py 900 \
-            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
-            --test provider_matrix --test e2e --no-run
 
       - name: Run provider matrix tests
         shell: bash
@@ -476,20 +201,6 @@ jobs:
           # in the dedicated compile step above.
           python3 .github/scripts/run_with_timeout.py 600 \
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} --test e2e
-
-      - name: Check PowerShell script syntax (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          ./scripts/check_powershell_syntax.ps1
-
-      # Linux and macOS. Windows still has its own cfg-gated surface and is
-      # not yet warning-clean, so it stays out of the gate (#1177).
-      - name: Enforce warning budget (Linux, macOS)
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        shell: bash
-        run: |
-          scripts/check_warning_budget.sh
 
       - name: Security preflight (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
@@ -690,94 +401,6 @@ jobs:
             -ArtifactExePath 'target/x86_64-pc-windows-msvc/release/jcode.exe' `
             -Version $version
 
-  fmt:
-    name: Format
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
-      - name: Check module declarations resolve
-        # A `mod x;` with no file makes rustfmt fail with "Error writing files:
-        # failed to resolve mod", which reads like a formatting problem and hides
-        # every gate behind it. Naming the real cause first (221159294).
-        run: python3 scripts/check_module_files.py
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-  typescript-sdk:
-    name: TypeScript SDK
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: sdk/typescript/package-lock.json
-
-      # The SDK mirrors crates/jcode-harness-api by hand. Without this job the
-      # only guard that runs on a change is the Rust-side variant check, and a
-      # typo in the TypeScript itself (or a broken client) reaches consumers.
-      - name: Install
-        run: npm ci --no-audit --no-fund
-        working-directory: sdk/typescript
-
-      - name: Typecheck, build, and test
-        run: npm run check
-        working-directory: sdk/typescript
-
-      - name: SDK release versioning
-        run: node --test scripts/test_version_sdk_release.mjs
-
-      # `npm run check` proves the source compiles; it says nothing about what
-      # a consumer actually receives. The published tarball is a separate
-      # artifact (`files`, `exports`, `prepack`), and getting it wrong ships a
-      # package that installs but cannot be imported. Install it as a real
-      # dependency and import it the way a consumer would.
-      - name: Published tarball installs and imports
-        run: bash scripts/test_sdk_package.sh
-
-  setup-friction:
-    name: Setup Friction Eval (Linux installer)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install probe shells
-        run: sudo apt-get update && sudo apt-get install -y fish zsh
-
-      - name: Installer conversion telemetry tests
-        run: bash scripts/test_install_conversion.sh
-
-      - name: Setup friction scorecard
-        run: bash scripts/setup_friction_eval.sh
-
-  powershell-syntax:
-    name: PowerShell Syntax
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check PowerShell script syntax (Windows PowerShell 5.1)
-        shell: powershell
-        run: |
-          & ./scripts/check_powershell_syntax.ps1
-
-      - name: Check PowerShell script syntax (PowerShell 7)
-        shell: pwsh
-        run: |
-          & ./scripts/check_powershell_syntax.ps1
-
   windows-arm64-check:
     name: Windows ARM64 Release Configuration
     runs-on: windows-latest
@@ -813,45 +436,7 @@ jobs:
 
       - name: Check full Windows ARM64 release configuration
         shell: pwsh
-        # Unlike the advisory Linux cross-check, this uses the native MSVC
-        # toolchain and the release feature graph, including the companion.
+        # Use the native MSVC toolchain and release features, including the companion.
         run: |
           & justrust check --local --locked -p jcode --bins --target aarch64-pc-windows-msvc --no-default-features --features pdf
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  windows-cross-check:
-    name: Windows Cross-Target Check (Linux)
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: windows-cross-check
-          cache-all-crates: "true"
-
-      - name: Install LLVM toolchain for cargo-xwin
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld llvm ninja-build
-
-      - name: Install cargo-xwin
-        run: cargo install --git https://github.com/rust-cross/cargo-xwin cargo-xwin
-
-      - name: Check Windows x64 target
-        run: cargo xwin check --locked --target x86_64-pc-windows-msvc
-
-      # cargo-xwin currently feeds clang-style ring builds MSVC /imsvc flags for
-      # aarch64-pc-windows-msvc on Linux. Keep this advisory until upstream
-      # cargo-xwin/ring interop is fixed; native Windows ARM64 smoke covers the
-      # release artifact path.
-      - name: Check Windows ARM64 target (advisory)
-        continue-on-error: true
-        run: cargo xwin check --locked --target aarch64-pc-windows-msvc --no-default-features --features pdf

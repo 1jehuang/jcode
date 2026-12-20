@@ -145,6 +145,36 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
 }
 
 #[tokio::test]
+async fn adopted_task_completion_preserves_open_status_snapshot() -> Result<()> {
+    const OUTPUT: &str = "first line\nlast line\n";
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(async move {
+        finish_rx.await?;
+        Ok(jcode_tool_types::ToolOutput::new(OUTPUT))
+    });
+    let info = manager.adopt("bash", "status-snapshot", handle).await;
+
+    // Pause a reader between open and read so an in-place rewrite always fails this test.
+    let reader = std::fs::File::open(&info.status_file)?;
+    let original = std::fs::read_to_string(&info.status_file)?;
+    assert_eq!(
+        serde_json::from_str::<TaskStatusFile>(&original)?.status,
+        BackgroundTaskStatus::Running
+    );
+    finish_tx.send(()).unwrap();
+    let finished = manager
+        .wait(&info.task_id, Duration::from_secs(5), false)
+        .await
+        .expect("adopted task should exist");
+    assert_eq!(finished.task.status, BackgroundTaskStatus::Completed);
+    assert_eq!(std::fs::read_to_string(&info.output_file)?, OUTPUT);
+    assert_eq!(std::io::read_to_string(reader)?, original);
+    Ok(())
+}
+
+#[tokio::test]
 async fn spawn_with_notify_emits_started_ui_activity() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());

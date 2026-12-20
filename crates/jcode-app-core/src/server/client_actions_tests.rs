@@ -295,23 +295,26 @@ fn fork_session_copies_runtime_settings_and_plan() {
     assert_eq!(child.autojudge_enabled, parent.autojudge_enabled);
     assert_eq!(child.is_canary, parent.is_canary);
     assert_eq!(child.testing_build, parent.testing_build);
-    let child_todos = crate::todo::load_todos(&child_id).expect("load child todos");
-    assert_eq!(child_todos.len(), 1);
-    assert!(child_todos[0].waiting_on.is_empty());
-    assert!(child_todos[0].waiting_reason.is_none());
-    assert!(child_todos[0].assigned_to.is_none());
-    let child_plan = crate::todo::load_plan(&child_id).expect("load child plan");
-    assert_eq!(child_plan.title.as_deref(), Some("Fork plan"));
-    assert_eq!(
-        child_plan.user_intention.as_deref(),
-        Some("Keep the plan in the copy")
-    );
-    let child_goals = crate::todo::load_goals(&child_id).expect("load child goals");
-    assert_eq!(child_goals.len(), 1);
-    assert_eq!(
-        child_goals[0].feedback_loop.as_deref(),
-        Some("cargo test -p jcode-app-core fork_session")
-    );
+    let (split_id, _) = clone_split_session(&parent.id, None).expect("terminal fork");
+    for child_id in [child_id, split_id] {
+        let child_todos = crate::todo::load_todos(&child_id).expect("load child todos");
+        assert_eq!(child_todos.len(), 1);
+        assert!(child_todos[0].waiting_on.is_empty());
+        assert!(child_todos[0].waiting_reason.is_none());
+        assert!(child_todos[0].assigned_to.is_none());
+        let child_plan = crate::todo::load_plan(&child_id).expect("load child plan");
+        assert_eq!(child_plan.title.as_deref(), Some("Fork plan"));
+        assert_eq!(
+            child_plan.user_intention.as_deref(),
+            Some("Keep the plan in the copy")
+        );
+        let child_goals = crate::todo::load_goals(&child_id).expect("load child goals");
+        assert_eq!(child_goals.len(), 1);
+        assert_eq!(
+            child_goals[0].feedback_loop.as_deref(),
+            Some("cargo test -p jcode-app-core fork_session")
+        );
+    }
     assert_eq!(
         crate::todo::load_todos(&parent.id).expect("load parent todos")[0].waiting_on,
         ["parent-build"]
