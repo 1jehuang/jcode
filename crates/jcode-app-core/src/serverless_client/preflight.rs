@@ -51,6 +51,42 @@ pub(super) struct Prepared {
     pub grant: String,
     pub progress: conversation::ProgressMode,
     pub sandbox: Option<Enrollment>,
+    pub device_offline: bool,
+}
+
+/// An unavailable reverse transport is not a failure of the serverless
+/// agent. Only defer a transport error while confirming a native, managed
+/// turn. Reject changed bindings, worker inference and device callbacks.
+pub(super) fn device_error(
+    ready: Result<String>,
+    session: &str,
+    request: &TurnRequest,
+    candidate: bool,
+) -> Result<Option<anyhow::Error>> {
+    match ready {
+        Ok(id) => {
+            ensure!(
+                id == session,
+                "execution workspace changed before turn submission"
+            );
+            Ok(None)
+        }
+        Err(error)
+            if candidate
+                && transient(&error)
+                && matches!(request.provider.as_str(), "openai" | "anthropic")
+                && request.context.as_ref().is_some_and(|c| {
+                    c.inference_binding.is_none()
+                        && !c.worker_owns_loop
+                        && !c.worker_handles_tools
+                        && c.jarvis.is_none()
+                        && !conversation::has_video(c)
+                }) =>
+        {
+            Ok(Some(error))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 impl NativeTurn<'_> {
@@ -98,21 +134,29 @@ impl NativeTurn<'_> {
                 None => fallback_grant.to_owned(),
             };
             check_binding()?;
-            let sid = self
-                .execution
-                .ensure_ready_for_turn(gateway, &grant)
-                .await?;
-            ensure!(
-                sid == session,
-                "execution workspace changed before turn submission"
-            );
+            let candidate =
+                gateway == super::DEFAULT_SERVERLESS_URL && self.grant_lifecycle.is_some();
+            let mut offline = device_error(
+                self.execution.ensure_ready_for_turn(gateway, &grant).await,
+                session,
+                request,
+                candidate,
+            )?;
+            check_binding()?;
             let support = if let Some(support) = recovered {
                 support
             } else {
                 let support = health().await?;
                 // A slow capability probe may have outlived the first worker.
                 check_binding()?;
-                self.execution.ensure_ready(gateway, &grant).await?;
+                if offline.is_none() {
+                    offline = device_error(
+                        self.execution.ensure_ready(gateway, &grant).await,
+                        session,
+                        request,
+                        candidate && support.sandbox,
+                    )?;
+                }
                 support
             };
             check_binding()?;
@@ -127,10 +171,19 @@ impl NativeTurn<'_> {
             } else {
                 None
             };
+            // If the gateway or account did not opt in, retain the original
+            // reconnect behavior. Never turn an upgrade error into a launch.
+            let device_offline = offline.is_some();
+            if sandbox.is_none()
+                && let Some(error) = offline
+            {
+                return Err(error);
+            }
             Ok(Prepared {
                 grant,
                 progress: support.progress,
                 sandbox,
+                device_offline,
             })
         };
         let reconnect = async {
@@ -196,6 +249,42 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::net::TcpListener;
     use tokio::time::{advance, timeout};
+
+    #[test]
+    fn only_plain_hosted_chat_can_defer_a_missing_device() {
+        let mut request: TurnRequest = serde_json::from_value(serde_json::json!({
+            "provider":"openai", "prompt":"hello", "context":{}
+        }))
+        .unwrap();
+        let missing = || Err(std::io::Error::from(ErrorKind::NotConnected).into());
+        assert!(
+            device_error(missing(), "s", &request, true)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            device_error(Ok("s".into()), "s", &request, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(device_error(Ok("different".into()), "s", &request, true).is_err());
+        assert!(device_error(missing(), "s", &request, false).is_err());
+        assert!(device_error(Err(anyhow::anyhow!("rejected")), "s", &request, true).is_err());
+        request.provider = "worker".into();
+        assert!(device_error(missing(), "s", &request, true).is_err());
+        request.provider = "anthropic".into();
+        request.context.as_mut().unwrap().jarvis =
+            Some(jcode_serverless::gateway::JarvisMode::AlwaysOn);
+        assert!(device_error(missing(), "s", &request, true).is_err());
+        request.context.as_mut().unwrap().jarvis = None;
+        request
+            .context
+            .as_mut()
+            .unwrap()
+            .history
+            .push(serde_json::json!({"content":[{"type":"video"}]}));
+        assert!(device_error(missing(), "s", &request, true).is_err());
+    }
 
     #[tokio::test]
     async fn stalled_worker_wait_is_bounded_and_cannot_follow_a_session_change() {
