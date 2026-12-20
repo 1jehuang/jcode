@@ -289,9 +289,7 @@ fn prepare_visible_spawn_session_persists_startup_before_launch() {
 
     let (session_id, launched) = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        None,
-        None,
-        None,
+        &Default::default(),
         None,
         false,
         Some(startup),
@@ -336,9 +334,7 @@ fn prepare_visible_spawn_session_cleans_startup_when_launch_not_started() {
 
     let (session_id, launched) = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        None,
-        None,
-        None,
+        &Default::default(),
         None,
         false,
         Some("Do the thing."),
@@ -380,9 +376,7 @@ fn prepare_visible_spawn_session_cleans_session_when_launch_errors() {
 
     let error = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        None,
-        None,
-        None,
+        &Default::default(),
         None,
         false,
         Some("Do the thing."),
@@ -408,94 +402,36 @@ fn prepare_visible_spawn_session_cleans_session_when_launch_errors() {
 }
 
 #[test]
-fn prepare_visible_spawn_session_persists_and_launches_provider_key_for_openrouter_model() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        Some("openai/gpt-5.4@OpenAI"),
-        None,
-        None,
-        None,
-        false,
-        None,
-        |_session_id, _cwd: &std::path::Path, _selfdev, provider_key| {
-            assert_eq!(provider_key, Some("openrouter"));
-            Ok(true)
-        },
-    )
-    .expect("visible spawn preparation should succeed");
-
-    assert!(launched);
-    let session = crate::session::Session::load(&session_id).expect("prepared session should save");
-    assert_eq!(session.model.as_deref(), Some("openai/gpt-5.4@OpenAI"));
-    assert_eq!(session.provider_key.as_deref(), Some("openrouter"));
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
-#[test]
-fn prepare_visible_spawn_session_persists_requested_effort() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        Some("gpt-5.5"),
-        None,
-        None,
-        Some("low"),
-        false,
-        None,
-        |_session_id, _cwd: &std::path::Path, _selfdev, _provider_key| Ok(true),
-    )
-    .expect("visible spawn preparation should succeed");
-
-    assert!(launched);
-    let session = crate::session::Session::load(&session_id).expect("prepared session should save");
-    assert_eq!(session.model.as_deref(), Some("gpt-5.5"));
-    assert_eq!(
-        session.reasoning_effort.as_deref(),
-        Some("low"),
-        "requested effort should persist so the headed client restores it"
-    );
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
-#[test]
-fn prepare_visible_spawn_session_prefers_parent_provider_key_over_model_guess() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        Some("gpt-5.4"),
-        Some("ollama"),
-        None,
-        None,
-        false,
-        None,
-        |_session_id, _cwd: &std::path::Path, _selfdev, provider_key| {
-            assert_eq!(provider_key, Some("ollama"));
-            Ok(true)
-        },
-    )
-    .expect("visible spawn preparation should succeed");
-
-    assert!(launched);
-    let session = crate::session::Session::load(&session_id).expect("prepared session should save");
-    assert_eq!(session.model.as_deref(), Some("gpt-5.4"));
-    assert_eq!(session.provider_key.as_deref(), Some("ollama"));
-
-    crate::env::remove_var("JCODE_HOME");
+fn prepare_visible_spawn_session_resolves_provider_key_and_persists_effort() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for (model, provider, expected) in [
+        ("openai/gpt-5.4@OpenAI", None, "openrouter"),
+        ("gpt-5.5", None, "openai"),
+        ("gpt-5.4", Some("ollama"), "ollama"),
+    ] {
+        let selection = super::SwarmSpawnSelection {
+            model: Some(model.into()),
+            provider_key: provider.map(str::to_string),
+            ..Default::default()
+        };
+        let (id, launched) = prepare_visible_spawn_session(
+            None,
+            &selection,
+            Some("low"),
+            false,
+            None,
+            |_, _, _, key| {
+                assert_eq!(key, Some(expected));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(launched);
+        let saved = crate::session::Session::load(&id).unwrap();
+        assert_eq!(saved.model.as_deref(), Some(model));
+        assert_eq!(saved.provider_key.as_deref(), Some(expected));
+        assert_eq!(saved.reasoning_effort.as_deref(), Some("low"));
+    }
 }
 
 fn coordinator_identity(
@@ -507,7 +443,34 @@ fn coordinator_identity(
         model: model.map(str::to_string),
         provider_key: provider_key.map(str::to_string),
         route_api_method: route_api_method.map(str::to_string),
+        allow_account_failover: false,
         is_canary: false,
+    }
+}
+
+#[test]
+fn inherited_serverless_policy_reaches_visible_worker_but_not_override() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut parent = coordinator_identity(
+        Some("gpt-future"),
+        Some("serverless"),
+        Some("openai-oauth@a"),
+    );
+    parent.allow_account_failover = true;
+    let selection = resolve_swarm_spawn_selection(None, None, &parent);
+    let (id, _) =
+        prepare_visible_spawn_session(None, &selection, None, false, None, |_, _, _, _| Ok(true))
+            .unwrap();
+    let saved = crate::session::Session::load_startup_stub(&id).unwrap();
+    assert!(saved.allow_account_failover);
+    assert_eq!(saved.route_api_method, parent.route_api_method);
+    for request in [
+        "openai-api:gpt-future",
+        "openai-oauth@a:gpt-future",
+        "gpt-other",
+    ] {
+        let manual = resolve_swarm_spawn_selection(Some(request.into()), None, &parent);
+        assert!(!manual.allow_account_failover);
     }
 }
 
@@ -838,6 +801,7 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
     session.model = Some("claude-opus-4-6".to_string());
     session.provider_key = Some("claude-api".to_string());
     session.route_api_method = Some("claude-api".to_string());
+    session.allow_account_failover = true;
     session
         .save_prepared()
         .expect("persist coordinator session");
@@ -857,6 +821,7 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
     assert_eq!(identity.model.as_deref(), Some("claude-opus-4-6"));
     assert_eq!(identity.provider_key.as_deref(), Some("claude-api"));
     assert_eq!(identity.route_api_method.as_deref(), Some("claude-api"));
+    assert!(identity.allow_account_failover);
 
     crate::env::remove_var("JCODE_HOME");
 }

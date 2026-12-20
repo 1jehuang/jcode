@@ -61,8 +61,7 @@ pub(crate) trait DisplayMessageRoleExt {
 
 impl DisplayMessageRoleExt for DisplayMessage {
     fn effective_role(&self) -> &str {
-        if self.role != "background_task"
-            && self.role != "tool"
+        if matches!(self.role.as_str(), "user" | "system")
             && crate::message::is_background_task_notification_content(&self.content)
         {
             "background_task"
@@ -93,6 +92,32 @@ mod tests {
             DisplayMessage::user("Discuss swarm reports").effective_role(),
             "user"
         );
+    }
+
+    #[test]
+    fn hosted_swarm_wait_detection_requires_a_standalone_receipt() {
+        let id = "1b182cd1-cb68-4341-9b3f-7ec3744add06";
+        let receipt = format!("Swarm wait {id} satisfied");
+        assert_eq!(
+            DisplayMessage::user(format!("  {receipt}\n")).effective_role(),
+            "background_task"
+        );
+        assert_eq!(
+            DisplayMessage::assistant(&receipt).effective_role(),
+            "assistant"
+        );
+        assert_eq!(
+            DisplayMessage::swarm("DM from fox", &receipt).effective_role(),
+            "swarm"
+        );
+        for prompt in [
+            "Swarm wait not-a-uuid satisfied".to_string(),
+            format!("Swarm wait {id} registered. Idle delivery is on the next turn."),
+            format!("{receipt}\nWhat does that mean?"),
+            format!("Why was {receipt}?"),
+        ] {
+            assert_eq!(DisplayMessage::user(prompt).effective_role(), "user");
+        }
     }
 
     #[test]

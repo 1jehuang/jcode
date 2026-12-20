@@ -212,7 +212,11 @@ fn test_new_user_submission_resets_automatic_failover_budget() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut app = create_test_app();
-    app.automatic_failover_targets.push("spent-route".into());
+    app.automatic_failover_targets
+        .push(AutomaticFailoverAttempt {
+            exhausted_account: Some("openai:spent".into()),
+            target: "spent-route".into(),
+        });
     app.automatic_failover_stopped = true;
     app.input = "a new request".into();
     app.cursor_pos = app.input.len();
@@ -536,6 +540,67 @@ fn test_remote_failover_confirmation_timeout_restores_prompt_once() {
         rt.block_on(remote::handle_tick(&mut app, &mut connection));
         assert_eq!(app.display_messages().len(), messages);
     });
+}
+
+#[test]
+fn serverless_quota_excludes_the_current_login_even_if_it_ranks_first() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for (enabled, excluded, expect_switch) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some("openai:openai-1"), false),
+        (true, Some("openai:openai-2"), false),
+    ] {
+        with_temp_jcode_home(|| {
+            write_test_config(&format!(
+                "[provider]\ncross_provider_failover = \"countdown\"\nsame_provider_account_failover = {enabled}\n"
+            ));
+            seed_failover_openai_accounts();
+            let model = "gpt-6.3-astra";
+            let mut app = create_test_app();
+            app.is_remote = true;
+            app.remote_provider_name = Some("serverless".into());
+            app.remote_provider_model = Some(model.into());
+            app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+            app.remote_provider_oauth_account_label = Some("openai-1".into());
+            app.session.route_api_method = None;
+            app.remote_model_options = ["openai-1", "openai-2"]
+                .into_iter()
+                .map(|label| {
+                    crate::provider::populate_account_models_for_scope(label, vec![model.into()]);
+                    let mut route = openai_oauth_route(model);
+                    route.api_method = format!("openai-oauth@{label}");
+                    route.provider = format!("OpenAI ({label})");
+                    route
+                })
+                .collect();
+            crate::auth::account_pool::AccountPool {
+                excluded: excluded.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            }
+            .save()
+            .unwrap();
+            assert!(app.offer_fallback_after_error_with_payload(
+                "selected serverless account has exhausted its usage quota",
+                Some(failover_test_payload(Some("question"))),
+            ));
+            assert_eq!(
+                app.pending_automatic_failover_route.is_some(),
+                expect_switch
+            );
+            let selection = app
+                .pending_automatic_failover_route
+                .as_ref()
+                .or_else(|| {
+                    app.pending_fallback_offer
+                        .as_ref()
+                        .map(|offer| &offer.selection)
+                })
+                .expect("manual alternative when automatic switching is disabled");
+            assert_eq!(selection.api_method, "openai-oauth@openai-2");
+        });
+    }
 }
 
 #[test]

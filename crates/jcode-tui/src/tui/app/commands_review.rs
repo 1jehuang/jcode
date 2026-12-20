@@ -309,7 +309,7 @@ pub(super) fn reset_current_session(app: &mut App) {
     // render state so it cannot outlive the reset (remote /clear at
     // remote/key_handling.rs does the same).
     app.clear_streaming_render_state();
-    app.clear_live_usage_state();
+    app.reset_session_usage();
     // The WHOLE transcript is discarded, so every entry in the process-global
     // ACTIVE_DIAGRAMS registry is now orphaned; drop them so the pinned pane
     // and the Margin info widget (which draws get_active_diagrams()[0])
@@ -325,6 +325,7 @@ pub(super) fn reset_current_session(app: &mut App) {
     app.queued_messages.clear();
     app.queued_images.clear();
     app.queued_commands.clear();
+    app.queued_command_attachments.clear();
     app.pasted_contents.clear();
     app.pending_images.clear();
     app.clear_inline_image_state();
@@ -674,8 +675,7 @@ fn clone_session_for_review(
 ) -> anyhow::Result<(String, String)> {
     let parent_session_id = current_feedback_target_session_id(app);
     let mut child = Session::create(Some(parent_session_id), Some(session_title.to_string()));
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
+    child.inherit_history(&app.session);
     child.working_dir = app.session.working_dir.clone();
     child.model = Some(initial_model);
     child.provider_key = provider_key_override.or_else(|| app.session.provider_key.clone());
@@ -687,16 +687,15 @@ fn clone_session_for_review(
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 
-fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
+pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     let parent_session_id = active_session_id(app);
     let mut child = Session::create(Some(parent_session_id.clone()), None);
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
+    child.inherit_history(&app.session);
     child.system_prompt = app.session.system_prompt.clone();
+    child.tool_allowlist = app.session.tool_allowlist.clone();
     child.working_dir = app.session.working_dir.clone();
     child.model = app.session.model.clone();
-    child.provider_key = app.session.provider_key.clone();
-    child.route_api_method = app.session.route_api_method.clone();
+    child.inherit_provider_route(&app.session);
     child.subagent_model = app.session.subagent_model.clone();
     child.autoreview_enabled = app.session.autoreview_enabled;
     child.autojudge_enabled = app.session.autojudge_enabled;
@@ -704,8 +703,7 @@ fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     // The parent agent keeps ownership of any in-flight request; tell the
     // forked agent so it treats the next prompt as fresh work instead of
     // continuing (and duplicating) the parent's current turn.
-    child.append_fork_notice(&parent_session_id, app.session.display_name());
-    child.save()?;
+    child.save_fork(&parent_session_id, app.session.display_name())?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 
