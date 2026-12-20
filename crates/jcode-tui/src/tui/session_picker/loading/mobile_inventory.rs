@@ -116,7 +116,7 @@ fn should_verify(home: &Path, id: &str) -> bool {
 }
 
 async fn prepare_ssh_config(config: &Path) -> Result<()> {
-    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    let mut command = jcode_env::tokio_command(std::env::current_exe()?);
     command
         .args([
             "--no-update",

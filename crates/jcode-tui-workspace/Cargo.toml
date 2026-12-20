@@ -4,4 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 ratatui = "0.30"
+
+[lints]
+workspace = true

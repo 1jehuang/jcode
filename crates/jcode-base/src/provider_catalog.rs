@@ -235,14 +235,14 @@ pub fn resolve_openai_compatible_profile_selection(input: &str) -> Option<OpenAi
 }
 
 pub fn active_openai_compatible_display_name() -> Option<String> {
-    if let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
+    if let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") {
         let trimmed = profile_name.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
     }
 
-    if let Ok(namespace) = std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
+    if let Ok(namespace) = jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
         let trimmed = namespace.trim();
         if let Some(profile) = openai_compatible_profiles()
             .iter()
@@ -253,7 +253,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
         }
     }
 
-    let api_base = std::env::var("JCODE_OPENROUTER_API_BASE")
+    let api_base = jcode_env::var("JCODE_OPENROUTER_API_BASE")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -276,7 +276,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
 
 pub fn runtime_provider_display_name(provider_name: &str) -> String {
     if provider_name.eq_ignore_ascii_case("openrouter") {
-        if let Ok(runtime_provider) = std::env::var("JCODE_RUNTIME_PROVIDER")
+        if let Ok(runtime_provider) = jcode_env::var("JCODE_RUNTIME_PROVIDER")
             && runtime_provider.trim().eq_ignore_ascii_case("azure-openai")
         {
             return "Azure OpenAI".to_string();
@@ -739,7 +739,7 @@ fn apply_openai_compatible_profile_env_impl(
     profile: Option<OpenAiCompatibleProfile>,
     respect_named_profile_lock: bool,
 ) {
-    if respect_named_profile_lock && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
+    if respect_named_profile_lock && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
         return;
     }
 
@@ -1132,17 +1132,17 @@ fn parse_bool_like(value: &str) -> bool {
 pub fn active_named_provider_profile_credential_source() -> Option<(String, String)> {
     // Presence of this var marks an active named profile (set by
     // `apply_named_provider_profile_env`).
-    let _profile_name = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+    let _profile_name = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
 
-    let key_env = std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+    let key_env = jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "OPENROUTER_API_KEY".to_string());
-    let env_file = std::env::var("JCODE_OPENROUTER_ENV_FILE")
+    let env_file = jcode_env::var("JCODE_OPENROUTER_ENV_FILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1159,7 +1159,7 @@ fn active_named_provider_profile_is_configured() -> Option<bool> {
     let (key_env, env_file) = active_named_provider_profile_credential_source()?;
 
     // A no-auth profile (localhost or explicit allow-no-auth) is configured.
-    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+    if jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
         .map(|v| parse_bool_like(&v))
         .unwrap_or(false)
     {
@@ -1175,16 +1175,16 @@ pub fn configured_api_key_source(
     default_key: &str,
     default_file: &str,
 ) -> Option<(String, String)> {
-    if std::env::var_os(key_var).is_none() && std::env::var_os(file_var).is_none() {
+    if jcode_env::var_os(key_var).is_none() && jcode_env::var_os(file_var).is_none() {
         return None;
     }
 
-    let env_key = std::env::var(key_var)
+    let env_key = jcode_env::var(key_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_key.to_string());
-    let file_name = std::env::var(file_var)
+    let file_name = jcode_env::var(file_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1209,7 +1209,7 @@ pub fn configured_api_key_source(
 }
 
 fn env_override(name: &str) -> Option<String> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

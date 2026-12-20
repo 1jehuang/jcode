@@ -181,7 +181,7 @@ pub const DISABLED_SUFFIX: &str = "is disabled in [companion] config";
 
 /// `$JCODE_COMPANION_SOCKET`, else `jcode-companion.sock` in the runtime dir.
 pub fn socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("JCODE_COMPANION_SOCKET") {
+    if let Some(path) = jcode_env::var_os("JCODE_COMPANION_SOCKET") {
         return PathBuf::from(path);
     }
     crate::storage::runtime_dir().join("jcode-companion.sock")

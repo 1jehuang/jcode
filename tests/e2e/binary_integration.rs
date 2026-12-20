@@ -41,10 +41,9 @@ use crate::test_support::*;
 #[tokio::test]
 #[ignore] // Requires Claude credentials
 async fn binary_integration_independent_claude() -> Result<()> {
-    use std::process::Command;
     let _env = setup_test_env()?;
 
-    let output = Command::new("cargo")
+    let output = jcode_env::command("cargo")
         .args([
             "run",
             "--release",
@@ -73,10 +72,9 @@ async fn binary_integration_independent_claude() -> Result<()> {
 #[tokio::test]
 #[ignore] // Requires OpenAI/Codex credentials
 async fn binary_integration_openai_provider() -> Result<()> {
-    use std::process::Command;
     let _env = setup_test_env()?;
 
-    let output = Command::new("cargo")
+    let output = jcode_env::command("cargo")
         .args([
             "run",
             "--release",
@@ -111,10 +109,9 @@ async fn binary_integration_openai_provider() -> Result<()> {
 /// Test that jcode version command works
 #[tokio::test]
 async fn binary_version_command() -> Result<()> {
-    use std::process::Command;
     let _env = setup_test_env()?;
 
-    let output = Command::new(env!("CARGO_BIN_EXE_jcode"))
+    let output = jcode_env::command(env!("CARGO_BIN_EXE_jcode"))
         .arg("--version")
         .output()?;
 
@@ -163,7 +160,7 @@ async fn binary_integration_reload_handoff() -> Result<()> {
     let debug_socket_path = runtime_dir.join("jcode-debug.sock");
 
     let stderr_file = std::fs::File::create(&stderr_path)?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_jcode"))
+    let mut child = jcode_env::command(env!("CARGO_BIN_EXE_jcode"))
         .arg("--no-update")
         .arg("--socket")
         .arg(&socket_path)
@@ -292,7 +289,7 @@ async fn binary_integration_selfdev_reload_reconnects_quickly() -> Result<()> {
 
     let socket_path = runtime_dir.join("jcode.sock");
     let debug_socket_path = runtime_dir.join("jcode-debug.sock");
-    let mut command = Command::new(&release_binary);
+    let mut command = jcode_env::command(&release_binary);
     command
         .arg("--no-update")
         .arg("--provider")
@@ -406,7 +403,7 @@ async fn binary_integration_selfdev_client_reload_resumes_session() -> Result<()
         .unwrap_or(std::time::UNIX_EPOCH + Duration::from_secs(1));
     set_file_mtime(&starter_binary, starter_mtime)?;
 
-    let mut command = Command::new(&starter_binary);
+    let mut command = jcode_env::command(&starter_binary);
     command
         .arg("--no-update")
         .arg("--provider")
@@ -568,7 +565,7 @@ async fn binary_integration_selfdev_full_reload_resumes_session_quickly() -> Res
         .unwrap_or(std::time::UNIX_EPOCH + Duration::from_secs(1));
     set_file_mtime(&starter_binary, starter_mtime)?;
 
-    let mut command = Command::new(&starter_binary);
+    let mut command = jcode_env::command(&starter_binary);
     command
         .arg("--no-update")
         .arg("--provider")

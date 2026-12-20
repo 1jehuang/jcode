@@ -6,7 +6,7 @@ use super::spinner_ticker::SpinnerTicker;
 use super::*;
 
 fn report_reload_interaction_gap() {
-    let Ok(started) = std::env::var("JCODE_RELOAD_GAP_STARTED_MS") else {
+    let Ok(started) = jcode_env::var("JCODE_RELOAD_GAP_STARTED_MS") else {
         return;
     };
     crate::env::remove_var("JCODE_RELOAD_GAP_STARTED_MS");
@@ -631,6 +631,7 @@ impl StatusSpinnerRenderer {
             !sync || crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate).is_ok();
         if frame_released {
             app.acknowledge_rendered_oauth_notice(&completed_buffer);
+            app.note_displayed_frame(completed_buffer.area);
         }
         crate::tui::ui::record_draw_call_attribution(crate::tui::ui::DrawCallAttribution {
             timestamp_ms: crate::tui::ui::wall_clock_ms(),
@@ -893,6 +894,7 @@ impl App {
             rebuild_session: self.rebuild_requested.take(),
             update_session: self.update_requested.take(),
             restart_session: self.restart_requested.take(),
+            restart_local_session: None,
             hibernate_session: self.hibernate_exit_requested.take(),
             cloud_handoff: self.cloud_handoff_requested.take(),
             exit_code: self.requested_exit_code,

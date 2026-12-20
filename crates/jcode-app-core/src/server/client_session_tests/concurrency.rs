@@ -10,7 +10,7 @@ impl IsolatedConcurrencyEnv {
         let home = tempfile::tempdir().unwrap();
         let previous = ["JCODE_HOME", "JCODE_NO_TELEMETRY"]
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_NO_TELEMETRY", "1");
@@ -66,6 +66,7 @@ async fn restore_for_concurrency_test(
     let result = handle_resume_session(
         1,
         target_id.to_owned(),
+        false,
         None,
         None,
         false,

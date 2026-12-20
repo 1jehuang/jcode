@@ -1,10 +1,10 @@
 use super::*;
 use crate::tui::info_widget::InfoWidgetData;
 
-/// Build widget data that yields a stable overview widget (runtime throughput + queue mode).
+/// Build widget data that yields a stable overview widget (upstream provider + queue mode).
 fn sample_data() -> InfoWidgetData {
     InfoWidgetData {
-        tokens_per_second: Some(42.0),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         ..Default::default()
     }
@@ -16,7 +16,7 @@ fn sample_data() -> InfoWidgetData {
 fn rich_data() -> InfoWidgetData {
     use crate::tui::info_widget::{BackgroundInfo, UsageInfo, UsageProvider};
     InfoWidgetData {
-        tokens_per_second: Some(42.0),
+        upstream_provider: Some("upstream".into()),
         queue_mode: Some(true),
         background_info: Some(BackgroundInfo {
             running_count: 2,

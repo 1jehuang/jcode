@@ -4,16 +4,7 @@ use jcode_message_types::StreamEvent;
 use std::future::Future;
 use tokio::sync::mpsc;
 
-pub(super) async fn while_consumer_open<T>(
-    tx: &mpsc::Sender<Result<StreamEvent>>,
-    operation: impl Future<Output = T>,
-) -> Option<T> {
-    tokio::select! {
-        biased;
-        _ = tx.closed() => None,
-        result = operation => Some(result),
-    }
-}
+pub(super) use jcode_provider_core::attempt_tracker::while_consumer_open;
 
 pub(super) async fn after_authentication<T, F>(
     tx: &mpsc::Sender<Result<StreamEvent>>,
