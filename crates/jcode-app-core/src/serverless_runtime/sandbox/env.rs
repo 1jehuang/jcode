@@ -128,7 +128,7 @@ impl CloudEnv {
             "Unexpected Cloud environment arguments."
         );
         if action == "list" {
-            let devices = self.pool.devices.list(workspace);
+            let (devices, warning) = self.pool.devices.list(workspace);
             let sandbox = if remote_exec::list_envs(&self.session)
                 .iter()
                 .any(|e| e.online)
@@ -146,7 +146,7 @@ impl CloudEnv {
             } else {
                 format!("Shared computers (switch explicitly for this turn):{devices}")
             };
-            return Ok(ToolOutput::new(format!("{sandbox}\n{devices}")));
+            return Ok(ToolOutput::new(format!("{sandbox}\n{devices}{warning}")));
         }
         let name = input["name"].as_str().unwrap_or_default();
         match action {

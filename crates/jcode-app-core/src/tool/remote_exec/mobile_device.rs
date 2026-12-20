@@ -127,7 +127,7 @@ impl Pool {
             .collect()
     }
 
-    pub(crate) fn list(&self, workspace: &MobileWorkspace) -> String {
+    pub(crate) fn list(&self, workspace: &MobileWorkspace) -> (String, String) {
         let visible = self.visible(workspace);
         let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let selected = envs
@@ -142,15 +142,16 @@ impl Pool {
             };
             result.push_str(&format!("\n- {}{active}: online", link.device.name()));
         }
-        if let Some(selection) = selected
-            && selection.connection.online(workspace).is_none()
-        {
-            result.push_str(&format!(
-                "\n- {}: selected connection lost. Re-select explicitly before running tools.",
-                selection.connection.device.name()
-            ));
-        }
-        result
+        // A lost selection is a warning, not another available device. The
+        // same name may already belong to a new, unselected connection.
+        let warning = match selected {
+            Some(s) if s.connection.online(workspace).is_none() => format!(
+                "\nPreviously selected connection lost for {}. Re-select explicitly before running tools.",
+                s.connection.device.name()
+            ),
+            _ => String::new(),
+        };
+        (result, warning)
     }
 
     pub(crate) async fn wait(&self, workspace: &MobileWorkspace, name: &str, seconds: u64) -> bool {

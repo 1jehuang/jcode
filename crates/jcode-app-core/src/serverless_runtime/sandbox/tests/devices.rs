@@ -307,6 +307,42 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
     assert_eq!(history("alice", &alice, "attach_session").await?, offline);
     let _again = share("alice", &alice, "desk").await?;
     assert_eq!(history("alice", &alice, "get_history").await?, both);
+    // The sole share disconnects after replying to the first tool. Its warning must not
+    // masquerade as an online device or hide the scoped recovery command.
+    let (status, mut socket) =
+        register(addr, &signer, "alice", &other, "solo", "/fixture", 120).await?;
+    assert_eq!(status, 101);
+    let peer = AbortOnDropHandle::new(tokio::spawn(async move {
+        let mut line = String::new();
+        BufReader::new(&mut socket).read_line(&mut line).await?;
+        let call: Value = serde_json::from_str(&line)?;
+        assert_eq!(call["name"], "read");
+        let reply = json!({"type":"result", "id":call["id"], "output":"solo-reply"});
+        socket.write_all(format!("{reply}\n").as_bytes()).await?;
+        socket.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    }));
+    let (seen, rows) = turn(
+        "alice",
+        &other,
+        vec![select("solo"), read(), list(), read()],
+    )
+    .await?;
+    peer.await??;
+    assert!(seen.contains("solo-reply"), "{seen}");
+    assert!(seen.contains("selected connection lost"), "{seen}");
+    assert!(
+        seen.contains(&format!("jcode server share --session {other}")),
+        "{seen}"
+    );
+    assert!(
+        !seen.contains("Shared computers (switch explicitly"),
+        "{seen}"
+    );
+    assert_eq!(
+        rows.last(),
+        Some(&json!([{"kind":"device","name":"solo","state":"offline"}]))
+    );
     assert_eq!(history("alice", &alice, "clear").await?, json!([]));
     assert_eq!(history("alice", &alice, "get_history").await?, json!([]));
     Ok(())
