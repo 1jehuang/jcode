@@ -191,6 +191,8 @@ const RUST_ONLY: &[&str] = &[
     // Rust's native process transport/launch strategy. TypeScript accepts a
     // caller-supplied transport; a built-in SSH launcher is not yet mirrored.
     "connect_ssh",
+    // Embedded Rust bridge for one native daemon, not an API capability.
+    "connect_to_daemon",
     // Rust-only shared OpenSSH ownership lease for independent reconnects.
     "shared_ssh_transport",
     // `connect_with` is the explicit transport seam Rust tests use; TypeScript
@@ -214,15 +216,21 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 
 fn rust_client_source() -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    ["client.rs", "structured.rs"]
-        .into_iter()
-        .map(|file| {
-            std::fs::read_to_string(root.join(file)).unwrap_or_else(|error| {
-                panic!("the Rust SDK source {file} must be readable: {error}")
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    [
+        "client.rs",
+        "local_bridge.rs",
+        "client/run.rs",
+        "client/session_tools.rs",
+        "client/global_session_workers.rs",
+        "structured.rs",
+    ]
+    .into_iter()
+    .map(|file| {
+        std::fs::read_to_string(root.join(file))
+            .unwrap_or_else(|error| panic!("the Rust SDK source {file} must be readable: {error}"))
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn ts_client_source() -> Option<String> {

@@ -266,7 +266,7 @@ fn replacement_waits_for_idle_and_preserves_drafts() {
 
 #[test]
 fn replacement_child_uses_local_directory_without_session_transfer_flags() {
-    let mut cmd = std::process::Command::new("jcode");
+    let mut cmd = jcode_env::command("jcode");
     configure_replacement(
         &mut cmd,
         Some("box"),
