@@ -479,6 +479,7 @@ fn video_failover_remaps_markers_without_crossing_types() {
         auto_retry: false,
         retry_attempts: 0,
         raw_input: None,
+        file_chips: Vec::new(),
     });
     assert_eq!(app.input, "compare [image 2] with [video 1]");
     app.sync_model_picker_preview_from_input();

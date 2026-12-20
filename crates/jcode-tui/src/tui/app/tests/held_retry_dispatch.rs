@@ -343,6 +343,7 @@ fn serverless_reconnect_exhausted_restores_unsent_draft_without_fallback() {
             raw_input: draft.into(),
             expanded: "Expanded instructions [image 1]".into(),
             images: images.clone(),
+            file_chips: Vec::new(),
         },
     ))
     .unwrap();

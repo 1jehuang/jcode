@@ -1,7 +1,6 @@
 use super::super::{PendingRemoteMessage, PendingSplitPrompt};
 use super::*;
 use crate::tui::app as app_mod;
-use std::path::PathBuf;
 
 #[expect(
     clippy::too_many_arguments,
@@ -755,29 +754,15 @@ pub(in crate::tui::app) fn apply_transcript_event(
     app.follow_chat_bottom_for_typing();
 }
 
-/// Composer state set aside while a voice transcript is sent as its own
-/// prompt, so text the user already typed is neither sent nor lost.
-struct StashedDraft {
-    input: String,
-    cursor_pos: usize,
-    pasted_contents: Vec<String>,
-    pending_images: Vec<(String, String)>,
-    undo: Vec<app_mod::InputUndoEntry>,
-    // Chips attached to the draft. The voice submission path expands and
-    // consumes chips from the composer, so they must be stashed with the
-    // rest of the draft or a restore would bring back chip-less text.
-    file_chips: Vec<PathBuf>,
-}
-
-fn stash_draft_for_voice(app: &mut App, transcript: &str) -> StashedDraft {
-    let stash = StashedDraft {
-        input: std::mem::take(&mut app.input),
-        cursor_pos: std::mem::take(&mut app.cursor_pos),
-        pasted_contents: std::mem::take(&mut app.pasted_contents),
-        pending_images: std::mem::take(&mut app.pending_images),
-        undo: std::mem::take(&mut app.input_undo_stack),
-        file_chips: std::mem::take(&mut app.file_chips),
-    };
+// Composer state set aside while a voice transcript is sent as its own
+// prompt, so text the user already typed is neither sent nor lost.
+// `ComposerDraft::swap` carries the chips with the draft: the voice
+// submission path expands and consumes chips from the composer, so they
+// must be stashed with the rest of the draft or a restore would bring
+// back chip-less text.
+fn stash_draft_for_voice(app: &mut App, transcript: &str) -> input::ComposerDraft {
+    let mut stash = input::ComposerDraft::default();
+    stash.swap(app);
     app.input = jcode_session_types::wrap_transcription(transcript);
     app.cursor_pos = app.input.len();
     stash
@@ -789,16 +774,12 @@ fn restore_draft_after_voice(app: &mut App, mut stash: input::ComposerDraft) {
     if !app.input.is_empty() {
         return;
     }
-    app.input = stash.input;
-    app.cursor_pos = stash.cursor_pos.min(app.input.len());
-    app.pasted_contents = stash.pasted_contents;
-    app.pending_images = stash.pending_images;
-    app.input_undo_stack = stash.undo;
+    stash.swap(app);
     // reset_tab_completion prunes chips against the current input text, which
-    // at this point is still the voice transcript. Restore the chips after
-    // the prune, alongside the draft text they belong to.
+    // at this point is still the voice transcript. The swap above restored
+    // the chips alongside the draft text they belong to, so run the prune
+    // only after they are back in place.
     app.reset_tab_completion();
-    app.file_chips = stash.file_chips;
     app.sync_model_picker_preview_from_input();
 }
 

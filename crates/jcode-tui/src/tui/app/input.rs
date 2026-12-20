@@ -19,9 +19,9 @@ use shell_commands::*;
 mod key_dispatch;
 
 use super::{
-    App, ContentBlock, DisplayMessage, InputUndoEntry, Message, ProcessingStatus, Role, SendAction,
-    commands, ctrl_bracket_fallback_to_esc, is_context_limit_error,
-    is_request_payload_too_large_error, remote,
+    App, DisplayMessage, InputUndoEntry, Message, ProcessingStatus, Role, SendAction, commands,
+    ctrl_bracket_fallback_to_esc, is_context_limit_error, is_request_payload_too_large_error,
+    remote,
 };
 use crate::bus::{
     Bus, BusEvent, ClipboardPasteCompleted, ClipboardPasteContent, ClipboardPasteKind,
@@ -1207,43 +1207,82 @@ pub(super) struct ComposerDraft {
     pending_images: Vec<(String, String)>,
     detached_images: std::collections::HashMap<usize, (String, String)>,
     pasted_contents: Vec<String>,
+    undo: Vec<InputUndoEntry>,
+    // Chips attached to the draft. They travel with the text so a swap can
+    // never leave the user's in-progress file attachments behind (A3).
     file_chips: Vec<std::path::PathBuf>,
+}
+
+impl ComposerDraft {
+    pub(super) fn swap(&mut self, app: &mut App) {
+        use std::mem::swap;
+        swap(&mut self.input, &mut app.input);
+        swap(&mut self.cursor_pos, &mut app.cursor_pos);
+        swap(&mut self.pending_images, &mut app.pending_images);
+        swap(&mut self.detached_images, &mut app.detached_images);
+        swap(&mut self.pasted_contents, &mut app.pasted_contents);
+        swap(&mut self.undo, &mut app.input_undo_stack);
+        swap(&mut self.file_chips, &mut app.file_chips);
+        app.input_typing_undo = None;
+        app.cursor_pos = app.cursor_pos.min(app.input.len());
+    }
+
+    pub(super) fn payload_bytes(&self) -> usize {
+        self.input.capacity()
+            + self
+                .pasted_contents
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+            + self
+                .pending_images
+                .iter()
+                .chain(self.detached_images.values())
+                .map(|(mime, data)| mime.capacity() + data.capacity())
+                .sum::<usize>()
+            + self
+                .undo
+                .iter()
+                .map(|entry| entry.input.capacity())
+                .sum::<usize>()
+            + self
+                .file_chips
+                .iter()
+                .map(|path| path.as_os_str().len())
+                .sum::<usize>()
+    }
 }
 
 /// Put `command` in the composer so the normal Enter path can run it,
 /// returning whatever the user was drafting so it can be restored afterwards.
 pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> ComposerDraft {
     app.set_status_notice(format!("Running queued {}", command));
-    // Detach the draft's chips too: submit_input expands whatever chips are
-    // attached into the submitted prompt, so leaving them would fold the
-    // user's in-progress attachments into the queued command's turn.
-    let draft = ComposerDraft {
-        input: std::mem::replace(&mut app.input, command),
-        cursor_pos: app.cursor_pos,
-        pending_images: std::mem::take(&mut app.pending_images),
-        pasted_contents: std::mem::take(&mut app.pasted_contents),
-        file_chips: std::mem::take(&mut app.file_chips),
+    let mut draft = ComposerDraft {
+        cursor_pos: command.len(),
+        input: command,
+        pending_images: if app.queued_command_attachments.is_empty() {
+            Vec::new()
+        } else {
+            app.queued_command_attachments.remove(0)
+        },
+        ..Default::default()
     };
-    app.cursor_pos = app.input.len();
+    // The swap detaches the draft's chips too: submit_input expands whatever
+    // chips are attached into the submitted prompt, so leaving them would
+    // fold the user's in-progress attachments into the queued command's turn.
+    draft.swap(app);
     draft
 }
 
 /// Restore the user's draft after a queued command ran. A command that left
 /// its own text in the composer (e.g. one that pre-fills input) wins; the
 /// draft then goes to prompt history so Up recalls it instead of losing it.
-pub(super) fn restore_composer_draft(app: &mut App, draft: ComposerDraft) {
+pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
     if draft.input.is_empty() && draft.pending_images.is_empty() && draft.file_chips.is_empty() {
         return;
     }
     if app.input.is_empty() {
-        app.input = draft.input;
-        app.cursor_pos = draft.cursor_pos.min(app.input.len());
-        app.pending_images = draft.pending_images;
-        app.pasted_contents = draft.pasted_contents;
-        // Re-attach the chips the swap detached: without this, a queued
-        // command silently dropped the user's in-progress file attachments
-        // (greptile: "swap_in_queued_command leaves file_chips").
-        app.file_chips = draft.file_chips;
+        draft.swap(app);
         app.sync_model_picker_preview_from_input();
     } else {
         let expanded = expand_paste_placeholders_with(&draft.pasted_contents, &draft.input);

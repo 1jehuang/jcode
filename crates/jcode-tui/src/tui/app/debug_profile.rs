@@ -214,7 +214,7 @@ impl App {
         let stashed_input_bytes = self
             .stashed_input
             .as_ref()
-            .map(|entry| entry.input.capacity())
+            .map(|draft| draft.payload_bytes())
             .unwrap_or(0);
         let pending_soft_interrupts_bytes: usize = self
             .pending_soft_interrupts
