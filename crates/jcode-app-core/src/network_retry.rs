@@ -1,8 +1,9 @@
 use std::future::Future;
 use std::time::Duration;
 use tokio::time::sleep;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use tokio::time::timeout;
+
+mod changes;
+pub use changes::NetworkChanges;
 
 /// ConnectionPhase prefix emitted by the server/agent when paused waiting for
 /// network connectivity to return. Clients parse this via
@@ -154,8 +155,94 @@ pub fn classify_message(message: &str) -> Option<String> {
     classify_text(&message.to_ascii_lowercase())
 }
 
+pub use jcode_provider_core::recovery::{
+    HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, INFERENCE_NO_REPLAY, TurnStop as HostedTurnStop,
+};
+
+/// The local serverless client has already waited for its own endpoint. Do not
+/// let an outer retry or account switch start another wait for the same draft.
+pub const SERVERLESS_RECONNECT_EXHAUSTED: &str = "Could not reconnect to the Jcode serverless runtime. Your message was not sent. Retry when connected.";
+
+/// Only for requests made before submitting a turn. A 502 from a turn POST
+/// is not evidence that the gateway didn't execute it.
+pub(crate) fn transient_gateway_status(code: u16) -> bool {
+    matches!(code, 408 | 502 | 503 | 504)
+}
+
+pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
+    jcode_provider_core::recovery::turn_stop(message).or_else(|| {
+        message
+            .contains(SERVERLESS_RECONNECT_EXHAUSTED)
+            .then_some(HostedTurnStop::RetryBudget)
+    })
+}
+
+/// OpenAI's stream formatter emits `type (code): message` or `code: message`.
+/// Match the code, not the provider's prose or an error quoted in another failure.
+pub fn is_cyber_policy_error(message: &str) -> bool {
+    let message = message.trim();
+    let message = message
+        .strip_prefix("turn failed (")
+        .and_then(|rest| rest.split_once("): turn execution or persistence failed: "))
+        .filter(|(status, _)| matches!(*status, "502 Bad Gateway" | "400 Bad Request"))
+        .map_or(message, |(_, cause)| cause);
+    let message = message.strip_prefix("Stream error: ").unwrap_or(message);
+    if matches!(
+        message.split(':').next(),
+        Some(
+            "invalid_request (cyber_policy)"
+                | "invalid_request_error (cyber_policy)"
+                | "cyber_policy"
+        )
+    ) {
+        return true;
+    }
+    let body = message
+        .strip_prefix("OpenAI API error 400 Bad Request: ")
+        .unwrap_or(message);
+    body.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(body)
+            .is_ok_and(|frame| frame["error"]["code"] == "cyber_policy")
+}
+
+/// A receipt belongs to exactly one tool call. Check the batch before any
+/// local execution or removal of provider receipts.
+pub fn validate_tool_call_ids(calls: &[crate::message::ToolCall]) -> anyhow::Result<()> {
+    let mut ids = std::collections::HashSet::with_capacity(calls.len());
+    for call in calls {
+        anyhow::ensure!(
+            !call.id.trim().is_empty() && ids.insert(&call.id),
+            "{INFERENCE_NO_REPLAY}: empty or duplicate tool call ID"
+        );
+    }
+    Ok(())
+}
+
+/// Callback identities stay claimed for the turn, even after delivery. A
+/// dropped bridge cannot authorize local fallback or a repeat side effect.
+#[derive(Default)]
+pub struct NativeToolRequests(std::collections::HashSet<String>);
+
+impl NativeToolRequests {
+    pub fn claim(
+        &mut self,
+        id: &str,
+        sender: Option<crate::provider::NativeToolResultSender>,
+    ) -> anyhow::Result<crate::provider::NativeToolResultSender> {
+        anyhow::ensure!(
+            !id.trim().is_empty() && self.0.insert(id.to_owned()),
+            "{INFERENCE_NO_REPLAY}: empty or duplicate native tool request ID"
+        );
+        sender.filter(|tx| !tx.is_closed()).ok_or_else(|| {
+            anyhow::anyhow!("{INFERENCE_NO_REPLAY}: native tool result channel unavailable")
+        })
+    }
+}
+
+pub use jcode_provider_core::attempt_tracker::stream_event_commits_work;
+
 fn classify_text(text: &str) -> Option<String> {
-    if is_stream_idle_timeout_message(text) {
+    if hosted_turn_stop(text).is_some() || is_stream_idle_timeout_message(text) {
         return None;
     }
 
@@ -172,6 +259,7 @@ fn classify_text(text: &str) -> Option<String> {
         "usage_limit_reached",
         "insufficient_quota",
         "invalid_request_error",
+        "cyber_policy",
         "context_length_exceeded",
         "context length exceeded",
         "content_policy_violation",
@@ -357,40 +445,16 @@ impl NetworkRecoveryTracker {
             );
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+            let mut changes = NetworkChanges::new();
             loop {
-                let changed_early = {
-                    #[cfg(test)]
-                    {
-                        let wait_fut = async {
-                            tokio::task::yield_now().await;
-                            (test_hooks.wait)(delay).await
-                        };
-                        tokio::pin!(wait_fut);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = &mut cancel_fut => return NetworkRecoveryOutcome::Cancelled,
-                                _ = keepalive.tick() => {
-                                    on_keepalive();
-                                }
-                                changed = &mut wait_fut => break changed,
-                            }
-                        }
-                    }
-                    #[cfg(not(test))]
-                    {
-                        let wait_fut = wait_for_platform_change_or_delay(delay);
-                        tokio::pin!(wait_fut);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = &mut cancel_fut => return NetworkRecoveryOutcome::Cancelled,
-                                _ = keepalive.tick() => {
-                                    on_keepalive();
-                                }
-                                changed = &mut wait_fut => break changed,
-                            }
-                        }
+                let wait_fut = changes.wait(delay);
+                tokio::pin!(wait_fut);
+                let changed_early = loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancel_fut => return NetworkRecoveryOutcome::Cancelled,
+                        _ = keepalive.tick() => on_keepalive(),
+                        changed = &mut wait_fut => break changed,
                     }
                 };
 
@@ -479,37 +543,20 @@ impl NetworkRecoveryTracker {
 }
 
 pub async fn wait_until_probably_online() {
-    wait_until_online_with(
-        false,
-        probe_connectivity,
-        wait_for_platform_change_or_delay_unit,
-    )
-    .await;
+    wait_until_online_with(false, probe_connectivity).await;
 }
 
 /// A reachable internet probe on the first attempt is not a restoration:
 /// a provider-only failure must keep its original backoff.
 pub async fn wait_for_connectivity_restoration() {
-    wait_until_online_with(
-        true,
-        probe_connectivity,
-        wait_for_platform_change_or_delay_unit,
-    )
-    .await;
+    wait_until_online_with(true, probe_connectivity).await;
 }
 
-async fn wait_for_platform_change_or_delay_unit(delay: Duration) {
-    let _changed = wait_for_platform_change_or_delay(delay).await;
-}
-
-async fn wait_until_online_with<P, W>(
-    require_transition: bool,
-    mut probe: impl FnMut() -> P,
-    mut wait: impl FnMut(Duration) -> W,
-) where
+async fn wait_until_online_with<P>(require_transition: bool, mut probe: impl FnMut() -> P)
+where
     P: std::future::Future<Output = bool>,
-    W: std::future::Future<Output = ()>,
 {
+    let mut changes = NetworkChanges::new();
     let mut delay = Duration::from_secs(1);
     if probe().await {
         if require_transition {
@@ -518,11 +565,15 @@ async fn wait_until_online_with<P, W>(
         return;
     }
     loop {
-        wait(delay).await;
+        let changed = changes.wait(delay).await;
         if probe().await {
             return;
         }
-        delay = (delay * 2).min(Duration::from_secs(30));
+        delay = if changed {
+            Duration::from_secs(1)
+        } else {
+            (delay * 2).min(Duration::from_secs(30))
+        };
     }
 }
 
@@ -548,101 +599,101 @@ async fn probe_connectivity() -> bool {
     false
 }
 
-async fn wait_for_platform_change_or_delay(delay: Duration) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if command_exists("ip").await {
-            let fut = wait_for_command_output("ip", &["monitor", "link", "address", "route"]);
-            return matches!(timeout(delay, fut).await, Ok(true));
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if command_exists("route").await {
-            let fut = wait_for_command_output("route", &["-n", "monitor"]);
-            return matches!(timeout(delay, fut).await, Ok(true));
-        }
-    }
-    sleep(delay).await;
-    false
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn command_exists(command: &str) -> bool {
-    jcode_env::tokio_command("sh")
-        .arg("-c")
-        .arg(format!(
-            "command -v {} >/dev/null 2>&1",
-            shell_escape(command)
-        ))
-        .status()
-        .await
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn shell_escape(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn wait_for_command_output(command: &str, args: &[&str]) -> bool {
-    let mut command_builder = jcode_env::tokio_command(command);
-    command_builder
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = match command_builder.spawn() {
-        Ok(child) => child,
-        Err(_) => return false,
-    };
-    let mut saw_event = false;
-    if let Some(mut stdout) = child.stdout.take() {
-        use tokio::io::AsyncReadExt;
-        let mut buf = [0u8; 1];
-        if let Ok(bytes) = stdout.read(&mut buf).await {
-            saw_event = bytes > 0;
-        }
-    }
-    if let Err(err) = child.kill().await {
-        crate::logging::debug(&format!(
-            "Failed to kill network monitor child process: {err}"
-        ));
-    }
-    saw_event
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[test]
+    fn cyber_policy_requires_a_provider_code_not_prose() {
+        for message in [
+            "invalid_request (cyber_policy): This content was flagged for possible cybersecurity risk.",
+            "Stream error: invalid_request_error (cyber_policy): rejected",
+            "cyber_policy: rejected",
+            r#"OpenAI API error 400 Bad Request: {"error":{"code":"cyber_policy","message":"rejected"}}"#,
+            "turn failed (502 Bad Gateway): turn execution or persistence failed: invalid_request (cyber_policy): rejected",
+        ] {
+            assert!(is_cyber_policy_error(message), "{message}");
+        }
+        for message in [
+            "invalid_request (content_policy_violation): rejected",
+            "invalid_request (cyber_policy_other): rejected",
+            "invalid_request_error: This content was flagged for possible cybersecurity risk.",
+            "tool error: invalid_request (cyber_policy): rejected",
+            r#"{"error":{"code":"other","message":"invalid_request (cyber_policy): rejected"}}"#,
+            "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted turn not replayable: invalid_request (cyber_policy): rejected",
+        ] {
+            assert!(!is_cyber_policy_error(message), "{message}");
+        }
+        assert!(classify_message("invalid_request (cyber_policy): connection reset").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn restoration_needs_an_offline_probe_then_a_verified_change() {
-        use std::future::{poll_fn, ready};
-        use std::task::Poll;
-        let online = std::cell::Cell::new(false);
-        let change = tokio::sync::Notify::new();
-        let wait = wait_until_online_with(true, || ready(online.get()), |_| change.notified());
-        tokio::pin!(wait);
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_pending()))).await;
-        change.notify_one(); // Unrelated route event, still offline.
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_pending()))).await;
-        online.set(true);
-        change.notify_one();
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_ready()))).await;
-        let provider_only = wait_until_online_with(true, || ready(true), |_| ready(()));
-        tokio::pin!(provider_only);
-        poll_fn(|cx| Poll::Ready(assert!(provider_only.as_mut().poll(cx).is_pending()))).await;
+        use std::future::ready;
+        use test_hooks::{TestNetworkHooks, with_test_network_hooks};
+        fn require_send(_: impl Send) {}
+        require_send(wait_for_connectivity_restoration());
+        let hooks = TestNetworkHooks::from_probe_sequence(vec![false, false, true]);
+        let mut probes = 0;
+        let probe = hooks.probe.clone();
+        let start = tokio::time::Instant::now();
+        with_test_network_hooks(
+            hooks,
+            wait_until_online_with(true, || {
+                probes += 1;
+                ready(probe())
+            }),
+        )
+        .await;
+        assert_eq!(probes, 3, "the first hint did not restore connectivity");
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        let provider_only = wait_until_online_with(true, || ready(true));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), provider_only)
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn native_tool_request_must_have_a_unique_id_and_live_receiver() {
+        let mut requests = NativeToolRequests::default();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        assert!(requests.claim("", Some(tx.clone())).is_err());
+        assert!(requests.claim("no-channel", None).is_err());
+        assert!(requests.claim("once", Some(tx.clone())).is_ok());
+        assert!(requests.claim("once", Some(tx.clone())).is_err());
+        drop(rx);
+        assert!(requests.claim("closed", Some(tx)).is_err());
     }
 
     #[test]
     fn classifies_common_network_errors() {
         assert!(classify_message("connection reset by peer").is_some());
+        assert!(
+            classify_message(&format!(
+                "{HOSTED_RETRIES_EXHAUSTED}: connection reset by peer"
+            ))
+            .is_none()
+        );
         assert!(classify_message("temporary failure in name resolution").is_some());
         assert!(classify_message("network is unreachable").is_some());
         assert!(classify_message("401 unauthorized").is_none());
+    }
+
+    #[test]
+    fn gateway_completion_fence_beats_network_source_chain() {
+        for marker in [
+            jcode_tool_types::UnknownToolOutcome::MARKER,
+            INFERENCE_NO_REPLAY,
+            "hosted turn outcome unknown:",
+            HOSTED_NO_REPLAY,
+            HOSTED_RETRIES_EXHAUSTED,
+        ] {
+            let error = anyhow::anyhow!("connection reset by peer").context(marker);
+            assert!(classify_network_interruption(error.as_ref()).is_none());
+            assert!(classify_message(&format!("{error:#}")).is_none());
+        }
     }
 
     /// Real error strings harvested from ~/.jcode/logs. Every wifi-outage

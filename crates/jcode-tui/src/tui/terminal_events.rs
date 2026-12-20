@@ -1,4 +1,4 @@
-//! Runtime terminal-background queries using the existing crossterm reader.
+//! Startup and runtime terminal-background queries using the crossterm reader.
 //!
 //! Never run colorsaurus once an event reader exists: two stdin readers race
 //! and a color report can become composer input. Crossterm 0.29 decodes OSC
@@ -226,6 +226,41 @@ struct RuntimeTheme {
 }
 
 impl RuntimeTheme {
+    fn push_event(&mut self, event: Event) {
+        let now = Instant::now();
+        self.note_focus(&event);
+        if event == Event::FocusGained {
+            query_if_due(self, now, true);
+        }
+        self.reports.push(event, now);
+    }
+
+    /// Stop at the first input or complete reply. Neither is removed from
+    /// the filter here, so priming the first frame never consumes a key.
+    fn read_available(&mut self) -> io::Result<()> {
+        for _ in 0..64 {
+            if !self.reports.ready.is_empty()
+                || self.reports.mode.is_some()
+                || !crossterm::event::poll(Duration::ZERO)?
+            {
+                break;
+            }
+            self.push_event(crossterm::event::read()?);
+        }
+        Ok(())
+    }
+
+    fn apply_background(&mut self) -> bool {
+        if let Some(mode) = self.reports.mode.take()
+            && super::theme_detect::auto_theme_enabled()
+            && mode != jcode_tui_style::theme_mode()
+        {
+            jcode_tui_style::set_theme_mode(mode);
+            return true;
+        }
+        false
+    }
+
     fn note_focus(&mut self, event: &Event) {
         match event {
             Event::FocusGained => self.unfocused = false,
@@ -340,6 +375,21 @@ fn tmux_passthrough_enabled() -> bool {
     })
 }
 
+/// Overlap the OSC round trip with app setup, never a separate stdin reader.
+pub(super) fn request_initial_theme() {
+    if !super::theme_detect::runtime_queries_enabled() {
+        return;
+    }
+    let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
+    let now = Instant::now();
+    // Ask tmux for its cached color now. Leave the live passthrough check
+    // (which may launch a subprocess) to the regular event loop.
+    if !super::inside_tmux() {
+        state.last_query = Some(now);
+    }
+    write_background_query(&mut state, now, false);
+}
+
 fn query_if_due(state: &mut RuntimeTheme, now: Instant, focused: bool) {
     state.queries_enabled = super::theme_detect::runtime_queries_enabled();
     if !state.queries_enabled {
@@ -386,11 +436,7 @@ fn write_background_query(state: &mut RuntimeTheme, now: Instant, passthrough: b
 }
 
 fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
-    if let Some(mode) = state.reports.mode.take()
-        && super::theme_detect::auto_theme_enabled()
-        && mode != jcode_tui_style::theme_mode()
-    {
-        jcode_tui_style::set_theme_mode(mode);
+    if state.apply_background() {
         THEME_REDRAW_PENDING.store(true, Ordering::Relaxed);
         // Reuse the existing resize invalidation/redraw path without inventing
         // a keypress or changing focus state. The actual dimensions stay intact.
@@ -408,25 +454,8 @@ fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
 /// were consumed. The async reader will deliver any remaining report/replay.
 pub(super) fn try_read() -> io::Result<Option<Event>> {
     let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(event) = take_event(&mut state) {
-        return Ok(Some(event));
-    }
-    for _ in 0..64 {
-        if !crossterm::event::poll(Duration::ZERO)? {
-            return Ok(None);
-        }
-        let event = crossterm::event::read()?;
-        let now = Instant::now();
-        state.note_focus(&event);
-        if event == Event::FocusGained {
-            query_if_due(&mut state, now, true);
-        }
-        state.reports.push(event, now);
-        if let Some(event) = take_event(&mut state) {
-            return Ok(Some(event));
-        }
-    }
-    Ok(None)
+    state.read_available()?;
+    Ok(take_event(&mut state))
 }
 
 /// Crossterm's event stream, with nonblocking periodic OSC 11 queries and report
@@ -440,6 +469,16 @@ pub(super) struct EventStream {
 
 impl EventStream {
     pub(super) fn new() -> Self {
+        // Use a prompt reply for the first frame without delaying a silent
+        // terminal. A partial reply or queued paste stays in the same filter.
+        let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
+        if state.reports.expecting_until.is_some() {
+            if let Err(error) = state.read_available() {
+                crate::logging::debug(&format!("Initial terminal event poll failed: {error}"));
+            }
+            state.apply_background();
+        }
+        drop(state);
         Self {
             inner: crossterm::event::EventStream::new(),
             tick: Box::pin(tokio::time::sleep(Duration::ZERO)),
@@ -477,12 +516,7 @@ impl EventStream {
         for _ in 0..64 {
             match Pin::new(&mut self.inner).poll_next(cx) {
                 Poll::Ready(Some(Ok(event))) => {
-                    let now = Instant::now();
-                    state.note_focus(&event);
-                    if event == Event::FocusGained {
-                        query_if_due(state, now, true);
-                    }
-                    state.reports.push(event, now);
+                    state.push_event(event);
                     if let Some(event) = take_event(state) {
                         return Poll::Ready(Some(Ok(event)));
                     }

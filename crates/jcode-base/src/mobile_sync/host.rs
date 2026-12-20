@@ -27,3 +27,8 @@ pub(crate) fn host_name() -> Option<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
+
+/// Presence and layout must use exactly the same machine identifier.
+pub(crate) fn machine_name() -> String {
+    host_name().unwrap_or_else(|| "computer".to_string())
+}

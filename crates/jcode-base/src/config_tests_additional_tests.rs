@@ -1,22 +1,6 @@
 use super::*;
 
 #[test]
-fn tool_config_deserializes_all_mcp_exposure_modes() {
-    for (raw, expected) in [
-        ("auto", McpToolsMode::Auto),
-        ("eager", McpToolsMode::Eager),
-        ("deferred", McpToolsMode::Deferred),
-        ("on-demand", McpToolsMode::OnDemand),
-    ] {
-        let config: Config = toml::from_str(&format!("[tools]\nmcp_tools = \"{raw}\"\n"))
-            .expect("valid MCP exposure mode");
-        assert_eq!(config.tools.mcp_tools, expected);
-        assert_eq!(McpToolsMode::parse(raw), Some(expected));
-        assert_eq!(expected.as_str(), raw);
-    }
-}
-
-#[test]
 fn hibernation_environment_override_accepts_seconds_and_zero_but_not_invalid_values() {
     let _lock = crate::storage::lock_test_env();
     let key = "JCODE_HIBERNATION_IDLE_SECS";
@@ -99,11 +83,8 @@ fn gemini_environment_overrides_config_without_changing_the_file() {
 }
 
 #[test]
-fn test_openai_reasoning_effort_defaults_to_low() {
-    assert_eq!(
-        ProviderConfig::default().openai_reasoning_effort.as_deref(),
-        Some("low")
-    );
+fn test_openai_reasoning_effort_defaults_by_model() {
+    assert!(ProviderConfig::default().openai_reasoning_effort.is_none());
 }
 
 #[test]

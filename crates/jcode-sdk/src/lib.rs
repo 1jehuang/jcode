@@ -32,6 +32,33 @@
 //! `TurnDone` before publishing an irreversible final answer. These ids are
 //! connection-local stream correlators, not persisted transcript ids.
 //!
+//! # Video and image inputs
+//!
+//! With a video-capable model, send a recording in the existing `images` list.
+//! Each tuple is a MIME type and the file's standard base64, not a path, URL,
+//! or `data:` string. Images and videos can be mixed. Keep each video at or
+//! below 16 MiB before encoding. For example, prepare an MP4 with
+//! `openssl base64 -A -in demo.mp4 -out demo.mp4.b64`:
+//!
+//! ```no_run
+//! use jcode_sdk::{ConnectOptions, JcodeClient, RunOptions};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = JcodeClient::connect(ConnectOptions::default())?;
+//! let session = client.create_session(None)?;
+//! let recording = std::fs::read_to_string("demo.mp4.b64")?;
+//! let turn = client.run(&session.session_id, "When does the UI freeze?", RunOptions {
+//!     images: vec![("video/mp4".into(), recording)],
+//!     ..Default::default()
+//! })?;
+//! println!("{}", turn.final_text);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`JcodeClient::send_message`] and [`JcodeClient::soft_interrupt_with_images`]
+//! take the same tuples for streaming and mid-turn input.
+//!
 //! # Full system prompt override
 //!
 //! ```no_run
@@ -148,6 +175,8 @@ pub mod collections;
 mod diagnostics;
 mod errors;
 mod launch;
+#[cfg(feature = "local-bridge")]
+mod local_bridge;
 #[cfg(feature = "ssh-native")]
 mod native_ssh;
 mod process;
@@ -166,8 +195,8 @@ pub use auth::{
 };
 pub use client::{
     AssistantTextMessage, ConnectOptions, CreateSessionOptions, EventStream, FileContent,
-    FileStatus, GlobalEventStream, GlobalEventsOptions, JcodeClient, RunOptions, RuntimeInfo,
-    SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
+    FileStatus, GlobalEventStream, GlobalEventsOptions, HistorySnapshot, JcodeClient, RunOptions,
+    RuntimeInfo, SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
 };
 pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_duration};
 pub use errors::{Error, ErrorKind, Result};
@@ -199,11 +228,13 @@ pub use turn_retry::{FailureKind, RetryDecision, RetryPolicy, TurnRetry, classif
 
 /// The protocol types, re-exported so a client needs one dependency, not two.
 pub use jcode_harness_api as api;
+pub use jcode_harness_api::transcript;
 pub use jcode_harness_api::{
-    ApiEvent, ApiRequest, HistoryMessage, HistoryTool, ModelRouteInfo, PermissionDecision,
-    RenderedImage, RenderedImageAnchor, RenderedImageSource, ResponseStats, SessionInfo,
-    SessionToolDefinition, SidePanelPage, SidePanelPageFormat, SidePanelPageSource,
-    SidePanelSnapshot, TextMatch, ToolConfiguration, TurnStopReason, api_socket_path,
+    ApiEvent, ApiRequest, CacheWriteTtls, HistoryMessage, HistoryTool, ModelRouteInfo,
+    PermissionDecision, RenderedImage, RenderedImageAnchor, RenderedImageSource, ResponseStats,
+    SessionInfo, SessionToolDefinition, SidePanelPage, SidePanelPageFormat, SidePanelPageSource,
+    SidePanelSnapshot, TextMatch, ToolConfiguration, TurnStopReason, UsagePricingStatus,
+    api_socket_path,
 };
 pub use jcode_harness_api::{
     ModelUsage, RuntimeCommand, RuntimeCommandOutput, compare_model_usage,

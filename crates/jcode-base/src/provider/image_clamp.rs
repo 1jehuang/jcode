@@ -43,44 +43,84 @@ use crate::image_normalize::{normalize_image_bytes, sniff_provider_media_type};
 /// result (see `agent::tools`). Folded together with an omitted image.
 const TOOL_IMAGE_LABEL_PREFIX: &str = "[Attached image associated with the preceding tool result: ";
 
-/// Replace the image at `index` with a textual `marker`.
-///
-/// When the image belongs to a tool result (the block before it is a
-/// `ToolResult`), the marker and any trailing image label are folded into that
-/// result's text instead of becoming sibling text blocks. Anthropic requires
-/// the results of a parallel tool-call turn to be contiguous, so a stray text
-/// block between them would itself break the request.
-///
-/// Returns the index of the next block to examine.
+/// Anthropic requires parallel results to be contiguous. Fold the note into
+/// the preceding result and report whether it also consumed an image label.
+fn append_image_note(result: &mut String, marker: &str, next: Option<&ContentBlock>) -> bool {
+    if !result.is_empty() {
+        result.push('\n');
+    }
+    result.push_str(marker);
+    if let Some(ContentBlock::Text { text, .. }) = next
+        && text.starts_with(TOOL_IMAGE_LABEL_PREFIX)
+    {
+        result.push('\n');
+        result.push_str(text);
+        return true;
+    }
+    false
+}
+
+/// Replace a rejected image in an already detached request. Return the next index.
 fn omit_image_block(content: &mut Vec<ContentBlock>, index: usize, marker: String) -> usize {
-    let folds_into_tool_result =
-        index > 0 && matches!(content[index - 1], ContentBlock::ToolResult { .. });
-    if !folds_into_tool_result {
-        content[index] = ContentBlock::Text {
+    let (prefix, tail) = content.split_at_mut(index);
+    if let Some(ContentBlock::ToolResult {
+        content: result, ..
+    }) = prefix.last_mut()
+    {
+        let label = append_image_note(result, &marker, tail.get(1));
+        content.drain(index..index + 1 + usize::from(label));
+        index
+    } else {
+        tail[0] = ContentBlock::Text {
             text: marker,
             cache_control: None,
         };
-        return index + 1;
+        index + 1
     }
-    content.remove(index);
-    let mut note = marker;
-    if let Some(ContentBlock::Text { text, .. }) = content.get(index)
-        && text.starts_with(TOOL_IMAGE_LABEL_PREFIX)
-    {
-        note.push('\n');
-        note.push_str(text);
-        content.remove(index);
-    }
-    if let ContentBlock::ToolResult {
-        content: result, ..
-    } = &mut content[index - 1]
-    {
-        if !result.is_empty() {
-            result.push('\n');
+}
+
+/// Rebuild only affected bodies. Mutating SharedContent in place would copy
+/// every multi-megabyte base64 string just to throw it away on each request.
+pub(crate) fn omit_oldest_images(
+    messages: &mut [Message],
+    mut count: usize,
+    marker: impl Fn(&str) -> String,
+) {
+    for message in messages {
+        if count == 0 {
+            break;
         }
-        result.push_str(&note);
+        if !message
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. }))
+        {
+            continue;
+        }
+        let mut output = Vec::with_capacity(message.content.len());
+        let mut blocks = message.content.iter().peekable();
+        while let Some(block) = blocks.next() {
+            if count > 0
+                && let ContentBlock::Image { media_type, .. } = block
+            {
+                count -= 1;
+                let text = marker(media_type);
+                if let Some(ContentBlock::ToolResult { content, .. }) = output.last_mut() {
+                    if append_image_note(content, &text, blocks.peek().copied()) {
+                        blocks.next();
+                    }
+                } else {
+                    output.push(ContentBlock::Text {
+                        text,
+                        cache_control: None,
+                    });
+                }
+            } else {
+                output.push(block.clone());
+            }
+        }
+        message.content = output.into();
     }
-    index
 }
 
 /// Build a request-safe copy of `messages` when the selected provider/model
@@ -102,24 +142,16 @@ pub(crate) fn filter_unsupported_outbound_images(
     }
 
     let mut filtered = messages.to_vec();
-    for message in &mut filtered {
-        let mut index = 0;
-        while index < message.content.len() {
-            if let ContentBlock::Image { media_type, .. } = &message.content[index] {
-                let marker = format!(
-                    "[Image omitted: this provider/model does not support image input; media_type={media_type}]"
-                );
-                index = omit_image_block(&mut message.content, index, marker);
-                continue;
-            }
-            index += 1;
-        }
-    }
+    omit_oldest_images(&mut filtered, usize::MAX, |media_type| {
+        format!(
+            "[Image omitted: this provider/model does not support image input; media_type={media_type}]"
+        )
+    });
     Some(filtered)
 }
 
 /// Max edge (px) allowed when a request carries more than this many images.
-const MANY_IMAGE_THRESHOLD: usize = 20;
+pub(crate) const MANY_IMAGE_THRESHOLD: usize = 20;
 /// Per-image max edge when a request carries `> MANY_IMAGE_THRESHOLD` images.
 const MANY_IMAGE_MAX_EDGE: u32 = 2000;
 /// Per-image max edge when a request carries `<= MANY_IMAGE_THRESHOLD` images.
