@@ -46,6 +46,31 @@ fn member(session_id: &str, status: &str) -> SwarmMember {
 }
 
 #[tokio::test]
+async fn hosted_reload_drains_without_blocking_nested_work_and_fences_exec() {
+    let gate = crate::runtime_activity::ActivityGate::default();
+    let turn = gate.try_enter_session("worker").unwrap();
+    let pending = super::wait_for_hosted_idle(&gate);
+    tokio::pin!(pending);
+    assert!(futures::poll!(&mut pending).is_pending());
+
+    // A queued exclusive writer would block a tool, a stop request, and
+    // completion publication, preventing the very turn we need to drain.
+    let tool = gate.try_enter_session("worker").unwrap();
+    let control = gate.try_enter_session("peer").unwrap();
+    drop(turn);
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(tool);
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(control);
+    let idle = tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+        .await
+        .expect("reload should proceed once the last reservation drains");
+    assert!(gate.try_enter_session("new").is_err());
+    drop(idle);
+    assert!(gate.try_enter_session("new").is_ok());
+}
+
+#[tokio::test]
 async fn receive_reload_signal_consumes_already_pending_value() {
     let (tx, mut rx) = watch::channel(None::<ReloadSignal>);
     tx.send(Some(ReloadSignal {
@@ -115,9 +140,21 @@ fn persist_reload_recovery_intents_records_running_peer_recovery() -> anyhow::Re
     ])));
 
     runtime.block_on(persist_reload_recovery_intents(
+        "reload-hosted-drained",
+        &swarm_members,
+        Some("initiator"),
+        false,
+    ));
+    assert!(
+        crate::server::reload_recovery::pending_directive_for_session("peer")?.is_none(),
+        "stale running status after idle admission must not start another turn"
+    );
+
+    runtime.block_on(persist_reload_recovery_intents(
         "reload-store-test",
         &swarm_members,
         Some("initiator"),
+        true,
     ));
 
     let peer_directive = crate::server::reload_recovery::pending_directive_for_session("peer")

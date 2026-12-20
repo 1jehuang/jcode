@@ -215,36 +215,8 @@ fn assert_usage_limit_warning(usage: UsageInfo) {
     }
 }
 
-#[test]
-fn cost_based_usage_widgets_show_tokens_but_price_only_in_overscroll() {
-    let usage = UsageInfo {
-        provider: UsageProvider::CostBased,
-        total_cost: 0.01234,
-        input_tokens: 12_345,
-        output_tokens: 678,
-        available: true,
-        ..Default::default()
-    };
-    let data = InfoWidgetData {
-        usage_info: Some(usage.clone()),
-        ..Default::default()
-    };
-
-    assert!(data.has_data_for(WidgetKind::UsageLimits));
-
-    let expanded_text = lines_text(&render_usage_widget(&data, Rect::new(0, 0, 40, 4)).all_lines());
-    assert!(!expanded_text.contains('$'));
-    assert!(
-        crate::tui::ui::input_ui::preview_overscroll_line(&data, 100)
-            .to_string()
-            .contains("$0.0123")
-    );
-    assert!(expanded_text.contains("12.3K in + 678 out"));
-
-    let compact_text = lines_text(&render_usage_compact(&usage, 40, false));
-    assert!(!compact_text.contains('$'));
-    assert!(compact_text.contains("12.3K in + 678 out"));
-}
+#[path = "info_widget_cost_tests.rs"]
+mod cost_tests;
 
 fn node(kind: &str, label: &str, degree: usize) -> GraphNode {
     GraphNode {
