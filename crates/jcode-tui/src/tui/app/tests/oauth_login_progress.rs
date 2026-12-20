@@ -215,12 +215,12 @@ fn oauth_login_progress_real_frame_has_clickable_link_and_expand_button() {
         Some(index)
     );
     let (col, row) = find(&terminal, "⊞");
-    assert!(app.try_toggle_swarm_expand_at(col + 2, row));
+    assert!(app.try_toggle_swarm_expand_at(col, row));
     let expanded = render_and_snap(&app, &mut terminal);
     assert!(expanded.contains("client_id=jcode-fixture"));
     println!("Observed expanded login frame:\n{expanded}");
     let (col, row) = find(&terminal, "⊟");
-    assert!(app.try_toggle_swarm_expand_at(col + 2, row));
+    assert!(app.try_toggle_swarm_expand_at(col, row));
     let collapsed = render_and_snap(&app, &mut terminal);
     assert!(!collapsed.contains("client_id=jcode-fixture"));
     app.handle_debug_command("login-progress-success-fixture");

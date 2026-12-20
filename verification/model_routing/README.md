@@ -30,8 +30,9 @@ production model-id normalization tests.
 
 ## Continuous integration and standalone mode
 
-`.github/workflows/model-routing-proof.yml` runs the Python failure-contract tests
-and `check.py --runner rustc` on relevant PRs and primary-branch pushes. This mode
+`.github/workflows/model-routing-proof.yml` runs only on manual dispatch. Use
+`gh workflow run model-routing-proof.yml --ref <branch>` to run the Python
+failure-contract tests and `check.py --runner rustc`. This mode
 explicitly invokes `rustc --test --edition=2024 -O` on the dependency-free extracted
 proof, then executes the resulting test binary. It does not build the repository,
 use Cargo, require justrust credentials, contact a model API, or modify the default

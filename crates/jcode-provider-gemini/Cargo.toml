@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 jcode-env = { path = "../jcode-env" }
 jcode-message-types = { path = "../jcode-message-types" }
+jcode-tool-types = { path = "../jcode-tool-types" }
 jcode-schema-dialect = { path = "../jcode-schema-dialect" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
