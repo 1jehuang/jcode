@@ -639,9 +639,8 @@ fn stored_message_visible_text(message: &jcode::session::StoredMessage) -> Strin
                     parts.push(content.trim().to_string());
                 }
             }
-            ContentBlock::Image { media_type, .. } => {
-                parts.push(format!("[image:{}]", media_type));
-            }
+            ContentBlock::Image { media_type, .. } => parts.push(format!("[image:{media_type}]")),
+            ContentBlock::Video { media_type, .. } => parts.push(format!("[video:{media_type}]")),
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::AnthropicThinking { .. }
             | ContentBlock::ReasoningTrace { .. }

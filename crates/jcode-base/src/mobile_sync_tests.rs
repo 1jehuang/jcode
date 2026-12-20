@@ -620,6 +620,50 @@ fn structured_wire_matches_mobile_cloud_card_fixture_and_hides_reasoning() {
 }
 
 #[test]
+fn inline_html_wire_preserves_a_full_document_or_no_preview() {
+    let rendered = |html: &str| {
+        let mut session = Session::create_with_id("preview".into(), None, None);
+        session.messages = vec![
+            msg(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "card".into(),
+                    name: "inline_html".into(),
+                    input: serde_json::json!({"title":"XPS", "html":html, "unrelated":"private"}),
+                    thought_signature: None,
+                }],
+            ),
+            msg(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: "card".into(),
+                    content: "Interactive preview ready.".into(),
+                    is_error: Some(false),
+                }],
+            ),
+        ];
+        wire_messages(&session, 0)
+    };
+    let html = "<button title=\"☑\">XPS</button>\n".repeat(1000);
+    let wire = rendered(&html);
+    assert_eq!(
+        wire[0].tool_calls[0].input,
+        serde_json::json!({"title":"XPS", "html":html})
+    );
+    assert_eq!(
+        wire[1].tool_results[0].tool_use_id,
+        wire[0].tool_calls[0].id
+    );
+    assert!(!wire[0].text.contains("<button"));
+    for oversized in [
+        "x".repeat(MAX_STRUCTURED_BYTES),
+        "\0".repeat(MAX_STRUCTURED_BYTES / 2),
+    ] {
+        assert!(rendered(&oversized)[0].tool_calls.is_empty());
+    }
+}
+
+#[test]
 fn structured_wire_bounds_inputs_counts_ids_and_total_bytes() {
     let ordinary = serde_json::json!({"path":"界🦀/file","limit":7});
     assert_eq!(bounded_tool_input(&ordinary), ordinary);

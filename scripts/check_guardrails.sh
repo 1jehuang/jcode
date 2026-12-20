@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# Run every gate in CI's "Quality Guardrails" + "Format" jobs, locally.
+# Manually check formatting, dependency boundaries and code quality before a push.
 #
-# Why this exists: the guardrail steps live only in .github/workflows/ci.yml, so
-# the usual way to discover one is to push and watch master go red. That is slow
-# and, with several agents pushing in parallel, it means whoever pushes next
-# inherits someone else's red build. Run this before pushing instead.
+# This is not installed as a Git hook. For a quicker check that doesn't
+# compile Rust, run `python3 scripts/remote_release.py preflight` instead.
 #
 # Usage:
 #   scripts/check_guardrails.sh              # check only, non-zero on failure
 #   scripts/check_guardrails.sh --fix        # rustfmt + rebaseline ratchets
 #   scripts/check_guardrails.sh --skip-slow  # skip cargo check/clippy/machete
 #
-# Note: CI tracks the `stable` toolchain. If your local stable is behind, clippy
-# can pass here and fail in CI on a newly added lint, so this warns when the two
-# are likely to disagree. Run `rustup update stable` to align them.
+# Even --skip-slow still runs the onboarding graph tests. The broader
+# checks here are separate from the on-demand platform release matrix.
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -24,7 +21,7 @@ for arg in "$@"; do
     case "$arg" in
         --fix) FIX=true ;;
         --skip-slow) SKIP_SLOW=true ;;
-        -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
         *) echo "unknown flag: $arg (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -78,8 +75,7 @@ else
         cargo clippy --all-targets --all-features -j "$JOBS" -- -D warnings
 fi
 
-# Only the Windows CI jobs pass --locked, so a stale lockfile otherwise passes
-# 8 of 9 jobs and fails Windows at "Build release binary".
+# The native platform builds use --locked.
 run_gate "Cargo.lock is up to date" cargo metadata --locked --format-version 1
 run_gate "warning budget" bash scripts/check_warning_budget.sh
 run_ratchet "oversized-file ratchet" check_code_size_budget.py
@@ -92,7 +88,7 @@ run_gate "wildcard re-export ratchet" python3 scripts/check_wildcard_reexport_bu
 
 # Onboarding state-space invariants. The onboarding flow is a graph, and the
 # properties that keep users unstuck (no dead ends, every failure has a recovery
-# edge, an escape hatch everywhere, bounded keystrokes to a settled state) are
+# edge, explicit forward actions, bounded keystrokes to a settled state) are
 # checkable in microseconds. Every onboarding bug we have shipped was a violated
 # invariant that nobody could see by reading one screen's code, so this gate is
 # cheap insurance against the whole class.
@@ -108,7 +104,7 @@ else
 fi
 
 echo ""
-# CI installs the current `stable`; a stale local toolchain hides new lints.
+# Report the local toolchain for reproducible lint results.
 if command -v rustup >/dev/null 2>&1; then
     installed="$(rustup run stable rustc --version 2>/dev/null | awk '{print $2}')"
     if [[ -n "$installed" ]]; then

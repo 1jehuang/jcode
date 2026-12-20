@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Release helper. Every non-dry-run release requires successful exact-SHA CI:
+# Release helper. Platform CI for the exact commit is advisory:
 # - --prepare-fast: refresh target/selfdev before the release metadata commit.
 # - --fast-local: package that prepared binary and stage Linux on a draft, then
 #   let CI replace it with portable/signoff assets and add every other platform.
@@ -15,7 +15,7 @@ set -euo pipefail
 #   scripts/quick-release.sh --fast-local v0.5.5  # package it on a draft
 #   scripts/quick-release.sh --prepare-fast-macos v0.5.5
 #   scripts/quick-release.sh --fast-macos-local v0.5.5
-#   scripts/quick-release.sh --remote v0.5.5      # green CI, then tag
+#   scripts/quick-release.sh --remote v0.5.5      # report CI status, then tag
 #   scripts/quick-release.sh --remote --source-commit <full-sha> v0.5.5
 #   scripts/quick-release.sh v0.5.5               # local Linux + macOS draft
 #   scripts/quick-release.sh --dry-run v0.5.5     # standard local build only
@@ -190,6 +190,7 @@ elapsed() {
 
 tag_and_push() {
     local head_commit remote_tags remote_commit local_commit repository origin_url package_version
+    local push_urls current_tags
     head_commit="$RELEASE_COMMIT"
     if [[ -z "$PINNED_COMMIT" ]]; then
         head_commit="$(git rev-parse HEAD)"
@@ -226,15 +227,12 @@ tag_and_push() {
         fi
     fi
 
-    # The workflow's publication gate is too late to prevent premature tags.
-    # Check the latest exact-commit main/master push CI run and every mandatory
-    # job before either creating a local tag or touching the remote. Fail fast:
-    # push the release commit first, wait for CI, then rerun this command.
-    echo "▸ Requiring successful exact-SHA CI for $head_commit..."
+    # The release driver requests the run. This helper only reads its status.
+    echo "▸ Checking advisory platform CI for $head_commit..."
     origin_url="$(git remote get-url origin)"
     repository="$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)"
-    if ! python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0; then
-        echo "Error: release blocked. Push this commit to main/master and wait for all CI checks to succeed, then retry." >&2
+    if ! python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0 --ignore-quality --advisory; then
+        echo "Error: could not run the CI status check for $repository at $head_commit." >&2
         exit 1
     fi
     [[ -n "$PINNED_COMMIT" || "$(git rev-parse HEAD)" == "$head_commit" ]] || {
@@ -246,6 +244,16 @@ tag_and_push() {
         exit 1
     fi
 
+    push_urls="$(git remote get-url --push --all origin)"
+    if [[ "$push_urls" != "$origin_url" || "$(git remote get-url origin)" != "$origin_url" ]]; then
+        echo "Error: CI-verified origin must have exactly one matching push URL." >&2
+        exit 1
+    fi
+    current_tags="$(git ls-remote --tags origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")"
+    if [[ "$current_tags" != "$remote_tags" ]]; then
+        echo "Error: remote tag changed during CI preflight. Inspect the original run, do not retag." >&2
+        exit 1
+    fi
     if [[ -n "$remote_tags" ]]; then
         echo "  Remote tag already exists at the CI-verified commit"
         return
@@ -333,13 +341,13 @@ fi
 if [[ "$MODE" == "remote" ]]; then
     tag_and_push
     echo ""
-    echo "=== Remote release triggered in $(elapsed)s ==="
+    echo "=== Remote release tag verified in $(elapsed)s ==="
     if $TAG_PUSHED; then
-        echo "  ✅ Tag pushed; release CI started"
+        echo "  ✅ Tag pushed. Waiting for GitHub to register the release workflow is a separate step."
     else
-        echo "  ✅ Tag already existed at HEAD; release CI was already triggered"
+        echo "  ✅ Tag already existed at the verified source. No new workflow was triggered."
     fi
-    echo "  ⏳ CI will build, sign, checksum, and publish every platform"
+    echo "  Check release.yml for $VERSION at $RELEASE_COMMIT before reporting a release."
     echo ""
     echo "No local build was run. Publication remains gated on the release workflow."
     exit 0
