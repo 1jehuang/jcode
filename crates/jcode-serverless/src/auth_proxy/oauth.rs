@@ -71,22 +71,33 @@ impl TenantSecretVault {
         slot: &str,
         rejected_secret: Option<&str>,
     ) -> Result<Option<serde_json::Value>> {
-        self.refresh_inner(tenant, slot, rejected_secret).await?;
+        let locks = self.tenant_locks(tenant);
+        let _read = locks.snapshot.read().await;
+        self.refresh_inner(&locks, tenant, slot, rejected_secret)
+            .await?;
         Ok(self.credential_snapshot(tenant, slot))
     }
 
-    pub(super) async fn refresh_if_needed(&self, tenant: &str, slot: &str) -> Result<()> {
-        self.refresh_inner(tenant, slot, None).await
+    pub(super) async fn refreshed_secret(
+        &self,
+        tenant: &str,
+        slot: &str,
+    ) -> Result<Option<SecretString>> {
+        let locks = self.tenant_locks(tenant);
+        let _read = locks.snapshot.read().await;
+        self.refresh_inner(&locks, tenant, slot, None).await?;
+        Ok(self.get(tenant, slot))
     }
 
     async fn refresh_inner(
         &self,
+        locks: &TenantLocks,
         tenant: &str,
         slot: &str,
         rejected_secret: Option<&str>,
     ) -> Result<()> {
         self.flush_pending()?;
-        let key = (tenant.to_string(), slot.to_string());
+        let key = crate::isolation::credential_key(tenant, slot);
         if !self
             .state
             .read()
@@ -96,15 +107,9 @@ impl TenantSecretVault {
         {
             return Ok(());
         }
-        // Locks are stable across imports so two generations cannot rotate the
-        // same refresh token concurrently. No blocking state lock crosses await.
-        let lock = self
-            .refresh_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(key.clone())
-            .or_default()
-            .clone();
+        // All gateway generations share a slot lock within this snapshot.
+        // An import can retire it only after every reader and waiter leaves.
+        let lock = locks.slot(slot);
         let _guard = lock.lock().await;
         let (credential, revision) = {
             let state = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -159,14 +164,12 @@ impl TenantSecretVault {
             let response = request.send().await.map_err(|_| false)?;
             let status = response.status();
             if !status.is_success() {
-                let body: serde_json::Value = response.json().await.map_err(|_| false)?;
-                let code = body["error"]
-                    .as_str()
-                    .or_else(|| body["error"]["code"].as_str());
-                return Err(matches!(
-                    code,
-                    Some("invalid_grant" | "refresh_token_invalidated" | "invalid_refresh_token")
-                ));
+                let body = response.bytes().await.map_err(|_| false)?;
+                return Err(jcode_provider_core::transport::oauth_refresh_rejection(
+                    status.as_u16(),
+                    &body,
+                )
+                .is_some());
             }
             let tokens: RefreshResponse = response.json().await.map_err(|_| false)?;
             if tokens.access_token.trim().is_empty()
@@ -310,14 +313,14 @@ mod tests {
         let vault = TenantSecretVault::new();
         let (key, observed) = prepare(&vault, "tenant-a");
         assert!(vault.commit_refresh(&key, 1, &observed, Err(true)).is_err());
-        assert!(vault.refresh_if_needed(&key.0, &key.1).await.is_err());
+        assert!(vault.refreshed_secret(&key.0, &key.1).await.is_err());
         let (key, observed) = prepare(&vault, "tenant-b");
         assert!(
             vault
                 .commit_refresh(&key, 1, &observed, Err(false))
                 .is_err()
         );
-        assert!(vault.refresh_if_needed(&key.0, &key.1).await.is_err());
+        assert!(vault.refreshed_secret(&key.0, &key.1).await.is_err());
     }
 
     #[test]

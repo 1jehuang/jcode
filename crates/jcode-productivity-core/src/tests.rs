@@ -1,6 +1,140 @@
 use crate::model::SessionSummary;
 use crate::{render_markdown, render_png, render_svg, report_from_summaries};
+use serde_json::json;
 use std::collections::BTreeMap;
+
+fn snapshot(messages: serde_json::Value) -> SessionSummary {
+    let bytes =
+        serde_json::to_vec(&json!({"model":"unrelated-model", "messages":messages})).unwrap();
+    crate::scan::parse_session(&bytes).unwrap()
+}
+
+#[test]
+fn productivity_counts_mixed_prompts_once_across_cached_snapshots() {
+    let s = snapshot(json!([
+        {"role":"user", "token_usage":{"input_tokens":500,"output_tokens":400}},
+        {"role":"assistant", "token_usage":{"input_tokens":100,"output_tokens":7,
+            "prompt_tokens":100,"cache_read_input_tokens":60,"cache_creation_input_tokens":10}},
+        {"role":"assistant", "token_usage":{"input_tokens":30,"output_tokens":3,
+            "prompt_tokens":100,"cache_read_input_tokens":60,"cache_creation_input_tokens":10}}
+    ]));
+    let cached = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    let r = report_from_summaries(vec![cached]);
+    assert!(r.token_usage_complete && r.cache_reads_complete);
+    assert_eq!(
+        (r.input_tokens, r.prompt_tokens, r.output_tokens),
+        (130, 200, 10)
+    );
+    assert_eq!((r.cache_read_tokens, r.cache_creation_tokens), (120, 20));
+    assert!(render_markdown(&r).contains("Tokens out / in | 10 / 200 |"));
+    let svg = render_svg(&r);
+    assert!(svg.contains(">200</text>") && !svg.contains("(partial)"));
+}
+
+#[test]
+fn productivity_omitted_responses_only_count_for_surviving_anchors() {
+    let known = snapshot(json!([{"role":"assistant", "token_usage":{
+        "input_tokens":20,"output_tokens":3,"prompt_tokens":20,"cache_read_input_tokens":10
+    }}]));
+    for (anchor, complete) in [("gone", true), ("prompt", false)] {
+        let bytes = serde_json::to_vec(&json!({
+            "omitted_response_after":[anchor], "messages":[{"role":"user", "id":"prompt"}]
+        }))
+        .unwrap();
+        let partial = crate::scan::parse_session(&bytes).unwrap();
+        let cached = serde_json::from_slice(&serde_json::to_vec(&partial).unwrap()).unwrap();
+        let report = report_from_summaries(vec![known.clone(), cached]);
+        assert_eq!(report.assistant_messages, 1);
+        assert_eq!((report.prompt_tokens, report.output_tokens), (20, 3));
+        assert_eq!(report.token_usage_complete, complete);
+        assert_eq!(report.cache_reads_complete, complete);
+    }
+}
+
+#[test]
+fn productivity_incomplete_rows_keep_observations_and_mark_both_renderers() {
+    let known = snapshot(json!([{"role":"assistant", "token_usage":{
+        "input_tokens":20,"output_tokens":3,"prompt_tokens":20,"cache_read_input_tokens":10
+    }}]));
+    for (usage, prompt, output) in [
+        (json!(null), 0, 0),
+        (
+            json!({"input_tokens":0,"output_tokens":5,"partial":true}),
+            0,
+            5,
+        ),
+        (
+            json!({"input_tokens":7,"output_tokens":4,"response_only":true}),
+            7,
+            4,
+        ),
+        (json!({"input_tokens":11}), 11, 0),
+        (json!({"output_tokens":2}), 0, 2),
+        (
+            json!({"input_tokens":50,"output_tokens":2,"cache_read_input_tokens":30}),
+            50,
+            2,
+        ),
+        (
+            json!({"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":30,
+            "cache_creation_input_tokens":10}),
+            40,
+            1,
+        ),
+    ] {
+        let other = snapshot(json!([{"role":"assistant","token_usage":usage}]));
+        let r = report_from_summaries(vec![known.clone(), other]);
+        assert!(!r.token_usage_complete && !r.cache_reads_complete);
+        assert_eq!(
+            (r.prompt_tokens, r.output_tokens),
+            (20 + prompt, 3 + output)
+        );
+        let md = render_markdown(&r);
+        assert!(md.contains("Tokens out / in (partial)"));
+        assert!(md.contains("Cache reads (partial)"));
+        let svg = render_svg(&r);
+        assert!(svg.contains("Tokens in (partial)") && svg.contains("Tokens out (partial)"));
+        assert!(svg.contains("Cache reads (partial)"));
+    }
+}
+
+#[test]
+fn productivity_missing_usage_differs_from_reported_zero() {
+    let missing = snapshot(json!([{"role":"assistant"}]));
+    let r = report_from_summaries(vec![missing]);
+    assert!(render_markdown(&r).contains("n/a / n/a"));
+    assert!(render_svg(&r).contains(">n/a</text>"));
+    let zero =
+        snapshot(json!([{"role":"assistant","token_usage":{"input_tokens":0,"output_tokens":0}}]));
+    let md = render_markdown(&report_from_summaries(vec![zero]));
+    assert!(md.contains("Tokens out / in | 0 / 0 |"));
+    assert!(md.contains("Cache reads (partial) | n/a |"));
+}
+
+#[test]
+fn productivity_token_overflow_saturates_and_marks_coverage_incomplete() {
+    let row = |n: u64| {
+        json!({"role":"assistant","token_usage":{
+            "prompt_tokens":n, "input_tokens":n, "output_tokens":n, "cache_read_input_tokens":n
+        }})
+    };
+    for summaries in [
+        vec![snapshot(json!([row(u64::MAX), row(1)]))],
+        vec![snapshot(json!([row(u64::MAX)])), snapshot(json!([row(1)]))],
+    ] {
+        let r = report_from_summaries(summaries);
+        assert!(!r.token_usage_complete && !r.cache_reads_complete);
+        assert_eq!(
+            [
+                r.input_tokens,
+                r.prompt_tokens,
+                r.output_tokens,
+                r.cache_read_tokens
+            ],
+            [u64::MAX; 4]
+        );
+    }
+}
 
 fn summary(project: &str, user: u32, asst: u32, tools: &[(&str, u32)]) -> SessionSummary {
     let mut t = BTreeMap::new();

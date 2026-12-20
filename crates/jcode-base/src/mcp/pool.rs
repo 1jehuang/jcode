@@ -48,6 +48,39 @@ enum ConnectAttempt {
     Wait(Arc<Notify>),
 }
 
+type Connecting = Arc<Mutex<HashMap<String, Arc<Notify>>>>;
+
+/// Lazy first calls have a deadline. Cancelling the leader must release its
+/// slot and wake followers, even if the MCP process never replies.
+struct ConnectingGuard {
+    connecting: Connecting,
+    name: String,
+    notify: Option<Arc<Notify>>,
+}
+
+impl Drop for ConnectingGuard {
+    fn drop(&mut self) {
+        let Some(notify) = self.notify.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let connecting = self.connecting.clone();
+        let name = std::mem::take(&mut self.name);
+        runtime.spawn(async move {
+            let mut slots = connecting.lock().await;
+            if slots
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &notify))
+            {
+                slots.remove(&name);
+                notify.notify_waiters();
+            }
+        });
+    }
+}
+
 /// Global shared pool of MCP server processes.
 ///
 /// Only one pool exists per jcode daemon. It owns the child processes
@@ -60,7 +93,7 @@ pub struct SharedMcpPool {
     /// stable across reloads because the daemon may serve sessions in many dirs.
     config_dir: Option<std::path::PathBuf>,
     ref_counts: Mutex<HashMap<String, usize>>,
-    connecting: Mutex<HashMap<String, Arc<Notify>>>,
+    connecting: Connecting,
     last_errors: RwLock<HashMap<String, FailedConnectRecord>>,
 }
 
@@ -77,7 +110,7 @@ impl SharedMcpPool {
             config: RwLock::new(config),
             config_dir,
             ref_counts: Mutex::new(HashMap::new()),
-            connecting: Mutex::new(HashMap::new()),
+            connecting: Arc::new(Mutex::new(HashMap::new())),
             last_errors: RwLock::new(HashMap::new()),
         }
     }
@@ -432,12 +465,18 @@ impl SharedMcpPool {
                 }
             }
             ConnectAttempt::Leader(notify) => {
-                let result = McpClient::connect(name.clone(), &config).await;
+                let mut guard = ConnectingGuard {
+                    name: name.clone(),
+                    connecting: self.connecting.clone(),
+                    notify: Some(notify.clone()),
+                };
+                let result = McpClient::connect_pooled(name.clone(), &config).await;
                 let outcome = match &result {
                     Ok(_) => Ok(true),
                     Err(error) => Err(format!("{:#}", error)),
                 };
                 self.finish_connect(&name, notify, result).await;
+                guard.notify = None;
                 outcome
             }
         }
@@ -569,6 +608,30 @@ mod tests {
         };
 
         assert!(Arc::ptr_eq(&first_notify, &second_notify));
+    }
+
+    #[tokio::test]
+    async fn cancelling_connection_leader_wakes_waiters_and_releases_slot() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let ConnectAttempt::Leader(notify) = pool.begin_connect("slow").await else {
+            panic!("first call must lead");
+        };
+        let guard = super::ConnectingGuard {
+            name: "slow".into(),
+            connecting: pool.connecting.clone(),
+            notify: Some(notify.clone()),
+        };
+        let waiting = pool.wait_for_connect("slow", &notify);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap();
+        assert!(matches!(
+            pool.begin_connect("slow").await,
+            ConnectAttempt::Leader(_)
+        ));
     }
 
     #[tokio::test]

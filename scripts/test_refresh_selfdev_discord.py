@@ -98,15 +98,24 @@ class RefreshTest(unittest.TestCase):
             refresh.refresh(**stable_args)
         self.assertEqual(self.methods(), ['GET'])
 
-        # 4. Multi-part override cannot be patched into one message ID.
+        # 4. Multiple authored sections can refresh the one acknowledged post.
         self.http.reset_mock()
         self.message['content'] = f'## {tag}\nOld body'
-        with (
-            patch.object(refresh.announcements, 'load_announcement', return_value=['part 1', 'part 2']),
-            self.assertRaises(ValueError),
-        ):
+        receipt = refresh.announcements.multipart_marker(tag, 'digest', 1, f'sent:{self.mid}')
+        self.fetch.return_value = {**release, 'body': release['body'] + '\n' + receipt}
+        with patch.object(refresh.announcements, 'load_announcement', return_value=['first', 'second']):
             refresh.refresh(**stable_args)
-        self.assertEqual(self.methods(), ['GET'])
+        self.assertEqual(self.methods(), ['GET', 'PATCH'])
+        self.assertEqual(json.loads(self.http.call_args.args[0].data)['content'], 'first\n\nsecond')
+
+        # Never rewrite one piece of a historical split post or a different ID.
+        self.http.reset_mock()
+        other = refresh.announcements.multipart_marker(tag, 'digest', 2, 'sent:123')
+        for records in [receipt + '\n' + other, receipt.replace(self.mid, '123')]:
+            self.fetch.return_value = {**release, 'body': release['body'] + '\n' + records}
+            with self.assertRaises(ValueError):
+                refresh.refresh(**stable_args)
+        self.http.assert_not_called()
 
         # 5. Stable tag with prerelease=True must be rejected.
         self.http.reset_mock()
@@ -123,6 +132,21 @@ class RefreshTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     refresh.refresh(**self.args)
                 self.assertEqual(self.methods(), ['GET'])
+
+    def test_stable_text_refresh_does_not_hide_reviewed_gallery(self):
+        tag = 'v87.6.5'
+        content = f'## {tag}\nA change'
+        self.message['content'] = content
+        self.fetch.return_value = dict(
+            tag_name=tag, draft=False, prerelease=False,
+            html_url=f'https://github.com/1jehuang/jcode/releases/tag/{tag}',
+            body=refresh.announcements.announcement_marker(tag) + '\n' +
+            refresh.announcements.gallery.receipt('jcode', tag, self.mid, content))
+        refresh.refresh(**{**self.args, 'tag': tag})
+        self.assertEqual(self.methods(), ['GET', 'PATCH'])
+        payload = json.loads(self.http.call_args.args[0].data)
+        self.assertNotIn('flags', payload)
+        self.assertNotIn('embeds', payload)
 
     def test_failed_edit_never_posts(self):
         self.http.side_effect = [io.BytesIO(json.dumps(self.message).encode()), TimeoutError()]

@@ -7,21 +7,30 @@ pub(super) struct EnvVarGuard {
 }
 
 impl EnvVarGuard {
+    fn invalidate(key: &str) {
+        if matches!(key, "JCODE_GEMINI_FORCE_OAUTH" | "JCODE_HOME") {
+            jcode_base::config::Config::invalidate_cache();
+        }
+    }
+
     pub(super) fn set_path(key: &'static str, value: &std::path::Path) -> Self {
         let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
+        Self::invalidate(key);
         Self { key, previous }
     }
 
     pub(super) fn set_value(key: &'static str, value: &str) -> Self {
         let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
+        Self::invalidate(key);
         Self { key, previous }
     }
 
     pub(super) fn unset(key: &'static str) -> Self {
         let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
+        Self::invalidate(key);
         Self { key, previous }
     }
 }
@@ -33,7 +42,34 @@ impl Drop for EnvVarGuard {
         } else {
             jcode_base::env::remove_var(self.key);
         }
+        Self::invalidate(self.key);
     }
+}
+
+#[test]
+fn video_input_follows_the_selected_gemini_model_and_forks() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let provider = GeminiProvider::new();
+    provider.set_model("gemini:gemini-4-hydrogen").unwrap();
+    assert!(provider.supports_video_input());
+    let fork = provider.fork();
+    for model in ["other-model", "gemini-3-pro-image", "gemini-3.8-flash-tts"] {
+        provider.set_model(model).unwrap();
+        assert!(!provider.supports_video_input(), "{model}");
+    }
+    assert!(fork.supports_video_input());
+    let messages = [Message::user_with_images(
+        "Watch this",
+        vec![("video/mp4".into(), "AAAAAGZ0eXA=".into())],
+    )];
+    let result = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(provider.complete(&messages, &[], "", None));
+    let Err(error) = result else {
+        panic!("unsupported video reached Gemini dispatch");
+    };
+    assert!(error.to_string().contains("video"));
 }
 
 #[test]
@@ -495,7 +531,6 @@ fn auth_mode_prefers_api_key_when_present() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
-    jcode_base::config::Config::invalidate_cache();
 
     match GeminiProvider::auth_mode() {
         GeminiAuthMode::ApiKey(key) => assert_eq!(key, "test-developer-key"),
@@ -511,7 +546,6 @@ fn auth_mode_force_oauth_overrides_api_key() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "1");
-    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -524,7 +558,6 @@ fn auth_mode_defaults_to_oauth_without_api_key() {
     let _key = EnvVarGuard::unset("GEMINI_API_KEY");
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
-    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -892,6 +925,7 @@ fn http_retry_policy_does_not_replay_onboarding_or_persistent_quota_errors() {
     use reqwest::StatusCode;
     for body in [
         "daily quota exceeded",
+        "tool outcome unknown: rate limit",
         "GenerateRequestsPerDay",
         "billing disabled",
         "INSUFFICIENT_QUOTA",
@@ -1039,7 +1073,6 @@ fn ensure_state_replaces_oauth_cache_when_switching_to_api_key() {
     let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "false");
-    jcode_base::config::Config::invalidate_cache();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
