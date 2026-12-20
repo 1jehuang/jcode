@@ -183,7 +183,9 @@ fn check_status_output_read_keeps_other_tasks_responsive(detached: bool) -> Resu
                     }).collect();
                 if change == "delivery" {
                     assert_eq!(completions.len(), 1, "completion must have exactly one publisher");
-                    assert_eq!(completions[0].output_preview, output);
+                    // A failed (orphaned) preview leads with its cause (see preview.rs).
+                    let saved: TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+                    assert_eq!(completions[0].output_preview, saved.completion_preview(output.clone()));
                     assert!(completions[0].notify && completions[0].wake);
                 } else {
                     assert!(completions.is_empty(), "stale output read published a completion");
