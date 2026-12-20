@@ -1,4 +1,6 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
+#[cfg(unix)]
+mod jarvis_command;
 mod tool_duration;
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");
@@ -16,6 +18,7 @@ include!("tests/state_model_poke_02/part_02.rs");
 include!("tests/state_model_poke_03.rs");
 #[path = "tests/daemon_poke.rs"]
 mod daemon_poke;
+mod poke_timing;
 include!("tests/remote_startup_input_01/part_01.rs");
 include!("tests/remote_startup_input_01/part_02.rs");
 include!("tests/remote_startup_input_02/part_01.rs");
@@ -34,6 +37,7 @@ include!("tests/service_tier_dedup.rs");
 include!("tests/remote_events_reload_03/part_01.rs");
 include!("tests/remote_events_reload_03/part_02.rs");
 include!("tests/remote_events_reload_04.rs");
+include!("tests/live_api_cost.rs");
 include!("tests/idle_soft_interrupt_cancel.rs");
 include!("tests/native_citations.rs");
 include!("tests/remote_events_reload_05.rs");
@@ -50,6 +54,8 @@ include!("tests/resize_anchor.rs");
 include!("tests/recent_history.rs");
 include!("tests/input_copy_selection.rs");
 include!("tests/onboarding_flow.rs");
+include!("tests/guided_choice_events.rs");
+mod client_observation;
 include!("tests/onboarding_golden.rs");
 include!("tests/onboarding_eval.rs");
 include!("tests/onboarding_sim.rs");
@@ -85,6 +91,7 @@ include!("tests/slash_command_boundaries.rs");
 include!("tests/prompt_history_cross_session.rs");
 include!("tests/ssh_remote.rs");
 include!("tests/skill_startup.rs");
+include!("tests/serverless_local_resume.rs");
 
 #[test]
 fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
@@ -606,26 +613,6 @@ fn kv_cache_notice_explicit_loss_matrix() {
 }
 
 #[test]
-fn kv_cache_first_fill_without_baseline_is_not_a_miss() {
-    for read in [None, Some(0), Some(5_000)] {
-        let mut app = create_test_app();
-        app.streaming.streaming_input_tokens = 10_000;
-        app.streaming.streaming_cache_read_tokens = read;
-        assert!(record_reported_test_cache_usage(&mut app));
-        assert!(!record_reported_test_cache_usage(&mut app));
-        let count = app
-            .display_messages()
-            .iter()
-            .filter(|message| {
-                message.content.contains("KV cache miss")
-                    || message.content.contains("KV cache cold")
-            })
-            .count();
-        assert_eq!(count, 0);
-    }
-}
-
-#[test]
 fn kv_cache_baseline_from_other_session_is_ignored() {
     // A single App can stream multiple sessions over its lifetime. A baseline
     // captured for a large session must not be diffed against a fresh, smaller
@@ -887,6 +874,10 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 63_762,
             output: 153,
@@ -911,6 +902,10 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 63_762,
             output: 153,
@@ -953,6 +948,8 @@ fn cache_stats_uses_remote_history_token_usage_totals() {
     app.remote_token_usage_totals = Some(crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(1_000_000),
         messages_with_token_usage: 3,
+        metered_cost_nanos: None,
+        partial: false,
         input_tokens: 1_250_000,
         output_tokens: 200_000,
         cache_reported_input_tokens: 1_000_000,

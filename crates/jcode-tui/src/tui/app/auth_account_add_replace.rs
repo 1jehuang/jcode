@@ -27,7 +27,7 @@ impl App {
                 "claude",
                 "Claude",
                 "Add new account",
-                "Create the next numbered Claude account",
+                "Create the Claude account",
                 AccountPickerCommand::SubmitInput("/account claude add".to_string()),
             ));
             let accounts = match crate::auth::claude::list_accounts() {
@@ -44,7 +44,10 @@ impl App {
                 items.push(AccountPickerItem::action(
                     "claude",
                     "Claude",
-                    format!("Replace account {label}"),
+                    format!(
+                        "Replace account {}",
+                        crate::auth::account_store::masked_account_name(account.email.as_deref())
+                    ),
                     "Refresh this saved Claude account in place",
                     AccountPickerCommand::SubmitInput(format!("/account claude add {}", label)),
                 ));
@@ -56,7 +59,7 @@ impl App {
                 "openai",
                 "OpenAI",
                 "Add new account",
-                "Create the next numbered OpenAI account",
+                "Create the OpenAI account",
                 AccountPickerCommand::SubmitInput("/account openai add".to_string()),
             ));
             let accounts = match crate::auth::codex::list_accounts() {
@@ -73,7 +76,10 @@ impl App {
                 items.push(AccountPickerItem::action(
                     "openai",
                     "OpenAI",
-                    format!("Replace account {label}"),
+                    format!(
+                        "Replace account {}",
+                        crate::auth::account_store::masked_account_name(account.email.as_deref())
+                    ),
                     "Refresh this saved OpenAI account in place",
                     AccountPickerCommand::SubmitInput(format!("/account openai add {}", label)),
                 ));

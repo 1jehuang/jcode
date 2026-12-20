@@ -83,11 +83,8 @@ fn gemini_environment_overrides_config_without_changing_the_file() {
 }
 
 #[test]
-fn test_openai_reasoning_effort_defaults_to_low() {
-    assert_eq!(
-        ProviderConfig::default().openai_reasoning_effort.as_deref(),
-        Some("low")
-    );
+fn test_openai_reasoning_effort_defaults_by_model() {
+    assert!(ProviderConfig::default().openai_reasoning_effort.is_none());
 }
 
 #[test]

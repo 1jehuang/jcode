@@ -192,7 +192,7 @@ fn best_index_source(index: &str, token: &str) -> Option<Source> {
 }
 
 /// Cheap per-token estimate from in-memory metadata, never transcript IO.
-/// Title, saved label, and opening prompt are user intent. Other index hits
+/// Only pass actual user prompts here, never generated summaries. Other hits
 /// use the section they were indexed under, and a transcript classification
 /// pass can still upgrade them.
 pub(crate) fn metadata_sources(

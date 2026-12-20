@@ -28,6 +28,10 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) jarvis: bool,
 
+    /// Preserve /jarvis scope when the terminal re-execs to resume a session.
+    #[arg(long, global = true, hide = true, requires = "jarvis")]
+    pub(crate) jarvis_session_only: bool,
+
     /// Experimental continuous microphone capture with actionable-speech gating
     #[arg(long, global = true)]
     pub(crate) jarvis_always_on: bool,
@@ -225,6 +229,10 @@ pub(crate) enum Command {
         /// Emit newline-delimited JSON events while the response streams
         #[arg(long, conflicts_with = "json")]
         ndjson: bool,
+
+        /// Attach a local video for a video-capable model (repeatable, 16 MiB per file)
+        #[arg(long, value_name = "PATH")]
+        video: Vec<std::path::PathBuf>,
 
         /// The message to send
         message: String,
@@ -675,6 +683,10 @@ pub(crate) enum Command {
     /// Show a live macOS menu bar indicator with running/streaming session counts
     #[command(alias = "menu-bar", alias = "statusbar")]
     Menubar {
+        /// Start the configured helper if missing, then exit (bundled Desktop).
+        #[arg(long, hide = true, conflicts_with_all = ["once", "json"])]
+        ensure: bool,
+
         /// Print the current counts once as text and exit (no menu bar item)
         #[arg(long)]
         once: bool,

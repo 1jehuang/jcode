@@ -327,6 +327,32 @@ fn explicit_session_switch_can_revisit_previous_runtime() {
 }
 
 #[test]
+fn only_the_active_turn_can_roll_back_its_draft() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = RemoteConnection::dummy();
+    start(&mut app, &mut remote, "runtime", 2);
+    let rollback = || ServerEvent::RetryRollback { attempt: 2, max: 3 };
+    for event in [rollback(), scoped("runtime", 1, rollback())] {
+        assert!(!handle_server_event(&mut app, event, &mut remote));
+        assert!(matches!(app.status, ProcessingStatus::Streaming));
+    }
+    assert!(handle_server_event(
+        &mut app,
+        scoped("runtime", 2, rollback()),
+        &mut remote
+    ));
+    assert!(matches!(
+        app.status,
+        ProcessingStatus::Connecting(crate::message::ConnectionPhase::Retrying {
+            attempt: 2,
+            max: 3
+        })
+    ));
+}
+
+#[test]
 fn old_completion_and_error_cannot_idle_newer_external_turn() {
     let mut app = create_test_app();
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -470,4 +496,42 @@ fn unscoped_terminal_cannot_idle_scoped_observer() {
     start(&mut app, &mut remote, "runtime", 1);
     handle_server_event(&mut app, ServerEvent::Done { id: 1 }, &mut remote);
     assert!(app.is_processing);
+}
+
+#[test]
+fn failed_local_request_does_not_mask_server_wake_tool_failure() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let mut remote = RemoteConnection::dummy();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.current_message_id = Some(42);
+    let failure = |id| ServerEvent::Error {
+        id,
+        message: "Provider request failed".into(),
+        retry_after_secs: None,
+    };
+    start(&mut app, &mut remote, "runtime", 3);
+    handle_server_event(&mut app, scoped("runtime", 3, failure(42)), &mut remote);
+    assert_eq!(app.current_message_id, None);
+
+    start(&mut app, &mut remote, "runtime", 4);
+    handle_server_event(
+        &mut app,
+        scoped(
+            "runtime",
+            4,
+            ServerEvent::ToolStart {
+                id: "call".into(),
+                name: "codemode".into(),
+            },
+        ),
+        &mut remote,
+    );
+    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)));
+    handle_server_event(&mut app, scoped("runtime", 4, failure(0)), &mut remote);
+    assert!(!app.is_processing);
+    assert!(matches!(app.status, ProcessingStatus::Idle));
+    assert!(app.streaming_tool_calls.is_empty());
+    assert!(app.remote_turn_fence.active.is_none());
 }

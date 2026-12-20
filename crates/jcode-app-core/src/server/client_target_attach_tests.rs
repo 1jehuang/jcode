@@ -57,6 +57,7 @@ fn subscribe(target: &str) -> Request {
         id: 71,
         working_dir: None,
         target_session_id: Some(target.into()),
+        require_live: false,
         selfdev: None,
         client_instance_id: None,
         client_has_local_history: false,
