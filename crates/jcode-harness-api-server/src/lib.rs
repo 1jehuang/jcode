@@ -218,8 +218,6 @@ impl Drop for InstanceLock {
 /// dies, so a crashed bridge never wedges the next one out.
 #[cfg(unix)]
 pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Option<InstanceLock>> {
-    use std::os::fd::AsRawFd;
-
     let path = api_socket.with_extension("lock");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -231,7 +229,7 @@ pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Optio
         .truncate(false)
         .open(&path)
         .with_context(|| format!("open bridge lock {}", path.display()))?;
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    let taken = jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok();
     Ok(taken.then_some(InstanceLock { _file: file, path }))
 }
 
@@ -327,6 +325,14 @@ async fn handle_api_client(stream: Stream, legacy_socket: PathBuf) -> Result<()>
 /// while SSH still holds stdin open. This entrypoint is for a CLI process only.
 #[cfg(unix)]
 pub async fn run_bridge_stdio(legacy_socket: PathBuf) -> Result<()> {
+    run_bridge_stdio_with_cleanup(legacy_socket, false).await
+}
+
+#[cfg(unix)]
+pub async fn run_bridge_stdio_with_cleanup(
+    legacy_socket: PathBuf,
+    cleanup_on_eof: bool,
+) -> Result<()> {
     let (input, mut writer) = std::os::unix::net::UnixStream::pair()?;
     input.set_nonblocking(true)?;
     let input = tokio::net::UnixStream::from_std(input)?;
@@ -336,15 +342,60 @@ pub async fn run_bridge_stdio(legacy_socket: PathBuf) -> Result<()> {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut writer);
             let _ = writer.shutdown(std::net::Shutdown::Write);
         })?;
-    run_bridge_stream(input, tokio::io::stdout(), legacy_socket).await
+    let mode = if cleanup_on_eof {
+        BridgeMode::CleanupOnEof
+    } else {
+        BridgeMode::Standard
+    };
+    run_bridge_stream_inner(input, tokio::io::stdout(), legacy_socket, mode).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BridgeMode {
+    Standard,
+    CleanupOnEof,
+    LiveHandoff,
 }
 
 /// Serve one stable API connection over a duplex byte stream, including SSH
 /// stdio. No API listener or filesystem socket is created for this connection.
 pub async fn run_bridge_stream<R, W>(
     read_half: R,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_bridge_stream_inner(read_half, write_half, legacy_socket, BridgeMode::Standard).await
+}
+
+/// An embedded observer joining a live terminal session. Unlike a regular
+/// attach, reusing the socket path must not revive a saved chat on disk.
+pub async fn run_live_bridge_stream<R, W>(
+    read_half: R,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_bridge_stream_inner(
+        read_half,
+        write_half,
+        legacy_socket,
+        BridgeMode::LiveHandoff,
+    )
+    .await
+}
+
+async fn run_bridge_stream_inner<R, W>(
+    read_half: R,
     mut write_half: W,
     legacy_socket: PathBuf,
+    mode: BridgeMode,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -371,7 +422,8 @@ where
         }
     };
     let reply_to = hello["id"].as_u64().unwrap_or(0);
-    let client_name = hello["client"].as_str().unwrap_or_default();
+    let named_usage = hello["named_token_usage"].as_bool().unwrap_or(false);
+    let client_name = hello_client_name(&hello);
     let compatible = hello["req"] == "hello"
         && hello["min_version"].as_u64().unwrap_or(0) <= u64::from(API_VERSION_MAJOR)
         && hello["max_version"].as_u64().unwrap_or(0) >= u64::from(API_VERSION_MAJOR);
@@ -406,6 +458,7 @@ where
         timing::ms(hello_at.elapsed() - daemon_connected),
     ));
     let user_connections_supported = daemon_caps.iter().any(|cap| cap == "session_connections");
+    let live_attach_supported = daemon_caps.iter().any(|cap| cap == "live_attach");
     let runtime_commands_supported = daemon_caps.iter().any(|cap| cap == "runtime_commands");
     let session_tools_supported = daemon_caps.iter().any(|cap| cap == "session_tools");
     let soft_interrupt_ids_supported = daemon_caps.iter().any(|cap| cap == "soft_interrupt_ids");
@@ -418,13 +471,16 @@ where
                 "sessions",
                 "streaming",
                 "text_framing",
+                "tool_output_delta",
                 "turn_stop_reasons",
+                "turn_outcome",
                 "side_panel",
                 "persisted_session_discovery",
                 "runtime_info",
                 "api_key_provisioning",
                 "auth_changed_notification",
                 "usage_invalidation",
+                "named_token_usage",
                 "session_archive",
                 "session_retention",
                 "session_files",
@@ -433,9 +489,21 @@ where
             ]
             .into_iter()
             .map(str::to_string)
+            .chain(
+                daemon_caps
+                    .iter()
+                    .filter(|cap| cap.as_str() == "mcp_ready")
+                    .cloned(),
+            )
             .chain(user_connections_supported.then(|| "session_connections".to_string()))
             .chain(runtime_commands_supported.then(|| "runtime_commands".to_string()))
             .chain(session_tools_supported.then(|| "session_tools".to_string()))
+            .chain(
+                daemon_caps
+                    .iter()
+                    .filter(|cap| cap.as_str() == "session_tool_policy")
+                    .cloned(),
+            )
             .chain(
                 ["soft_interrupt_ids", "background_tool_result"]
                     .into_iter()
@@ -454,10 +522,16 @@ where
     let mut state =
         translate::BridgeState::with_crash_on_disconnect(client_name.starts_with("jcode-desktop-"));
     state.session_tools_supported = session_tools_supported;
+    state.supports_tool_output_delta = hello["supports_tool_output_delta"]
+        .as_bool()
+        .unwrap_or(false);
+    state.session_tool_policy_supported =
+        daemon_caps.iter().any(|cap| cap == "session_tool_policy");
     state.supports_user_response = hello["supports_user_response"].as_bool().unwrap_or(false);
-    state.client_name = Some(client_name.to_string()).filter(|n| !n.is_empty());
+    state.client_name = daemon_client_name(&hello);
     state.runtime_commands_supported = runtime_commands_supported;
     state.soft_interrupt_ids_supported = soft_interrupt_ids_supported;
+    state.require_live = mode == BridgeMode::LiveHandoff;
 
     // 3. Pump both directions in one select loop so translation state stays
     //    single-threaded.
@@ -483,7 +557,15 @@ where
                         return Ok(());
                     }
                 };
-                if n == 0 { return Ok(()); }
+                if n == 0 {
+                    if mode == BridgeMode::CleanupOnEof && let Some((session, cancel)) = state.eof_cleanup() {
+                        if let Some(cancel) = cancel {
+                            tokio::time::timeout(std::time::Duration::from_secs(2), write_json_line(&mut legacy_write, &cancel)).await.context("EOF cancellation timed out")??;
+                        }
+                        tokio::task::block_in_place(|| translate::BridgeState::archive_owned_session(&session)).map_err(anyhow::Error::msg)?;
+                    }
+                    return Ok(());
+                }
                 if api_frame.iter().all(u8::is_ascii_whitespace) {
                     api_frame.clear();
                     continue;
@@ -527,6 +609,22 @@ where
                         }
                     }
                 }
+                // An already-running older TUI daemon ignores require_live.
+                // Check its connected users, not a list assembled from disk.
+                // A failed or unsupported probe must also fail closed.
+                if state.require_live && !live_attach_supported && request["req"] == "attach_session" {
+                    let target = request["session_id"].as_str().unwrap_or_default();
+                    if !daemon_user_connections(&legacy_socket).await.session_ids.contains(target) {
+                        write_json_line(&mut write_half, &ServerFrame::reply(
+                            request["id"].as_u64().unwrap_or(0),
+                            ApiEvent::Error {
+                                code: ErrorCode::UnknownSession,
+                                message: format!("Could not confirm a live connection for session '{target}' on this daemon"),
+                            },
+                        )).await?;
+                        continue;
+                    }
+                }
                 if request["req"] == "list_sessions" {
                     let presence = if user_connections_supported {
                         daemon_user_connections(&legacy_socket).await
@@ -559,7 +657,7 @@ where
                             write_json_line(&mut legacy_write, &value).await?;
                         }
                         translate::Outbound::Reply(frame) => {
-                            write_frame_timed(&mut write_half, &frame, &mut pending, "bridge").await?;
+                            write_frame_timed(&mut write_half, &frame, &mut pending, "bridge", named_usage).await?;
                         }
                     }
                 }
@@ -611,7 +709,7 @@ where
                 }
                 drop(event);
                 for frame in frames {
-                    write_frame_timed(&mut write_half, &frame, &mut pending, "daemon").await?;
+                    write_frame_timed(&mut write_half, &frame, &mut pending, "daemon", named_usage).await?;
                 }
                 if large {
                     release_large_frame(&mut legacy_frame);
@@ -627,11 +725,24 @@ async fn write_frame_timed<W>(
     frame: &ServerFrame,
     pending: &mut timing::Pending,
     source: &str,
+    named_usage: bool,
 ) -> Result<()>
 where
     W: AsyncWriteExt + Unpin,
 {
-    let mut line = serde_json::to_string(frame)?;
+    let mut line = if named_usage && matches!(frame.event, ApiEvent::TokenUsage { .. }) {
+        let mut wire = serde_json::to_value(frame)?;
+        if let Some(fields) = wire.as_object_mut() {
+            for (old, new) in [("input", "input_tokens"), ("output", "output_tokens")] {
+                if let Some(count) = fields.remove(old) {
+                    fields.insert(new.into(), count);
+                }
+            }
+        }
+        serde_json::to_string(&wire)?
+    } else {
+        serde_json::to_string(frame)?
+    };
     line.push('\n');
     writer.write_all(line.as_bytes()).await?;
     writer.flush().await?;
@@ -737,8 +848,8 @@ mod public_acceptance_tests {
     impl Drop for JcodeHomeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-                None => unsafe { std::env::remove_var("JCODE_HOME") },
+                Some(value) => jcode_env::set_var("JCODE_HOME", value),
+                None => jcode_env::remove_var("JCODE_HOME"),
             }
         }
     }
@@ -755,8 +866,8 @@ mod public_acceptance_tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        unsafe { std::env::set_var("JCODE_HOME", &root) };
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        jcode_env::set_var("JCODE_HOME", &root);
         let _home_guard = JcodeHomeGuard(previous_home);
         let sessions = root.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
@@ -994,4 +1105,38 @@ mod fragmented_reply_tests {
             std::fs::remove_file(path).unwrap();
         }).await.expect("fragmented history requests must all receive correlated replies");
     }
+}
+
+fn hello_client_name(hello: &Value) -> &str {
+    hello["client"].as_str().unwrap_or_default()
+}
+
+// Use the existing daemon client_name extension mechanism. Older daemons
+// simply ignore this segment and older clients remain opted out.
+fn daemon_client_name(hello: &Value) -> Option<String> {
+    const TOKEN: &str = "inline_html_v1";
+    // The public API requires explicit consent, even for a client whose
+    // version string happens to contain the private daemon marker.
+    let mut parts: Vec<_> = hello_client_name(hello)
+        .split('/')
+        .filter(|part| *part != TOKEN)
+        .collect();
+    if hello["supports_inline_html"] == true {
+        parts.push(TOKEN);
+    }
+    let name = parts.join("/");
+    (!name.is_empty()).then_some(name)
+}
+
+#[test]
+fn inline_html_hello_opt_in() {
+    let mut hello = serde_json::json!({"client":"jcode-ios/2"});
+    assert_eq!(daemon_client_name(&hello).as_deref(), Some("jcode-ios/2"));
+    hello["client"] = "jcode-ios/2/inline_html_v1".into();
+    assert_eq!(daemon_client_name(&hello).as_deref(), Some("jcode-ios/2"));
+    hello["supports_inline_html"] = true.into();
+    assert_eq!(
+        daemon_client_name(&hello).as_deref(),
+        Some("jcode-ios/2/inline_html_v1")
+    );
 }

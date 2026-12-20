@@ -1,5 +1,33 @@
 use super::*;
 
+/// A serverless API endpoint must never poll the local daemon spawner.
+#[cfg(unix)]
+pub(super) async fn prepare_api_daemon(
+    serverless: bool,
+    ready: impl std::future::Future<Output = bool>,
+    spawn_local: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    if serverless {
+        if !ready.await {
+            anyhow::bail!(
+                "api: serverless daemon is unavailable, refusing to start a local daemon"
+            );
+        }
+        return Ok(());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), spawn_local)
+        .await
+        .context("api --stdio: timed out starting the jcode server")?
+}
+
+pub(super) async fn await_serverless_startup(
+    startup: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), startup)
+        .await
+        .context("serverless: timed out preparing the gateway runtime")?
+}
+
 pub(crate) async fn server_is_running() -> bool {
     server_is_running_at(&server::socket_path()).await
 }
@@ -137,6 +165,8 @@ pub(super) fn try_acquire_spawn_lock(path: &std::path::Path) -> Result<Option<Sp
         .truncate(false)
         .open(path)?;
     let fd = file.as_raw_fd();
+    // SAFETY: `fd` belongs to `file`, which stays open for this call and then moves
+    // into the guard. flock only takes an advisory lock and touches no memory.
     let ret = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if ret == 0 {
         Ok(Some(SpawnLockGuard {
@@ -193,7 +223,7 @@ pub(crate) async fn maybe_prompt_server_bootstrap_login(
     // legacy headless CLI bootstrap flow. On Windows those reads may trigger
     // expensive security-product inspection even when credentials are already
     // configured, delaying every cold launch before the server is spawned.
-    let cli_bootstrap_requested = std::env::var_os("JCODE_CLI_BOOTSTRAP_LOGIN").is_some();
+    let cli_bootstrap_requested = jcode_env::var_os("JCODE_CLI_BOOTSTRAP_LOGIN").is_some();
     if !should_detect_cli_bootstrap_credentials(provider_choice, cli_bootstrap_requested) {
         startup_profile::mark("cred_check_done");
         return Ok(());
@@ -255,7 +285,7 @@ pub(super) async fn detect_bootstrap_credentials() -> BootstrapCredentialState {
     let has_openai = has_openai.unwrap_or(false);
     let has_openrouter = provider::openrouter::has_credentials();
     let has_copilot = auth::copilot::has_copilot_credentials();
-    let has_api_key = std::env::var("ANTHROPIC_API_KEY").is_ok();
+    let has_api_key = jcode_env::var("ANTHROPIC_API_KEY").is_ok();
 
     BootstrapCredentialState {
         has_any: has_claude || has_openai || has_openrouter || has_copilot || has_api_key,
@@ -277,10 +307,16 @@ pub(crate) enum ServerLifetime {
     /// clients.
     #[default]
     Shared,
-    /// A server owned by this process: `jcode serve --temporary-server
-    /// --owner-pid <pid>` self-destructs once the owner exits, so a one-shot
-    /// run leaves no daemon behind.
-    OwnedByThisProcess,
+    /// The originating process may differ from the client doing a reconnect.
+    OwnedBy(u32),
+}
+
+impl ServerLifetime {
+    pub(super) fn on_socket(self, socket: &std::path::Path) -> Self {
+        server::per_run_server_owner(socket)
+            .map(Self::OwnedBy)
+            .unwrap_or(self)
+    }
 }
 
 pub(super) async fn spawn_server_with_executable(
@@ -295,6 +331,7 @@ pub(super) async fn spawn_server_with_executable(
         provider_profile,
         executable,
         ServerLifetime::Shared,
+        true,
     )
     .await
 }
@@ -317,12 +354,25 @@ pub(crate) async fn spawn_owned_server(
     model: Option<&str>,
     provider_profile: Option<&str>,
 ) -> Result<()> {
+    spawn_owned_server_with_announce(provider_choice, model, provider_profile, true).await
+}
+
+/// Like [`spawn_owned_server`], but lets callers that run after the TUI has
+/// taken over the terminal (the background serverless boot) keep the startup
+/// notice out of stderr, where it would be painted over the alternate screen.
+pub(crate) async fn spawn_owned_server_with_announce(
+    provider_choice: &ProviderChoice,
+    model: Option<&str>,
+    provider_profile: Option<&str>,
+    announce: bool,
+) -> Result<()> {
     spawn_server_with_lifetime(
         provider_choice,
         model,
         provider_profile,
-        Some(std::env::current_exe().context("Cannot locate executable for owned server")?),
-        ServerLifetime::OwnedByThisProcess,
+        None,
+        ServerLifetime::OwnedBy(std::process::id()),
+        announce,
     )
     .await
 }
@@ -369,9 +419,9 @@ pub(super) fn register_on_demand_server_spawner_for_run(
 ///
 /// Split out so the contract with `Command::Serve` is testable without
 /// starting a process.
-pub(super) fn serve_subcommand_args(lifetime: ServerLifetime, owner_pid: u32) -> Vec<String> {
+pub(super) fn serve_subcommand_args(lifetime: ServerLifetime) -> Vec<String> {
     let mut args = vec!["serve".to_string()];
-    if lifetime == ServerLifetime::OwnedByThisProcess {
+    if let ServerLifetime::OwnedBy(owner_pid) = lifetime {
         args.push("--temporary-server".to_string());
         args.push("--owner-pid".to_string());
         args.push(owner_pid.to_string());
@@ -385,12 +435,18 @@ pub(super) async fn spawn_server_with_lifetime(
     provider_profile: Option<&str>,
     executable: Option<std::path::PathBuf>,
     lifetime: ServerLifetime,
+    announce: bool,
 ) -> Result<()> {
     let socket_path = server::socket_path();
     if server_is_running_at(&socket_path).await {
         startup_profile::mark("server_ready");
         return Ok(());
     }
+
+    // Both TUI recovery paths call the default spawner, and another attached
+    // client can get here first. The socket's explicit owner wins over either
+    // caller's default, including on-demand tools from a secondary `run`.
+    let lifetime = lifetime.on_socket(&socket_path);
 
     // The reload marker describes the shared daemon's handoff. An owned server
     // has no predecessor to wait for, and waiting on a marker written by the
@@ -416,23 +472,46 @@ pub(super) async fn spawn_server_with_lifetime(
     }
 
     startup_profile::mark("server_spawn_start");
-    match lifetime {
-        ServerLifetime::Shared => output::stderr_info("Starting server..."),
-        ServerLifetime::OwnedByThisProcess => output::stderr_info(format!(
+    let notice = match lifetime {
+        ServerLifetime::Shared => "Starting server...".to_string(),
+        ServerLifetime::OwnedBy(_) => format!(
             "Starting a temporary server on {} for this run...",
             socket_path.display()
-        )),
+        ),
+    };
+    if announce {
+        output::stderr_info(notice);
+    } else {
+        crate::logging::info(&notice);
     }
     let client_requested_selfdev = selfdev::client_selfdev_requested();
-    let exe = executable
-        .or_else(|| {
-            build::shared_server_update_candidate(client_requested_selfdev).map(|(path, _)| path)
-        })
-        .map(Ok)
-        .unwrap_or_else(std::env::current_exe)
-        .context("Could not determine executable path for server spawn")?;
-    let mut cmd = ProcessCommand::new(&exe);
+    let exe = match lifetime {
+        ServerLifetime::OwnedBy(_) => std::env::current_exe(),
+        ServerLifetime::Shared => executable
+            .or_else(|| {
+                build::shared_server_update_candidate(client_requested_selfdev)
+                    .map(|(path, _)| path)
+            })
+            .map(Ok)
+            .unwrap_or_else(std::env::current_exe),
+    }
+    .context("Could not determine executable path for server spawn")?;
+    // Inherit the in-process env overlay (`jcode_env::set_var`), e.g. the
+    // serverless grant an owned server needs to reach the gateway.
+    let mut cmd = jcode_env::command(&exe);
     cmd.env_remove(selfdev::CLIENT_SELFDEV_ENV);
+    // The shared daemon outlives whichever client happened to start it, and it
+    // is the process that creates sessions — so a serverless client's inherited
+    // `JCODE_SERVERLESS_*` would pin *every* later session on that daemon to
+    // serverless, including ones that asked for `--no-serverless`. An owned
+    // server is different: a serverless run spawns it on its own per-pid socket
+    // and it needs the grant to reach the gateway, so only the shared daemon is
+    // sanitised.
+    if lifetime == ServerLifetime::Shared {
+        for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
+            cmd.env_remove(key);
+        }
+    }
     if client_requested_selfdev {
         cmd.env("JCODE_DEBUG_CONTROL", "1");
     }
@@ -448,7 +527,7 @@ pub(super) async fn spawn_server_with_lifetime(
     if let Some(model) = model {
         cmd.arg("--model").arg(model);
     }
-    cmd.args(serve_subcommand_args(lifetime, std::process::id()));
+    cmd.args(serve_subcommand_args(lifetime));
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
 
     #[cfg(unix)]

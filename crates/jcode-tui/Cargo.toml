@@ -23,6 +23,8 @@ path = "src/bin/replay_frames.rs"
 required-features = ["dev-bins"]
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 jcode-companion = { path = "../jcode-companion" }
 clap = { version = "4", features = ["derive"], optional = true }
 # Application core (server, agent, provider, auth, session, tool, config, ...).
@@ -49,7 +51,6 @@ anyhow = "1"
 libc = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
-dirs = "5"
 similar = "2"
 tempfile = "3"
 open = "5"
@@ -131,3 +132,6 @@ global-hotkey = "0.7"
 # need no ALSA development headers.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 jcode-voice = { path = "../jcode-voice", features = ["voice-capture"] }
+
+[lints]
+workspace = true

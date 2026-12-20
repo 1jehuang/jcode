@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use chrono::{DateTime, Utc};
 use jcode_message_types::ToolCall;
 use jcode_session_types::SessionStatus;

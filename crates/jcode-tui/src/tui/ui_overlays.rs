@@ -306,6 +306,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
     lines.push(help_entry("/config init", "Create default config file"));
     lines.push(help_entry("/config edit", "Open config in $EDITOR"));
     lines.push(help_entry(
+        "/jarvis [on|off|status]",
+        "Enable spoken replies in this conversation",
+    ));
+    lines.push(help_entry(
         "/voice",
         "Voice input: speak, then send (Ctrl+Space)",
     ));

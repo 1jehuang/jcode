@@ -428,7 +428,7 @@ async fn tool_proxy_credentials_snapshot_bypass_cache_and_cleanup() {
     task.await.unwrap();
 
     let shared = proxy_env("http://127.0.0.1:19999", "cache-user");
-    let config = ProxyConfig::resolve(&shared, |k| std::env::var(k).ok()).unwrap();
+    let config = ProxyConfig::resolve(&shared, |k| jcode_env::var(k).ok()).unwrap();
     for i in 0..40 {
         let session = format!("session-http-shared-{i}");
         set_session_env(&session, shared.clone()).unwrap();

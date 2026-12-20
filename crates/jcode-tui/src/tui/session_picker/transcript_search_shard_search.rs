@@ -31,10 +31,11 @@ fn search_shard(
         if !short && phrase.is_some() && !candidate.paths.is_empty() {
             phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), priority));
         }
-        if priority.opening_prompt > 0 {
+        if priority.opening_prompt > 0 || priority.summary_phrase > 0 {
             let mut rank =
                 fuzzy_metadata_rank_with_scores(&candidate.search_index, tokens, &mut scores);
             rank.opening_prompt = priority.opening_prompt;
+            rank.summary_phrase = priority.summary_phrase;
             rank.intent_terms = priority.intent_terms;
             rank.source_weight = priority.source_weight;
             if sender.send((candidate.id.clone(), rank)).is_err() {
@@ -49,6 +50,7 @@ fn search_shard(
                 .with_exact_field(candidate.exact_field)
                 .with_source_weight(priority.source_weight);
             rank.opening_prompt = priority.opening_prompt;
+            rank.summary_phrase = priority.summary_phrase;
             rank.intent_terms = priority.intent_terms;
             if sender.send((candidate.id.clone(), rank)).is_err() {
                 return;
@@ -78,6 +80,7 @@ fn search_shard(
             fuzzy_metadata_rank_with_scores(&candidate.search_index, tokens, &mut scores)
                 .with_exact_field(candidate.exact_field);
         rank.opening_prompt = priority.opening_prompt;
+        rank.summary_phrase = priority.summary_phrase;
         rank.intent_terms = priority.intent_terms;
         rank.source_weight = priority.source_weight;
         fuzzy_missing.retain(|token| !scores.matches_text(token, &candidate.search_index));
@@ -108,20 +111,29 @@ fn search_shard(
             &mut scores,
         ) {
             Some(Some(evidence)) => {
+                let mut found = SearchRank {
+                    literal: true,
+                    source_weight: source::weighted_source_weight(&evidence.sources, idf),
+                    ..rank
+                };
                 if short && rank.opening_prompt == 0 {
-                    phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank));
+                    match &phrase {
+                        Some(phrase) if user_typed(&evidence.sources) => {
+                            found = phrase_upgrade(
+                                &candidate.paths,
+                                phrase,
+                                found,
+                                tokens,
+                                idf,
+                                cancel,
+                            );
+                        }
+                        _ => {
+                            phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank))
+                        }
+                    }
                 }
-                if sender
-                    .send((
-                        candidate.id.clone(),
-                        SearchRank {
-                            literal: true,
-                            source_weight: source::weighted_source_weight(&evidence.sources, idf),
-                            ..rank
-                        },
-                    ))
-                    .is_err()
-                {
+                if sender.send((candidate.id.clone(), found)).is_err() {
                     return;
                 }
             }
@@ -159,6 +171,10 @@ fn search_shard(
             None => cold_transcripts.push((candidate, missing, rank)),
         }
     }
+    // Disk reads are slow. Read recent sessions first: they are the ones
+    // people usually look for, and their rows should not wait behind a week
+    // of older transcripts that merely fuzzy-match the metadata.
+    cold_transcripts.sort_by_key(|(candidate, _, _)| std::cmp::Reverse(candidate.recency));
     let mut fuzzy_transcripts = Vec::new();
     for (candidate, fuzzy_missing, rank) in cold_transcripts {
         if cancel.load(Ordering::Relaxed) {
@@ -172,20 +188,25 @@ fn search_shard(
             ScanMode::Literal,
             &mut scores,
         ) {
+            let mut found = SearchRank {
+                literal: true,
+                source_weight: source::weighted_source_weight(&evidence.sources, idf),
+                ..rank
+            };
             if short && rank.opening_prompt == 0 {
-                phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank));
+                // Every word came from the user's own prompts: check for the
+                // retyped phrase now, while the file is warm, instead of
+                // after every other scan. Otherwise the intended session sits
+                // below weaker matches until the whole search finishes.
+                match &phrase {
+                    Some(phrase) if user_typed(&evidence.sources) => {
+                        found =
+                            phrase_upgrade(&candidate.paths, phrase, found, tokens, idf, cancel);
+                    }
+                    _ => phrase_jobs.push((candidate.id.clone(), candidate.paths.clone(), rank)),
+                }
             }
-            if sender
-                .send((
-                    candidate.id.clone(),
-                    SearchRank {
-                        literal: true,
-                        source_weight: source::weighted_source_weight(&evidence.sources, idf),
-                        ..rank
-                    },
-                ))
-                .is_err()
-            {
+            if sender.send((candidate.id.clone(), found)).is_err() {
                 return;
             }
         } else if !fuzzy_missing.is_empty() {
@@ -273,6 +294,33 @@ fn search_shard(
     }
 }
 
+fn user_typed(sources: &[Option<Source>]) -> bool {
+    !sources.is_empty() && sources.iter().all(|source| *source == Some(Source::User))
+}
+
+/// Same upgrade as the deferred phrase pass, applied immediately.
+fn phrase_upgrade(
+    paths: &[PathBuf],
+    phrase: &PhraseQuery,
+    rank: SearchRank,
+    tokens: &[String],
+    idf: &[u32],
+    cancel: &AtomicBool,
+) -> SearchRank {
+    let matched = user_prompt_phrase_rank(paths, phrase, cancel);
+    if matched <= rank.opening_prompt {
+        return rank;
+    }
+    SearchRank {
+        opening_prompt: matched,
+        source_weight: rank.source_weight.max(source::weighted_source_weight(
+            &vec![Some(Source::User); tokens.len()],
+            idf,
+        )),
+        ..rank
+    }
+}
+
 impl TranscriptSearch {
     /// Start pending queries immediately, including cold scans.
     /// IO and fuzzy matching stay on the cancellable background worker.
@@ -341,13 +389,14 @@ impl TranscriptSearch {
                     let ranked = prioritize_candidates(candidates, &phrase, &tokens, &idf, &cancel);
                     let mut scores = WordScores::default();
                     for (candidate, priority) in &ranked {
-                        if priority.opening_prompt > 0 {
+                        if priority.opening_prompt > 0 || priority.summary_phrase > 0 {
                             let mut rank = fuzzy_metadata_rank_with_scores(
                                 &candidate.search_index,
                                 &tokens,
                                 &mut scores,
                             );
                             rank.opening_prompt = priority.opening_prompt;
+                            rank.summary_phrase = priority.summary_phrase;
                             rank.intent_terms = priority.intent_terms;
                             rank.source_weight = priority.source_weight;
                             if sender.send((candidate.id.clone(), rank)).is_err() {
