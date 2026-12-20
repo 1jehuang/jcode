@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::{Context, Result};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -536,7 +537,7 @@ mod tests {
     /// Skipped when the model is not present locally, like the tests above.
     #[test]
     fn minilm_embedding_is_numerically_stable_across_inference_engines() {
-        let dir = std::env::var_os("HOME")
+        let dir = jcode_env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join(".jcode/models/all-MiniLM-L6-v2"))
             .filter(|d| is_model_available(d));
         let Some(dir) = dir else {
@@ -574,7 +575,7 @@ mod tests {
     /// Skipped automatically if the model isn't present locally.
     #[test]
     fn minilm_related_beats_unrelated_if_present() {
-        let dir = std::env::var_os("HOME")
+        let dir = jcode_env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join(".jcode/models/all-MiniLM-L6-v2"))
             .filter(|d| is_model_available(d));
         match dir {
@@ -590,7 +591,7 @@ mod tests {
     /// mean-pool path does not yet provide. Skipped if not present locally.
     #[test]
     fn alt_model_related_beats_unrelated_if_present() {
-        let dir = std::env::var_os("HOME")
+        let dir = jcode_env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join("jcode-memory-bench/models/e5-small-v2"))
             .filter(|d| is_model_available(d));
         let Some(d) = dir else {
@@ -613,7 +614,7 @@ mod tests {
     /// than an irrelevant one. Skipped if the model isn't present locally.
     #[test]
     fn cross_encoder_scores_relevant_higher_if_present() {
-        let dir = std::env::var_os("HOME")
+        let dir = jcode_env::var_os("HOME")
             .map(|h| std::path::PathBuf::from(h).join("jcode-memory-bench/models/ce-minilm-l6"))
             .filter(|d| d.join("model.onnx").exists() && d.join("tokenizer.json").exists());
         let Some(d) = dir else {

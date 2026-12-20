@@ -47,7 +47,7 @@ pub(crate) fn parse_commit_log(text: &str) -> Vec<CommitLogEntry> {
 /// Load the commit log for `dir` (or the process working directory).
 pub(crate) fn load_commit_log(dir: Option<&std::path::Path>) -> CommitLogOverlay {
     let git = |args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = jcode_env::command("git");
         if let Some(dir) = dir {
             cmd.current_dir(dir);
         }

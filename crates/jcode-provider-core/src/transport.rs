@@ -8,6 +8,126 @@
 use anyhow::Result;
 use std::time::Duration;
 
+/// Default total attempts (including the initial request) for native providers.
+pub const MAX_ATTEMPTS: u32 = 3;
+pub const RETRY_BASE_DELAY_MS: u64 = 1000;
+
+const REJECTED_GRANTS: &[&str] = &[
+    "invalid_grant",
+    "invalid_refresh_token",
+    "refresh_token_invalidated",
+    "refresh_token_expired",
+    "refresh_token_reused",
+    "unauthorized_client",
+];
+
+/// Only return fixed labels, never provider text. A proxy or availability
+/// error is not evidence that the user's refresh token is unusable.
+pub fn oauth_refresh_rejection(status: u16, body: &[u8]) -> Option<&'static str> {
+    if !matches!(status, 400 | 401 | 403) {
+        return None;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        // Malformed gateway responses cannot establish a permanent rejection.
+        return None;
+    };
+    let error = &value["error"];
+    let code = error.as_str().or_else(|| error["code"].as_str());
+    if let Some(known) = REJECTED_GRANTS.iter().copied().find(|&c| Some(c) == code) {
+        return Some(known);
+    }
+    // Some endpoint variants return only the description, not a code.
+    let message = error["message"]
+        .as_str()
+        .or_else(|| value["error_description"].as_str())?
+        .to_ascii_lowercase();
+    if message.contains("refresh token has already been used") {
+        Some("refresh_token_reused")
+    } else if message.contains("your session has ended")
+        || message.contains("invalid refresh token")
+        || message.contains("refresh token not found")
+        || message.contains("token has been revoked")
+    {
+        Some("refresh_token_invalidated")
+    } else {
+        None
+    }
+}
+
+/// Used for older workers' errors as well as the fixed labels above.
+pub fn has_rejected_oauth_grant(lower: &str) -> bool {
+    REJECTED_GRANTS.iter().any(|code| lower.contains(code))
+        || lower.contains("refresh token has already been used")
+}
+
+/// Shared by local streams and tenant preflight. For native HTTP errors the
+/// status takes precedence over arbitrary text quoted in the response body.
+pub fn native_http_status(message: &str) -> Option<u16> {
+    let prefix = ["openai api error ", "anthropic api error ("]
+        .into_iter()
+        .find(|prefix| {
+            message
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        })?;
+    let token = message[prefix.len()..].split([' ', ':', ')']).next()?;
+    match reqwest::StatusCode::from_bytes(token.as_bytes()) {
+        Ok(status) => Some(status.as_u16()),
+        Err(_) => None,
+    }
+}
+
+/// Some providers signal expired OAuth credentials as a 403. Do not refresh
+/// for an ordinary model access denial, or a 4xx body quoting a different code.
+pub fn should_refresh_oauth(status: u16, body: &str) -> bool {
+    if crate::recovery::turn_stop(body).is_some() {
+        return false;
+    }
+    if status == 401 {
+        return true;
+    }
+    if status != 403 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    [
+        "token expired",
+        "expired token",
+        "token has expired",
+        "token is expired",
+        "invalid token",
+        "invalid_token",
+        "token_expired",
+        "unauthorized",
+        "authentication_error",
+        "invalid_grant",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+pub fn is_transient_provider_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
+    if let Some(status) = native_http_status(message) {
+        return matches!(status, 408 | 500 | 502 | 503 | 504 | 529);
+    }
+    transient_transport_fault(&lower)
+        || lower.contains("stream disconnected before completion")
+        || lower.contains("ended before message completion marker")
+        || lower.contains("upstream connect error or disconnect/reset before headers")
+        || lower.contains("500 internal server error")
+        || lower.contains("502 bad gateway")
+        || lower.contains("503 service unavailable")
+        || lower.contains("504 gateway timeout")
+        || lower.contains("overloaded")
+        || lower.contains("api_error")
+        || lower.contains("internal server error")
+        || lower.contains("server_error")
+}
+
 /// Send a request while bounding the wait for response headers.
 ///
 /// Reqwest's `send` future covers connection establishment and the wait for
@@ -32,6 +152,10 @@ pub async fn send_with_initial_response_timeout(
 /// that is likely to succeed on retry with a fresh connection.
 pub fn is_transient_transport_error(error_str: &str) -> bool {
     let lower = error_str.to_ascii_lowercase();
+    crate::recovery::turn_stop_lowercase(&lower).is_none() && transient_transport_fault(&lower)
+}
+
+fn transient_transport_fault(lower: &str) -> bool {
     lower.contains("connection reset")
         || lower.contains("connection closed")
         || lower.contains("connection refused")
@@ -96,6 +220,30 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn oauth_rejection_requires_a_grant_error_not_a_transient_or_quoted_code() {
+        use super::oauth_refresh_rejection;
+        let reused = br#"{"error":{"code":"refresh_token_reused","message":"private"}}"#;
+        assert_eq!(
+            oauth_refresh_rejection(401, reused),
+            Some("refresh_token_reused")
+        );
+        for status in [408, 429, 500, 502, 503] {
+            assert_eq!(oauth_refresh_rejection(status, reused), None);
+        }
+        for code in super::REJECTED_GRANTS {
+            let body = serde_json::json!({"error":code}).to_string();
+            assert_eq!(oauth_refresh_rejection(400, body.as_bytes()), Some(*code));
+            assert!(super::has_rejected_oauth_grant(code));
+        }
+        assert_eq!(oauth_refresh_rejection(400, br#"{"error":{"message":"Your refresh token has already been used to generate a new access token."}}"#), Some("refresh_token_reused"));
+        assert_eq!(
+            oauth_refresh_rejection(401, br#"{"error":{"message":"quoted invalid_grant"}}"#),
+            None
+        );
+        assert_eq!(oauth_refresh_rejection(400, b"malformed body"), None);
+    }
+
     #[tokio::test]
     async fn accepted_request_without_response_headers_times_out() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind blackhole server");
@@ -144,6 +292,58 @@ mod tests {
 
         let _ = release_tx.send(());
         server.join().expect("blackhole server should exit");
+    }
+
+    #[test]
+    fn oauth_refresh_is_not_a_model_permission_or_quota_retry() {
+        assert!(super::should_refresh_oauth(401, ""));
+        for body in [
+            "OAuth token has expired",
+            "invalid_token",
+            "authentication_error",
+        ] {
+            assert!(super::should_refresh_oauth(403, body));
+            assert!(!super::should_refresh_oauth(429, body));
+        }
+        for body in [
+            "not allowed for this model",
+            "token limit exceeded",
+            "plan expired",
+        ] {
+            assert!(!super::should_refresh_oauth(403, body));
+        }
+    }
+
+    #[test]
+    fn native_status_beats_untrusted_response_text() {
+        for message in [
+            "OpenAI API error +401: denied",
+            "Anthropic API error (0429): invalid",
+            "OpenAI API error 50: invalid",
+            "OpenAI API error 503x: invalid",
+            "OpenAI API error 🕒: invalid",
+            "proxy: OpenAI API error 503: quoted",
+        ] {
+            assert_eq!(super::native_http_status(message), None, "{message}");
+        }
+        for message in [
+            "stream disconnected before completion",
+            "stream ended before message completion marker",
+            "upstream connect error or disconnect/reset before headers",
+            "OpenAI API error 503 Service Unavailable: upstream connect error",
+            "anthropic api error (529 <unknown status code>): overloaded",
+            "OpenAI API error 502: quoted 401 unauthorized",
+            "connection reset by peer",
+        ] {
+            assert!(super::is_transient_provider_error(message), "{message}");
+        }
+        for message in [
+            "OpenAI API error 400 Bad Request: invalid timeout",
+            "Anthropic API error (401 Unauthorized): connection reset",
+            "OpenAI API error 429: overloaded",
+        ] {
+            assert!(!super::is_transient_provider_error(message), "{message}");
+        }
     }
 
     #[test]

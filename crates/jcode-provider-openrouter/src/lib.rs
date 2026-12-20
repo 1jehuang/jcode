@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 pub mod request;
 pub mod stream;
 
@@ -340,7 +341,7 @@ fn sanitize_cache_namespace(raw: &str) -> String {
 }
 
 fn configured_cache_namespace() -> String {
-    let raw = std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+    let raw = jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -351,13 +352,13 @@ fn configured_cache_namespace() -> String {
 
 fn cache_path_for_namespace(namespace: &str) -> PathBuf {
     let namespace = sanitize_cache_namespace(namespace);
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return PathBuf::from(path)
             .join("cache")
             .join(format!("{}_models.json", namespace));
     }
 
-    dirs::home_dir()
+    jcode_env::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".jcode")
         .join("cache")
@@ -559,7 +560,7 @@ fn save_disk_cache_with_source_to_path(
 fn endpoints_cache_path(model: &str) -> PathBuf {
     let safe_name = model.replace('/', "__");
     let namespace = configured_cache_namespace();
-    dirs::home_dir()
+    jcode_env::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".jcode")
         .join("cache")
@@ -702,7 +703,7 @@ impl ProviderRouting {
 pub fn parse_provider_routing_from_env() -> ProviderRouting {
     let mut routing = ProviderRouting::default();
 
-    if let Ok(providers) = std::env::var("JCODE_OPENROUTER_PROVIDER") {
+    if let Ok(providers) = jcode_env::var("JCODE_OPENROUTER_PROVIDER") {
         let order: Vec<String> = providers
             .split(',')
             .map(|s| s.trim().to_string())
@@ -713,7 +714,7 @@ pub fn parse_provider_routing_from_env() -> ProviderRouting {
         }
     }
 
-    if std::env::var("JCODE_OPENROUTER_NO_FALLBACK").is_ok() {
+    if jcode_env::var("JCODE_OPENROUTER_NO_FALLBACK").is_ok() {
         routing.allow_fallbacks = false;
     }
 

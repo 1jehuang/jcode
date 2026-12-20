@@ -211,7 +211,12 @@ async fn search_cancellation_background_reload_stops_linked_search() {
     let manager =
         crate::background::BackgroundTaskManager::with_output_dir(output_dir.path().to_path_buf());
     manager.adopt("agentgrep", "reload-search", handle).await;
-    assert_eq!(manager.abort_live_tasks_for_reload().await, 1);
+    assert_eq!(
+        manager
+            .abort_live_tasks_for_reload_with_grace(std::time::Duration::ZERO)
+            .await,
+        1
+    );
     assert_search_stopped(stopped).await;
 }
 
@@ -619,6 +624,17 @@ fn build_args_for_trace_still_requires_terms() {
         error.to_string(),
         "agentgrep trace requires non-empty 'terms'"
     );
+}
+
+#[test]
+fn agentgrep_definition_prefers_search_over_shell_commands() {
+    let definition = AgentGrepTool::new().to_definition();
+    assert!(
+        definition
+            .description
+            .contains("Prefer this tool over shell commands")
+    );
+    assert!(definition.description.contains("Defaults to grep mode"));
 }
 
 #[test]

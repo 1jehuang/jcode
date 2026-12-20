@@ -90,7 +90,6 @@ pub(crate) fn lock_store(home: &Path, store_name: &str) -> Result<StoreLockGuard
 
 #[cfg(unix)]
 fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let directory = std::fs::OpenOptions::new()
@@ -99,36 +98,26 @@ fn open_store_lock(home: &Path, path: &Path) -> Result<std::fs::File> {
         .open(home)?;
     let metadata = directory.metadata()?;
     anyhow::ensure!(
-        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
+        metadata.uid() == jcode_sys::geteuid() && metadata.mode() & 0o022 == 0,
         "Unsafe account store directory ownership or permissions"
     );
     let name = std::ffi::CString::new(path.file_name().unwrap().as_bytes())?;
     // Open relative to a pinned directory and never follow the sidecar symlink.
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_CREAT | libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0o600,
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let file = jcode_sys::openat(
+        &directory,
+        &name,
+        libc::O_CREAT | libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        0o600,
+    )?;
     let metadata = file.metadata()?;
     anyhow::ensure!(
         metadata.is_file()
-            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.uid() == jcode_sys::geteuid()
             && metadata.nlink() == 1
             && metadata.mode() & 0o777 == 0o600,
         "Unsafe account store lock ownership, type, links or permissions"
     );
-    loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            break;
-        }
-        let error = std::io::Error::last_os_error();
+    while let Err(error) = jcode_sys::flock(&file, libc::LOCK_EX) {
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error.into());
         }
@@ -181,30 +170,15 @@ pub fn runtime_active_override(prefix: &str) -> Option<String> {
         .and_then(|overrides| overrides.get(prefix).cloned())
 }
 
-/// Memorable, provider-independent account names. Keeping this list fixed makes
-/// labels stable across restarts and gives the same ordinal account the same
-/// animal for every provider (for example `claude-otter` and `openai-otter`).
-const ACCOUNT_ANIMALS: &[&str] = &[
-    "otter", "fox", "panda", "wolf", "owl", "lynx", "badger", "raven", "tiger", "koala", "falcon",
-    "gecko", "bison", "heron", "moose", "orca", "rabbit", "yak", "zebra", "beaver", "cougar",
-    "dolphin", "ibis", "jaguar", "lemur", "marten", "newt", "quail", "seal", "wombat", "alpaca",
-    "penguin",
-];
-
+/// Internal storage key for the Nth saved account of a provider. Users never
+/// see these keys: accounts are identified in the UI by their masked email
+/// (see [`account_display_name`]).
 pub fn canonical_account_label(prefix: &str, index: usize) -> String {
-    let animal = index
-        .checked_sub(1)
-        .and_then(|index| ACCOUNT_ANIMALS.get(index).copied());
-    match animal {
-        Some(animal) => format!("{prefix}-{animal}"),
-        // Extremely large account sets remain unique without making the common
-        // case less friendly.
-        None => format!("{prefix}-animal-{index}"),
-    }
+    format!("{prefix}-{index}")
 }
 
-fn legacy_account_ordinal(prefix: &str, label: &str) -> Option<usize> {
-    // Primary-account sentinels from before numbered/animal labels.
+fn account_ordinal(prefix: &str, label: &str) -> Option<usize> {
+    // Primary-account sentinels from before numbered labels.
     if matches!(label, "default" | "main") {
         return Some(1);
     }
@@ -215,14 +189,66 @@ fn legacy_account_ordinal(prefix: &str, label: &str) -> Option<usize> {
     parse_account_ordinal(suffix).filter(|index| *index > 0)
 }
 
-fn account_ordinal(prefix: &str, label: &str) -> Option<usize> {
-    let suffix = label.strip_prefix(prefix)?.strip_prefix('-')?;
-    ACCOUNT_ANIMALS
-        .iter()
-        .position(|animal| *animal == suffix)
-        .map(|index| index + 1)
-        .or_else(|| parse_account_ordinal(suffix.strip_prefix("animal-")?))
-        .or_else(|| legacy_account_ordinal(prefix, label))
+fn legacy_account_ordinal(_prefix: &str, label: &str) -> Option<usize> {
+    matches!(label, "default" | "main").then_some(1)
+}
+
+/// Mask an email for display, e.g. `jeremy@example.com` -> `j***y@example.com`.
+pub fn mask_email(email: &str) -> String {
+    let trimmed = email.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return trimmed.to_string();
+    };
+    if local.is_empty() {
+        return format!("***@{domain}");
+    }
+    let mut chars = local.chars();
+    let first = chars.next().unwrap_or('*');
+    let last = chars.last().unwrap_or(first);
+    if local.chars().count() <= 2 {
+        format!("{first}*@{domain}")
+    } else {
+        format!("{first}***{last}@{domain}")
+    }
+}
+
+/// Render OAuth identity without ever falling back to a storage key.
+pub fn masked_account_name(email: Option<&str>) -> String {
+    email
+        .map(str::trim)
+        .filter(|value| {
+            value.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && !value.contains(char::is_whitespace)
+                    && !value.contains(char::is_control)
+            })
+        })
+        .map(mask_email)
+        .unwrap_or_else(|| "Email unavailable".into())
+}
+
+/// Resolve a local saved login for display only.
+pub fn account_display_name(label: &str) -> String {
+    // A legacy custom label may exist under both providers. Never guess.
+    let accounts = crate::auth::account_pool::oauth_logins();
+    let mut matches = accounts.iter().filter(|a| a.label == label);
+    let email = matches.next().and_then(|a| a.email.as_deref());
+    masked_account_name(email.filter(|_| matches.next().is_none()))
+}
+
+pub fn provider_account_name(provider: &str, label: &str) -> String {
+    let email = match provider {
+        "claude" | "anthropic" => crate::auth::claude::list_accounts()
+            .ok()
+            .and_then(|accounts| accounts.into_iter().find(|a| a.label == label)?.email),
+        "openai" => crate::auth::codex::list_accounts()
+            .ok()
+            .and_then(|accounts| accounts.into_iter().find(|a| a.label == label)?.email),
+        _ => None,
+    };
+    masked_account_name(email.as_deref())
 }
 
 // User-chosen labels and out-of-range suffixes are not numbered accounts.
@@ -465,7 +491,7 @@ mod tests {
 
     #[test]
     fn store_lock_subprocess_worker() {
-        if let Some(home) = std::env::var_os("JCODE_ACCOUNT_LOCK_TEST_HOME") {
+        if let Some(home) = jcode_env::var_os("JCODE_ACCOUNT_LOCK_TEST_HOME") {
             increment_store(Path::new(&home));
         }
     }
@@ -491,7 +517,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut children = (0..4)
             .map(|_| {
-                std::process::Command::new(std::env::current_exe().unwrap())
+                jcode_env::command(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
                         "auth::account_store::tests::store_lock_subprocess_worker",
@@ -621,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn relabel_accounts_canonicalizes_labels_and_active_label() {
+    fn relabel_accounts_keeps_numbered_labels() {
         let mut accounts = vec![
             Account {
                 label: "openai-1".to_string(),
@@ -631,7 +657,6 @@ mod tests {
             },
         ];
         let mut active = Some("openai-2".to_string());
-
         let outcome = relabel_accounts(
             "openai",
             &mut accounts,
@@ -640,15 +665,9 @@ mod tests {
             |account| account.label.as_str(),
             |account, label| account.label = label,
         );
-
-        assert!(outcome.changed);
-        assert_eq!(accounts[0].label, "openai-otter");
-        assert_eq!(accounts[1].label, "openai-fox");
-        assert_eq!(active.as_deref(), Some("openai-fox"));
-        assert_eq!(
-            outcome.canonical_override_label.as_deref(),
-            Some("openai-otter")
-        );
+        assert!(!outcome.changed);
+        assert_eq!(accounts[0].label, "openai-1");
+        assert_eq!(active.as_deref(), Some("openai-2"));
     }
 
     #[test]
@@ -667,17 +686,32 @@ mod tests {
             |account, label| account.label = label,
         );
 
-        assert_eq!(label, "claude-otter");
-        assert_eq!(accounts[0].label, "claude-otter");
-        assert_eq!(active.as_deref(), Some("claude-otter"));
+        assert_eq!(label, "claude-1");
+        assert_eq!(accounts[0].label, "claude-1");
+        assert_eq!(active.as_deref(), Some("claude-1"));
     }
 
     #[test]
-    fn account_labels_use_animals_and_stay_unique_after_the_named_pool() {
-        assert_eq!(canonical_account_label("claude", 1), "claude-otter");
-        assert_eq!(canonical_account_label("claude", 2), "claude-fox");
-        assert_eq!(canonical_account_label("openai", 32), "openai-penguin");
-        assert_eq!(canonical_account_label("openai", 33), "openai-animal-33");
+    fn account_labels_are_numbered_internal_keys() {
+        assert_eq!(canonical_account_label("claude", 1), "claude-1");
+        assert_eq!(canonical_account_label("openai", 33), "openai-33");
+    }
+
+    #[test]
+    fn account_identity_never_falls_back_to_internal_labels() {
+        for email in [None, Some(" "), Some("claude-otter"), Some("a@b@c")] {
+            assert_eq!(masked_account_name(email), "Email unavailable");
+        }
+        assert_eq!(
+            masked_account_name(Some("alice@example.org")),
+            "a***e@example.org"
+        );
+    }
+
+    #[test]
+    fn mask_email_hides_local_part() {
+        assert_eq!(mask_email("jeremy@example.com"), "j***y@example.com");
+        assert_eq!(mask_email("jo@x.dev"), "j*@x.dev");
     }
 
     #[test]
@@ -748,47 +782,40 @@ mod tests {
                 |account, label| account.label = label,
             );
             assert!(outcome.changed);
-            assert_eq!(accounts[0].label, "openai-otter");
+            assert_eq!(accounts[0].label, "openai-1");
             assert_eq!(accounts[1].label, "work");
-            assert_eq!(active.as_deref(), Some("openai-otter"));
+            assert_eq!(active.as_deref(), Some("openai-1"));
             assert_eq!(
                 outcome.canonical_override_label.as_deref(),
-                Some("openai-otter")
+                Some("openai-1")
             );
         }
     }
 
     #[test]
-    fn numeric_migration_never_steals_existing_canonical_or_named_identity() {
-        let mut accounts =
-            ["claude-1", "claude-otter", "work", "claude-animal-33"].map(|label| Account {
-                label: label.into(),
-            });
-        let mut active = Some("claude-1".into());
+    fn primary_alias_migration_never_steals_existing_identity() {
+        let mut accounts = ["default", "claude-1", "work"].map(|label| Account {
+            label: label.into(),
+        });
+        let mut active = Some("default".into());
         let outcome = relabel_accounts(
             "claude",
             &mut accounts,
             &mut active,
-            Some("claude-1".into()),
+            Some("default".into()),
             |account| &account.label,
             |account, label| account.label = label,
         );
         assert!(outcome.changed);
-        assert_eq!(accounts[0].label, "claude-animal-34");
-        assert_eq!(accounts[1].label, "claude-otter");
-        assert_eq!(accounts[2].label, "work");
-        assert_eq!(accounts[3].label, "claude-animal-33");
-        assert_eq!(active.as_deref(), Some("claude-animal-34"));
-        assert_eq!(
-            outcome.canonical_override_label.as_deref(),
-            Some("claude-animal-34")
-        );
+        assert_eq!(accounts[0].label, "claude-2");
+        assert_eq!(accounts[1].label, "claude-1");
+        assert_eq!(active.as_deref(), Some("claude-2"));
         assert_eq!(
             next_account_label(
                 "claude",
                 accounts.iter().map(|account| account.label.as_str())
             ),
-            "claude-animal-35"
+            "claude-3"
         );
     }
 }
