@@ -19,7 +19,7 @@
 # replaces it.
 rustc-wrapper = "scripts/rustc-parallel-frontend"
 #
-# Linux CI overwrites this file, so it builds without the wrapper.
+# CI disables the wrapper with CARGO_BUILD_RUSTC_WRAPPER="".
 # Local fast-linker selection is handled by scripts/dev_cargo.sh so we don't
 # hard-force a linker mode that may be broken on a contributor machine.
 #

@@ -93,7 +93,8 @@ async fn multi_wait_rechecks_external_status_without_a_signal_and_honors_deadlin
     std::fs::write(task.status_file, serde_json::to_vec(&status)?)?;
     assert_eq!(wait.await?.0, "any_finished");
     assert!(start.elapsed() < Duration::from_millis(1100));
-    assert!(owner.cancel(&ids[0]).await?);
+    // The saved Completed result belongs to its publisher, so cancel leaves it alone.
+    assert!(!owner.cancel(&ids[0]).await?);
     Ok(())
 }
 

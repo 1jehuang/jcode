@@ -242,9 +242,8 @@ fn target_path(root: &Path, relative: &Path) -> Result<PathBuf> {
 }
 
 fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
-    let flags = input.screenshot_args.clone().unwrap_or_default();
-    for flag in &flags {
-        let name = flag.split('=').next().unwrap_or("");
+    for flag in input.screenshot_args.iter().flatten() {
+        let name = flag.split_once('=').map_or(flag.as_str(), |(name, _)| name);
         if !name.starts_with("--")
             || name.len() < 3
             || !name[2..]
@@ -257,7 +256,7 @@ fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
             );
         }
     }
-    Ok(flags)
+    Ok(input.screenshot_args.iter().flatten().cloned().collect())
 }
 
 fn release_slug(title: &str) -> String {
