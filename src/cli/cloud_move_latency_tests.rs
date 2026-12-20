@@ -87,6 +87,7 @@ fn executable(path: &Path, script: &str) {
 #[test]
 fn isolated_preflight_and_parallel_preparation_regressions() {
     for mode in [
+        "fork-todos",
         "ssh",
         "ssh-failure",
         "transport",
@@ -191,6 +192,24 @@ fn isolated_latency_child() {
     };
     let root = PathBuf::from(jcode_env::var_os(CHILD_ROOT).unwrap());
     std::fs::write(root.join("child-ran"), "").unwrap();
+    if mode == "fork-todos" {
+        let stage = tempfile::tempdir().unwrap();
+        for (name, path) in crate::todo::fork_sidecars("source").unwrap() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, name).unwrap();
+        }
+        std::fs::write(todo_file("source").unwrap(), "[]").unwrap();
+        stage_todo_state("source", stage.path()).unwrap();
+        install_todo_state("destination", stage.path()).unwrap();
+        for (name, path) in crate::todo::fork_sidecars("destination").unwrap() {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), name);
+        }
+        assert_eq!(
+            std::fs::read_to_string(todo_file("destination").unwrap()).unwrap(),
+            "[]"
+        );
+        return;
+    }
     let target = Target {
         host: Some("latency-test.invalid".into()),
         remote_binary: Some(root.join("remote ' binary").to_string_lossy().into_owned()),

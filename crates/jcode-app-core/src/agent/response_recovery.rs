@@ -347,37 +347,6 @@ impl Agent {
         Ok(true)
     }
 
-    pub(super) fn filter_truncated_tool_calls(
-        &mut self,
-        stop_reason: Option<&str>,
-        tool_calls: &mut Vec<ToolCall>,
-        assistant_message_id: Option<&String>,
-    ) {
-        let stop_reason = stop_reason.unwrap_or("");
-        if !Self::should_continue_after_stop_reason(stop_reason) {
-            return;
-        }
-
-        let before = tool_calls.len();
-        tool_calls.retain(|tc| !tc.input.is_null());
-        let discarded = before - tool_calls.len();
-        if discarded > 0 && tool_calls.is_empty() {
-            logging::warn(&format!(
-                "Discarded {} tool call(s) with null input (truncated by {}); requesting continuation",
-                discarded,
-                if stop_reason.is_empty() {
-                    "unknown"
-                } else {
-                    stop_reason
-                }
-            ));
-            if let Some(msg_id) = assistant_message_id {
-                self.session.remove_tool_use_blocks(msg_id);
-                self.persist_session_best_effort("truncated tool-call repair");
-            }
-        }
-    }
-
     /// Cap on consecutive tool rounds in which *every* call failed schema
     /// validation (e.g. a model repeatedly emitting `null` arguments, as
     /// reported for GLM-5.3 calling `write`/`bash`, apologizing, then doing it

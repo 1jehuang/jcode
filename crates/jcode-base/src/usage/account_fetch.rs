@@ -37,6 +37,8 @@ where
             primary_label: None,
             five_hour_ratio: None,
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: Some("Usage probe timed out".into()),

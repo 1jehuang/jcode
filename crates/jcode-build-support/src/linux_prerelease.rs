@@ -58,47 +58,32 @@ pub fn read_linux_release_status_from(path: &Path) -> Option<LinuxReleaseStatus>
     }
 }
 
-/// Snapshot eligibility before compiling. A feature branch pointing to master is not master.
-pub fn linux_prerelease_candidate(repo: &Path, source: &SourceState) -> bool {
-    let matches = |args: &[&str], expected: &str| {
-        jcode_env::command("git")
-            .current_dir(repo)
-            .args(args)
-            .output()
-            .is_ok_and(|out| {
-                out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end() == expected
-            })
-    };
-    !source.dirty
-        && source.full_hash.len() == 40
-        && source.full_hash.bytes().all(|b| b.is_ascii_hexdigit())
-        && matches(&["config", "--bool", "jcode.linuxPrerelease"], "true")
-        && matches(&["symbolic-ref", "-q", "HEAD"], "refs/heads/master")
-        && matches(&["rev-parse", "HEAD"], &source.full_hash)
-        && matches(
-            &[
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-                "--ignore-submodules=none",
-            ],
-            "",
-        )
-}
-
 const DISPATCH_SCRIPT: &str = include_str!("linux_prerelease.sh");
 
 /// Network I/O happens in a child process so build/reload can finish independently.
 pub fn dispatch_linux_prerelease(repo: &Path, source: &SourceState, release_notes: Option<&str>) {
+    let diagnostics = linux_release_status_path().and_then(|path| {
+        let dir = path.parent()?;
+        std::fs::create_dir_all(dir).ok()?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("selfdev-snapshot-dispatch.log"))
+            .ok()
+    });
     let child = jcode_env::command("sh")
         .current_dir(repo)
         .args(["-c", DISPATCH_SCRIPT, "linux-prerelease", &source.full_hash])
         .args(release_notes)
+        .env(
+            "JCODE_EMBEDDED_RELEASE_MONITOR",
+            include_str!("../../../scripts/monitor_selfdev_release.py"),
+        )
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(diagnostics.map(Stdio::from).unwrap_or_else(Stdio::inherit))
         .spawn();
     let mut child = match child {
         Ok(child) => child,
@@ -118,6 +103,7 @@ pub fn dispatch_linux_prerelease(repo: &Path, source: &SourceState, release_note
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::linux_prerelease_candidate;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -198,7 +184,7 @@ mod tests {
         assert_eq!(
             dispatch(&source.full_hash, None),
             format!(
-                "workflow\nrun\nselfdev-linux.yml\n--repo\n1jehuang/jcode\n--ref\nmaster\n-f\nsha={}\n",
+                "workflow\nrun\nselfdev-snapshot.yml\n--repo\n1jehuang/jcode\n--ref\nmaster\n-f\nsha={}\n",
                 source.full_hash
             )
         );
@@ -213,8 +199,11 @@ $(touch injected) * --ref other";
         );
         assert!(!repo.join("injected").exists());
         fs::write(repo.join("dirty"), "private").unwrap();
-        assert!(!linux_prerelease_candidate(&repo, &source));
-        assert!(dispatch(&source.full_hash, None).is_empty());
+        assert!(linux_prerelease_candidate(
+            &repo,
+            &crate::current_source_state(&repo).unwrap()
+        ));
+        assert!(dispatch(&source.full_hash, None).contains("selfdev-snapshot.yml"));
         fs::remove_file(repo.join("dirty")).unwrap();
         git(&["checkout", "-b", "other"]);
         assert!(!linux_prerelease_candidate(&repo, &source));
