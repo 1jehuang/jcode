@@ -377,6 +377,7 @@ pub(super) async fn execute(
         // The submitting device is not necessarily the selected executor.
         // Follow env switches/reconnections, including during long tools.
         let sample_execution = || async {
+            jcode_serverless::gateway::EnvironmentActivity::refresh(&session_id);
             if let Some(report) = &report_execution {
                 report(
                     super::remote_exec::selected_worker_usage(&session_id, None)

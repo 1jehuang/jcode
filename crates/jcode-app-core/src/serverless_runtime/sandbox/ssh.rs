@@ -142,7 +142,8 @@ impl Connector for Guest {
         &self,
         workspace: &MobileWorkspace,
         key: Arc<PrivateKey>,
-    ) -> Result<Box<dyn Stream>> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32])> {
+        use sha2::{Digest, Sha256};
         let public = key
             .public_key()
             .to_openssh()
@@ -156,11 +157,20 @@ impl Connector for Guest {
         let endpoint: Ready =
             serde_json::from_value(ready).map_err(|_| anyhow::anyhow!(INVALID))?;
         let (address, pin) = endpoint.validate()?;
-        timeout(Duration::from_secs(20), connect(address, pin, key))
+        // The broker pins one host key for the lifetime of the guest. An SSH
+        // reconnect is not a new guest, and this digest never leaves the ledger.
+        let id = Sha256::new()
+            .chain_update(workspace.session())
+            .chain_update([0])
+            .chain_update(pin.0.to_openssh()?)
+            .finalize()
+            .into();
+        let stream = timeout(Duration::from_secs(20), connect(address, pin, key))
             .await
             .context("Sandbox connection timed out.")?
             .map_err(|_| {
                 anyhow::anyhow!("Could not establish a verified connection to the sandbox.")
-            })
+            })?;
+        Ok((stream, id))
     }
 }
