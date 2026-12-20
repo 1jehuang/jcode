@@ -1,9 +1,9 @@
 {
-  "total": 3824,
+  "total": 3835,
   "totals_by_pattern": {
-    "dot_ok": 1609,
-    "let_underscore": 1274,
-    "unwrap_or_default": 941
+    "dot_ok": 1617,
+    "let_underscore": 1275,
+    "unwrap_or_default": 943
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -434,7 +434,7 @@
     "crates/jcode-app-core/src/serverless_runtime/sandbox/env.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
-      "unwrap_or_default": 1
+      "unwrap_or_default": 2
     },
     "crates/jcode-app-core/src/serverless_runtime/turn_usage.rs": {
       "dot_ok": 0,
@@ -610,6 +610,31 @@
       "dot_ok": 1,
       "let_underscore": 2,
       "unwrap_or_default": 1
+    },
+    "crates/jcode-app-core/src/tool/remote_exec.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/tool/remote_exec/sandbox.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/tool/remote_exec/transport.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/tool/remote_exec/worker/share.rs": {
+      "dot_ok": 5,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/tool/remote_exec/worker/share_http.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/tool/selfdev/build_queue.rs": {
       "dot_ok": 1,
@@ -1990,6 +2015,11 @@
       "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 2
+    },
+    "crates/jcode-serverless/src/gateway/environments.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
     },
     "crates/jcode-serverless/src/gateway/hardware.rs": {
       "dot_ok": 6,
