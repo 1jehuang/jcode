@@ -52,10 +52,29 @@ fn estimate_copy_target_kind_bytes(kind: &CopyTargetKind) -> usize {
     }
 }
 
-fn estimate_copy_targets_bytes(values: &Vec<CopyTarget>) -> usize {
+// Arc's two reference counters and inline value, excluding allocator rounding.
+// For Arc<str> the inline value is exactly the UTF-8 bytes, with no spare capacity.
+fn arc_inline_bytes<T: ?Sized>(value: &Arc<T>) -> usize {
+    2 * std::mem::size_of::<usize>() + std::mem::size_of_val(value.as_ref())
+}
+
+fn estimate_prompt_texts_bytes(
+    values: &Vec<Arc<str>>,
+    payload_bytes: impl FnMut(&Arc<str>) -> usize,
+) -> usize {
+    values.capacity() * std::mem::size_of::<Arc<str>>()
+        + values.iter().map(payload_bytes).sum::<usize>()
+}
+
+fn estimate_copy_targets_bytes(
+    values: &Vec<CopyTarget>,
+    mut payload_bytes: impl FnMut(&Arc<str>) -> usize,
+) -> usize {
     values
         .iter()
-        .map(|target| estimate_copy_target_kind_bytes(&target.kind) + target.content.capacity())
+        .map(|target| {
+            estimate_copy_target_kind_bytes(&target.kind) + payload_bytes(&target.content)
+        })
         .sum::<usize>()
         + values.capacity() * std::mem::size_of::<CopyTarget>()
 }
@@ -89,10 +108,10 @@ pub(super) fn estimate_prepared_messages_bytes(prepared: &PreparedMessages) -> u
         + estimate_usize_vec_bytes(&prepared.wrapped_user_indices)
         + estimate_usize_vec_bytes(&prepared.wrapped_user_prompt_starts)
         + estimate_usize_vec_bytes(&prepared.wrapped_user_prompt_ends)
-        + estimate_string_vec_bytes(&prepared.user_prompt_texts)
+        + estimate_prompt_texts_bytes(&prepared.user_prompt_texts, arc_inline_bytes)
         + estimate_image_regions_bytes(&prepared.image_regions)
         + estimate_edit_tool_ranges_bytes(&prepared.edit_tool_ranges)
-        + estimate_copy_targets_bytes(&prepared.copy_targets)
+        + estimate_copy_targets_bytes(&prepared.copy_targets, arc_inline_bytes)
 }
 
 /// Sections share immutable `Arc<PreparedMessages>` bodies across frames.
@@ -138,19 +157,24 @@ pub(super) fn estimate_prepared_chat_frame_bytes(prepared: &PreparedChatFrame) -
         + estimate_usize_vec_bytes(&prepared.wrapped_user_indices)
         + estimate_usize_vec_bytes(&prepared.wrapped_user_prompt_starts)
         + estimate_usize_vec_bytes(&prepared.wrapped_user_prompt_ends)
-        + estimate_string_vec_bytes(&prepared.user_prompt_texts)
+        // from_sections only clones text handles. The section estimates above
+        // already charge their payloads, but these vectors and kinds are new.
+        + estimate_prompt_texts_bytes(&prepared.user_prompt_texts, |_| 0)
         + estimate_image_regions_bytes(&prepared.image_regions)
         + estimate_edit_tool_ranges_bytes(&prepared.edit_tool_ranges)
-        + estimate_copy_targets_bytes(&prepared.copy_targets)
+        + estimate_copy_targets_bytes(&prepared.copy_targets, |_| 0)
 }
 
-fn estimate_visible_copy_targets_bytes(values: &Vec<VisibleCopyTarget>) -> usize {
+fn estimate_visible_copy_targets_bytes(
+    values: &Vec<VisibleCopyTarget>,
+    seen: &mut DiagnosticAllocations,
+) -> usize {
     values
         .iter()
         .map(|target| {
             target.kind_label.capacity()
                 + target.copied_notice.capacity()
-                + target.content.capacity()
+                + seen.text(&target.content)
         })
         .sum::<usize>()
         + values.capacity() * std::mem::size_of::<VisibleCopyTarget>()
@@ -202,8 +226,8 @@ fn prepared_messages_breakdown(prepared: &PreparedMessages) -> serde_json::Value
         "raw_plain_lines_bytes": estimate_arc_string_vec_bytes(&prepared.raw_plain_lines),
         "wrapped_copy_offsets_bytes": estimate_arc_usize_vec_bytes(&prepared.wrapped_copy_offsets),
         "wrapped_line_map_bytes": estimate_arc_wrapped_line_map_bytes(&prepared.wrapped_line_map),
-        "copy_targets_bytes": estimate_copy_targets_bytes(&prepared.copy_targets),
-        "user_prompt_texts_bytes": estimate_string_vec_bytes(&prepared.user_prompt_texts),
+        "copy_targets_bytes": estimate_copy_targets_bytes(&prepared.copy_targets, arc_inline_bytes),
+        "user_prompt_texts_bytes": estimate_prompt_texts_bytes(&prepared.user_prompt_texts, arc_inline_bytes),
         "wrapped_user_indices_bytes": estimate_usize_vec_bytes(&prepared.wrapped_user_indices),
         "wrapped_user_prompt_starts_bytes": estimate_usize_vec_bytes(&prepared.wrapped_user_prompt_starts),
         "wrapped_user_prompt_ends_bytes": estimate_usize_vec_bytes(&prepared.wrapped_user_prompt_ends),
@@ -239,13 +263,19 @@ pub(super) fn diagnostic_aux_profile<'a>(
 }
 
 impl DiagnosticAllocations {
-    fn arc<T>(&mut self, value: &Arc<T>, payload: impl FnOnce(&mut Self, &T) -> usize) -> usize {
-        if !self.seen.insert(Arc::as_ptr(value) as usize) {
+    fn arc<T: ?Sized>(
+        &mut self,
+        value: &Arc<T>,
+        payload: impl FnOnce(&mut Self, &T) -> usize,
+    ) -> usize {
+        if !self.seen.insert(Arc::as_ptr(value).cast::<()>() as usize) {
             return 0;
         }
-        // Arc's two reference counters and inline value, excluding allocator
-        // rounding/metadata. All other vector helpers count only heap buffers.
-        2 * std::mem::size_of::<usize>() + std::mem::size_of::<T>() + payload(self, value)
+        arc_inline_bytes(value) + payload(self, value)
+    }
+
+    fn text(&mut self, value: &Arc<str>) -> usize {
+        self.arc(value, |_, _| 0)
     }
 
     fn messages(&mut self, value: &Arc<PreparedMessages>) -> usize {
@@ -273,10 +303,10 @@ impl DiagnosticAllocations {
                 + estimate_usize_vec_bytes(&p.wrapped_user_indices)
                 + estimate_usize_vec_bytes(&p.wrapped_user_prompt_starts)
                 + estimate_usize_vec_bytes(&p.wrapped_user_prompt_ends)
-                + estimate_string_vec_bytes(&p.user_prompt_texts)
+                + estimate_prompt_texts_bytes(&p.user_prompt_texts, |text| seen.text(text))
                 + estimate_image_regions_bytes(&p.image_regions)
                 + estimate_edit_tool_ranges_bytes(&p.edit_tool_ranges)
-                + estimate_copy_targets_bytes(&p.copy_targets)
+                + estimate_copy_targets_bytes(&p.copy_targets, |text| seen.text(text))
                 + p.message_boundaries.capacity() * std::mem::size_of::<super::MessageBoundary>()
         })
     }
@@ -291,30 +321,28 @@ impl DiagnosticAllocations {
                 + estimate_usize_vec_bytes(&p.wrapped_user_indices)
                 + estimate_usize_vec_bytes(&p.wrapped_user_prompt_starts)
                 + estimate_usize_vec_bytes(&p.wrapped_user_prompt_ends)
-                + estimate_string_vec_bytes(&p.user_prompt_texts)
+                + estimate_prompt_texts_bytes(&p.user_prompt_texts, |text| seen.text(text))
                 + estimate_image_regions_bytes(&p.image_regions)
                 + estimate_edit_tool_ranges_bytes(&p.edit_tool_ranges)
-                + estimate_copy_targets_bytes(&p.copy_targets)
+                + estimate_copy_targets_bytes(&p.copy_targets, |text| seen.text(text))
         })
     }
 }
 
 pub(crate) fn debug_memory_profile() -> serde_json::Value {
     // Keep roots alive throughout the walk so pointer identities cannot be
-    // recycled between the body and full-frame snapshots. Lock order matches
-    // idle_render_caches_empty.
+    // recycled between the body, full-frame and visible badge snapshots.
+    // Body/full lock order matches idle_render_caches_empty.
     let body = body_cache().lock().unwrap_or_else(|p| p.into_inner());
     let full = full_prep_cache().lock().unwrap_or_else(|p| p.into_inner());
-    let mut profile = prepared_cache_profile(&body, &full);
-    drop(full);
-    drop(body);
-    let aux = super::prepare::debug_assistant_aux_memory_profile();
-    let aux_bytes = aux["unique_prepared_bytes"].as_u64().unwrap_or(0);
+    let mut allocations = DiagnosticAllocations::default();
+    let mut profile = prepared_cache_profile(&body, &full, &mut allocations);
     let visible_bytes = {
         #[cfg(test)]
         {
-            TEST_VISIBLE_COPY_TARGETS
-                .with(|state| estimate_visible_copy_targets_bytes(&state.borrow()))
+            TEST_VISIBLE_COPY_TARGETS.with(|state| {
+                estimate_visible_copy_targets_bytes(&state.borrow(), &mut allocations)
+            })
         }
         #[cfg(not(test))]
         {
@@ -322,9 +350,14 @@ pub(crate) fn debug_memory_profile() -> serde_json::Value {
                 &visible_copy_targets_state()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner()),
+                &mut allocations,
             )
         }
     };
+    drop(full);
+    drop(body);
+    let aux = super::prepare::debug_assistant_aux_memory_profile();
+    let aux_bytes = aux["unique_prepared_bytes"].as_u64().unwrap_or(0);
     let total = profile["total_estimate_bytes"].as_u64().unwrap_or(0);
     profile["assistant_aux_cache"] = aux;
     profile["visible_copy_targets"] = serde_json::json!({"estimate_bytes": visible_bytes});
@@ -335,9 +368,8 @@ pub(crate) fn debug_memory_profile() -> serde_json::Value {
 fn prepared_cache_profile(
     body: &super::BodyCacheState,
     full: &super::FullPrepCacheState,
+    allocations: &mut DiagnosticAllocations,
 ) -> serde_json::Value {
-    let mut allocations = DiagnosticAllocations::default();
-
     let (body_entries_count, body_msg_count_sum, body_unique_prepared_bytes, body_breakdown) = {
         let cache = body;
         let breakdown = cache
@@ -373,7 +405,7 @@ fn prepared_cache_profile(
     };
 
     serde_json::json!({
-        "accounting": "unique reachable prepared allocations, shared Arcs attributed body then full prep; excludes allocator rounding, cache container storage and other UI roots",
+        "accounting": "unique reachable prepared allocations, shared Arcs attributed body then full prep then visible badges; excludes allocator rounding, cache container storage and other UI roots",
         "body_cache": {
             "entries_count": body_entries_count,
             "regular_entries_count": body.entries.len(),
@@ -501,6 +533,64 @@ mod diagnostic_tests {
     }
 
     #[test]
+    fn diagnostic_shared_text_payloads_charge_cache_caps_once() {
+        let mut body = fixture();
+        let base_bytes = estimate_prepared_messages_bytes(&body);
+        body.user_prompt_texts = vec!["界".repeat(1024).into()];
+        body.copy_targets = vec![CopyTarget {
+            kind: CopyTargetKind::CodeBlock {
+                language: Some("rust".into()),
+            },
+            content: "x".repeat(8192).into(),
+            start_line: 0,
+            end_line: 1,
+            badge_line: 0,
+        }];
+        let body = Arc::new(body);
+        let counters = 2 * size_of::<usize>();
+        let prompts = size_of::<Arc<str>>() + counters + 3 * 1024;
+        let targets = size_of::<CopyTarget>() + "rust".len() + counters + 8192;
+        let breakdown = prepared_messages_breakdown(&body);
+        assert_eq!(breakdown["user_prompt_texts_bytes"], prompts);
+        assert_eq!(breakdown["copy_targets_bytes"], targets);
+        let body_bytes = base_bytes + prompts + targets;
+        assert_eq!(estimate_prepared_messages_bytes(&body), body_bytes);
+
+        let frame = Arc::new(PreparedChatFrame::from_single(body.clone()));
+        let metadata = frame.sections.capacity() * size_of::<PreparedSection>()
+            + frame.user_prompt_texts.capacity() * size_of::<Arc<str>>()
+            + frame.copy_targets.capacity() * size_of::<CopyTarget>()
+            + "rust".len();
+        assert_eq!(
+            estimate_prepared_chat_frame_bytes(&frame),
+            body_bytes + metadata
+        );
+        let mut seen = DiagnosticAllocations::default();
+        seen.messages(&body);
+        assert_eq!(
+            seen.frame(&frame),
+            counters + size_of::<PreparedChatFrame>() + metadata
+        );
+
+        let visible = vec![VisibleCopyTarget {
+            key: 's',
+            kind_label: String::new(),
+            copied_notice: String::new(),
+            content: frame.copy_targets[0].content.clone(),
+            badge_rect: None,
+        }];
+        assert_eq!(
+            estimate_visible_copy_targets_bytes(&visible, &mut seen),
+            size_of::<VisibleCopyTarget>()
+        );
+        // A badge can still hold the payload after its source frame is evicted.
+        assert_eq!(
+            estimate_visible_copy_targets_bytes(&visible, &mut DiagnosticAllocations::default()),
+            size_of::<VisibleCopyTarget>() + counters + 8192
+        );
+    }
+
+    #[test]
     fn diagnostic_oversized_and_cross_cache_shared_frames() {
         use super::super::*;
         let p = Arc::new(fixture());
@@ -562,7 +652,7 @@ mod diagnostic_tests {
         let mut full = FullPrepCacheState::default();
         full.entries.push_back(entry.clone());
         full.oversized_entries.push_back(entry);
-        let result = prepared_cache_profile(&body, &full);
+        let result = prepared_cache_profile(&body, &full, &mut DiagnosticAllocations::default());
         let mut seen = DiagnosticAllocations::default();
         let body_bytes = seen.messages(&p);
         let frame_bytes = seen.frame(&frame);
@@ -579,7 +669,8 @@ mod diagnostic_tests {
         assert_eq!(result["total_estimate_bytes"], body_bytes + frame_bytes);
         body.entries.clear();
         full.entries.clear();
-        let oversized_only = prepared_cache_profile(&body, &full);
+        let oversized_only =
+            prepared_cache_profile(&body, &full, &mut DiagnosticAllocations::default());
         assert_eq!(
             oversized_only["total_estimate_bytes"],
             body_bytes + frame_bytes

@@ -85,7 +85,8 @@ fn hosted_swarm_waits_never_number_prompts_or_expose_wait_ids() {
     after.push(DisplayMessage::user("next prompt"));
     for width in [24, 100] {
         let body = assert_dm_rebuild_matches_full(before.clone(), after.clone(), width);
-        assert_eq!(body.user_prompt_texts, ["next prompt"]);
+        assert_eq!(body.user_prompt_texts.len(), 1);
+        assert_eq!(body.user_prompt_texts[0].as_ref(), "next prompt");
         assert_eq!(
             body.message_boundaries[0].wrapped_len,
             body.message_boundaries[1].wrapped_len

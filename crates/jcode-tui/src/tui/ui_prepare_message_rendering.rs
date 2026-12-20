@@ -55,7 +55,7 @@ pub(super) fn render_message_into(
             } else {
                 msg.user_row_text(config.show_raw_requests)
             };
-            acc.user_prompt_texts.push(visible.to_string());
+            acc.user_prompt_texts.push(Arc::from(visible.as_ref()));
             let distance = ctx.total_prompts + ctx.pending_count + 1 - acc.prompt_num;
             let num_color = rainbow_prompt_color(distance);
             let displayed_prompt_num = acc.prompt_num + ctx.prompt_number_offset;

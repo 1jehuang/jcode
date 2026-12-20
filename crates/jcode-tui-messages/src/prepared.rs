@@ -37,7 +37,8 @@ pub enum ImageRegionRender {
 #[derive(Clone, Debug)]
 pub struct CopyTarget {
     pub kind: CopyTargetKind,
-    pub content: String,
+    /// Exact clipboard payload, shared by the section, shifted frame and visible badge.
+    pub content: Arc<str>,
     pub start_line: usize,
     pub end_line: usize,
     pub badge_line: usize,
@@ -87,8 +88,8 @@ pub struct PreparedMessages {
     /// Wrapped line indices where a user prompt line ends, exclusive.
     pub wrapped_user_prompt_ends: Vec<usize>,
     /// Flattened user prompt text in display order, used by prompt preview without
-    /// scanning display_messages on every frame.
-    pub user_prompt_texts: Vec<String>,
+    /// scanning display_messages or copying prompt bytes on every frame.
+    pub user_prompt_texts: Vec<Arc<str>>,
     /// Pre-scanned image regions computed once, not every frame.
     pub image_regions: Vec<ImageRegion>,
     /// Line ranges for edit tool messages.
@@ -143,7 +144,7 @@ pub struct PreparedChatFrame {
     pub wrapped_user_indices: Vec<usize>,
     pub wrapped_user_prompt_starts: Vec<usize>,
     pub wrapped_user_prompt_ends: Vec<usize>,
-    pub user_prompt_texts: Vec<String>,
+    pub user_prompt_texts: Vec<Arc<str>>,
     pub image_regions: Vec<ImageRegion>,
     pub edit_tool_ranges: Vec<EditToolRange>,
     pub copy_targets: Vec<CopyTarget>,

@@ -1361,7 +1361,7 @@ struct BodyAcc {
     line_raw_overrides: Vec<Option<WrappedLineMap>>,
     line_copy_offsets: Vec<usize>,
     user_line_indices: Vec<usize>,
-    user_prompt_texts: Vec<String>,
+    user_prompt_texts: Vec<Arc<str>>,
     edit_tool_line_ranges: Vec<(usize, String, usize, usize, bool)>,
     copy_targets: Vec<RawCopyTarget>,
     /// One entry per rendered message, in order: `(msg_hash, lines_len_after,
@@ -2054,7 +2054,7 @@ fn prepare_streaming_cached(
             };
             CopyTarget {
                 kind: target.kind,
-                content: target.content,
+                content: target.content.into(),
                 start_line: wrapped_row(target.start_raw_line),
                 end_line: wrapped_row(target.end_raw_line),
                 badge_line: wrapped_row(target.badge_raw_line),
@@ -2252,7 +2252,7 @@ fn wrap_lines(
     lines: Vec<Line<'static>>,
     line_copy_offsets: &[usize],
     user_line_indices: &[usize],
-    user_prompt_texts: &[String],
+    user_prompt_texts: &[Arc<str>],
     width: u16,
 ) -> PreparedMessages {
     let full_width = width.saturating_sub(1) as usize;
@@ -2367,7 +2367,7 @@ fn wrap_lines_with_map(
     line_raw_overrides: &[Option<WrappedLineMap>],
     line_copy_offsets: &[usize],
     user_line_indices: &[usize],
-    user_prompt_texts: &[String],
+    user_prompt_texts: &[Arc<str>],
     width: u16,
     edit_ranges: &[(usize, String, usize, usize, bool)],
     copy_ranges: &[RawCopyTarget],
@@ -2490,7 +2490,7 @@ fn wrap_lines_with_map(
             .unwrap_or(start_line);
         copy_targets.push(CopyTarget {
             kind: target.kind.clone(),
-            content: target.content.clone(),
+            content: Arc::from(target.content.as_str()),
             start_line,
             end_line,
             badge_line,

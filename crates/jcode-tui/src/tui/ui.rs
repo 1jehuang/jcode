@@ -667,7 +667,7 @@ pub(crate) struct VisibleCopyTarget {
     pub key: char,
     pub kind_label: String,
     pub copied_notice: String,
-    pub content: String,
+    pub content: Arc<str>,
     /// Screen cells occupied by the rendered shortcut badge in the latest frame.
     pub badge_rect: Option<Rect>,
 }

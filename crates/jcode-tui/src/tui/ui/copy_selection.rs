@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
 use super::display_width::{
@@ -385,9 +386,9 @@ fn copy_selection_text_with_math_targets(
                 abs_line: last_line,
                 column: last_col,
             };
-            parts.push(copy_segment_text(snapshot, cursor, normal_end)?);
+            parts.push(Cow::Owned(copy_segment_text(snapshot, cursor, normal_end)?));
         }
-        parts.push(target.content.clone());
+        parts.push(Cow::Borrowed(target.content.as_ref()));
         cursor = crate::tui::CopySelectionPoint {
             pane: cursor.pane,
             abs_line: target.end_line,
@@ -398,7 +399,7 @@ fn copy_selection_text_with_math_targets(
     if (cursor.abs_line, cursor.column) <= (end.abs_line, end.column)
         && cursor.abs_line < snapshot.wrapped_plain_line_count()
     {
-        parts.push(copy_segment_text(snapshot, cursor, end)?);
+        parts.push(Cow::Owned(copy_segment_text(snapshot, cursor, end)?));
     }
     Some(parts.join("\n"))
 }
@@ -547,7 +548,7 @@ mod tests {
             edit_tool_ranges: Vec::new(),
             copy_targets: vec![CopyTarget {
                 kind: CopyTargetKind::Math { display: true },
-                content: "$$\nx^2 + \\alpha\n$$".to_string(),
+                content: "$$\nx^2 + \\alpha\n$$".into(),
                 start_line: 1,
                 end_line: 4,
                 badge_line: 1,
