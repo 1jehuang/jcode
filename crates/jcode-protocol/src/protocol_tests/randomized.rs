@@ -85,6 +85,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             continue_on_disconnect,
             terminal_env: Vec::new(),
             client_name: None,
+            mcp_servers: Default::default(),
         };
         let decoded = parse_request_json(&serde_json::to_string(&req)?)?;
         let Request::Subscribe {
@@ -107,6 +108,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
             continue_on_disconnect: decoded_continue_on_disconnect,
             terminal_env: _,
             client_name: _,
+            mcp_servers: _,
         } = decoded
         else {
             return Err(anyhow!("expected randomized Subscribe"));

@@ -1,5 +1,42 @@
 use super::*;
 
+#[tokio::test]
+async fn retired_mcp_registration_cannot_restore_removed_tools() {
+    let registry = Registry::empty();
+    let manager = Arc::new(RwLock::new(crate::mcp::McpManager::with_config(
+        crate::mcp::McpConfig::default(),
+    )));
+    let retired: Arc<dyn Tool> = Arc::new(mcp::McpManagementTool::new(manager.clone()));
+    let current: Arc<dyn Tool> = Arc::new(mcp::McpManagementTool::new(manager.clone()));
+    registry.register("mcp".into(), current.clone()).await;
+    let catalog = collision_catalog();
+    let fresh = || crate::mcp::create_mcp_tools_from_cached_many(&catalog, manager.clone());
+    assert!(
+        !registry
+            .refresh_mcp_tools_inner(fresh(), &["server-a".into()], true, Some(&retired),)
+            .await
+    );
+    assert!(
+        registry
+            .tool_names()
+            .await
+            .iter()
+            .all(|name| !name.starts_with("mcp__"))
+    );
+    assert!(
+        registry
+            .refresh_mcp_tools_inner(fresh(), &["server-a".into()], true, Some(&current),)
+            .await
+    );
+    assert!(
+        registry
+            .tool_names()
+            .await
+            .iter()
+            .any(|name| name.starts_with("mcp__"))
+    );
+}
+
 fn collision_catalog() -> Vec<(String, crate::mcp::McpToolDef)> {
     [("server-a", "query-docs"), ("server_a", "query_docs")]
         .into_iter()

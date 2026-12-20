@@ -909,3 +909,7 @@ done
         assert!(!reported.is_empty());
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "client_child_env_tests.rs"]
+mod client_child_env_tests;

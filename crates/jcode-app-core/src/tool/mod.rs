@@ -107,7 +107,7 @@ fn is_mcp_tool_name(name: &str) -> bool {
     name == "mcp" || name.starts_with("mcp__") || is_fixed_mcp_tool(name)
 }
 use std::sync::{LazyLock, RwLock as StdRwLock};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 pub(crate) use jcode_tool_core::intent_schema_property;
 pub use jcode_tool_core::{StdinInputRequest, Tool, ToolContext, ToolExecutionMode};
@@ -336,6 +336,7 @@ struct McpPolicyIndex {
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    mcp_manager: Arc<Mutex<Option<registry_mcp::RegisteredMcpManager>>>,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -348,6 +349,7 @@ pub struct Registry {
 pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    mcp_manager: Arc<Mutex<Option<registry_mcp::RegisteredMcpManager>>>,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -357,6 +359,7 @@ impl WeakRegistry {
         Some(Registry {
             tools: self.tools.upgrade()?,
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: Arc::clone(&self.mcp_manager),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         })
@@ -368,6 +371,7 @@ impl Clone for Registry {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: Arc::clone(&self.mcp_manager),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
@@ -381,6 +385,8 @@ mod registry_touched_paths;
 
 #[path = "registry_lifecycle.rs"]
 mod registry_lifecycle;
+
+mod registry_mcp;
 
 impl Registry {
     /// Desktop opts in through its inline response renderer capability.
@@ -406,6 +412,7 @@ impl Registry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: Arc::clone(&self.mcp_manager),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         }
@@ -441,6 +448,7 @@ impl Registry {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            mcp_manager: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
@@ -586,6 +594,7 @@ impl Registry {
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            mcp_manager: Arc::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
         };
@@ -1271,23 +1280,18 @@ impl Registry {
         fresh: Vec<(String, Arc<dyn Tool>)>,
         refreshed_servers: &[String],
     ) {
-        self.refresh_mcp_tools_inner(fresh, refreshed_servers, false)
+        self.refresh_mcp_tools_inner(fresh, refreshed_servers, false, None)
             .await;
     }
 
-    /// Like [`Self::refresh_mcp_tools`], for a single newly connected server.
-    /// The cached proxies advertised at spawn usually match the live catalog
-    /// exactly, and rebuilding every alias across ~400 tools for each of ~13
-    /// connections per session was most of a reload storm's CPU. When the
-    /// server's tools are already registered with identical identities and
-    /// definitions, nothing about the combined surface (and so no alias) can
-    /// change, so skip the rebuild. Removals still go through the full path.
+    /// Refresh one connected server, skipping identical cached definitions.
+    /// Rebuilding every alias for every server made reload storms CPU-bound.
     pub async fn refresh_connected_mcp_server(
         &self,
         fresh: Vec<(String, Arc<dyn Tool>)>,
         server: &str,
     ) {
-        self.refresh_mcp_tools_inner(fresh, std::slice::from_ref(&server.to_string()), true)
+        self.refresh_mcp_tools_inner(fresh, std::slice::from_ref(&server.to_string()), true, None)
             .await;
     }
 
@@ -1296,8 +1300,16 @@ impl Registry {
         fresh: Vec<(String, Arc<dyn Tool>)>,
         refreshed_servers: &[String],
         skip_if_unchanged: bool,
-    ) {
+        registration: Option<&Arc<dyn Tool>>,
+    ) -> bool {
         let mut tools = self.tools.write().await;
+        if registration.is_some_and(|expected| {
+            tools
+                .get("mcp")
+                .is_none_or(|current| !Arc::ptr_eq(current, expected))
+        }) {
+            return false;
+        }
         if skip_if_unchanged {
             let mut existing: Vec<(&str, &str)> = tools
                 .values()
@@ -1311,7 +1323,7 @@ impl Registry {
             existing.sort_unstable();
             incoming.sort_unstable();
             if existing == incoming && Self::mcp_tools_match(&tools, &fresh) {
-                return;
+                return true;
             }
         }
         let mut proxies: Vec<Arc<dyn Tool>> = tools
@@ -1341,6 +1353,7 @@ impl Registry {
         tools.retain(|_, tool| tool.mcp_identity().is_none());
         tools.extend(names.into_iter().zip(proxies));
         self.record_mcp_surface(&tools);
+        true
     }
 
     /// Atomically replace the MCP surface. Aliases depend on the complete set,
