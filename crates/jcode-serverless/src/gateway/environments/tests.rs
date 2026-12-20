@@ -99,6 +99,52 @@ async fn ordered_guests_concurrent_requests_and_disconnections_are_observations_
 }
 
 #[tokio::test]
+async fn receipt_capture_freezes_only_the_finishing_turn() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = fixture(root.path(), "receipt-account")?;
+    let id = "session_exec-history-receipt";
+    let scope = ctx.execution_scope(id);
+    let begin = |progress| {
+        with_live_progress(progress, async {
+            EnvironmentActivity::begin(&ctx, id).unwrap()
+        })
+    };
+    let progress = Arc::new(LiveProgress::default());
+    let activity = begin(progress.clone()).await;
+    let online = Arc::new(AtomicBool::new(true));
+    let start =
+        || EnvironmentActivity::observe(&scope, Device("laptop".into()), &online, true).unwrap();
+    let job = start();
+    let seq = progress.snapshot().seq;
+    let receipt = EnvironmentActivity::capture_receipt(&scope, &progress).unwrap();
+    assert_eq!(receipt[0].state, State::Busy);
+
+    // The job finishes during persistence, before the stream's final flush.
+    drop(job);
+    assert_eq!(progress.snapshot().seq, seq);
+    assert_eq!(
+        progress.snapshot().execution_environments.as_ref(),
+        Some(&receipt)
+    );
+
+    let next = Arc::new(LiveProgress::default());
+    let current = begin(next.clone()).await;
+    assert!(Arc::ptr_eq(&activity, &current));
+    let state = || next.snapshot().execution_environments.as_ref().unwrap()[0].state;
+    assert_eq!(state(), State::Idle);
+    let job = start();
+    assert_eq!(state(), State::Busy);
+    // Even a stale capture must not detach the new reporter.
+    assert_eq!(
+        EnvironmentActivity::capture_receipt(&scope, &progress),
+        Some(receipt)
+    );
+    drop(job);
+    assert_eq!(state(), State::Idle);
+    Ok(())
+}
+
+#[tokio::test]
 async fn background_receipts_follow_the_same_scoped_chat_and_never_grant_authority() -> Result<()> {
     let root = tempfile::tempdir()?;
     let ctx = fixture(root.path(), "background-account")?;
