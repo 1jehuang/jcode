@@ -1,5 +1,5 @@
 {
-  "total": 123,
+  "total": 124,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
@@ -23,6 +23,7 @@
     "crates/jcode-provider-core/src/fingerprint_borrowed_tests.rs": 2,
     "crates/jcode-provider-gemini-runtime/src/request_body_tests.rs": 2,
     "crates/jcode-provider-openai-runtime/src/openai_owned_request_tests.rs": 2,
+    "crates/jcode-provider-openai/src/citations.rs": 1,
     "crates/jcode-sdk/src/launch_credential_links.rs": 1,
     "crates/jcode-serverless-tui/src/transcript/startup/tests.rs": 1,
     "crates/jcode-serverless/src/alloc_meter.rs": 9,
