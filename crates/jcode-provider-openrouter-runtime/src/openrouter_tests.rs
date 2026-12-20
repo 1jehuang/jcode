@@ -1350,33 +1350,13 @@ fn spawn_single_response_models_server(body: &'static str) -> (String, mpsc::Rec
 }
 
 fn spawn_single_response_chat_server() -> (String, mpsc::Receiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider server");
-    let addr = listener.local_addr().expect("fake provider addr");
-    let (request_tx, request_rx) = mpsc::channel();
-
-    std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept fake provider request");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("set read timeout");
-        let mut request = vec![0u8; 16384];
-        let n = stream.read(&mut request).unwrap_or(0);
-        let request = String::from_utf8_lossy(&request[..n]).into_owned();
-        let _ = request_tx.send(request);
-
-        let body = "data: [DONE]\n\n";
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream
-            .write_all(response.as_bytes())
-            .expect("write fake provider response");
-    });
-
-    (format!("http://{addr}/v1"), request_rx)
+    spawn_chat_server_with_body("data: [DONE]\n\n")
 }
+
+use compatible_usage_tests::spawn_chat_server_with_body;
+
+#[path = "compatible_usage_tests.rs"]
+mod compatible_usage_tests;
 
 #[test]
 fn direct_deepseek_profile_exposes_max_reasoning_effort() {
@@ -1420,6 +1400,7 @@ fn direct_zai_profile_applies_configured_effort_on_construction_and_model_switch
         .provider
         .openai_reasoning_effort
         .as_deref()
+        .or(Some("low"))
         .and_then(OpenRouterProvider::normalize_openai_reasoning_effort);
     assert_eq!(
         OpenRouterProvider::initial_reasoning_effort(None, Some("zai")),
@@ -3090,6 +3071,7 @@ fn midstream_transport_fault_emits_retry_rollback_before_replay() {
             Arc::new(Mutex::new(None)),
             "test-model".to_string(),
             false,
+            None,
         )
         .await;
 
@@ -3277,17 +3259,16 @@ fn named_profile_construction_reads_openai_reasoning_effort_config() {
 
     let provider =
         OpenRouterProvider::new_named_openai_compatible("custom", &config).expect("provider");
-    // The config default is only applied when openai_reasoning_effort is set;
-    // with no config value the provider starts with no effort but still
-    // supports setting one.
+    // Compatible profiles retain their low default when native effort is automatic.
     let initial = provider.reasoning_effort();
-    let configured = jcode_base::config::config()
+    if jcode_base::config::config()
         .provider
         .openai_reasoning_effort
-        .clone();
-    match configured {
-        Some(_) => assert!(initial.is_some(), "configured effort must be honored"),
-        None => assert_eq!(initial, None),
+        .is_none()
+    {
+        assert_eq!(initial.as_deref(), Some("low"));
+    } else {
+        assert!(initial.is_some(), "configured effort must be honored");
     }
     provider
         .set_reasoning_effort("max")

@@ -154,6 +154,14 @@ or both. User-originated and mixed reports are rejected unless the user explicit
 approved sharing them; agent-only technical observations do not need per-report
 approval. Jcode does not attach transcript content, repository files, or paths.
 
+On serverless, after the third prompt in each of the first two sessions, Jcode
+may invite you to ask the model to send feedback. Ignoring it sends no feedback.
+With telemetry enabled, confirmed user feedback from `maintainer_feedback`
+is saved under your serverless account instead of as a general telemetry event.
+The latest summary, optional details and optional explicit 1–5 rating are visible
+to maintainers on the admin dashboard's Accounts page. Sending feedback stops
+further invitations. `/feedback` remains a separate telemetry command.
+
 ### Todo Session Event
 
 This does not replace the todo counters added in migration 0021. Those live on

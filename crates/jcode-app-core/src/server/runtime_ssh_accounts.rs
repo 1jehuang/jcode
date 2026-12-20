@@ -53,6 +53,7 @@ async fn remove_account(
     if !matches!(provider, "claude" | "openai") {
         bail!("Provider does not support named account removal")
     }
+    let name = crate::auth::account_store::provider_account_name(provider, label);
     let mut reviews = REMOVALS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -67,7 +68,7 @@ async fn remove_account(
             (Instant::now(), provider.to_string(), label.to_string()),
         );
         return Ok(format!(
-            "Remove {provider} account {label} from the runtime host? This cannot be undone.\nConfirm: /account {provider} remove {label} confirm\nNothing was removed."
+            "Remove {provider} account {name} from the runtime host? This cannot be undone.\nConfirm: /account {provider} remove {name} confirm\nNothing was removed."
         ));
     }
     if !reviews
@@ -75,7 +76,7 @@ async fn remove_account(
         .is_some_and(|(_, p, l)| p == provider && l == label)
     {
         bail!(
-            "No matching removal review. First run /account {provider} remove {label}. Nothing was removed."
+            "No matching removal review. Review the account in /account first. Nothing was removed."
         )
     }
     match provider {
@@ -86,7 +87,7 @@ async fn remove_account(
     reviews.remove(session);
     crate::auth::AuthStatus::invalidate_cache();
     Ok(format!(
-        "Removed {provider} account {label} on runtime host."
+        "Removed {provider} account {name} on runtime host."
     ))
 }
 

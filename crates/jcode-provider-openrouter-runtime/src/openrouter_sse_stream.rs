@@ -1,7 +1,52 @@
 use super::*;
 use futures::Stream;
+use jcode_base::provider_activity::{self, AttemptUsage, UsageDestination};
+use jcode_provider_core::ServingAuth;
+use jcode_provider_core::attempt_tracker::while_consumer_open;
 use jcode_provider_openrouter::stream::OpenRouterStream;
 use std::pin::Pin;
+
+impl OpenRouterProvider {
+    pub(crate) fn usage_destination(&self, auth: &ProviderAuth) -> Option<UsageDestination> {
+        let method = access_method(auth, &self.api_base);
+        let id = self.profile_id.as_deref().unwrap_or("openai-compatible");
+        if !matches!(method, ServingAuth::ApiKey | ServingAuth::EntraId)
+            || provider_activity::subscription_profile(id)
+            || (id == "zai" && self.api_base.contains("/coding/"))
+            || jcode_base::model_pricing::api_base_is_local(&self.api_base)
+        {
+            return None;
+        }
+        let key = if self.builtin_azure {
+            "azure-openai".to_owned()
+        } else if self.supports_provider_features && self.profile_id.is_none() {
+            "openrouter".to_owned()
+        } else {
+            provider_activity::profile_source_key(id)
+        };
+        Some(UsageDestination::ApiKey(key))
+    }
+}
+
+fn access_method(auth: &ProviderAuth, api_base: &str) -> jcode_provider_core::ServingAuth {
+    use jcode_base::subscription_catalog::{DEFAULT_JCODE_API_BASE, JCODE_API_KEY_ENV};
+    match auth {
+        ProviderAuth::None { .. } => ServingAuth::NoAuth,
+        ProviderAuth::GrokCli { .. } => ServingAuth::Oidc,
+        ProviderAuth::AzureEntra { .. } => ServingAuth::EntraId,
+        ProviderAuth::AuthorizationBearer { label, .. }
+        | ProviderAuth::HeaderValue { label, .. }
+            if label == jcode_base::auth::muse::API_KEY_ENV
+                || (label.eq_ignore_ascii_case(JCODE_API_KEY_ENV)
+                    && api_base.trim_end_matches('/') == DEFAULT_JCODE_API_BASE) =>
+        {
+            ServingAuth::Subscription
+        }
+        ProviderAuth::AuthorizationBearer { .. } | ProviderAuth::HeaderValue { .. } => {
+            ServingAuth::ApiKey
+        }
+    }
+}
 
 fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static str {
     let lower = api_base.to_ascii_lowercase();
@@ -21,18 +66,37 @@ fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static 
     "Hint: check network connectivity, DNS/TLS, that the base URL includes the API version (usually /v1), and that the model exists on the provider."
 }
 
+const CREDIT_LIMIT_MESSAGE: &str = "this request requires more credits, or fewer max_tokens";
+
 /// Hint for a request the server answered with an error status. The network
 /// is working (a response came back), so connectivity advice would mislead:
 /// point at the key, the account balance, or the model instead.
-fn http_status_hint(status: u16, api_base: &str, model: &str) -> &'static str {
+fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'static str {
+    // Compatible endpoints disagree on the status for exhausted allowances.
+    // In particular, Qwen returns 403 even when authentication succeeded.
+    if matches!(status, 401 | 402 | 403 | 429) {
+        let lower = body.to_ascii_lowercase();
+        if is_exhausted_quota_error(&lower) {
+            return "Hint: the provider reports that your quota is exhausted. Check usage in the provider dashboard, wait for your quota to reset, or switch models or providers with /model.";
+        }
+        if status == 402 && lower.contains(CREDIT_LIMIT_MESSAGE) {
+            return "Hint: the requested output limit exceeds the available credits. Set JCODE_OPENROUTER_MAX_TOKENS to a smaller positive value, check the provider's credit balance, or switch models with /model.";
+        }
+    }
     let endpoint_hint = local_endpoint_troubleshooting_hint(api_base, model);
     let is_local = !endpoint_hint.starts_with("Hint: check network");
     match status {
-        401 | 403 => {
-            "Hint: the provider rejected the API key. Check that the key is valid and allowed to use this model, or switch to another provider with /model."
+        401 => {
+            "Hint: authentication failed. Check that the API key or sign-in for this endpoint is present and current, or switch providers with /model."
+        }
+        403 => {
+            "Hint: the provider denied access. Check whether your account or API key has permission to use this model and endpoint, or switch models with /model."
         }
         402 => {
-            "Hint: this is a billing limit, not a network problem. The key's balance or token allowance is used up: raise the limit or top up in the provider's dashboard, use another key, or switch to another provider with /model."
+            "Hint: the provider reported a billing limit. Check your credit balance and spending limits in the provider dashboard, or switch models or providers with /model."
+        }
+        429 => {
+            "Hint: the provider rate limited the request. Wait before trying again or switch models with /model."
         }
         // Local servers (Ollama, LM Studio) answer 404 for a model that is
         // not installed or loaded, which their own hint already explains.
@@ -46,6 +110,56 @@ fn http_status_hint(status: u16, api_base: &str, model: &str) -> &'static str {
         }
         _ => endpoint_hint,
     }
+}
+
+// Only the official Chat Completions endpoint may replace its own implicit
+// output limit. Explicit limits from the environment or extra_body always win.
+fn can_adjust_default_limit(api_base: &str, request: &Value) -> bool {
+    api_base == DEFAULT_API_BASE
+        && request.get("stream").and_then(Value::as_bool) == Some(true)
+        && ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+            .iter()
+            .all(|key| request.get(*key).is_none())
+}
+
+/// Parse only OpenRouter's rejection of an oversized output reservation, not
+/// arbitrary numbers in a billing error, echoed prompt, or streamed event.
+fn affordable_output_limit(body: &str) -> Option<u32> {
+    let Ok(response) = serde_json::from_str::<Value>(body) else {
+        return None;
+    };
+    let error = response.get("error")?;
+    if let Some(code) = error.get("code")
+        && code != 402
+        && code != "402"
+    {
+        return None;
+    }
+    let message = error.get("message")?.as_str()?.to_ascii_lowercase();
+    let (requested, rest) = message
+        .trim()
+        .strip_prefix(CREDIT_LIMIT_MESSAGE)?
+        .strip_prefix(". you requested up to ")?
+        .split_once(" tokens, but can only afford ")?;
+    let affordable = rest
+        .split_once(". ")
+        .map_or(rest, |(count, _)| count)
+        .trim_end_matches('.');
+    if !requested
+        .bytes()
+        .chain(affordable.bytes())
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let (Ok(requested), Ok(affordable)) = (requested.parse::<u32>(), affordable.parse::<u32>())
+    else {
+        // Out-of-range reservations cannot authorize a retry.
+        return None;
+    };
+    // Do not spend a tiny remaining allowance on a likely truncated answer,
+    // or reserve a large fraction of a new account's balance on a first chat.
+    (affordable >= 512 && affordable < requested).then_some(affordable.min(4096))
 }
 
 // ============================================================================
@@ -62,21 +176,29 @@ pub(super) async fn run_stream_with_retries(
     auth: ProviderAuth,
     send_openrouter_headers: bool,
     conversation_id: String,
-    request: Value,
+    mut request: Value,
     azure_responses: bool,
     tx: mpsc::Sender<Result<StreamEvent>>,
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    destination: Option<UsageDestination>,
 ) {
     let mut last_error = None;
     let mut next_retry_delay = None;
     let config = jcode_base::config::config();
     let max_retries = config.provider.max_retries.max(1);
+    let can_adjust_limit = max_retries > 1
+        && !azure_responses
+        && !responses_api
+        && can_adjust_default_limit(&api_base, &request);
     let retry_backoff_cap =
         std::time::Duration::from_secs(config.provider.retry_backoff_cap_secs.max(1));
 
     for attempt in 0..max_retries {
+        if tx.is_closed() {
+            return;
+        }
         if attempt > 0 {
             let delay = jcode_provider_core::retry_after::retry_delay(
                 attempt,
@@ -84,7 +206,9 @@ pub(super) async fn run_stream_with_retries(
                 next_retry_delay.take(),
             )
             .min(retry_backoff_cap);
-            tokio::time::sleep(delay).await;
+            if !jcode_provider_core::attempt_tracker::wait_to_retry(&tx, delay).await {
+                return;
+            }
             jcode_base::logging::info(&format!(
                 "Retrying API request using {} (attempt {}/{})",
                 auth.label(),
@@ -119,30 +243,55 @@ pub(super) async fn run_stream_with_retries(
             jcode_provider_core::fresh_transport_client()
         };
 
-        match stream_response(
+        let mut spend = AttemptUsage::new(
+            destination.clone(),
+            request["model"].as_str().unwrap_or(&model),
+            request["service_tier"].as_str(),
+        );
+        let result = stream_response(
             attempt_client,
             api_base.clone(),
             auth.clone(),
             send_openrouter_headers,
             &conversation_id,
-            &request,
+            &mut request,
+            can_adjust_limit && attempt == 0,
             azure_responses,
-            attempt_tx,
+            attempt_tx.clone(),
             Arc::clone(&provider_pin),
             model.clone(),
             responses_api,
+            &mut spend,
         )
-        .await
-        {
+        .await;
+        // A stream can end at EOF, on cancellation, or with a retryable
+        // transport error after reporting real usage. Never carry it over.
+        if let Some(receipt) = spend.finish().await {
+            // Order an EOF/error receipt after this attempt's counters and
+            // before the tracker can publish a rollback to its consumer.
+            if attempt_tx.send(Ok(receipt)).await.is_err() {
+                jcode_base::logging::debug("Compatible receipt consumer disconnected");
+            }
+        }
+        drop(attempt_tx);
+        match result {
             Ok(()) => {
                 let _ = attempt_guard.finish().await;
                 return;
             }
             Err(e) => {
-                let saw_output = attempt_guard.finish().await;
+                let Some(saw_output) = attempt_guard
+                    .finish_checked(&tx, Some(&format!("{e:#}")))
+                    .await
+                else {
+                    return;
+                };
                 // Full anyhow chain ({:#}) so a `.context(...)`-wrapped transport
                 // cause (e.g. TLS BadRecordMac) is visible to the classifier.
-                if retryable_stream_failure(&e) && attempt + 1 < max_retries {
+                // A corrected POST is the last attempt, even if it encounters
+                // a transport error after the provider started producing output.
+                let adjusted_limit = can_adjust_limit && request.get("max_tokens").is_some();
+                if !adjusted_limit && retryable_stream_failure(&e) && attempt + 1 < max_retries {
                     if saw_output {
                         // Partial output already reached the consumer; tell it
                         // to discard the partial attempt so the retried
@@ -195,12 +344,14 @@ async fn stream_response(
     auth: ProviderAuth,
     send_openrouter_headers: bool,
     conversation_id: &str,
-    request: &Value,
+    request: &mut Value,
+    can_adjust_limit: bool,
     azure_responses: bool,
     tx: mpsc::Sender<Result<StreamEvent>>,
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    spend: &mut AttemptUsage,
 ) -> Result<()> {
     use jcode_message_types::ConnectionPhase;
     let _ = tx
@@ -242,49 +393,71 @@ async fn stream_response(
     req = apply_opencode_session_header(req, &api_base, conversation_id);
     req = apply_grok_cli_turn_headers(req, &auth, &model, conversation_id);
 
-    let response = jcode_provider_core::transport::send_with_initial_response_timeout(
-        req.json(request),
-        stream_idle_timeout,
-    )
-    .await
-    .with_context(|| {
-        let hint = if azure_responses {
+    // Clone only headers and transport, before serializing the (possibly very
+    // large) conversation. Taking this builder makes the correction single-use.
+    let mut adjustment = can_adjust_limit.then(|| req.try_clone()).flatten();
+    let response = loop {
+        let send = jcode_provider_core::transport::send_with_initial_response_timeout(
+            req.json(request),
+            stream_idle_timeout,
+        );
+        // Auth above can persist rotated credentials. Cancel the network wait,
+        // not the credential commit, if the request owner goes away.
+        let Some(response) = while_consumer_open(&tx, send).await else {
+            return Ok(());
+        };
+        let response = response.with_context(|| {
+            let hint = if azure_responses {
+                "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
+            } else {
+                local_endpoint_troubleshooting_hint(&api_base, &model)
+            };
+            format!(
+                "Failed to send {request_kind} request\n  endpoint: {url}\n  model: {model}\n  auth: {}\n{hint}",
+                auth.label()
+            )
+        })?;
+
+        let connect_ms = connect_start.elapsed().as_millis();
+        jcode_base::logging::info(&format!(
+            "HTTP connection established in {}ms (status={})",
+            connect_ms,
+            response.status()
+        ));
+
+        if response.status().is_success() {
+            break response;
+        }
+        let status = response.status();
+        let same_endpoint = response.url().as_str() == url;
+        let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
+        let Some(body) = while_consumer_open(
+            &tx,
+            jcode_base::util::http_error_body(response, "HTTP error"),
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        if status == reqwest::StatusCode::PAYMENT_REQUIRED
+            && same_endpoint
+            && retry_after.is_none()
+            && let Some(retry) = adjustment.take()
+            && let Some(limit) = affordable_output_limit(&body)
+            && jcode_provider_core::recovery::turn_stop(&body).is_none()
+            && !tx.is_closed()
+        {
+            jcode_base::logging::info(&format!(
+                "OpenRouter declined the default output limit, retrying once with max_tokens={limit}"
+            ));
+            request["max_tokens"] = Value::from(limit);
+            req = retry;
+            continue;
+        }
+        let hint = if azure_responses && !matches!(status.as_u16(), 401..=403 | 429 | 500..=599) {
             "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
         } else {
-            local_endpoint_troubleshooting_hint(&api_base, &model)
-        };
-        format!(
-            "Failed to send {request_kind} request\n  endpoint: {}\n  model: {}\n  auth: {}\n{}",
-            url,
-            model,
-            auth.label(),
-            hint
-        )
-    })?;
-
-    let connect_ms = connect_start.elapsed().as_millis();
-    jcode_base::logging::info(&format!(
-        "HTTP connection established in {}ms (status={})",
-        connect_ms,
-        response.status()
-    ));
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
-        let body = jcode_base::util::http_error_body(response, "HTTP error").await;
-        let hint = if azure_responses {
-            match status.as_u16() {
-                401 | 402 | 403 | 500..=599 => http_status_hint(status.as_u16(), &api_base, &model),
-                429 => {
-                    "Hint: Azure rate limited the request; jcode will retry before returning this error."
-                }
-                _ => {
-                    "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
-                }
-            }
-        } else {
-            http_status_hint(status.as_u16(), &api_base, &model)
+            http_status_hint(status.as_u16(), &api_base, &model, &body)
         };
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!(
@@ -298,8 +471,20 @@ async fn stream_response(
             ),
             retry_after,
         ));
-    }
+    };
 
+    // Use the resolved auth for this exact POST. Looking up the profile or
+    // environment again could report a later edit or a different session.
+    if tx
+        .send(Ok(StreamEvent::ServingRoute {
+            model: request["model"].as_str().unwrap_or(&model).to_owned(),
+            auth_method: access_method(&auth, &api_base),
+        }))
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
     let _ = tx
         .send(Ok(StreamEvent::ConnectionPhase {
             phase: ConnectionPhase::WaitingForResponse,
@@ -331,10 +516,18 @@ async fn stream_response(
 
     let mut saw_message_end = false;
     loop {
-        let event = match tokio::time::timeout(stream_idle_timeout, stream.next()).await {
+        let Some(next) = while_consumer_open(
+            &tx,
+            tokio::time::timeout(stream_idle_timeout, stream.next()),
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        let event = match next {
             Ok(Some(Ok(event))) => event,
             Ok(Some(Err(e))) => anyhow::bail!(
-                "OpenAI-compatible stream error\n  endpoint: {}\n  model: {}\n  auth: {}\n  error: {}",
+                "OpenAI-compatible stream error\n  endpoint: {}\n  model: {}\n  auth: {}\n  error: {:#}",
                 url,
                 model,
                 auth.label(),
@@ -356,6 +549,15 @@ async fn stream_response(
                 );
             }
         };
+        spend.observe(&event);
+        if matches!(
+            event,
+            StreamEvent::MessageEnd { .. } | StreamEvent::Error { .. }
+        ) && let Some(receipt) = spend.finish().await
+            && tx.send(Ok(receipt)).await.is_err()
+        {
+            return Ok(());
+        }
         if azure_responses {
             if let StreamEvent::Error {
                 message,
@@ -368,7 +570,8 @@ async fn stream_response(
                 saw_message_end = true;
             }
         }
-        if tx.send(Ok(event)).await.is_err() {
+        let failed = matches!(event, StreamEvent::Error { .. });
+        if tx.send(Ok(event)).await.is_err() || failed {
             return Ok(());
         }
         if saw_message_end {
@@ -410,12 +613,16 @@ impl std::error::Error for AzureResponseFailure {
 }
 
 fn retryable_stream_failure(error: &anyhow::Error) -> bool {
+    let lower = format!("{error:#}").to_ascii_lowercase();
+    if jcode_provider_core::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
     if let Some(failure) = error.downcast_ref::<AzureResponseFailure>() {
         return failure.retryable;
     }
     // Preserve the existing classifier and full transport context for every
     // non-Azure failure, including HTTP errors and reqwest body errors.
-    is_retryable_error(&format!("{error:#}").to_lowercase())
+    is_retryable_error(&lower)
 }
 
 fn azure_response_failure(message: &str, retry_after_secs: Option<u64>) -> anyhow::Error {
@@ -470,6 +677,10 @@ fn azure_response_failure(message: &str, retry_after_secs: Option<u64>) -> anyho
 #[path = "azure_retry_tests.rs"]
 mod azure_retry_tests;
 
+#[cfg(test)]
+#[path = "quota_tests.rs"]
+mod quota_tests;
+
 /// Extract the HTTP status code reported in a formatted provider error string.
 ///
 /// Error strings produced in this module embed the status as `status: <code>`
@@ -487,7 +698,7 @@ fn parsed_http_status(error_str: &str) -> Option<u16> {
     }
 }
 
-/// Whether a (lowercased) 429 body says the account's allowance is used up,
+/// Whether a lowercased response says the account's allowance is used up,
 /// as opposed to asking the client to slow down.
 fn is_exhausted_quota_error(error_str: &str) -> bool {
     [
@@ -495,8 +706,10 @@ fn is_exhausted_quota_error(error_str: &str) -> bool {
         "free usage limit",
         "insufficient_quota",
         "insufficient quota",
+        "quota exhausted",
+        "quota has been exhausted",
         "exceeded your current quota",
-        "billing",
+        "billing_hard_limit_reached",
     ]
     .iter()
     .any(|marker| error_str.contains(marker))
@@ -516,11 +729,18 @@ fn is_retryable_error(error_str: &str) -> bool {
         // A 429 that reports an exhausted allowance is not a rate limit: the
         // same request fails identically until the plan changes. Retrying it
         // left `jcode run` silent for minutes on a free-tier limit.
-        Some(429) if is_exhausted_quota_error(error_str) => return false,
+        Some(429) if is_exhausted_quota_error(error_str) || error_str.contains("billing") => {
+            return false;
+        }
         Some(429 | 500..=599) => return true,
         _ => {}
     }
 
+    // A quota error embedded in a 200 SSE stream is never a cue to replay
+    // output, even though the surrounding context says "stream error".
+    if is_exhausted_quota_error(error_str) || error_str.contains(CREDIT_LIMIT_MESSAGE) {
+        return false;
+    }
     jcode_provider_core::is_transient_transport_error(error_str)
         || error_str.contains("stream error")
         || error_str.contains("eof")
@@ -575,7 +795,7 @@ mod tests {
 
     #[test]
     fn server_error_hint_points_at_provider_not_network() {
-        let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3");
+        let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3", "");
         assert!(hint.contains("overloaded"), "{hint}");
         assert!(!hint.contains("check network"), "{hint}");
     }
@@ -649,24 +869,26 @@ mod tests {
     /// not send the user to check their network.
     #[test]
     fn status_hint_names_billing_for_402_not_network() {
-        let hint = http_status_hint(402, "https://apiduck.servepics.com/v1", "glm-5.3");
+        let hint = http_status_hint(402, "https://apiduck.servepics.com/v1", "glm-5.3", "");
         assert!(hint.contains("billing limit"), "{hint}");
         assert!(hint.contains("/model"), "{hint}");
         assert!(!hint.contains("network connectivity"), "{hint}");
 
         for status in [401u16, 403] {
-            let hint = http_status_hint(status, "https://api.example.com/v1", "m");
+            let hint = http_status_hint(status, "https://api.example.com/v1", "m", "");
             assert!(hint.contains("API key"), "{status}: {hint}");
             assert!(!hint.contains("network connectivity"), "{status}: {hint}");
         }
-        assert!(http_status_hint(404, "https://api.example.com/v1", "m").contains("/v1"));
+        assert!(http_status_hint(404, "https://api.example.com/v1", "m", "").contains("/v1"));
         // Local servers keep their own advice (e.g. `ollama pull` for a 404).
         assert!(
-            http_status_hint(404, "http://localhost:11434/v1", "llama3.2").contains("ollama pull")
+            http_status_hint(404, "http://localhost:11434/v1", "llama3.2", "")
+                .contains("ollama pull")
         );
         // Server errors keep the endpoint-specific advice.
         assert!(
-            http_status_hint(503, "http://localhost:11434/v1", "llama3.2").contains("ollama serve")
+            http_status_hint(503, "http://localhost:11434/v1", "llama3.2", "")
+                .contains("ollama serve")
         );
     }
 }

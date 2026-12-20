@@ -506,7 +506,11 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(screen.contains("Hibernated"));
-        assert!(screen.contains("private mem"));
+        let state = &app.idle_hibernation;
+        assert_eq!(
+            screen.contains("private mem"),
+            state.rss_before.is_some() && state.rss_after.is_some()
+        );
         let snapshot = app.hibernation_frame().unwrap().clone();
         app.enter_idle_hibernation(Some(&Buffer::empty(Rect::new(0, 0, 5, 5))));
         assert_eq!(app.hibernation_frame().unwrap(), &snapshot);
@@ -606,6 +610,16 @@ mod tests {
             assert_eq!(response["state"], "hibernated");
             assert_eq!(response["hibernation_count"], 1);
             assert_eq!(response["wake_count"], 0);
+        }
+    }
+
+    #[test]
+    fn idle_hibernation_notice_omits_memory_without_both_samples() {
+        for (before, after) in [(None, None), (Some(1), None), (None, Some(1))] {
+            assert_eq!(
+                hibernation_notice(before, after),
+                "💤 Hibernated · type to resume"
+            );
         }
     }
 

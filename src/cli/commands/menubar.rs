@@ -164,14 +164,8 @@ pub fn ensure_menubar_helper_running() {
     };
     let pid_path = dir.join("menubar.pid");
 
-    // If a recorded helper PID is still alive, do nothing.
-    if let Ok(raw) = std::fs::read_to_string(&pid_path)
-        && let Ok(pid) = raw.trim().parse::<u32>()
-        && crate::platform::is_process_running(pid)
-    {
-        return;
-    }
-
+    // Keep writing the PID for older clients, but never trust it as proof
+    // of a live helper: macOS can reuse it after a restart or OS update.
     // Legacy helpers: older jcode builds anchored the singleton lock to
     // `$HOME`/`$JCODE_HOME`, so a helper started under an overridden HOME holds
     // a different lock and pid file than ours. Another process's environment is
@@ -327,7 +321,7 @@ fn env_truthy(key: &str) -> bool {
 /// - A `$HOME` that differs from the passwd home is a sandbox (a process with a
 ///   foreign HOME must not own the user's menu bar).
 /// - No override (or an override equal to the real home) is the real user.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn is_menubar_sandbox(
     test_session: bool,
     temp_server: bool,
@@ -526,7 +520,7 @@ mod macos {
             return;
         }
 
-        // Enforce a single live menu bar helper. The pid-file fast path in
+        // Enforce a single live menu bar helper. The process check in
         // `ensure_menubar_helper_running` is best-effort and can race or be
         // bypassed entirely (e.g. a self-dev `target/.../jcode` and the
         // installed `~/.local/bin/jcode` both spawn helpers, or a reload
