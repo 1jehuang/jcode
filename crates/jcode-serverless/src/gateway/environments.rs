@@ -192,6 +192,21 @@ impl EnvironmentActivity {
         }
     }
 
+    /// Rebind liveness only for already visited native targets. A replacement
+    /// socket need not receive a tool before it can be shown as online. Never
+    /// create rows here or use native presence for direct phone chats.
+    pub fn refresh_native(scope: &str, live: &HashMap<ExecutionTarget, Weak<AtomicBool>>) {
+        if let Some(activity) = Self::lookup(scope) {
+            let mut history = activity.history.lock().unwrap_or_else(|e| e.into_inner());
+            if history.mobile.is_none() {
+                for (key, usage) in &mut history.rows {
+                    usage.online = Some(live.get(key).cloned().unwrap_or_default());
+                }
+                history.publish();
+            }
+        }
+    }
+
     /// An idle visit records a successful explicit switch. For an actual
     /// request, the returned guard follows that request through cancellation,
     /// concurrent tools, background adoption and eventual delivery.

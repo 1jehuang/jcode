@@ -127,16 +127,21 @@ pub(super) struct Request {
 }
 
 impl Client {
+    pub(super) fn activity_target(&self) -> Option<jcode_serverless::gateway::ExecutionTarget> {
+        use jcode_serverless::gateway::ExecutionTarget;
+        Some(match self.guest.get() {
+            Some(id) => ExecutionTarget::Sandbox(*id),
+            None => ExecutionTarget::Device(self.announced_name.clone()?),
+        })
+    }
+
     pub(super) fn observe(
         &self,
         session: &str,
         busy: bool,
     ) -> Option<jcode_serverless::gateway::ExecutionWork> {
-        use jcode_serverless::gateway::{EnvironmentActivity, ExecutionTarget};
-        let target = match self.guest.get() {
-            Some(id) => ExecutionTarget::Sandbox(*id),
-            None => ExecutionTarget::Device(self.announced_name.clone()?),
-        };
+        use jcode_serverless::gateway::EnvironmentActivity;
+        let target = self.activity_target()?;
         let parent = session
             .starts_with(SWARM_CHILD_PREFIX)
             .then(|| swarm_target(session).ok())
