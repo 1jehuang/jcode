@@ -27,7 +27,7 @@ impl BackgroundTaskManager {
         progress: BackgroundTaskProgress,
         event_kind: BackgroundTaskEventKind,
     ) -> Result<Option<TaskStatusFile>> {
-        let _progress_update_guard = self.progress_updates.lock().await;
+        let _progress_update_guard = Arc::new(self.progress_updates.clone().lock_owned().await);
         let status_path = self.status_path_for(task_id);
         let Some(mut status) = self.read_status_file(&status_path).await else {
             return Ok(None);
@@ -73,7 +73,12 @@ impl BackgroundTaskManager {
             &mut status,
             progress_event_record(event_kind, progress.clone()),
         );
-        Self::write_status_file(&status_path, &status).await;
+        Self::write_status_file(
+            &status_path,
+            &status,
+            Some(Arc::clone(&_progress_update_guard)),
+        )
+        .await;
 
         Bus::global().publish(BusEvent::BackgroundTaskProgress(
             BackgroundTaskProgressEvent {

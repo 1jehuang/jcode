@@ -1,3 +1,5 @@
+include!("model_catalog_history_settings.rs");
+
 #[test]
 fn test_model_picker_preview_arrow_keys_navigate() {
     let mut app = create_test_app();
