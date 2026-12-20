@@ -322,9 +322,13 @@ impl SessionPicker {
         if !self.search_query.trim().is_empty() {
             filtered.sort_by_cached_key(|session_ref| {
                 std::cmp::Reverse(self.session_by_ref(*session_ref).map(|session| {
+                    let (complete, explicit, cloud) =
+                        self.transcript_search.identity_rank(&session.id);
                     (
-                        self.transcript_search.identity_rank(&session.id),
+                        explicit,
+                        cloud,
                         self.transcript_search.rank(&session.id),
+                        complete,
                     )
                 }))
             });

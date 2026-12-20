@@ -7,6 +7,8 @@ fn remote_account_fixture(label: &str) -> crate::protocol::AccountUsageSnapshot 
         primary_label: None,
         five_hour_ratio: None,
         secondary_label: None,
+        five_hour_resets_at: None,
+        seven_day_resets_at: None,
         seven_day_ratio: None,
         resets_at: None,
         error: None,

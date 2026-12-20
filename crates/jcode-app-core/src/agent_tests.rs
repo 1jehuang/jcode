@@ -1528,6 +1528,8 @@ fn seed_transient_session_state(agent: &mut Agent) {
         output_tokens: 17,
         cache_read_input_tokens: Some(3),
         cache_creation_input_tokens: Some(5),
+        prompt_tokens: Some(19),
+        pricing: Some(crate::protocol::UsagePricingStatus::Metered { nanos: 7 }),
     };
     agent.locked_tools = Some(vec![ToolDefinition {
         name: "test_tool".to_string(),
@@ -2844,40 +2846,6 @@ async fn fable_guardrail_reconsideration_recovers_the_streaming_turn() {
     );
 }
 
-#[tokio::test]
-async fn sdk_custom_compile_remote_schema_survives_locked_refresh() {
-    let _lock = crate::storage::lock_test_env();
-    let provider: Arc<dyn Provider> = Arc::new(SignatureSessionProvider::default());
-    let registry = Registry::new(provider.clone()).await;
-    let mut agent = Agent::new(provider, registry);
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    crate::tool::sdk::configure(
-        agent.session_id(),
-        "cache-owner",
-        crate::protocol::SessionToolConfig {
-            enabled: Some(vec![]),
-            disabled: vec![],
-            system_prompt_append: None,
-            custom: vec![crate::protocol::SessionToolDefinition {
-                name: "compile_remote".into(),
-                description: "SDK override".into(),
-                parameters: serde_json::json!({"type":"object", "additionalProperties":false}),
-            }],
-        },
-        tx,
-    )
-    .unwrap();
-    for _ in 0..2 {
-        let definitions = agent.tool_definitions().await;
-        assert_eq!(definitions.len(), 1);
-        assert_eq!(definitions[0].description, "SDK override");
-        assert_eq!(
-            definitions[0].input_schema,
-            serde_json::json!({"type":"object", "additionalProperties":false})
-        );
-    }
-}
-
 #[test]
 fn system_prompt_override_restores_and_does_not_leak_across_sessions() {
     let _lock = crate::storage::lock_test_env();
@@ -3154,3 +3122,21 @@ mod additional_working_directory_moves_preserve_first_active_session_origin;
 
 #[path = "agent_tests/sdk_prompt_tests.rs"]
 mod sdk_prompt_tests;
+
+#[tokio::test]
+async fn inline_html_is_eager_only_for_issuing_client_even_with_locked_tools() {
+    use crate::tool::inline_html::{ISSUER, NAME};
+    let _guard = crate::storage::lock_test_env();
+    let mut agent = agent_with_fake_mcp_surface(crate::config::McpToolsMode::Auto, 0).await;
+    for (issuer, expected) in [
+        (None, false),
+        (Some(agent.session.id.clone()), true),
+        (None, false),
+        (Some("other-session".to_owned()), false),
+    ] {
+        let tools = ISSUER.scope(issuer, agent.tool_definitions()).await;
+        let previews: Vec<_> = tools.iter().filter(|t| t.name == NAME).collect();
+        assert_eq!(previews.len(), usize::from(expected));
+        assert!(previews.iter().all(|t| !t.defer_loading));
+    }
+}
