@@ -59,11 +59,29 @@ pub(super) fn failed_user_tail(session: &crate::session::Session) -> bool {
     })
 }
 
-pub(super) fn pending_at_reload(id: &str, last: Option<&crate::session::StoredMessage>) -> bool {
-    let Some(m) = last else { return false };
+pub(super) fn pending_at_reload(id: &str, session: &crate::session::Session) -> bool {
+    let Some(m) = session.messages.last() else {
+        return false;
+    };
     match m.role {
         crate::message::Role::User => {
-            !m.has_context_display_role() && !super::runtime_upgrade::checkpointed_user_tail(id, m)
+            if m.has_context_display_role() || super::runtime_upgrade::checkpointed_user_tail(id, m)
+            {
+                return false;
+            }
+            // Older relays saved the input but not the quota rejection. An
+            // Active snapshot alone is not evidence of interrupted work, nor
+            // is the shared runtime marker of a different running daemon.
+            !crate::mobile_sync::pinned_hosted_subscription(session)
+                || crate::server::recent_reload_state(RELOAD_RESTORE_MARKER_MAX_AGE).is_some_and(
+                    |state| {
+                        state.pid == std::process::id()
+                            && matches!(
+                                state.phase,
+                                super::ReloadPhase::Starting | super::ReloadPhase::SocketReady
+                            )
+                    },
+                )
         }
         // A tool request at the tail never persisted its result.
         crate::message::Role::Assistant => m
@@ -104,7 +122,7 @@ pub(super) fn restored_session_was_interrupted(
         return false;
     }
     let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
-    let pending_turn = pending_at_reload(session_id, agent.messages().last());
+    let pending_turn = pending_at_reload(session_id, agent.session_for_history());
     let closed_pending_turn_during_reload =
         matches!(previous_status, crate::session::SessionStatus::Closed)
             && pending_turn

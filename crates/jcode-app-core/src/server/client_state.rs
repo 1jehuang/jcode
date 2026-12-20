@@ -719,8 +719,7 @@ fn session_interrupted_by_reload(session: &Session) -> bool {
     }
     let session_id = session.id.as_str();
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-    let pending_turn =
-        super::client_session::pending_at_reload(session_id, session.messages.last());
+    let pending_turn = super::client_session::pending_at_reload(session_id, session);
     let interrupted = matches!(session.status, SessionStatus::Crashed { .. })
         || (matches!(session.status, SessionStatus::Active) && pending_turn && marker_active)
         || (matches!(session.status, SessionStatus::Closed) && pending_turn && marker_active)
