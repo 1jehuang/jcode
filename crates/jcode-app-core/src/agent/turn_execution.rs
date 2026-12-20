@@ -1,3 +1,4 @@
+mod local_resume;
 #[path = "tool_unlock.rs"]
 mod tool_unlock;
 
@@ -15,34 +16,42 @@ mod session_lease_check;
 impl Agent {
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
-        let _turn = self.claim_server_turn()?;
+        self.run_once_with_attachments(user_message, Vec::new())
+            .await
+    }
+
+    pub async fn run_once_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<()> {
+        self.run_foreground(user_message, attachments, true)
+            .await
+            .map(|_| ())
+    }
+
+    /// `run --json` and plain `run` differ in rendering, not lifecycle.
+    /// Internal captures must not start a foreground telemetry turn.
+    async fn run_foreground(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+        print_output: bool,
+    ) -> Result<String> {
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+        self.append_user_context_message_with_display_role(user_message, attachments, None, false)?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
+        crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn(true).await.map(|_| ());
-        // `jcode run` uses this path, so headless turns fire the same
-        // lifecycle hooks as streaming turns (docs/HOOKS.md).
+        let result = self.run_turn_observed(&lease, print_output, None).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -57,30 +66,39 @@ impl Agent {
         user_message: &str,
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<String> {
-        let _turn = self.claim_server_turn()?;
+        self.run_once_capture_observed(user_message, display_role, None)
+            .await
+    }
+
+    pub(crate) async fn run_once_capture_observed(
+        &mut self,
+        user_message: &str,
+        display_role: Option<crate::session::StoredDisplayRole>,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message_with_display_role(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
+        self.append_user_context_message_with_display_role(
+            user_message,
+            Vec::new(),
             display_role,
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+            false,
+        )?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
-        self.run_turn(false).await
+        self.run_turn_observed(&lease, false, status).await
+    }
+
+    pub async fn run_once_capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<String> {
+        self.run_foreground(user_message, attachments, false).await
     }
 
     /// Run one conversation turn with streaming events via mpsc channel (per-client)
@@ -153,12 +171,31 @@ impl Agent {
         self.emit_context_messages_since(alert_start, &event_tx);
 
         let system_reminder = system_reminder.filter(|value| !value.trim().is_empty());
+        // The F2 client renders its own switch notice. Keep the instruction
+        // out of both the live context echo and the rendered transcript.
+        let local_resume = user_message.trim().is_empty()
+            && images.is_empty()
+            && system_reminder.as_deref() == Some(Self::LOCAL_RESUME_REMINDER);
+        if local_resume {
+            anyhow::ensure!(
+                self.uses_local_provider(),
+                "Local continuation requires a local provider"
+            );
+            anyhow::ensure!(
+                Self::local_resume_prompt(&self.session.messages).is_some(),
+                "Local continuation stopped: the request is missing or was already continued. Check the transcript before retrying."
+            );
+        }
         // A reminder-only turn (e.g. reload recovery) used to persist an empty
         // user message, so the model saw a blank prompt and asked about it.
         // Carry the reminder as the turn's message instead.
         let (user_message, system_reminder, display_role, continues_turn) = match system_reminder {
             Some(reminder) if user_message.trim().is_empty() && images.is_empty() => (
-                std::borrow::Cow::Owned(format!("[auto] {}", reminder.trim())),
+                std::borrow::Cow::Owned(if local_resume {
+                    reminder
+                } else {
+                    format!("[auto] {}", reminder.trim())
+                }),
                 None,
                 display_role.or(Some(crate::session::StoredDisplayRole::System)),
                 true,
@@ -182,9 +219,10 @@ impl Agent {
             continues_turn,
         )?;
         // Jarvis input already has a user echo (or a turn-start pickup).
-        if continues_turn
-            || display_role
-                .is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser)
+        if !local_resume
+            && (continues_turn
+                || display_role
+                    .is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser))
         {
             self.emit_context_messages_since(input_start, &event_tx);
         }
@@ -198,11 +236,12 @@ impl Agent {
             self.append_turn_system_reminder(&reminder)?;
             self.emit_context_messages_since(reminder_start, &event_tx);
         }
+        crate::session_metrics::record_turn(&self.session.id);
         crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -227,7 +266,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("failover");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -317,9 +356,14 @@ impl Agent {
         // turn, so it must not start a new model-usage turn.
         continues_turn: bool,
     ) -> Result<()> {
+        for (mime, data) in &images {
+            if mime.starts_with("video/") {
+                crate::message::video::validate(mime, data)?;
+            }
+        }
         let mut blocks: Vec<ContentBlock> = images
             .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+            .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
             .collect();
         let text = if continues_turn {
             user_message.to_string()
@@ -336,7 +380,7 @@ impl Agent {
 
         if blocks.len() > 1 {
             crate::logging::info(&format!(
-                "Agent received message with {} image(s)",
+                "Agent received message with {} attachment(s)",
                 blocks.len() - 1
             ));
         }
@@ -371,9 +415,9 @@ impl Agent {
 
     /// Fire the `turn_end` observer hook with turn outcome metadata.
     /// No-op (without building the payload) when the hook is not configured.
-    fn fire_turn_end_hook(
+    fn fire_turn_end_hook<T>(
         &self,
-        result: &Result<()>,
+        result: &Result<T>,
         started_at: Instant,
         start_message_index: usize,
     ) {
@@ -394,7 +438,9 @@ impl Agent {
             let snippet: String = text.chars().take(LAST_TEXT_LIMIT).collect();
             event = event.field("LAST_ASSISTANT_TEXT", snippet);
         }
-        if let Some(usage) = turn_token_usage_after(&self.session.messages, start_message_index) {
+        if !self.session.has_omitted_response_since(start_message_index)
+            && let Some(usage) = turn_token_usage_after(&self.session.messages, start_message_index)
+        {
             if let Some(value) = usage.prompt_tokens {
                 event = event.field("PROMPT_TOKENS", value.to_string());
             }
@@ -544,6 +590,16 @@ impl Agent {
         self.provider.prewarm(&tools, &prompt.static_part).await;
     }
 
+    pub(in crate::agent) fn add_inline_html(&self, tools: &mut Vec<ToolDefinition>) {
+        use crate::tool::{Tool, inline_html};
+        if inline_html::enabled(&self.session.id)
+            && self.validate_tool_allowed(inline_html::NAME).is_ok()
+            && !tools.iter().any(|tool| tool.name == inline_html::NAME)
+        {
+            tools.push(inline_html::InlineHtml.to_definition());
+        }
+    }
+
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
         if self
             .response_capability_changed
@@ -551,6 +607,25 @@ impl Agent {
         {
             self.invalidate_sdk_tools();
         }
+        use crate::tool::Tool;
+        let mut tools = self.cached_tool_definitions().await;
+        // Apply after the locked snapshot so another client resuming this
+        // session neither inherits nor misses the issuing client's renderer.
+        self.add_inline_html(&mut tools);
+        // Offer the client clock for Persistent, including API sessions that
+        // can no longer add hosted tools after compaction. The provider drops
+        // the function whenever it can use a native clock instead.
+        if self.provider.reasoning_effort().as_deref() == Some("persistent")
+            && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
+            && self.validate_tool_allowed("clock").is_ok()
+            && !tools.iter().any(|tool| tool.name == "clock")
+        {
+            tools.push(crate::tool::clock::Clock.to_definition());
+        }
+        tools
+    }
+
+    async fn cached_tool_definitions(&mut self) -> Vec<ToolDefinition> {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
@@ -726,9 +801,10 @@ impl Agent {
             .map(|names| names.iter().cloned().collect());
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
-        if sdk
-            .as_ref()
-            .is_some_and(|config| self.is_jarvis_root(config))
+        if (self.hosted_jarvis.is_some()
+            || sdk
+                .as_ref()
+                .is_some_and(|config| self.is_jarvis_root(config)))
             && let Some(swarm) = tools.iter_mut().find(|tool| tool.name == "swarm")
         {
             // Replace only the stock policy. Preserve a user's swarm-prompt.md
@@ -848,13 +924,14 @@ impl Agent {
     /// Announce MCP tools that became available after the tool list locked,
     /// by appending a note to the transcript before the next user message.
     ///
-    /// Only used on the fixed `mcp` search/call surface (providers
-    /// without native deferred loading, in any mode but `eager`). The cached
-    /// tool list must never change, so this appended note, which carries
-    /// each tool's input schema, is how the model learns about servers that
-    /// finished connecting mid-session. Each tool is announced once.
+    /// Only used on the fixed `mcp` search/call surface. Agents that own
+    /// their loop receive no local tools, so advertising local names would
+    /// tell them to call tools they cannot access (including on serverless).
     pub(crate) async fn announce_late_mcp_tools(&mut self) {
-        if self.mcp_tools_mode == crate::config::McpToolsMode::Eager || self.native_deferred_mcp() {
+        if self.provider.owns_agent_loop()
+            || self.mcp_tools_mode == crate::config::McpToolsMode::Eager
+            || self.native_deferred_mcp()
+        {
             return;
         }
         let current = self.build_filtered_tool_definitions_raw().await;
@@ -868,36 +945,20 @@ impl Agent {
         if fresh.is_empty() {
             return;
         }
+        // Kept deliberately terse: names only. Descriptions and schemas are
+        // fetched on demand through `mcp action=search`.
         let mut text = String::from(
-            "<system-reminder>\nNew MCP tools are available. They are not in your tool list. \
-             Before first use, get a tool's input_schema with mcp action=search (query: tool name), \
-             then call it with mcp action=call (server, tool, arguments).\n",
+            "<system-reminder>\nNew MCP tools are available. Not in your tool list: \
+             mcp action=search (query: name) for the schema, then mcp action=call.\n",
         );
         for tool in fresh.iter().take(MAX_ANNOUNCED_MCP_TOOLS) {
-            let (server, raw) = self
-                .registry
-                .mcp_identity_for_alias(&tool.name)
-                .unwrap_or_else(|| {
-                    let (server, raw) = split_mcp_dispatch_name(&tool.name);
-                    (server.to_string(), raw.to_string())
-                });
-            // Names and short descriptions only: schemas stay out of the
-            // transcript and are fetched on demand through `mcp search`.
-            let description = tool.description.trim();
-            let description = description.lines().next().unwrap_or_default();
-            let description = if description.chars().count() > MAX_ANNOUNCED_DESCRIPTION_CHARS {
-                let cut: String = description
-                    .chars()
-                    .take(MAX_ANNOUNCED_DESCRIPTION_CHARS)
-                    .collect();
-                format!("{}...", cut.trim_end())
-            } else {
-                description.to_string()
-            };
-            text.push_str(&format!(
-                "- {}: server: {server}  tool: {raw}  ({description})\n",
-                tool.name,
-            ));
+            let (split_server, split_raw) = split_mcp_dispatch_name(&tool.name);
+            match self.registry.mcp_identity_for_alias(&tool.name) {
+                Some((server, raw)) if server != split_server || raw != split_raw => {
+                    text.push_str(&format!("- {}: server: {server}  tool: {raw}\n", tool.name));
+                }
+                _ => text.push_str(&format!("- {}\n", tool.name)),
+            }
         }
         if fresh.len() > MAX_ANNOUNCED_MCP_TOOLS {
             text.push_str(&format!(
@@ -1265,85 +1326,6 @@ impl Agent {
         Ok(())
     }
 
-    /// Get conversation history for sync
-    pub fn get_history(&self) -> Vec<HistoryMessage> {
-        crate::session::render_messages(&self.session)
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect()
-    }
-
-    /// Borrow the in-memory session so history assembly need not re-read the
-    /// (possibly tens of MB) persisted snapshot.
-    pub(crate) fn session_for_history(&self) -> &crate::session::Session {
-        &self.session
-    }
-
-    pub fn get_history_and_rendered_images(
-        &self,
-    ) -> (Vec<HistoryMessage>, Vec<crate::session::RenderedImage>) {
-        let (messages, images) = crate::session::render_messages_and_images(&self.session);
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
-        (history, images)
-    }
-
-    pub fn get_history_and_rendered_images_with_compacted_history(
-        &self,
-        compacted_history_visible: usize,
-    ) -> (
-        Vec<HistoryMessage>,
-        Vec<crate::session::RenderedImage>,
-        Option<crate::session::RenderedCompactedHistoryInfo>,
-    ) {
-        let (messages, images, compacted_info) =
-            crate::session::render_messages_and_images_with_compacted_history(
-                &self.session,
-                compacted_history_visible,
-            );
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
-        (history, images, compacted_info)
-    }
-
-    pub fn get_tool_call_summaries(&self, limit: usize) -> Vec<crate::protocol::ToolCallSummary> {
-        crate::session::summarize_tool_calls(&self.session, limit)
-    }
-
     /// Start an interactive REPL
     pub async fn repl(&mut self) -> Result<()> {
         println!("J-Code - Coding Agent");
@@ -1432,14 +1414,17 @@ impl Agent {
     }
 }
 
+#[path = "turn_history.rs"]
+mod turn_history;
+
 #[path = "turn_usage.rs"]
 mod turn_usage;
 use turn_usage::turn_token_usage_after;
 #[path = "late_tool_announcements.rs"]
 mod late_tool_announcements;
 use late_tool_announcements::{
-    LATE_MCP_ANNOUNCEMENT_MARKER, LATE_SKILL_ANNOUNCEMENT_MARKER, MAX_ANNOUNCED_DESCRIPTION_CHARS,
-    MAX_ANNOUNCED_MCP_TOOLS, split_mcp_dispatch_name,
+    LATE_MCP_ANNOUNCEMENT_MARKER, LATE_SKILL_ANNOUNCEMENT_MARKER, MAX_ANNOUNCED_MCP_TOOLS,
+    split_mcp_dispatch_name,
 };
 
 #[cfg(test)]

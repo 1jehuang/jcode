@@ -83,6 +83,7 @@ pub fn restore_session_model(
     model: &str,
     provider_key: Option<&str>,
     route_api_method: Option<&str>,
+    allow_account_failover: bool,
 ) -> Result<SessionModelRestore> {
     let request = MultiProvider::model_switch_request_for_session_route(
         model,
@@ -91,6 +92,16 @@ pub fn restore_session_model(
     );
     let first_err = match set_model_with_auth_refresh(provider, &request) {
         Ok(()) => {
+            // Qualifying the request restores the right login, but the relay
+            // interprets a qualified *user* selection as a manual pin. Restore
+            // the original policy only on that same route, never on a model
+            // override, a healed credential, or a gateway's native provider.
+            if allow_account_failover
+                && !model.contains([':', '@'])
+                && let Some(method) = route_api_method
+            {
+                provider.set_account_failover_for(model, method, true);
+            }
             return Ok(SessionModelRestore {
                 request,
                 healed_route: None,

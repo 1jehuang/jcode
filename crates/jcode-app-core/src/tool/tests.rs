@@ -90,19 +90,6 @@ async fn antigravity_is_not_a_model_callable_tool() {
 }
 
 #[tokio::test]
-async fn maintainer_feedback_tool_is_registered() {
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
-    let registry = Registry::new(provider).await;
-    assert!(
-        registry
-            .tool_names()
-            .await
-            .iter()
-            .any(|name| name == "maintainer_feedback")
-    );
-}
-
-#[tokio::test]
 async fn test_tool_definitions_are_sorted() {
     // Create registry with mock provider
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
@@ -1832,6 +1819,10 @@ async fn only_the_known_open_world_tools_are_ineligible_for_openai_strict_mode()
 
 #[path = "tests/mcp_collision.rs"]
 mod mcp_collision;
+
+#[cfg(unix)]
+#[path = "tests/mcp_startup.rs"]
+mod mcp_startup;
 
 #[path = "tests/sdk.rs"]
 mod sdk_tests;

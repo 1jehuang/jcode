@@ -145,6 +145,36 @@ running turn total. One turn can make several requests as it uses tools. Replace
 live counters rather than summing events: providers may revise their counts while
 streaming. Older daemons may also repeat the last snapshot at completion.
 
+A remote agent may report only its final provider response. Its `token_usage`
+can include a valid price for **that response**. It does not cover earlier
+requests in the remote loop, so history omits the turn's token and cost totals.
+
+Cache counters are provider-specific. OpenAI includes cache reads in `input`,
+while Anthropic reports reads and writes separately. `cache_write_ttls`, when
+present, splits `cache_creation_input` into `five_minutes` and `one_hour` token
+counts. Do not add those counts to the write total. Missing counters are unknown,
+not zero. If write prices differ by TTL, an aggregate alone is not enough to
+price those writes.
+
+From bridge v1.17, `prompt_tokens` is the full prompt for this request,
+including reads and writes exactly once. Prefer it to inferring the transport
+from a model name. Optional `pricing` describes the same snapshot:
+
+- `{"status":"metered","nanos":"0"}` is an explicit zero estimate. Nanos are
+  billionths of one US dollar, encoded as a decimal string on the **public
+  bridge** and in TypeScript, and exposed as a `u64` in Rust.
+- `{"status":"unpriced"}` means the provider reported no usable price.
+- `{"status":"partial"}` means the snapshot is incomplete or ambiguous.
+  Required numeric fields can contain zero placeholders. Do not price them.
+
+An absent price is not zero. This is an API-equivalent estimate, not a
+subscription bill, provider-reported USD, or an instruction to update a ledger.
+The final receipt can arrive after the text ends. Both SDKs replace the latest
+request's usage, including a terminal partial snapshot. In history,
+`response_stats.prompt_tokens` and `response_stats.metered_cost_nanos` are
+independent turn **totals**. Each requires complete, non-overflowing coverage
+of its metric across all recorded assistant rounds.
+
 By default v1 uses numeric `input` and `output` on `token_usage`, whereas
 `tool_done.output` is text. Dispatch on `ev` before decoding event-specific
 fields. Raw JSON clients that need distinct field names can send
@@ -219,6 +249,36 @@ progress and does not dim a prerequisite-ready lane merely because its phase is
 later. This note describes the prerequisite gate, not the lane's lifecycle or
 other blockers.
 
+## Reviewing future directions
+
+When a write completes the last open todo, include `future_work` in **that same call**. This also applies to creating an already finished list. Compare the result to the original user request, not just the last subtask. Use `[]` when there is nothing left to suggest. Do not invent work. A missing review rejects the write before any item is marked complete.
+
+```json
+{
+  "update": [{"name": "Implement the change", "status": "completed"}],
+  "future_work": [
+    {"name": "Verify readback on the requested target", "relevance": "necessary"},
+    {"name": "Check the target logs for readback errors", "relevance": "related"},
+    {"name": "Compare other platforms", "relevance": "optional"}
+  ]
+}
+```
+
+The completed transcript shows **Future directions** below the lane rows. The default theme uses a plain cyan heading, blue item text and relevance labels colored by urgency:
+
+| Relevance | Default color | Follow-through |
+| --- | --- | --- |
+| `requested` | Red | The user explicitly asked for it. Jcode automatically adds a pending todo in a new phase. |
+| `necessary` | Orange | The work is essential to deliver the request. Jcode automatically adds it as a pending todo. |
+| `related` | Yellow | Authorized work that directly advances the request. Jcode automatically adds it as a pending todo. |
+| `optional` | Green | A nice-to-have stays a note, even after the other directions are completed. |
+
+Jcode adds all three actionable kinds to the same next phase during the completion write. Do not send a separate `add` call. In the example, both readback checks are already pending when the tool returns. The platform comparison stays a note. Changing auto-poke settings affects whether an unfinished checklist triggers another turn, not whether the todos are created.
+
+Complete and verify the new todos. Split independent work between the coordinator and swarm workers in lanes of comparable effort, not necessarily equal item counts. Keep dependent steps in order.
+
+Each direction's dot shows status separately: `●` for work added to the checklist, `○` for optional notes and `◌` for unqueued work, such as a direction held by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
+
 ## Cancelling a todo
 
 The active plan uses three statuses: `pending`, `in_progress`, and `completed`.
@@ -233,13 +293,15 @@ It does not count as successful completion. If another lane explicitly depends
 on that item, redirect its prerequisite to a replacement or explicitly clear
 that dependency before cancelling (or in the same edit).
 
-The cancellation history for a session lives at `todos/cancellations/<session-id>.json` under `JCODE_HOME`. It contains the item as it was before cancellation, the reason, and the timestamp.
+Cancellation history records the original item, reason, and timestamp under `JCODE_HOME/todos/cancellations/`. Local sessions use `<session-id>.json`. Hosted sessions use `tenants/<tenant>/<session-id>.json`, and gateway swarm workers use `workers/<worker-id>.json`. Sessions with the same name in different tenants have separate histories.
 
 When space is tight, the collapsed pinned todo view prioritizes rows with live workers before showing `+N more`. This is a display choice only. Expanding the list restores plan order, and scheduling and dependencies are unchanged.
 
 ## Pausing a todo
 
-A todo has no "blocked" state. An unfinished todo keeps receiving automatic continuation unless one of these applies:
+A todo has no "blocked" state. If the agent replies to two consecutive automatic reminders without calling a tool, Jcode stops sending reminders for that request. The original reply does not count. A tool call resets the count, even if it fails. The todo stays open, and a new message or `/poke` resumes work. Reminders do not grant permission to take actions that require approval.
+
+These conditions pause individual todos or goals independently of that [auto-poke limit](TODO_FOLLOWUP_CONFIGURATION.md#daemon-ownership):
 
 | Field | Level | Pauses until | Use for |
 | --- | --- | --- | --- |
@@ -280,3 +342,27 @@ Jcode's todo assessments record the feedback loop, its coverage, how directly it
 See the [todo tool implementation](../crates/jcode-app-core/src/tool/todo.rs).
 
 Portable downstream decoder fixtures for both wire formats are in [fixtures/bridge-v1](fixtures/bridge-v1/README.md).
+
+## Inline HTML previews (mobile and desktop)
+
+On mobile, send `"supports_inline_html":true` in the initial `hello` alongside
+`"client":"jcode-ios/2"` (or your own client name). Repeat on reconnect.
+Rust clients set `ConnectOptions.supports_inline_html` or
+`SshConnectOptions.supports_inline_html`. Omitted means off, even if the
+client name contains `inline_html_v1`. Only opt in with a sandboxed renderer.
+
+The bridge adds the private slash-delimited `inline_html_v1` marker to daemon
+`client_name`. The eager `inline_html` tool is available for the issuing
+connection's turn, not for other clients attached to the session. No separate
+capability frame or tool callback is needed.
+
+Match the top-level tool call to its successful result by call ID. Render the
+persisted input, e.g. `{"title":"Plot","html":"<canvas></canvas>"}`, on both
+live completion and history replay. Both fields are required nonblank strings.
+`html` is limited to 262144 UTF-8 bytes. The output is just `Interactive preview
+ready.` Never render partial, failed or unmatched calls. Unsupported clients
+can show a normal tool row.
+
+Treat HTML as untrusted even on replay. Isolate it from app data and native
+bridges in a sandbox with no network access, file access or external navigation.
+Display the title as plain text.

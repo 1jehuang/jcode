@@ -60,6 +60,17 @@ class H(BaseHTTPRequestHandler):
                     "todos": [{"id": "acceptance-open", "content": "Continue on cloud",
                                "status": "in_progress", "priority": "high", "confidence": "plausible"}],
                 })}}]
+        elif (CONTROL and "[jcode cloud]" in prompt and "acceptance-open" in flat
+              and not has_tool_result):
+            # A real model resumes the open task after reading the migration
+            # notice. Finishing it stops the unchanged-todo auto-poke loop, whose
+            # ten retries would otherwise scroll the TUI header out of view.
+            tool_calls = [{"id": "call_acceptance_todo_done", "type": "function", "function": {
+                "name": "todo", "arguments": json.dumps({
+                    "intent": "Finish the handed-off acceptance task on the cloud host",
+                    "todos": [{"id": "acceptance-open", "content": "Continue on cloud",
+                               "status": "completed", "priority": "high", "confidence": "plausible"}],
+                })}}]
         elif CONTROL and (match := re.search(r"\[e2e:hold:([a-z0-9_-]+)\]", prompt)):
             token = match.group(1)
             CONTROL.mkdir(parents=True, exist_ok=True)

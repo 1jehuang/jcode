@@ -19,8 +19,51 @@ impl Tool for EchoTool {
     }
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
+        if input["lost"] == true {
+            return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
+        }
         Ok(ToolOutput::new(input["text"].as_str().unwrap_or_default()))
     }
+}
+
+#[tokio::test]
+async fn batch_does_not_downgrade_a_missing_worker_receipt_to_partial_success() {
+    let registry = registry_with_batch_and_echo().await;
+    registry
+        .register("test_image".into(), Arc::new(ImageTool))
+        .await;
+    let mut error = registry
+        .execute(
+            "batch",
+            json!({"tool_calls":[
+                {"tool":"echo","parameters":{"text":"committed"}},
+                {"tool":"test_image","parameters":{"data":"sibling-image", "slow":true}},
+                {"tool":"echo","parameters":{"lost":true}},
+                {"tool":"echo","parameters":{"text":"must-not-run"}}
+            ]}),
+            test_context(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error.is::<crate::tool::remote_exec::UnknownToolOutcome>(),
+        "{error:#}"
+    );
+    assert!(error.to_string().contains("Successful subcalls: 2"));
+    assert!(!format!("{error:?}").contains("committed"));
+    let (text, blocks) = crate::agent::tool_error_result("batch", &mut error);
+    assert!(text.contains("committed"));
+    assert!(text.contains("Skipped:"));
+    assert!(!text.contains("must-not-run"));
+    assert!(
+        matches!(&blocks[1], crate::message::ContentBlock::Image { data, .. } if data == "sibling-image")
+    );
+    assert!(
+        matches!(&blocks[0], crate::message::ContentBlock::ToolResult {
+        content, is_error: Some(true), ..
+    } if content == &text)
+    );
 }
 
 fn test_context() -> ToolContext {

@@ -7,6 +7,7 @@
 
 pub mod budget;
 mod client;
+mod discovery;
 mod manager;
 pub mod oauth;
 pub mod pool;
