@@ -11,6 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+#[cfg(unix)]
+mod shared_stdio;
+
 /// Shared communication handle for an MCP server.
 /// Multiple sessions can hold clones of this and send concurrent requests.
 /// Request/response correlation by ID ensures no interference.
@@ -172,12 +175,17 @@ impl McpHandle {
 pub struct McpClient {
     handle: McpHandle,
     backend: Backend,
+    #[cfg(unix)]
+    relay: Option<shared_stdio::Relay>,
 }
 
 /// What actually carries the JSON-RPC messages for a client.
 enum Backend {
     /// Local child process speaking newline-delimited JSON over stdio.
     Stdio(Child),
+    /// Attached to an already initialized stdio child in a compatible daemon.
+    #[cfg(unix)]
+    Peer(tokio::task::AbortHandle),
     /// Remote server over Streamable HTTP or legacy SSE.
     Remote(super::remote::RemoteConnection),
 }
@@ -196,6 +204,19 @@ impl McpClient {
         name: String,
         config: &McpServerConfig,
         working_dir: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        Self::connect_inner(name, config, working_dir, false).await
+    }
+
+    pub(super) async fn connect_pooled(name: String, config: &McpServerConfig) -> Result<Self> {
+        Self::connect_inner(name, config, None, config.shared && config.is_stdio()).await
+    }
+
+    async fn connect_inner(
+        name: String,
+        config: &McpServerConfig,
+        working_dir: Option<&std::path::Path>,
+        #[cfg_attr(not(unix), allow(unused_variables))] pooled: bool,
     ) -> Result<Self> {
         if let Some(transport) = config.remote_transport() {
             return Self::connect_remote(name, config, transport).await;
@@ -217,9 +238,33 @@ impl McpClient {
             suppress_browser_launch(&mut env, &config.env);
         }
 
+        // An MCP child shared between terminals must not inherit a particular
+        // terminal's private routing. An explicitly configured value still wins.
+        #[cfg(unix)]
+        let listener = if pooled && !interactive {
+            shared_stdio::remove_private_routing(&mut env, &config.env);
+            match shared_stdio::elect(&name, config, &env).await {
+                Ok(shared_stdio::Endpoint::Peer(stream)) => {
+                    return Self::attach_peer(name, config, stream).await;
+                }
+                Ok(shared_stdio::Endpoint::Owner(listener)) => Some(listener),
+                Err(error) => {
+                    crate::logging::debug(&format!("MCP: using daemon-local stdio: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let mut command = jcode_env::tokio_command(&config.command);
-        if !interactive {
-            command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        // Use exactly the filtered environment, not the overlay on top of the
+        // original process environment (which would undo removed entries).
+        command.env_clear();
+        for (key, value) in jcode_env::vars_os() {
+            if key.to_str().is_none() || value.to_str().is_none() {
+                command.env(key, value);
+            }
         }
         command
             .args(&config.args)
@@ -267,14 +312,52 @@ impl McpClient {
             }
         });
 
-        // Setup channels
+        let (handle, reader, _) = Self::stream_handle(&name, config, stdin, stdout);
+        let mut client = Self {
+            handle,
+            backend: Backend::Stdio(child),
+            #[cfg(unix)]
+            relay: None,
+        };
+        client
+            .initialize()
+            .await
+            .with_context(|| format!("MCP server '{}' failed to initialize", name))?;
+        client
+            .handle
+            .refresh_tools()
+            .await
+            .with_context(|| format!("MCP server '{}' failed to list tools", name))?;
+        #[cfg(unix)]
+        if let Some(listener) = listener {
+            client.relay = Some(listener.serve(client.handle(), reader));
+        }
+        #[cfg(not(unix))]
+        drop(reader);
+        crate::logging::info(&format!(
+            "MCP: Connected to '{}' with {} tools",
+            name,
+            client.handle.tools().len()
+        ));
+        Ok(client)
+    }
+
+    fn stream_handle(
+        name: &str,
+        config: &McpServerConfig,
+        mut stdin: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+        stdout: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    ) -> (
+        McpHandle,
+        tokio::task::JoinHandle<()>,
+        tokio::task::AbortHandle,
+    ) {
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<JsonRpcResponse>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let (writer_tx, mut writer_rx) = mpsc::channel::<String>(32);
 
         // Spawn writer task
-        let mut stdin = stdin;
-        tokio::spawn(async move {
+        let writer = tokio::spawn(async move {
             while let Some(msg) = writer_rx.recv().await {
                 if stdin.write_all(msg.as_bytes()).await.is_err() {
                     break;
@@ -289,9 +372,9 @@ impl McpClient {
         let pending_clone = Arc::clone(&pending);
         let closed = Arc::new(AtomicBool::new(false));
         let closed_clone = Arc::clone(&closed);
-        let reader_name = name.clone();
+        let reader_name = name.to_owned();
         let mut reader = BufReader::new(stdout);
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut line = String::new();
             loop {
                 line.clear();
@@ -330,41 +413,11 @@ impl McpClient {
             pending.clear();
         });
 
-        let handle = McpHandle {
-            name: name.clone(),
-            request_id: Arc::new(AtomicU64::new(1)),
-            pending,
-            closed,
-            writer_tx,
-            server_info: Arc::new(std::sync::RwLock::new(None)),
-            capabilities: Arc::new(std::sync::RwLock::new(ServerCapabilities::default())),
-            tools: Arc::new(std::sync::RwLock::new(Vec::new())),
-            request_timeout: request_timeout_for(config),
-        };
-
-        let mut client = Self {
-            handle,
-            backend: Backend::Stdio(child),
-        };
-
-        client
-            .initialize()
-            .await
-            .with_context(|| format!("MCP server '{}' failed to initialize", name))?;
-
-        client
-            .handle
-            .refresh_tools()
-            .await
-            .with_context(|| format!("MCP server '{}' failed to list tools", name))?;
-
-        crate::logging::info(&format!(
-            "MCP: Connected to '{}' with {} tools",
-            name,
-            client.handle.tools().len()
-        ));
-
-        Ok(client)
+        (
+            Self::new_handle(name, config, pending, closed, writer_tx),
+            reader,
+            writer.abort_handle(),
+        )
     }
 
     fn new_handle(
@@ -459,6 +512,8 @@ impl McpClient {
         let mut client = Self {
             handle,
             backend: Backend::Remote(connection),
+            #[cfg(unix)]
+            relay: None,
         };
 
         if let Err(err) = client.initialize().await {
@@ -495,6 +550,8 @@ impl McpClient {
         // only uses methods common to every revision.
         let protocol_version = match &self.backend {
             Backend::Stdio(_) => "2024-11-05",
+            #[cfg(unix)]
+            Backend::Peer(_) => anyhow::bail!("Shared MCP transport is already initialized"),
             Backend::Remote(connection) if connection.is_legacy() => "2024-11-05",
             Backend::Remote(_) => "2025-06-18",
         };
@@ -553,6 +610,8 @@ impl McpClient {
     pub fn is_running(&mut self) -> bool {
         match &mut self.backend {
             Backend::Stdio(child) => matches!(child.try_wait(), Ok(None)),
+            #[cfg(unix)]
+            Backend::Peer(_) => !self.handle.is_closed(),
             Backend::Remote(connection) => connection.is_running(),
         }
     }
@@ -564,7 +623,11 @@ impl McpClient {
 
     /// Shutdown the server
     pub async fn shutdown(&mut self) {
+        #[cfg(unix)]
+        self.relay.take();
         match &mut self.backend {
+            #[cfg(unix)]
+            Backend::Peer(writer) => writer.abort(),
             Backend::Stdio(child) => {
                 let _ = self
                     .handle
@@ -647,6 +710,8 @@ fn is_sensitive_inherited_env_key(key: &str) -> bool {
                 | "AWS_SECRET_ACCESS_KEY"
                 | "AWS_SESSION_TOKEN"
                 | "AZURE_CLIENT_SECRET"
+                | "JCODE_SERVERLESS_GRANT"
+                | "JCODE_SERVERLESS_VAULT_KEYS"
                 | "GOOGLE_APPLICATION_CREDENTIALS"
         )
 }
@@ -662,6 +727,10 @@ fn mcp_child_env(
 
 impl Drop for McpClient {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Backend::Peer(writer) = &self.backend {
+            writer.abort();
+        }
         if let Backend::Stdio(child) = &mut self.backend {
             kill_process_group(child);
             if let Err(error) = child.start_kill() {
@@ -721,6 +790,8 @@ mod tests {
             "ANTHROPIC_API_KEY",
             "openai_api_key",
             "CURSOR_ACCESS_TOKEN",
+            "JCODE_SERVERLESS_GRANT",
+            "JCODE_SERVERLESS_VAULT_KEYS",
             "AWS_SECRET_ACCESS_KEY",
             "AWS_SESSION_TOKEN",
             "GOOGLE_APPLICATION_CREDENTIALS",

@@ -52,7 +52,7 @@ fn legacy_delta(data: &str) -> Option<StreamEvent> {
 #[ignore = "comparative CPU microbenchmark, run explicitly with --release --ignored --nocapture"]
 fn representative_delta_parsing() {
     let data = r#"{"type":"response.output_text.delta","sequence_number":17,"item_id":"msg_fixture","output_index":0,"content_index":0,"delta":" a representative token","logprobs":[]}"#;
-    let mut saw_text = false;
+    let mut response_text = Default::default();
     let mut saw_thinking = false;
     let mut calls = HashMap::new();
     let mut completed = HashSet::new();
@@ -69,7 +69,7 @@ fn representative_delta_parsing() {
         black_box(event.is_activity());
         parse_openai_response_event(
             data,
-            &mut saw_text,
+            &mut response_text,
             &mut saw_thinking,
             &mut calls,
             &mut completed,

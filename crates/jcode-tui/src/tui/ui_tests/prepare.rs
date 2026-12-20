@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "dynamic_body.rs"]
+mod dynamic_body;
+
 fn chat_swarm_member(session_id: &str) -> crate::protocol::SwarmMemberStatus {
     crate::protocol::SwarmMemberStatus {
         session_id: session_id.to_string(),
@@ -105,20 +108,16 @@ fn test_prepare_messages_keeps_transcript_card_stable_with_nested_descendants() 
         "Must not appear here",
     );
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: format!("Spawned new agent: {root_id}"),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            format!("Spawned new agent: {root_id}"),
+            ToolCall {
                 id: "call-nested-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "API reviewer"}),
                 intent: Some("Spawn an authentication reviewer".to_string()),
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         transcript_swarm_members: Some(vec![
             chat_swarm_member(root_id),
             child_a,
@@ -163,20 +162,16 @@ fn test_prepare_messages_keeps_transcript_card_stable_with_nested_descendants() 
 fn test_prepare_messages_uses_exact_spawn_member_outside_gallery_subtree() {
     let session_id = "spawned-session-outside-filter";
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: format!("Spawned new agent: {session_id}"),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            format!("Spawned new agent: {session_id}"),
+            ToolCall {
                 id: "call-spawn-filter-race".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "API reviewer"}),
                 intent: Some("Spawn an authentication reviewer".to_string()),
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         // Simulate a stale/missing ownership edge excluding the member from the
         // persistent gallery while the authoritative spawn result still names it.
         swarm_members: Vec::new(),
@@ -200,20 +195,16 @@ fn test_prepare_messages_uses_exact_spawn_member_outside_gallery_subtree() {
 fn test_prepare_messages_matches_real_prefixed_spawn_result_without_input_metadata() {
     let session_id = "spawned-session-123";
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: format!("[swarm] Spawned new agent: {session_id}"),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            format!("[swarm] Spawned new agent: {session_id}"),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::Value::Null,
                 intent: None,
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![chat_swarm_member(session_id)],
         ..Default::default()
     };
@@ -233,20 +224,16 @@ fn test_prepare_messages_matches_real_prefixed_spawn_result_without_input_metada
 #[test]
 fn test_prepare_messages_does_not_attach_member_to_unmatched_spawn_result() {
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: "Spawned new agent: another-session".to_string(),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            "Spawned new agent: another-session".to_string(),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "reviewer"}),
                 intent: None,
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![chat_swarm_member("spawned-session-123")],
         ..Default::default()
     };
@@ -268,20 +255,16 @@ fn test_prepare_messages_matches_spawn_member_by_unique_label_when_result_is_ref
     let mut member = chat_swarm_member("spawned-session-123");
     member.task_label = Some("API reviewer".to_string());
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: "Agent created successfully".to_string(),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            "Agent created successfully".to_string(),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "API reviewer"}),
                 intent: Some("Spawn an authentication reviewer".to_string()),
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![member],
         ..Default::default()
     };
@@ -305,20 +288,16 @@ fn test_prepare_messages_does_not_guess_when_spawn_label_is_ambiguous() {
     let mut second = chat_swarm_member("spawned-session-456");
     second.task_label = Some("reviewer".to_string());
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: "Agent created successfully".to_string(),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            "Agent created successfully".to_string(),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "reviewer"}),
                 intent: None,
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![first, second],
         ..Default::default()
     };
@@ -335,12 +314,20 @@ fn test_prepare_messages_does_not_guess_when_spawn_label_is_ambiguous() {
     );
 }
 
+// Changelog subjects and transcript text can mention the tool or path too.
+fn live_batch_lines(frame: &PreparedChatFrame) -> Vec<&Line<'static>> {
+    frame
+        .sections
+        .iter()
+        .filter(|section| section.kind == PreparedSectionKind::BatchProgress)
+        .flat_map(|section| &section.prepared.wrapped_lines)
+        .filter(|line| !extract_line_text(line).trim().is_empty())
+        .collect()
+}
+
 #[test]
 fn test_prepare_messages_live_batch_rows_do_not_soft_wrap_on_narrow_width() {
-    // Embedded update subjects can contain "batch" or "bash" too. This test
-    // only measures the live batch rows, not the independently rendered box.
-    let _fixture =
-        crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(Vec::new());
+    let _lock = viewport_snapshot_test_lock();
     let state = TestState {
         display_messages: vec![DisplayMessage::user("build it")],
         status: ProcessingStatus::RunningTool("batch".to_string()),
@@ -378,31 +365,24 @@ fn test_prepare_messages_live_batch_rows_do_not_soft_wrap_on_narrow_width() {
     };
 
     let prepared = prepare::prepare_messages(&state, 34, 20);
-    let rendered: Vec<String> = prepared
-        .materialize_all_lines()
-        .iter()
+    let rendered: Vec<String> = live_batch_lines(&prepared)
+        .into_iter()
         .map(extract_line_text)
         .collect();
 
-    let batch_rows: Vec<&String> = rendered
-        .iter()
-        .filter(|line| line.contains("batch") || line.contains("bash $ cargo"))
-        .collect();
-    assert!(batch_rows.len() >= 2, "rendered={rendered:?}");
+    assert_eq!(rendered.len(), 2, "rendered={rendered:?}");
+    assert!(rendered[0].contains("batch · 0/1 done"), "{rendered:?}");
+    assert!(rendered[1].contains("bash $ cargo"), "{rendered:?}");
+    assert!(rendered[1].contains('…'), "{rendered:?}");
     assert!(
-        batch_rows.iter().all(|line| line.width() <= 33),
-        "rendered={rendered:?}"
-    );
-    assert!(
-        batch_rows.iter().any(|line| line.contains('…')),
-        "rendered={rendered:?}"
+        rendered.iter().all(|line| line.width() <= 33),
+        "{rendered:?}"
     );
 }
 
 #[test]
 fn test_prepare_messages_centered_live_batch_rows_keep_dedicated_padding_span() {
-    let _fixture =
-        crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(Vec::new());
+    let _lock = viewport_snapshot_test_lock();
     let state = TestState {
         centered_mode: true,
         display_messages: vec![DisplayMessage::user("build it")],
@@ -441,14 +421,7 @@ fn test_prepare_messages_centered_live_batch_rows_keep_dedicated_padding_span() 
     };
 
     let prepared = prepare::prepare_messages(&state, 120, 20);
-    let prepared_lines = prepared.materialize_all_lines();
-    let batch_rows: Vec<&Line<'static>> = prepared_lines
-        .iter()
-        .filter(|line| {
-            let text = extract_line_text(line);
-            text.contains("batch") || text.contains("bash")
-        })
-        .collect();
+    let batch_rows = live_batch_lines(&prepared);
     let rendered: Vec<String> = batch_rows
         .iter()
         .map(|line| extract_line_text(line))
@@ -695,6 +668,11 @@ fn test_prepare_messages_live_batch_spinner_advances_between_frames() {
 
 #[test]
 fn test_prepare_messages_live_batch_centered_mode_uses_left_aligned_padding() {
+    let _lock = viewport_snapshot_test_lock();
+    let _fixture =
+        crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(vec![
+            "Include batch results for Cargo.toml".into(),
+        ]);
     let state = TestState {
         centered_mode: true,
         status: ProcessingStatus::RunningTool("batch".to_string()),
@@ -728,16 +706,15 @@ fn test_prepare_messages_live_batch_centered_mode_uses_left_aligned_padding() {
     };
 
     let prepared = prepare::prepare_messages(&state, 100, 20);
-    let prepared_lines = prepared.materialize_all_lines();
-    let batch_lines: Vec<&Line<'static>> = prepared_lines
-        .iter()
-        .filter(|line| {
-            let text = extract_line_text(line);
-            text.contains("batch") || text.contains("Cargo.toml")
-        })
-        .collect();
-
-    assert!(!batch_lines.is_empty(), "expected centered batch lines");
+    let batch_lines = live_batch_lines(&prepared);
+    for expected in ["batch · 0/1 done", "Cargo.toml"] {
+        assert!(
+            batch_lines
+                .iter()
+                .any(|line| extract_line_text(line).contains(expected)),
+            "missing {expected:?} in live batch: {batch_lines:?}"
+        );
+    }
     for line in batch_lines {
         assert_eq!(
             line.alignment,
@@ -751,6 +728,23 @@ fn test_prepare_messages_live_batch_centered_mode_uses_left_aligned_padding() {
             "centered live batch lines should start with padding"
         );
     }
+}
+
+#[test]
+fn poke_timing_footer_fits_one_narrow_row_and_keeps_the_total() {
+    let state = TestState {
+        display_messages: vec![DisplayMessage::meta(
+            "1m 45s total (2 pokes) · ↑123 ↓456 · 2m ago",
+        )],
+        ..Default::default()
+    };
+    let lines = prepare::prepare_messages(&state, 36, 20).materialize_all_lines();
+    let footer = lines
+        .iter()
+        .find(|line| extract_line_text(line).contains("1m 45s total (2 pokes)"))
+        .unwrap();
+    assert!(footer.width() <= 35);
+    assert!(extract_line_text(footer).ends_with('…'), "{footer}");
 }
 
 #[test]

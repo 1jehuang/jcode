@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn openai_credits_keep_the_workspace_reading_separate_from_resets_and_limits() {
+    let parsed = parse_openai_usage_payload(&serde_json::json!({
+        "plan_type": "team",
+        "rate_limit": {"allowed": false},
+        "credits": {"balance": "123456.7890123", "has_credits": true, "unlimited": false,
+                    "overage_limit_reached": false, "used_percent": 30},
+        "rate_limit_reset_credits": {"available_count": 2},
+        "spend_control": {"reached": false}
+    }));
+    assert!(parsed.hard_limit_reached);
+    assert!(parsed.limits.is_empty());
+    assert_eq!(parsed.available_reset_count, Some(2));
+    let reading = parsed.credits.unwrap();
+    assert_eq!(reading.label(), "Workspace credits");
+    assert_eq!(reading.balance, Some(123456.7890123));
+    assert_eq!(reading.display_value(), "123,456.79 remaining");
+    assert_eq!(reading.spend_limit_reached, Some(false));
+    assert!(chrono::DateTime::parse_from_rfc3339(&reading.observed_at).is_ok());
+    let mut report = ProviderUsage {
+        openai_credits: Some(reading.clone()),
+        hard_limit_reached: true,
+        ..Default::default()
+    };
+    let mut cached = openai_usage_data_from_provider_report(&report);
+    assert!(cached.exhausted());
+    let restore =
+        |data: &OpenAIUsageData| provider_report_from_openai_usage_data("work".into(), data);
+    assert_eq!(restore(&cached).openai_credits, Some(reading));
+    cached.fetched_at = Some(Instant::now() - CACHE_DURATION - Duration::from_secs(1));
+    assert!(restore(&cached).openai_credits.is_none());
+    report.error = Some("unavailable".into());
+    assert!(
+        openai_usage_data_from_provider_report(&report)
+            .openai_credits
+            .is_none()
+    );
+}
+
+#[test]
+fn openai_credits_never_invent_zero_or_a_workspace_balance() {
+    use serde_json::json;
+    let read = |credits| {
+        parse_openai_usage_payload(&json!({"plan_type":"plus", "credits": credits})).credits
+    };
+    assert!(read(json!(null)).is_none());
+    assert!(read(json!({"balance":"NaN"})).is_none());
+    for balance in [
+        json!(null),
+        json!(-1),
+        json!(true),
+        json!("NaN"),
+        json!("1e999"),
+        json!("not a number"),
+    ] {
+        let c = read(json!({"has_credits":true, "balance":balance})).unwrap();
+        assert_eq!(c.label(), "Codex credits");
+        assert_eq!(c.balance, None);
+        assert_eq!(c.display_value(), "available · balance not reported");
+    }
+    for balance in [json!(0), json!("0.0000")] {
+        let c = read(json!({"balance":balance})).unwrap();
+        assert_eq!(c.balance, Some(0.0));
+        assert_eq!(c.display_value(), "0.00 remaining");
+    }
+    assert_eq!(
+        read(json!({"balance": 0.001})).unwrap().display_value(),
+        "<0.01 remaining"
+    );
+    assert_eq!(
+        read(json!({"unlimited":true, "balance":null}))
+            .unwrap()
+            .display_value(),
+        "unlimited"
+    );
+    assert_eq!(
+        read(json!({"balance":15.5, "overage_limit_reached":true}))
+            .unwrap()
+            .display_value(),
+        "15.50 remaining · spending limit reached"
+    );
+}
+
+#[test]
 fn test_get_sync_without_runtime_does_not_panic() {
     let result = std::panic::catch_unwind(get_sync);
     assert!(
@@ -420,9 +503,11 @@ fn test_usage_data_from_provider_report_maps_limits_and_extra_usage() {
             "enabled".to_string(),
         )],
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     };
 
@@ -651,6 +736,8 @@ fn test_account_usage_probe_prefers_best_available_alternative() {
                 primary_label: None,
                 five_hour_ratio: Some(1.0),
                 secondary_label: None,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 seven_day_ratio: Some(1.0),
                 resets_at: Some("2026-01-01T00:00:00Z".to_string()),
                 error: None,
@@ -663,6 +750,8 @@ fn test_account_usage_probe_prefers_best_available_alternative() {
                 primary_label: None,
                 five_hour_ratio: Some(0.45),
                 secondary_label: None,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 seven_day_ratio: Some(0.10),
                 resets_at: Some("2026-01-01T01:00:00Z".to_string()),
                 error: None,
@@ -675,6 +764,8 @@ fn test_account_usage_probe_prefers_best_available_alternative() {
                 primary_label: None,
                 five_hour_ratio: Some(0.70),
                 secondary_label: None,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 seven_day_ratio: Some(0.20),
                 resets_at: Some("2026-01-01T02:00:00Z".to_string()),
                 error: None,
@@ -706,6 +797,8 @@ fn test_account_usage_probe_detects_all_accounts_exhausted() {
                 primary_label: None,
                 five_hour_ratio: Some(1.0),
                 secondary_label: None,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 seven_day_ratio: Some(1.0),
                 resets_at: None,
                 error: None,
@@ -718,6 +811,8 @@ fn test_account_usage_probe_detects_all_accounts_exhausted() {
                 primary_label: None,
                 five_hour_ratio: Some(1.0),
                 secondary_label: None,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 seven_day_ratio: Some(1.0),
                 resets_at: None,
                 error: None,
@@ -776,8 +871,12 @@ fn test_activity_sweeper_skips_sources_with_dedicated_reports() {
 
 #[test]
 fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let label = "test-usage-summary-no-account";
     let mut report = ProviderUsage {
+        oauth_source_key: Some(format!("openai:oauth:{label}")),
         provider_name: "OpenAI".into(),
         error: Some("quota request unavailable".into()),
         extra_info: vec![("Plan".into(), "Plus".into())],
@@ -791,7 +890,7 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
             .push((key.clone(), "stale cached value".into()));
     }
     for _ in 0..2 {
-        attach_activity(&mut report, &format!("openai:oauth:{label}"));
+        local_activity::Snapshot::read().attach(&mut report);
         for row in &expected {
             assert!(report.extra_info.contains(row));
             assert_eq!(
@@ -803,16 +902,13 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
                 1
             );
         }
-        assert!(
-            report
-                .extra_info
-                .contains(&("Account label".into(), label.into()))
-        );
+        assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
+        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
         assert!(report.extra_info.contains(&("Plan".into(), "Plus".into())));
         assert!(report.error.is_some());
     }
-    let mut api_report = ProviderUsage::default();
-    attach_activity(&mut api_report, "openai:api:test-key");
+    let mut api_report = sourced(ProviderUsage::default(), "openai:api:test-key");
+    local_activity::Snapshot::read().attach(&mut api_report);
     assert!(
         !api_report
             .extra_info
@@ -823,9 +919,13 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
 
 #[test]
 fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let label = "test-anthropic-summary-no-account";
     let expected = crate::provider_activity::anthropic_oauth_usage_summary(label);
     let mut report = ProviderUsage {
+        oauth_source_key: Some(format!("claude:oauth:{label}")),
         error: Some("quota unavailable".into()),
         extra_info: vec![
             ("Plan".into(), "Max".into()),
@@ -834,7 +934,7 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
         ..Default::default()
     };
     for _ in 0..2 {
-        attach_activity(&mut report, &format!("claude:oauth:{label}"));
+        local_activity::Snapshot::read().attach(&mut report);
         for row in &expected {
             assert!(report.extra_info.contains(row));
             assert_eq!(
@@ -846,154 +946,18 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
                 1
             );
         }
-        assert!(
-            report
-                .extra_info
-                .contains(&("Account label".into(), label.into()))
-        );
+        assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
+        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
         assert!(report.error.is_some());
         assert!(report.extra_info.contains(&("Plan".into(), "Max".into())));
     }
-    let mut api = ProviderUsage::default();
-    attach_activity(&mut api, "claude:api-key");
+    let mut api = sourced(ProviderUsage::default(), "claude:api-key");
+    local_activity::Snapshot::read().attach(&mut api);
     assert!(!api.extra_info.iter().any(|(key, _)| key == "Today"));
 }
 
-fn jcode_me(memory_used: u64, upgrade: bool) -> crate::subscription_api::SubscriptionMe {
-    serde_json::from_value(serde_json::json!({
-        "account_id": "a", "email": "e@example.com", "tier": "plus", "status": "active",
-        "jev_usage": {
-            "memory": {"used": memory_used, "limit": 1000},
-            "browser": {"used": 10, "limit": 2000},
-            "resets_at": "2026-09-27T00:00:00.000Z",
-            "upgrade_tier": if upgrade { serde_json::json!("pro") } else { serde_json::Value::Null },
-            "upgrade_url": if upgrade { serde_json::json!("https://jcode.sh/pricing") } else { serde_json::Value::Null }
-        }
-    }))
-    .unwrap()
-}
-
-#[test]
-fn jcode_usage_shows_monthly_inference_spending_and_remaining() {
-    let mut me = jcode_me(100, true);
-    me.usage.used_usd = 12.5;
-    me.usage.budget_usd = 50.0;
-    me.usage.resets_at = Some("2026-11-01T00:00:00Z".into());
-    let report = jcode_usage_report(&me);
-    assert_eq!(report.limits.len(), 3);
-    let inference = &report.limits[0];
-    assert_eq!(inference.name, "Inference spending limit (monthly)");
-    assert_eq!(inference.usage_percent, 25.0);
-    assert_eq!(inference.resets_at, me.usage.resets_at);
-    assert!(
-        report
-            .extra_info
-            .contains(&("Inference spending limit remaining".into(), "$37.50".into()))
-    );
-    assert!(
-        report
-            .extra_info
-            .contains(&("Inference spending".into(), "$12.50 / $50.00".into()))
-    );
-    assert_eq!(report.limits[1].name, "Memory recall (daily)");
-    assert!(!report.hard_limit_reached);
-    assert!(report.extra_info.iter().all(|(key, _)| key != "Upgrade"));
-}
-
-#[test]
-fn jcode_usage_monthly_limit_exhaustion_clamps_remaining() {
-    for used in [50.0, 60.0] {
-        let mut me = jcode_me(100, false);
-        me.usage.used_usd = used;
-        me.usage.budget_usd = 50.0;
-        let report = jcode_usage_report(&me);
-        assert!(report.hard_limit_reached);
-        assert_eq!(report.limits[0].usage_percent, (used * 2.0) as f32);
-        assert!(
-            report
-                .extra_info
-                .contains(&("Inference spending limit remaining".into(), "$0.00".into()))
-        );
-    }
-}
-
-#[test]
-fn jcode_usage_unknown_monthly_budget_is_not_exhausted() {
-    for budget in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        let mut me = jcode_me(100, false);
-        me.usage.used_usd = 10.0;
-        me.usage.budget_usd = budget;
-        let report = jcode_usage_report(&me);
-        assert_eq!(report.limits.len(), 2);
-        assert!(!report.hard_limit_reached);
-        assert!(
-            report
-                .extra_info
-                .iter()
-                .all(|(key, _)| key != "Inference spending limit remaining")
-        );
-        me.jev_usage.as_mut().unwrap().memory.used = 1000;
-        assert!(jcode_usage_report(&me).hard_limit_reached);
-    }
-}
-
-#[test]
-fn jcode_usage_replaces_subscription_placeholder() {
-    let mut reports = vec![ProviderUsage {
-        provider_name: crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string(),
-        ..Default::default()
-    }];
-    let report = jcode_usage_report(&jcode_me(100, true));
-    let expected_limits = report.limits.len();
-
-    upsert_provider_usage(&mut reports, report);
-
-    assert_eq!(reports.len(), 1, "subscription must render only one card");
-    assert_eq!(reports[0].limits.len(), expected_limits);
-    assert!(reports[0].extra_info.iter().any(|(key, _)| key == "Plan"));
-}
-
-#[test]
-fn jcode_usage_shows_daily_allowances_without_upsell_when_low() {
-    let report = jcode_usage_report(&jcode_me(100, true));
-    assert_eq!(
-        report.provider_name,
-        crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-    );
-    assert_eq!(report.limits.len(), 2);
-    assert_eq!(report.limits[0].name, "Memory recall (daily)");
-    assert!((report.limits[0].usage_percent - 10.0).abs() < 0.01);
-    assert!(!report.hard_limit_reached);
-    assert!(report.extra_info.iter().all(|(key, _)| key != "Upgrade"));
-}
-
-#[test]
-fn jcode_usage_suggests_upgrade_near_and_at_the_limit() {
-    let near = jcode_usage_report(&jcode_me(850, true));
-    let hint = near
-        .extra_info
-        .iter()
-        .find(|(key, _)| key == "Upgrade")
-        .unwrap();
-    assert!(hint.1.contains("https://jcode.sh/pricing"));
-    assert!(!near.hard_limit_reached);
-    let full = jcode_usage_report(&jcode_me(1000, true));
-    assert!(full.hard_limit_reached);
-    // The top plan has nowhere to upgrade, so no hint is shown.
-    let top = jcode_usage_report(&jcode_me(1000, false));
-    assert!(top.extra_info.iter().all(|(key, _)| key != "Upgrade"));
-}
-
-#[test]
-fn jcode_usage_tolerates_older_gateways_without_jev_usage() {
-    let me: crate::subscription_api::SubscriptionMe = serde_json::from_value(serde_json::json!({
-        "account_id": "a", "email": "e", "tier": "pro", "status": "active"
-    }))
-    .unwrap();
-    let report = jcode_usage_report(&me);
-    assert!(report.limits.is_empty());
-    assert_eq!(report.extra_info[0].0, "Plan");
-}
+#[path = "subscription_tests.rs"]
+mod subscription;
 
 #[test]
 fn kimi_usage_limits_shape_parses_windowed_quotas() {
@@ -1269,3 +1233,24 @@ mod model_scoped;
 
 #[path = "tests_additional_tests.rs"]
 mod additional_test_usage_data_default;
+
+#[test]
+fn masked_email_collisions_do_not_merge_usage() {
+    let mut results = Vec::new();
+    for (key, email) in [
+        ("openai:oauth:openai-fox", "alice@example.org"),
+        ("openai:oauth:openai-otter", "anne@example.org"),
+    ] {
+        let provider_name = openai_provider_display_name(Some(email), 2, false);
+        assert_eq!(provider_name, "OpenAI - a***e@example.org");
+        upsert_provider_usage(
+            &mut results,
+            ProviderUsage {
+                provider_name,
+                oauth_source_key: Some(key.into()),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(results.len(), 2);
+}

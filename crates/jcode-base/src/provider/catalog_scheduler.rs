@@ -19,7 +19,8 @@
 //! applies its own per-profile single-flight guard and exponential failure
 //! backoff, so a sweep is cheap and idempotent.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// How often the sweeper wakes up. Individual profiles refresh far less often:
@@ -33,6 +34,34 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const INITIAL_SWEEP_DELAY: Duration = Duration::from_secs(10);
 
 static SCHEDULER_STARTED: OnceLock<()> = OnceLock::new();
+
+// ModelsUpdated is debounced and can arrive before the last refresh finishes.
+// Settlement is independent of whether the catalog changed or the fetch failed.
+static AUTH_SETTLED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Subscribe before checking the participating providers' pending counters.
+/// Another provider can settle, so always recheck the counters after a wake.
+pub fn auth_refresh_settled() -> impl Future<Output = ()> {
+    AUTH_SETTLED.notified()
+}
+
+#[must_use]
+pub struct AuthRefreshGuard(Arc<AtomicUsize>);
+
+impl AuthRefreshGuard {
+    pub fn start(pending: &Arc<AtomicUsize>) -> Self {
+        pending.fetch_add(1, Ordering::AcqRel);
+        Self(pending.clone())
+    }
+}
+
+impl Drop for AuthRefreshGuard {
+    fn drop(&mut self) {
+        if self.0.fetch_sub(1, Ordering::AcqRel) == 1 {
+            AUTH_SETTLED.notify_waiters();
+        }
+    }
+}
 
 /// Invalidate every memoized route catalog in the process. Called when
 /// catalogs change out-of-band (refresh completion, auth changes), which is
@@ -131,6 +160,28 @@ fn sweep_stale_profile_catalogs() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn auth_refresh_aborted_before_first_poll_releases_all_waiters() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let first = AuthRefreshGuard::start(&count);
+        let pending = AuthRefreshGuard::start(&count);
+        let task = tokio::spawn(async move {
+            let _guard = pending;
+            std::future::pending::<()>().await;
+        });
+        drop(first);
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        // A failed or cancelled refresh need not publish ModelsUpdated.
+        let a = auth_refresh_settled();
+        let b = auth_refresh_settled();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(a, b) })
+            .await
+            .expect("both subscriptions should see the last guard drop");
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
 
     #[test]
     fn ensure_started_is_a_noop_without_a_runtime() {
