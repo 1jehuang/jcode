@@ -1,8 +1,15 @@
-# Automatic preview publishing and recovery
+# V1 preview publishing and recovery
 
-## Contract
+## Current status
 
-A push to `master` starts **V1 preview**. After 15 minutes without another
+The stable `v1.0.0` tag closed the V1 preview channel. Both **V1 preview**
+and **Preview Recovery** are manual-only. Neither runs on pushes, completed
+CI runs, or a timer. Manual dispatch cannot override the stable-tag cutoff.
+For current releases, see [public release builds](PUBLIC_RELEASE_BUILDS.md).
+
+## Historical contract before v1.0.0
+
+A push to `master` started **V1 preview**. After 15 minutes without another
 push, it requires the same commit's push CI under the preview policy, builds
 all six platform archives, verifies Linux ARM on a native runner, and publishes
 only while that commit is still master. Compilation, Clippy, tests, lockfiles,

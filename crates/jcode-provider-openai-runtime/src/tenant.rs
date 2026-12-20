@@ -10,6 +10,30 @@ pub struct TenantOpenAIProvider {
     endpoint: String,
     client: Client,
     reasoning_effort: StdRwLock<Option<String>>,
+    /// Model actually serving this session after a ChatGPT-plan fallback.
+    model_override: Arc<StdRwLock<Option<String>>>,
+}
+
+/// Models tried, in order, when a ChatGPT account's plan rejects the requested
+/// model ("not supported when using Codex with a ChatGPT account"). Lower
+/// plans lack the newest flagship but still serve older generations.
+const CHATGPT_PLAN_FALLBACK_MODELS: &[&str] = &[
+    jcode_provider_core::DEFAULT_OPENAI_MODEL,
+    jcode_provider_core::models::CHATGPT_PLAN_ALTERNATIVE,
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+];
+
+/// Whether an upstream error says the ChatGPT plan cannot use this model.
+pub(crate) fn is_chatgpt_plan_model_rejection(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    jcode_provider_core::recovery::turn_stop_lowercase(&lower).is_none()
+        && !jcode_base::provider::is_transient_model_access_message(&lower)
+        && (lower.contains("not supported when using codex with a chatgpt account")
+            || lower.contains("model_not_in_account")
+            || lower.contains("model_not_in_accessible_catalog"))
 }
 
 impl Clone for TenantOpenAIProvider {
@@ -24,6 +48,7 @@ impl Clone for TenantOpenAIProvider {
                     .unwrap_or_else(|p| p.into_inner())
                     .clone(),
             ),
+            model_override: Arc::clone(&self.model_override),
         }
     }
 }
@@ -59,41 +84,77 @@ impl TenantOpenAIProvider {
             endpoint,
             client: Client::new(),
             reasoning_effort: StdRwLock::new(None),
+            model_override: Arc::new(StdRwLock::new(None)),
         })
     }
 
+    fn current_model(&self) -> String {
+        self.model_override
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_else(|| self.spec.model.clone())
+    }
+
+    fn efforts_for_model(model: &str) -> Vec<&'static str> {
+        let model = jcode_provider_core::model_id::canonical(model);
+        jcode_provider_core::reasoning::openai_model_efforts(&model, None)
+    }
+
+    fn effort_for_model(&self, model: &str) -> Option<String> {
+        self.reasoning_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .filter(|effort| Self::efforts_for_model(model).contains(&effort.as_str()))
+            .or_else(|| OpenAIProvider::default_reasoning_effort_for_model(model))
+    }
+
+    #[cfg(test)]
     fn request(&self, messages: &[ChatMessage], tools: &[ToolDefinition], system: &str) -> Value {
-        let mut input = build_responses_input(messages);
-        insert_additional_tools(&mut input, messages, tools);
+        self.request_for(&self.current_model(), messages, tools, system)
+            .0
+    }
+
+    fn request_for(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        system: &str,
+    ) -> (Value, Option<persistent_reasoning::Fallback>) {
         let hosted = native_web_search::hosted_tools_with_config(
             &jcode_base::config::WebSearchConfig::default(),
-            &self.spec.model,
+            model,
             self.endpoint.starts_with("https://api.openai.com/") || self.spec.oauth,
             tools,
         );
-        if hosted.is_empty() {
-            native_web_search::downgrade_web_search_calls(&mut input);
-        }
+        let effort = self.effort_for_model(model);
+        let input = OpenAIProvider::response_input(
+            messages,
+            tools,
+            hosted.is_empty(),
+            !self.spec.oauth && persistent_reasoning::supported(model, effort.as_deref()),
+        );
         let local = native_web_search::without_local_websearch(tools, &hosted);
         let mut api_tools = build_tools(&local);
         api_tools.extend(hosted);
-        let effort = self.reasoning_effort();
         // Swarm is a UI sentinel, never a provider wire value. Resolve against
         // this model's pure ladder, not host config or a local catalog cache.
         let wire_effort = effort.as_deref().map(|effort| {
             if effort == "swarm" {
-                self.available_efforts()
+                Self::efforts_for_model(model)
                     .into_iter()
                     .rev()
-                    .find(|effort| *effort != "swarm")
+                    .find(|effort| !matches!(*effort, "swarm" | "persistent"))
                     .unwrap_or("high")
                     .to_owned()
             } else {
                 effort.to_owned()
             }
         });
-        OpenAIProvider::build_response_request(
-            &self.spec.model,
+        let request = OpenAIProvider::build_response_request(
+            model,
             system.to_owned(),
             input,
             &api_tools,
@@ -104,7 +165,8 @@ impl TenantOpenAIProvider {
             None,
             None,
             None,
-        )
+        );
+        persistent_reasoning::finish_request(request, messages, &api_tools, wire_effort.as_deref())
     }
 }
 
@@ -117,7 +179,20 @@ impl Provider for TenantOpenAIProvider {
         system: &str,
         _resume: Option<&str>,
     ) -> Result<EventStream> {
-        let request = self.request(messages, tools, system);
+        let (mut request, mut persistent_fallback) =
+            self.request_for(&self.current_model(), messages, tools, system);
+        let video = video::Turn::attach(&mut request, messages, self.spec.oauth, true)?;
+        let first_model = openai_request_model(&request);
+        // An account failover preference is not permission to switch models.
+        let retry_inputs = (video.is_none() && self.spec.oauth && self.spec.allow_model_fallback)
+            .then(|| {
+                (
+                    self.clone(),
+                    messages.to_vec(),
+                    tools.to_vec(),
+                    system.to_owned(),
+                )
+            });
         let credentials = Arc::new(RwLock::new(CodexCredentials {
             access_token: self.spec.access_token.clone(),
             refresh_token: String::new(),
@@ -131,23 +206,59 @@ impl Provider for TenantOpenAIProvider {
         let client = self.client.clone();
         let (tx, rx) = mpsc::channel(100);
         tokio::spawn(async move {
-            let result = openai_stream_runtime::stream_response_explicit(
-                client,
-                credentials,
-                None,
-                &request,
-                "tenant native HTTPS".to_string(),
-                tx.clone(),
-                Some(&endpoint),
-            )
-            .await;
+            let mut request = request;
+            let mut tried = vec![first_model];
+            let result = loop {
+                let result = openai_stream_runtime::stream_response_explicit(
+                    client.clone(),
+                    Arc::clone(&credentials),
+                    None,
+                    &request,
+                    "tenant native HTTPS".to_string(),
+                    tx.clone(),
+                    Some(&endpoint),
+                    video.as_ref(),
+                    persistent_fallback.take(),
+                )
+                .await;
+                let Some((provider, messages, tools, system)) = &retry_inputs else {
+                    break result;
+                };
+                if !matches!(result, Err(OpenAIStreamFailure::TenantPlanRejected(_))) {
+                    if result.is_ok() && tried.len() > 1 && !tx.is_closed() {
+                        *provider
+                            .model_override
+                            .write()
+                            .unwrap_or_else(|p| p.into_inner()) = tried.pop();
+                    }
+                    break result;
+                }
+                let Some(next) = CHATGPT_PLAN_FALLBACK_MODELS
+                    .iter()
+                    .find(|m| !tried.iter().any(|t| t.eq_ignore_ascii_case(m)))
+                else {
+                    break result;
+                };
+                let rejected_model = tried.last().cloned().unwrap_or_default();
+                let detail = format!(
+                    "{rejected_model} is not available on this ChatGPT plan, trying {next}"
+                );
+                if tx
+                    .send(Ok(StreamEvent::StatusDetail { detail }))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                tried.push((*next).to_owned());
+                request = provider.request_for(next, messages, tools, system).0;
+            };
             if let Err(error) = result {
                 let error = match error {
-                    OpenAIStreamFailure::Other(error)
-                    | OpenAIStreamFailure::FallbackToHttps(error) => error,
-                    OpenAIStreamFailure::OpaqueWsRejection => {
-                        anyhow::anyhow!("opaque tenant OpenAI response rejection")
+                    OpenAIStreamFailure::TenantPlanRejected(_) => {
+                        anyhow::Error::new(jcode_provider_core::models::ChatGptModelUnavailable)
                     }
+                    other => other.into_error(),
                 };
                 // A failed final send means the caller dropped its stream. There is
                 // no remaining consumer, and logging the provider error here may leak credentials.
@@ -174,14 +285,13 @@ impl Provider for TenantOpenAIProvider {
         "openai"
     }
     fn model(&self) -> String {
-        self.spec.model.clone()
+        self.current_model()
+    }
+    fn supports_video_input(&self) -> bool {
+        jcode_base::message::video::astra(&self.current_model())
     }
     fn reasoning_effort(&self) -> Option<String> {
-        self.reasoning_effort
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .or_else(|| OpenAIProvider::default_reasoning_effort_for_model(&self.spec.model))
+        self.effort_for_model(&self.current_model())
     }
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let effort = effort.trim().to_ascii_lowercase();
@@ -201,16 +311,7 @@ impl Provider for TenantOpenAIProvider {
         Ok(())
     }
     fn available_efforts(&self) -> Vec<&'static str> {
-        let model = jcode_provider_core::model_id::canonical(&self.spec.model);
-        if jcode_provider_core::is_openai_api_only_pro_model(&model) {
-            if model.starts_with("gpt-5-pro") {
-                vec!["high", "swarm"]
-            } else {
-                vec!["medium", "high", "xhigh", "swarm"]
-            }
-        } else {
-            jcode_provider_core::inferred_reasoning_efforts(Some("openai"), Some(&model))
-        }
+        Self::efforts_for_model(&self.current_model())
     }
     fn supports_image_input(&self) -> bool {
         true
@@ -232,6 +333,7 @@ mod endpoint_tests {
         ] {
             let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
                 model: "gpt-future-arbitrary-model".into(),
+                allow_model_fallback: false,
                 access_token: "tenant-secret".into(),
                 oauth,
                 account_id: None,
@@ -255,6 +357,7 @@ mod endpoint_tests {
     fn tenant_reasoning_settings_reach_native_builder_and_fork_independently() {
         let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
             model: "gpt-future-reasoning-model".into(),
+            allow_model_fallback: false,
             access_token: "tenant-secret".into(),
             oauth: false,
             account_id: None,
@@ -282,3 +385,23 @@ mod endpoint_tests {
 #[cfg(test)]
 #[path = "tenant_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod chatgpt_plan_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn detects_plan_rejection_and_chain_starts_at_default() {
+        assert!(is_chatgpt_plan_model_rejection(
+            "502: OpenAI API error 400 Bad Request: {\"detail\":\"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.\"}"
+        ));
+        assert!(!is_chatgpt_plan_model_rejection("429 Too Many Requests"));
+        assert!(!is_chatgpt_plan_model_rejection(
+            "hosted turn outcome unknown: model_not_in_account"
+        ));
+        assert_eq!(
+            CHATGPT_PLAN_FALLBACK_MODELS[0],
+            jcode_provider_core::DEFAULT_OPENAI_MODEL
+        );
+    }
+}

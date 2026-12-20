@@ -321,10 +321,9 @@ mod rate_limit_parse;
 pub(super) use rate_limit_parse::{MAX_TURN_HOLD_SECS, parse_rate_limit_error};
 
 pub(super) fn is_context_limit_error(error: &str) -> bool {
-    if crate::provider::openai_request::is_openai_encrypted_content_too_large_error(error) {
-        return true;
-    }
-    crate::compaction::is_context_limit_error(error)
+    crate::network_retry::hosted_turn_stop(error).is_none()
+        && (crate::provider::openai_request::is_openai_encrypted_content_too_large_error(error)
+            || crate::compaction::is_context_limit_error(error))
 }
 
 /// Whether `error` is a provider HTTP 413 "request too large" / payload-size
@@ -332,7 +331,8 @@ pub(super) fn is_context_limit_error(error: &str) -> bool {
 /// the serialized request body size (dominated by inline base64 images), so it
 /// is recovered by stripping oversized images rather than by token compaction.
 pub(super) fn is_request_payload_too_large_error(error: &str) -> bool {
-    crate::compaction::is_request_payload_too_large_error(error)
+    crate::network_retry::hosted_turn_stop(error).is_none()
+        && crate::compaction::is_request_payload_too_large_error(error)
 }
 
 /// Parse a clock time like "5am" or "12:30pm" and return duration until that time
@@ -629,6 +629,7 @@ fn effort_display_label_with_root<'a>(effort: &'a str, root: Option<&str>) -> &'
     match effort {
         "swarm" => swarm_label!("Swarm", "parallel agents"),
         "max" => "Max",
+        "persistent" => "Persistent (up to 24h)",
         "xhigh" => "xHigh",
         "high" => "High",
         "medium" => "Medium",
@@ -783,28 +784,7 @@ pub(super) fn account_switch_notice(provider: &str, label: &str) -> String {
     )
 }
 
-pub(super) fn mask_email(email: &str) -> String {
-    let trimmed = email.trim();
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return trimmed.to_string();
-    };
-
-    if local.is_empty() {
-        return format!("***@{}", domain);
-    }
-
-    let mut chars = local.chars();
-    let first = chars.next().unwrap_or('*');
-    let last = chars.last().unwrap_or(first);
-
-    let masked_local = if local.chars().count() <= 2 {
-        format!("{}*", first)
-    } else {
-        format!("{}***{}", first, last)
-    };
-
-    format!("{}@{}", masked_local, domain)
-}
+pub(super) use crate::auth::account_store::mask_email;
 
 /// Spawn a new terminal window that resumes a jcode session.
 /// Returns Ok(true) if a terminal was successfully launched, Ok(false) if no terminal found.

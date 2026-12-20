@@ -554,6 +554,14 @@ fn reload_disconnect_skips_final_extraction_but_normal_disconnect_retains_it() {
                         cache_control: None,
                     }],
                 );
+                // Extraction skips sessions with no assistant output.
+                agent.add_message(
+                    crate::message::Role::Assistant,
+                    vec![crate::message::ContentBlock::Text {
+                        text: "Noted.".into(),
+                        cache_control: None,
+                    }],
+                );
             }
             if matches!(reloading, "before" | "ready") {
                 crate::server::write_reload_state(
@@ -742,6 +750,14 @@ fn periodic_then_disconnect_deduplicates_equivalent_input_but_keeps_full_history
                         }],
                     );
                 }
+                // Extraction skips sessions with no assistant output.
+                agent.add_message(
+                    crate::message::Role::Assistant,
+                    vec![crate::message::ContentBlock::Text {
+                        text: "Noted.".into(),
+                        cache_control: None,
+                    }],
+                );
                 (agent.session_for_split().messages_for_provider_uncached(), agent.working_dir().map(str::to_owned))
             };
             crate::provider::set_active_provider(Arc::new(provider.clone()));
