@@ -1,3 +1,4 @@
+use crate::tui::reload_notice::reload_build_transition;
 #[path = "ui_messages_overnight_progress.rs"]
 mod overnight_progress;
 use overnight_progress::{
@@ -13,10 +14,17 @@ mod gmail_drafts;
 use gmail_drafts::*;
 #[path = "ui_messages_tool_rendering.rs"]
 mod tool_rendering;
+#[cfg(test)]
 pub(crate) use tool_rendering::render_tool_message;
+pub(super) use tool_rendering::render_tool_message_with_status;
 
+#[path = "ui_messages/mcp_announcement.rs"]
+mod mcp_announcement;
+#[path = "ui_messages/pinned_card.rs"]
+mod pinned_card;
 #[path = "ui_messages/todo_completion.rs"]
 pub(crate) mod todo_completion;
+pub(super) use pinned_card::project_pinned_todo_card;
 #[cfg(test)]
 #[path = "ui_messages/todo_payload_cache_tests.rs"]
 mod todo_payload_cache_tests;
@@ -24,18 +32,18 @@ mod todo_payload_cache_tests;
 mod todo_stages;
 pub(crate) use todo_stages::TodoCardAgent;
 pub(crate) use todo_stages::animate_lane_spinners;
-use todo_stages::{agent_roster_spans, push_stage_pips, render_todo_item_line};
+use todo_stages::{agent_roster_spans, render_todo_item_line};
 
 use super::*;
 #[path = "ui_messages_cache.rs"]
 mod cache_support;
 use crate::message::{
     ParsedBackgroundTaskNotification, ParsedBackgroundTaskProgressNotification,
-    parse_background_task_notification_markdown,
+    hosted_swarm_wait_outcome, parse_background_task_notification_markdown,
     parse_background_task_progress_notification_markdown, strip_ansi_escape_sequences,
 };
+pub(super) use cache_support::get_cached_message_lines;
 use cache_support::{centered_wrap_width, left_pad_lines_for_centered_mode};
-pub(super) use cache_support::{get_cached_message_lines, project_cached_message_lines};
 use jcode_tui_style::theme::{error_color, warning_color};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
@@ -100,6 +108,7 @@ fn render_single_line_system_notice(
     let line_width = centered_wrap_width(width.saturating_sub(4), centered, 96);
     // Summarize internal recovery directives only for display. The stored
     // message and the model's instructions must retain their full semantics.
+    let reload_summary: String;
     let content = if msg
         .content
         .starts_with("[auto] Your session was interrupted by a server reload")
@@ -114,7 +123,12 @@ fn render_single_line_system_notice(
                 .starts_with(prefix)
         })
     {
-        "Reload complete. Resuming your task."
+        reload_summary = reload_build_transition(&msg.content)
+            .map(|(before, after)| {
+                format!("Reload complete. Resuming your task. Build {before} → {after}")
+            })
+            .unwrap_or_else(|| "Reload complete. Resuming your task.".to_string());
+        reload_summary.as_str()
     } else if msg.content.starts_with("Reload complete - continuing") {
         "Reload complete - continuing."
     } else if msg.content.starts_with("📡 Network appears offline") {
@@ -147,7 +161,22 @@ fn render_single_line_system_notice(
     } else {
         system_message_color()
     };
-    let line = Line::from(Span::styled(compact, color));
+    // A trailing "· ~N tok" cost (e.g. late MCP tool announcements) is
+    // colored by severity so context bloat stands out.
+    let token_suffix = compact
+        .rfind(" · ~")
+        .map(|idx| (idx, &compact[idx + " · ~".len()..]))
+        .and_then(|(idx, tail)| parse_approx_token_count(tail).map(|n| (idx, n)));
+    let line = match token_suffix {
+        Some((idx, tokens)) => Line::from(vec![
+            Span::styled(compact[..idx + " · ".len()].to_string(), color),
+            Span::styled(
+                compact[idx + " · ".len()..].to_string(),
+                Style::default().fg(token_cost_color(tokens)),
+            ),
+        ]),
+        None => Line::from(Span::styled(compact.clone(), color)),
+    };
     let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
         &line, line_width,
     )];
@@ -155,9 +184,34 @@ fn render_single_line_system_notice(
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
     for span in &mut lines[0].spans {
-        span.style.fg = Some(color);
+        let is_token = token_suffix.is_some()
+            && span.content.starts_with('~')
+            && span.content.ends_with(" tok");
+        if !is_token {
+            span.style.fg = Some(color);
+        }
     }
     Some(lines)
+}
+
+/// Parse a `format_approx_token_count` string ("812 tok", "3.2k tok", "14k tok").
+fn parse_approx_token_count(text: &str) -> Option<usize> {
+    let number = text.trim().strip_suffix(" tok")?;
+    if let Some(k) = number.strip_suffix('k') {
+        let value: f64 = k.parse().ok()?;
+        Some((value * 1000.0) as usize)
+    } else {
+        number.parse().ok()
+    }
+}
+
+/// Severity color for injected context cost.
+fn token_cost_color(tokens: usize) -> Color {
+    match tokens {
+        0..=499 => todo_score_color(),
+        500..=1_999 => todo_warning_color(),
+        _ => todo_failure_color(),
+    }
 }
 
 /// Assistant message text.
@@ -379,8 +433,16 @@ pub(super) fn needs_message_separator(msg: &DisplayMessage) -> bool {
 }
 
 pub(crate) fn is_routine_swarm_await_result(msg: &DisplayMessage) -> bool {
-    if !matches!(msg.effective_role(), "system" | "background_task" | "swarm") {
+    let role = msg.effective_role();
+    if !matches!(role, "system" | "background_task" | "swarm") {
         return false;
+    }
+    // Hosted workers report their own outcomes separately. A satisfied wait
+    // only acknowledges the watch, not the success of the underlying work.
+    if role == "background_task"
+        && let Some(outcome) = hosted_swarm_wait_outcome(&msg.content)
+    {
+        return outcome == "satisfied";
     }
     let summary = if msg
         .content
@@ -452,6 +514,9 @@ pub(crate) fn render_system_message(
         return Vec::new();
     }
     if let Some(lines) = todo_completion::render(msg, width, _diff_mode) {
+        return lines;
+    }
+    if let Some(lines) = mcp_announcement::render(msg, width) {
         return lines;
     }
     if let Some(title) = msg.title.as_deref()
@@ -842,23 +907,29 @@ pub(crate) struct TodoCardBackgroundTask {
     pub percent: Option<f32>,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum TodoCardPayload {
-    Current {
-        #[serde(default)]
-        todos: Vec<crate::todo::TodoItem>,
-        #[serde(default)]
-        plan: crate::todo::TodoPlan,
-        #[serde(default)]
-        goals: Vec<crate::todo::TodoGoal>,
-        /// Swarm workers referenced by `TodoItem::assigned_to`.
-        #[serde(default)]
-        agents: Vec<TodoCardAgent>,
-        #[serde(default)]
-        background_tasks: Vec<TodoCardBackgroundTask>,
-    },
-    Legacy(Vec<crate::todo::TodoItem>),
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct TodoCardPayload {
+    todos: Vec<crate::todo::TodoItem>,
+    plan: crate::todo::TodoPlan,
+    goals: Vec<crate::todo::TodoGoal>,
+    /// Swarm workers referenced by `TodoItem::assigned_to`.
+    agents: Vec<TodoCardAgent>,
+    background_tasks: Vec<TodoCardBackgroundTask>,
+}
+
+impl TodoCardPayload {
+    fn parse(content: &str) -> Option<Self> {
+        // Dispatch by JSON shape rather than buffering every field in serde's
+        // untagged-enum intermediate representation. Old cards are arrays.
+        if content.trim_start().starts_with('[') {
+            return Some(Self {
+                todos: serde_json::from_str(content).ok()?,
+                ..Self::default()
+            });
+        }
+        serde_json::from_str(content).ok()
+    }
 }
 
 // Todo cards sit directly on the terminal background, so the global
@@ -893,13 +964,14 @@ fn todo_confidence_color() -> Color {
     rgb(135, 155, 180)
 }
 
-// Cache data only: time-sensitive blocker policy and width/style rendering
-// remain live on every draw. One bounded entry retains no transcript history.
-const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 256 * 1024;
+// One bounded snapshot. Blocker policy and spinner animation remain live.
+// Long-lived plans can exceed 4 MiB. The entry is released on hibernation.
+const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 struct TodoPayloadCache {
     entry: Option<(String, Option<std::sync::Arc<TodoCardPayload>>)>,
+    pinned: Option<pinned_card::PinnedCard>,
 }
 
 impl TodoPayloadCache {
@@ -909,9 +981,8 @@ impl TodoPayloadCache {
         {
             return parsed.clone();
         }
-        let parsed = serde_json::from_str::<TodoCardPayload>(content)
-            .ok()
-            .map(std::sync::Arc::new);
+        self.pinned = None;
+        let parsed = TodoCardPayload::parse(content).map(std::sync::Arc::new);
         self.entry = (content.len() <= MAX_CACHED_TODO_PAYLOAD_BYTES)
             .then(|| (content.to_owned(), parsed.clone()));
         parsed
@@ -927,39 +998,8 @@ fn cached_todo_payload(content: &str) -> Option<std::sync::Arc<TodoCardPayload>>
     TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| cache.get(content))
 }
 
-impl TodoCardPayload {
-    fn todos(&self) -> &[crate::todo::TodoItem] {
-        match self {
-            Self::Current { todos, .. } | Self::Legacy(todos) => todos,
-        }
-    }
-
-    fn into_parts(
-        self,
-    ) -> (
-        Vec<crate::todo::TodoItem>,
-        crate::todo::TodoPlan,
-        Vec<crate::todo::TodoGoal>,
-        Vec<TodoCardAgent>,
-        Vec<TodoCardBackgroundTask>,
-    ) {
-        match self {
-            Self::Current {
-                todos,
-                plan,
-                goals,
-                agents,
-                background_tasks,
-            } => (todos, plan, goals, agents, background_tasks),
-            Self::Legacy(todos) => (
-                todos,
-                crate::todo::TodoPlan::default(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            ),
-        }
-    }
+pub(super) fn clear_todo_payload_cache() {
+    TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| *cache = TodoPayloadCache::default());
 }
 
 struct ParsedTodoToolOutput {
@@ -1090,7 +1130,11 @@ pub(crate) fn render_todos_message(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, true, false)
+    // Historical transcript cards must not evict the pinned snapshot.
+    match TodoCardPayload::parse(&msg.content) {
+        Some(payload) => render_todo_card(&payload, width, true, None),
+        None => render_system_message(msg, width, diff_mode),
+    }
 }
 
 /// Dedicated composer chrome, one non-wrapping row per todo awaiting the
@@ -1110,11 +1154,8 @@ fn render_todo_blocker_footer(payload: &TodoCardPayload, width: u16) -> Vec<Line
             usize::from(width),
         )
     };
-    let todos = payload.todos();
-    let goals = match payload {
-        TodoCardPayload::Current { goals, .. } => goals.as_slice(),
-        TodoCardPayload::Legacy(_) => &[],
-    };
+    let todos = &payload.todos;
+    let goals = &payload.goals;
     let mut lines: Vec<Line<'static>> = todos
         .iter()
         .filter(|todo| crate::todo::is_incomplete_todo(todo))
@@ -1163,7 +1204,7 @@ pub(super) fn todo_blocker_notes(payload: Option<&str>) -> Vec<Line<'static>> {
         && let Some(payload) = cached_todo_payload(payload)
     {
         for todo in payload
-            .todos()
+            .todos
             .iter()
             .filter(|todo| crate::todo::todo_requires_user_auth(todo))
         {
@@ -1195,32 +1236,29 @@ pub(crate) fn render_pinned_todos_message(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    pinned_todo_rows(msg, width, diff_mode, false)
-}
-
-pub(super) fn pinned_todo_rows(
-    msg: &DisplayMessage,
-    width: u16,
-    diff_mode: crate::config::DiffDisplayMode,
-    active_first: bool,
-) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, false, active_first)
-        .into_iter()
-        .map(|line| super::truncate_line_with_ellipsis_to_width(&line, usize::from(width)))
-        .collect()
-}
-
-fn render_todos_message_with_cap(
-    msg: &DisplayMessage,
-    width: u16,
-    diff_mode: crate::config::DiffDisplayMode,
-    cap_width: bool,
-    active_first: bool,
-) -> Vec<Line<'static>> {
-    let Ok(payload) = serde_json::from_str::<TodoCardPayload>(&msg.content) else {
-        return render_system_message(msg, width, diff_mode);
+    let lines = match TodoCardPayload::parse(&msg.content) {
+        Some(payload) => render_todo_card(&payload, width, false, None),
+        None => render_system_message(msg, width, diff_mode),
     };
-    let (todos, plan, goals, agents, background_tasks) = payload.into_parts();
+    pinned_card::fit_rows(lines, width)
+}
+
+fn render_todo_card(
+    payload: &TodoCardPayload,
+    width: u16,
+    cap_width: bool,
+    overflow_budget: Option<usize>,
+) -> Vec<Line<'static>> {
+    let active_first = overflow_budget.is_some();
+    let TodoCardPayload {
+        todos,
+        plan,
+        goals,
+        agents,
+        background_tasks,
+    } = payload;
+    let mut agents = agents.clone();
+    todo_stages::assign_gateway_icons(todos, &mut agents);
 
     // Pinned todos are viewport chrome, not a centered transcript card. Using
     // the code-block preference here makes short plans float in the middle of
@@ -1252,7 +1290,13 @@ fn render_todos_message_with_cap(
             .iter()
             .all(|todo| !crate::todo::is_incomplete_todo(todo))
     {
-        lines = render_finished_todo_summary(&todos, base_indent, inner_width, None);
+        lines = render_finished_todo_summary(todos, base_indent, inner_width, None);
+        todo_summary::push_future_directions(
+            &mut lines,
+            &plan.future_work,
+            base_indent,
+            inner_width,
+        );
         if centered {
             left_pad_lines_for_centered_mode(&mut lines, width);
         }
@@ -1264,8 +1308,8 @@ fn render_todos_message_with_cap(
     }
     push_todo_plan_details(
         &mut lines,
-        &plan,
-        &goals,
+        plan,
+        goals,
         base_indent,
         inner_width,
         compact_details,
@@ -1291,35 +1335,36 @@ fn render_todos_message_with_cap(
         };
         let has_groups = todos.iter().any(|t| group_of(t).is_some());
         let mut all_refs: Vec<&crate::todo::TodoItem> = todos.iter().collect();
-        if crate::todo::stages::has_stages(todos.iter()) {
+        // Compute the execution layout once. The header, phase pips, and
+        // lane rows all refer to the same ordered task indices.
+        let stages = todo_stages::ordered_layout(&all_refs);
+        lines.push(render_todo_stage_status_header(
+            &all_refs,
+            &agents,
+            &stages,
+            base_indent,
+            inner_width,
+        ));
+        if !stages.is_empty() {
             // Stage grid: groups become lanes inside each stage, so they are
             // drawn as column headers instead of goal sections.
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
-            let goal = todo_card_goal_for_group(&goals, None);
+            let goal = todo_card_goal_for_group(goals, None);
             push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             todo_stages::push_ordered_stage_lines(
                 &mut lines,
                 &all_refs,
                 &agents,
-                &background_tasks,
+                background_tasks,
                 base_indent,
                 inner_width,
-                active_first,
+                todo_stages::StageLayout {
+                    stages: &stages,
+                    overflow_budget,
+                },
             );
         } else if has_groups {
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
             let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
-            for todo in &todos {
+            for todo in todos {
                 let key = group_of(todo);
                 if let Some(entry) = groups.iter_mut().find(|(existing, _)| *existing == key) {
                     entry.1.push(todo);
@@ -1336,7 +1381,7 @@ fn render_todos_message_with_cap(
             }
             for (group, items) in &groups {
                 let label = group.as_deref().unwrap_or("other");
-                let goal = todo_card_goal_for_group(&goals, group.as_deref());
+                let goal = todo_card_goal_for_group(goals, group.as_deref());
                 lines.push(todo_stages::render_group_header(
                     label,
                     items,
@@ -1359,19 +1404,13 @@ fn render_todos_message_with_cap(
                     &mut lines,
                     items,
                     &agents,
-                    &background_tasks,
+                    background_tasks,
                     base_indent,
                     inner_width,
                 );
             }
         } else {
-            let goal = todo_card_goal_for_group(&goals, None);
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
+            let goal = todo_card_goal_for_group(goals, None);
             if goal.is_some() {
                 push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             }
@@ -1382,7 +1421,7 @@ fn render_todos_message_with_cap(
                 &mut lines,
                 &all_refs,
                 &agents,
-                &background_tasks,
+                background_tasks,
                 base_indent,
                 inner_width,
             );
@@ -1599,18 +1638,19 @@ fn push_todo_count_pips(
 fn render_todo_stage_status_header(
     todos: &[&crate::todo::TodoItem],
     agents: &[TodoCardAgent],
+    stages: &[crate::todo::stages::TodoStage],
     base_indent: &str,
     inner_width: usize,
 ) -> Line<'static> {
     let mut spans = Vec::new();
     let roster = agent_roster_spans(todos, agents);
-    let blocked = todo_stages::blocked_phase_spans(todos, agents);
+    let blocked = todo_stages::blocked_layout_spans(todos, agents, stages);
     let side: usize = roster
         .iter()
         .chain(blocked.iter())
         .map(|span| span.content.width())
         .sum();
-    push_stage_pips(&mut spans, todos, inner_width.saturating_sub(side));
+    todo_stages::push_layout_pips(&mut spans, todos, stages, inner_width.saturating_sub(side));
     spans.extend(blocked);
     spans.extend(roster);
     todo_card_line(spans, base_indent, inner_width)
@@ -2764,17 +2804,15 @@ pub(crate) fn render_background_task_message(
     if is_swarm_await_started(msg) {
         return Vec::new();
     }
+    if let Some(outcome) = hosted_swarm_wait_outcome(&msg.content) {
+        return render_compact_swarm_await(outcome, width);
+    }
     if msg
         .content
         .trim_start()
         .starts_with("🐝 **Swarm await finished**")
     {
-        return render_compact_swarm_await(
-            "🐝 Swarm await",
-            &compact_swarm_await_summary(&msg.content),
-            width,
-        )
-        .unwrap_or_default();
+        return render_compact_swarm_await(&compact_swarm_await_summary(&msg.content), width);
     }
     if let Some(progress) = parse_background_task_progress_notification_markdown(&msg.content) {
         if progress.tool_name == "selfdev-build" {
@@ -2786,9 +2824,23 @@ pub(crate) fn render_background_task_message(
         return render_background_task_progress_message(&progress, width);
     }
 
-    let Some(parsed) = parse_background_task_notification_markdown(&msg.content) else {
+    let Some(mut parsed) = parse_background_task_notification_markdown(&msg.content) else {
         return render_system_message(msg, width, diff_mode);
     };
+    // A promoted foreground Bash call may return Ok(ToolOutput) even though
+    // the command exited nonzero. As in `bg wait`, only trust its final
+    // footer, never an arbitrary diagnostic printed by a successful command.
+    if parsed.status.starts_with('✓')
+        && tools_ui::canonical_tool_name(&parsed.tool_name) == "bash"
+        && let Some(code) = parsed
+            .preview
+            .as_deref()
+            .and_then(jcode_tui_tool_display::final_exit)
+        && code != 0
+    {
+        parsed.status = "✗ failed".into();
+        parsed.exit_label = format!("exit {code}");
+    }
 
     let centered = markdown::center_code_blocks();
     let task_label = crate::message::background_task_display_label(
@@ -2831,7 +2883,7 @@ pub(crate) fn render_background_task_message(
             ));
         }
         let timing = Line::from(Span::styled(format!(" · took {}", parsed.duration), muted));
-        let mut lines = vec![super::truncate_line_preserving_suffix_to_width(
+        let mut lines = vec![tools_ui::tool_header(
             &header,
             &timing,
             block_width.saturating_sub(1),
@@ -2868,29 +2920,41 @@ pub(crate) fn render_background_task_message(
                 })
             })
             .unwrap_or_else(|| format!("took {}", parsed.duration));
-        // The notification's explicit failure field is already known to be an
-        // error even when its text has no severity prefix. Feed that evidence
-        // into the same parser; a stronger diagnostic in the preview can win.
-        let output = format!(
-            "Error: {}\n{}",
-            parsed.failure_summary.as_deref().unwrap_or(""),
-            parsed.preview.as_deref().unwrap_or("")
-        );
-        let clean = strip_ansi_escape_sequences(&output);
-        let detail = tools_ui::parse_tool_failure(&clean)
+        let preview = parsed.preview.as_deref().unwrap_or("");
+        // Keep unprefixed explicit failures, but let a stronger preview diagnostic win.
+        let output = match parsed.failure_summary.as_deref() {
+            Some(summary) => Cow::Owned(format!("Error: {summary}\n{preview}")),
+            None => Cow::Borrowed(preview),
+        };
+        let detail = jcode_tui_tool_display::parse_known_tool_failure(&output)
             .map(|failure| {
-                let reason = failure
-                    .reason
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if reason == parsed.exit_label {
-                    reason
+                let reason = &failure.reason;
+                let reported = failure.exit_code.map(|code| format!("exit {code}"));
+                let exit_label = match (parsed.exit_label.as_str(), reported.as_deref()) {
+                    ("exit n/a", Some(code)) => code,
+                    (label, _) => label,
+                };
+                if reason
+                    .strip_prefix(exit_label)
+                    .is_some_and(|rest| rest.starts_with(" · "))
+                {
+                    reason.to_string()
+                } else if reason == exit_label || failure.is_exit_only() {
+                    exit_label.to_string()
                 } else {
-                    format!("{} · {}", parsed.exit_label, reason)
+                    format!("{exit_label} · {reason}")
                 }
             })
-            .unwrap_or_else(|| format!("{} · no diagnostic captured", parsed.exit_label));
+            .unwrap_or_else(|| {
+                if preview.trim().is_empty() {
+                    format!("{} · no diagnostic captured", parsed.exit_label)
+                } else {
+                    format!(
+                        "{} · no diagnostic in preview · see full output",
+                        parsed.exit_label
+                    )
+                }
+            });
         let mut header = Line::from(vec![
             Span::styled("  ✗ ", failure),
             Span::styled(
@@ -2906,15 +2970,8 @@ pub(crate) fn render_background_task_message(
             ));
         }
         let timing = Line::from(Span::styled(format!(" · {timing}"), muted));
-        header = super::truncate_line_preserving_suffix_to_width(&header, &timing, row_width);
-        let reason = Line::from(vec![
-            Span::styled("  ╰─", muted),
-            Span::styled(detail, muted),
-        ]);
-        let mut lines = vec![
-            header,
-            super::truncate_line_with_ellipsis_to_width(&reason, row_width),
-        ];
+        header = tools_ui::tool_header(&header, &timing, row_width);
+        let mut lines = vec![header, compact_failure_line(&detail, row_width, 2)];
         if centered {
             super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
@@ -3324,6 +3381,7 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
     let mut in_statuses = false;
     // A checkmark means the await target matched, not that the worker succeeded.
     let mut outcomes = std::collections::BTreeMap::<&str, usize>::new();
+    let mut unmatched = Vec::<(String, &str)>::new();
 
     for line in body.lines() {
         let line = line.trim();
@@ -3354,7 +3412,17 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
             };
             // Old recovered notifications incorrectly checkmarked unknown
             // workers. Do not perpetuate that false match in persisted history.
-            done += usize::from(line.starts_with('✓') && status != "unknown");
+            let matched = line.starts_with('✓') && status != "unknown";
+            done += usize::from(matched);
+            if !matched {
+                let name = line
+                    .trim_start_matches(['✓', '✗'])
+                    .trim()
+                    .rsplit_once(" (")
+                    .map(|(name, _)| name.trim())
+                    .unwrap_or("?");
+                unmatched.push((name.to_string(), status));
+            }
             *outcomes.entry(status).or_default() += 1;
         }
     }
@@ -3368,6 +3436,23 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
         format!("{done}/{total} matched · {outcomes}")
     } else {
         "outcome unknown".to_string()
+    };
+    // A timeout while every unmatched worker is still active is the healthy
+    // case: show who is still working rather than an alarming "timed out".
+    let still_working = !unmatched.is_empty()
+        && unmatched
+            .iter()
+            .all(|(_, status)| matches!(*status, "running" | "busy" | "pending"));
+    let wait_outcome = match wait_outcome {
+        Some(outcome) if outcome == "timed out" && still_working => Some(format!(
+            "still working: {}",
+            unmatched
+                .iter()
+                .map(|(name, status)| format!("{name} {status}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        other => other,
     };
     match wait_outcome {
         Some(wait_outcome) if total == 0 => {
@@ -3857,7 +3942,11 @@ fn swarm_notification_token_count(content: &str) -> usize {
 
 fn style_swarm_await_token(token: &str) -> Style {
     let trimmed = token.trim();
-    if trimmed == "timed out" || trimmed.ends_with(" timed out") || trimmed.ends_with(" blocked") {
+    if trimmed == "timed out"
+        || trimmed.ends_with(" timed out")
+        || trimmed.ends_with(" blocked")
+        || trimmed.starts_with("interrupted by gateway restart")
+    {
         Style::default().fg(todo_warning_color())
     } else if trimmed.ends_with(" failed") || trimmed.ends_with(" cancelled") {
         Style::default().fg(todo_failure_color())
@@ -3878,16 +3967,9 @@ fn style_swarm_await_token(token: &str) -> Style {
     }
 }
 
-fn render_compact_swarm_await(
-    title: &str,
-    content: &str,
-    width: u16,
-) -> Option<Vec<Line<'static>>> {
-    if title != "🐝 Swarm await" {
-        return None;
-    }
+fn render_compact_swarm_await(content: &str, width: u16) -> Vec<Line<'static>> {
     if width == 0 {
-        return Some(Vec::new());
+        return Vec::new();
     }
     // Older persisted notifications may contain only a checkmark and a count.
     let content = content.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3921,7 +4003,7 @@ fn render_compact_swarm_await(
     if markdown::center_code_blocks() {
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
-    Some(lines)
+    lines
 }
 
 fn render_compact_plan_graph(title: &str, content: &str, width: u16) -> Option<Vec<Line<'static>>> {
@@ -4002,8 +4084,8 @@ pub(crate) fn render_swarm_message(
     {
         return lines;
     }
-    if let Some(lines) = render_compact_swarm_await(title, &msg.content, width) {
-        return lines;
+    if title == "🐝 Swarm await" {
+        return render_compact_swarm_await(&msg.content, width);
     }
     if let Some(lines) = render_compact_plan_graph(title, &msg.content, width) {
         return lines;
@@ -4312,12 +4394,19 @@ fn expanded_diff_row(
     rows
 }
 
-fn render_tool_failure_reason(content: &str, width: usize, indent: usize) -> Line<'static> {
-    let clean = strip_ansi_escape_sequences(content);
-    let summary = tools_ui::parse_tool_failure(&clean)
-        .map(|failure| failure.reason)
-        .unwrap_or_else(|| "Tool call failed".to_string());
+fn compact_failure_line(summary: &str, width: usize, indent: usize) -> Line<'static> {
+    // Normalize only the preview. Strip controls before matching credentials
+    // and redact before clipping so neither half of a token can leak.
+    let mut summary = strip_ansi_escape_sequences(summary);
+    summary.retain(|ch| {
+        (ch.is_whitespace() || !ch.is_control())
+            && !matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    });
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let summary = crate::message::redact_preview_secrets(&summary);
+    // Preserve the cause after long paths, not just the directory prefix.
+    let summary =
+        jcode_tui_tool_display::truncate_middle_display(&summary, width.saturating_sub(indent + 2));
     super::truncate_line_with_ellipsis_to_width(
         &Line::from(Span::styled(
             format!("{}╰─{}", " ".repeat(indent), summary),

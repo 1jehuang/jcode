@@ -408,6 +408,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         working_dir: Some("/tmp/project".to_string()),
         selfdev: Some(true),
         target_session_id: Some("sess_target".to_string()),
+        require_live: true,
         client_instance_id: Some("client-123".to_string()),
         client_has_local_history: true,
         history_base: None,
@@ -420,6 +421,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"subscribe\""));
+    assert!(json.contains("\"require_live\":true"));
     let decoded = parse_request_json(&json)?;
     let Request::Subscribe {
         system_prompt: _,
@@ -432,6 +434,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         working_dir,
         selfdev,
         target_session_id,
+        require_live,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -451,6 +454,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     assert_eq!(working_dir.as_deref(), Some("/tmp/project"));
     assert_eq!(selfdev, Some(true));
     assert_eq!(target_session_id.as_deref(), Some("sess_target"));
+    assert!(require_live);
     assert_eq!(client_instance_id.as_deref(), Some("client-123"));
     assert!(client_has_local_history);
     assert!(allow_session_takeover);
@@ -467,6 +471,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
 fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     let json = r#"{"type":"subscribe","id":91}"#;
     let decoded = parse_request_json(json)?;
+    assert!(!serde_json::to_string(&decoded)?.contains("require_live"));
     let Request::Subscribe {
         system_prompt: _,
         tool_allowlist: _,
@@ -478,6 +483,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
         working_dir,
         selfdev,
         target_session_id,
+        require_live,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -497,6 +503,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     assert_eq!(working_dir, None);
     assert_eq!(selfdev, None);
     assert_eq!(target_session_id, None);
+    assert!(!require_live);
     assert_eq!(client_instance_id, None);
     assert!(!client_has_local_history);
     assert!(!allow_session_takeover);
@@ -573,7 +580,7 @@ fn test_resume_all_result_event_roundtrip() -> Result<()> {
 }
 
 #[test]
-fn test_message_request_roundtrip_preserves_images_and_system_reminder() -> Result<()> {
+fn test_message_request_roundtrip_preserves_images_video_and_system_reminder() -> Result<()> {
     let req = Request::Message {
         id: 88,
         jarvis_voice: false,
@@ -581,6 +588,7 @@ fn test_message_request_roundtrip_preserves_images_and_system_reminder() -> Resu
         images: vec![
             ("image/png".to_string(), "AAA".to_string()),
             ("image/jpeg".to_string(), "BBB".to_string()),
+            ("video/webm".to_string(), "GkXfow==".to_string()),
         ],
         system_reminder: Some("be concise".to_string()),
         active_skill: Some("verification".to_string()),
@@ -603,9 +611,10 @@ fn test_message_request_roundtrip_preserves_images_and_system_reminder() -> Resu
     };
     assert_eq!(id, 88);
     assert_eq!(content, "inspect this");
-    assert_eq!(images.len(), 2);
+    assert_eq!(images.len(), 3);
     assert_eq!(images[0].0, "image/png");
     assert_eq!(images[1].0, "image/jpeg");
+    assert_eq!(images[2], ("video/webm".into(), "GkXfow==".into()));
     assert_eq!(system_reminder.as_deref(), Some("be concise"));
     assert_eq!(active_skill.as_deref(), Some("verification"));
     assert!(no_reply);
@@ -725,6 +734,22 @@ fn tool_input_optional_id_preserves_legacy_wire_format() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn token_usage_retains_optional_normalized_prompt_and_zero_receipt() -> Result<()> {
+    for wire in [
+        serde_json::json!({"type":"tokens","input":10,"output":5}),
+        serde_json::json!({"type":"tokens","input":200,"output":20,"response_only":true}),
+        serde_json::json!({"type":"tokens","input":10,"output":5,"cache_read_input":20,
+            "prompt_tokens":30,"pricing":{"status":"metered","nanos":0}}),
+        serde_json::json!({"type":"tokens","input":0,"output":0,"prompt_tokens":0,
+            "pricing":{"status":"partial"}}),
+    ] {
+        let event: ServerEvent = serde_json::from_value(wire.clone())?;
+        assert_eq!(serde_json::to_value(event)?, wire);
+    }
+    Ok(())
+}
+
 #[test]
 fn context_cap_wire_roundtrip() -> Result<()> {
     for effective_budget in [None, Some(90_000)] {

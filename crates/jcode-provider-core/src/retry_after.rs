@@ -13,6 +13,44 @@ use std::time::{Duration, Instant, SystemTime};
 /// Longest server-requested delay a provider retry loop will honor.
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// A burst throttle can recover on the same account. Never wait through a
+/// plan or billing limit, or treat unrelated HTTP error prose as a throttle.
+pub fn should_retry_recoverable_rate_limit(
+    error: &str,
+    retry_after: Option<Duration>,
+    enabled: bool,
+) -> bool {
+    if !enabled
+        || retry_after.is_some_and(|delay| delay > Duration::from_secs(5))
+        || crate::recovery::turn_stop(error).is_some()
+        || crate::failover::is_definitive_usage_exhaustion(error)
+    {
+        return false;
+    }
+    let lower = error.to_ascii_lowercase();
+    if [
+        "billing",
+        "payment required",
+        "credit balance",
+        "context_length",
+        "context window",
+        "context length",
+        "quota exceeded",
+        "quota_exceeded",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return false;
+    }
+    if let Some(status) = crate::transport::native_http_status(error) {
+        return status == 429;
+    }
+    lower.contains("429 too many requests")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+}
+
 /// Parse a `Retry-After` header as delta-seconds or an HTTP date.
 ///
 /// Numeric values are parsed with saturation and then capped, so even an
@@ -156,10 +194,12 @@ pub fn error_with_retry_after(message: String, retry_after: Option<RetryAfter>) 
 /// Recover a server retry hint from a provider error, including through anyhow
 /// context layers.
 pub fn retry_after_from_error(error: &Error) -> Option<Duration> {
-    error
+    let hint = error
         .chain()
-        .find_map(|source| source.downcast_ref::<RetryAfterError>())
-        .map(|error| error.retry_after.remaining())
+        .find_map(|source| source.downcast_ref::<RetryAfterError>())?;
+    crate::recovery::turn_stop(&format!("{error:#}"))
+        .is_none()
+        .then(|| hint.retry_after.remaining())
 }
 
 /// Select the delay before a retry, preferring a validated server hint over
@@ -172,6 +212,45 @@ pub fn retry_delay(attempt: u32, base_ms: u64, server_hint: Option<Duration>) ->
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    #[test]
+    fn burst_retry_requires_permission_and_a_short_reset() {
+        let burst = "Anthropic API error (429 Too Many Requests): rate_limit_error";
+        assert!(should_retry_recoverable_rate_limit(
+            burst,
+            Some(Duration::from_secs(5)),
+            true
+        ));
+        assert!(should_retry_recoverable_rate_limit(
+            "OpenAI API error 429: try again",
+            None,
+            true
+        ));
+        assert!(!should_retry_recoverable_rate_limit(burst, None, false));
+        assert!(!should_retry_recoverable_rate_limit(
+            burst,
+            Some(Duration::from_secs(6)),
+            true
+        ));
+        for hard in [
+            "usage_limit_reached",
+            "quota exhausted",
+            "billing",
+            "context window exceeded",
+            "insufficient_quota",
+        ] {
+            assert!(!should_retry_recoverable_rate_limit(
+                &format!("{burst} {hard}"),
+                None,
+                true
+            ));
+        }
+        assert!(!should_retry_recoverable_rate_limit(
+            "OpenAI API error 400: 429 too many requests",
+            None,
+            true
+        ));
+    }
 
     #[test]
     fn explicit_duration_hints_are_bounded() {

@@ -39,17 +39,27 @@ pub(super) async fn resolve_target_subscribe_working_dir(
 ) -> std::result::Result<(), String> {
     let Request::Subscribe {
         working_dir,
-        target_session_id: Some(target),
+        target_session_id,
+        require_live,
         ..
     } = request
     else {
         return Ok(());
     };
-    if working_dir.is_some() {
+    let Some(target) = target_session_id else {
+        if *require_live {
+            return Err("Unknown session: require_live needs a target_session_id".to_string());
+        }
+        return Ok(());
+    };
+    if working_dir.is_some() && !*require_live {
         return Ok(());
     }
     let live = sessions.read().await.get(target).cloned();
     let resolved = if let Some(live) = live {
+        if working_dir.is_some() {
+            return Ok(());
+        }
         // Contention is expected during a turn, not a failed session lookup.
         let idle_cwd = match live.try_lock() {
             Ok(agent) => agent.working_dir().map(str::to_string),
@@ -67,6 +77,8 @@ pub(super) async fn resolve_target_subscribe_working_dir(
                 .and_then(|member| member.working_dir.as_ref())
                 .map(|path| path.to_string_lossy().into_owned())
         }
+    } else if *require_live {
+        return Err(super::super::client_session::not_live_message(target));
     } else {
         let session = crate::session::Session::load_startup_stub(target).map_err(|error| {
             format!("Unknown session '{target}' or session could not be loaded for attachment: {error:#}")
