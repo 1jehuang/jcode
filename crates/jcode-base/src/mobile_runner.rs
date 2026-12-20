@@ -2,9 +2,10 @@
 //!
 //! The iOS app queues `create` (start a new session) and `message` (continue
 //! a cloud session) commands at `/v1/mobile/commands`; the Worker wakes the
-//! machine. The cloud daemon claims them here, runs each as a headless
-//! `jcode run` turn (resuming the session for follow-ups) and reports the
-//! session id back. The transcript reaches the phone through mobile sync.
+//! machine. The cloud daemon claims them here and runs each through the shared
+//! serverless agent runtime using a headless `jcode --serverless run` relay.
+//! The VM supplies the workspace execution worker, not model inference, and
+//! reports the session id back. The transcript reaches the phone through sync.
 //! `transfer` forks a synced local transcript onto this VM, with an explicit
 //! environment relocation notice before the phone's first continuation turn.
 
@@ -15,15 +16,22 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
+#[path = "mobile_runner_context.rs"]
+mod context;
 #[path = "mobile_runner_events.rs"]
 mod events;
 #[path = "mobile_runner_local.rs"]
 mod local;
+#[path = "mobile_runner_usage.rs"]
+mod usage;
+pub use context::{LiveSessionContext, MobileRuntime};
+pub use usage::LiveAccountUsage;
 #[cfg(test)]
 #[path = "mobile_runner_poll_tests.rs"]
 mod poll_tests;
 pub use local::{
-    LiveSession, LocalSessionHost, MAX_REPORTED_SESSIONS, run_local_once, spawn_local_runner,
+    LiveSession, LocalSessionAction, LocalSessionActions, LocalSessionHost, MAX_REPORTED_SESSIONS,
+    enabled as local_commands_enabled, run_local_once, spawn_local_runner,
 };
 #[path = "mobile_runner_process.rs"]
 mod process;
@@ -78,6 +86,9 @@ pub struct MobileCommand {
     pub kind: String,
     pub session_id: Option<String>,
     pub text: String,
+    /// Supplied only by an opted-in phone on a single local message.
+    #[serde(default)]
+    pub supports_inline_html: bool,
     #[serde(default)]
     pub images: Vec<MobileImage>,
     #[serde(default)]
@@ -95,27 +106,31 @@ pub struct MobileImage {
 impl MobileCommand {
     fn validated_images(&self) -> Result<Vec<(String, String)>> {
         use base64::Engine;
-        anyhow::ensure!(self.images.len() <= 4, "at most 4 images are allowed");
+        anyhow::ensure!(self.images.len() <= 4, "at most 4 attachments are allowed");
         let mut bytes = 0usize;
         self.images
             .iter()
             .map(|image| {
                 anyhow::ensure!(
-                    matches!(
-                        image.media_type.as_str(),
-                        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-                    ),
-                    "unsupported image media type"
-                );
-                anyhow::ensure!(
                     !image.data.is_empty() && image.data.len() <= 1_398_104,
-                    "invalid image size"
+                    "invalid attachment size"
                 );
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(&image.data)
-                    .context("invalid image base64")?;
+                let decoded = match image.media_type.as_str() {
+                    "image/jpeg" | "image/png" | "image/webp" | "image/gif" => {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(&image.data)
+                            .context("invalid image base64")?
+                    }
+                    "video/mp4" | "video/webm" | "video/quicktime" => {
+                        crate::message::video::decode(&image.media_type, &image.data)?
+                    }
+                    _ => anyhow::bail!("unsupported attachment media type"),
+                };
                 bytes += decoded.len();
-                anyhow::ensure!(bytes <= 1024 * 1024, "images exceed 1 MiB decoded total");
+                anyhow::ensure!(
+                    bytes <= 1024 * 1024,
+                    "attachments exceed 1 MiB decoded total"
+                );
                 Ok((image.media_type.clone(), image.data.clone()))
             })
             .collect()
@@ -331,7 +346,7 @@ fn busy_marker() -> Option<PathBuf> {
 }
 
 fn workspace_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .map(PathBuf::from)
         .map(|h| h.join("workspaces"))
         .filter(|p| p.is_dir())
@@ -352,6 +367,32 @@ pub fn inherited_provider_args(args: impl IntoIterator<Item = String>) -> Vec<St
             }
             _ if arg.starts_with("--provider=") || arg.starts_with("--model=") => out.push(arg),
             _ => {}
+        }
+    }
+    out
+}
+
+/// Cloud mobile commands must never inherit a local-runtime opt-out from the
+/// service process. The legacy `jcode` provider is the cloud service's bootstrap
+/// identity, not a BYOK vault provider, so let the gateway select an account.
+fn cloud_turn_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let inherited = inherited_provider_args(args);
+    let mut out = vec!["--serverless".to_string()];
+    let mut iter = inherited.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--provider" | "-p" => {
+                if let Some(provider) = iter.next() {
+                    out.push(arg);
+                    out.push(if provider == "jcode" {
+                        "auto".into()
+                    } else {
+                        provider
+                    });
+                }
+            }
+            "--provider=jcode" => out.push("--provider=auto".into()),
+            _ => out.push(arg),
         }
     }
     out
@@ -392,7 +433,7 @@ async fn claim(client: &reqwest::Client, base: &str, key: &str) -> Result<Option
         client,
         base,
         key,
-        &std::env::var_os("HOSTNAME")
+        &jcode_env::var_os("HOSTNAME")
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
     );
     let response = request.send().await?;
@@ -458,13 +499,14 @@ async fn complete(
 async fn run_turn(command: &MobileCommand, session_id: Option<&str>) -> Result<String> {
     anyhow::ensure!(
         command.images.is_empty(),
-        "photo commands require a live computer session"
+        "attachments require a live computer session"
     );
     let exe = std::env::current_exe().context("locating jcode executable")?;
-    let mut cmd = tokio::process::Command::new(exe);
-    // The cloud daemon runs as `jcode --provider jcode serve` until the user
-    // brings a model login; turns must use the same provider.
-    cmd.args(inherited_provider_args(std::env::args()));
+    let mut cmd = jcode_env::tokio_command(exe);
+    // Inference belongs to the shared runtime even when the service itself is
+    // a legacy local daemon. Gateway/auth failures must fail the command.
+    cmd.args(cloud_turn_args(std::env::args()))
+        .env("JCODE_SERVERLESS_VAULT_READ_ONLY", "1");
     if matches!(command.kind.as_str(), "message" | "transfer") {
         let id = session_id.context("continuation without session")?;
         cmd.arg("--resume").arg(id);
@@ -676,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn photo_wire_contract_validates_types_base64_and_total_budget() {
+    fn attachment_wire_contract_validates_types_base64_and_total_budget() {
         use base64::Engine;
         let wire = |images| {
             serde_json::from_value::<MobileCommand>(serde_json::json!({
@@ -690,7 +732,27 @@ mod tests {
                 .unwrap(),
             vec![("image/png".into(), "aGk=".into())]
         );
+        let mp4 = "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy";
+        let mov = "AAAAGGZ0eXBxdCAgAAAAAHF0ICBxdCAg";
+        let webm = serde_json::json!({"media_type":"video/webm", "data":"GkXfow=="});
+        let mixed = wire(serde_json::json!([
+            valid, {"media_type":"video/mp4", "data":mp4}, webm,
+            {"media_type":"video/quicktime", "data":mov}
+        ]));
+        assert_eq!(
+            mixed.validated_images().unwrap(),
+            vec![
+                ("image/png".into(), "aGk=".into()),
+                ("video/mp4".into(), mp4.into()),
+                ("video/webm".into(), "GkXfow==".into()),
+                ("video/quicktime".into(), mov.into()),
+            ]
+        );
         for image in [
+            serde_json::json!({"media_type":"video/webm", "data":mp4}),
+            serde_json::json!({"media_type":"video/mp4", "data":"aGk="}),
+            serde_json::json!({"media_type":"video/quicktime", "data":"invalid!"}),
+            serde_json::json!({"media_type":"video/unknown", "data":mp4}),
             serde_json::json!({"media_type":"image/svg+xml", "data":"aGk="}),
             serde_json::json!({"media_type":"image/png", "data":""}),
             serde_json::json!({"media_type":"image/png", "data":"aGk"}),
@@ -710,6 +772,11 @@ mod tests {
             wire(serde_json::json!([image.clone()]))
                 .validated_images()
                 .is_ok()
+        );
+        assert!(
+            wire(serde_json::json!([image, webm]))
+                .validated_images()
+                .is_err()
         );
         assert!(
             wire(serde_json::json!([image, {"media_type":"image/gif", "data":"aGk="}]))
@@ -994,6 +1061,49 @@ mod tests {
         );
         assert_eq!(session_id_from_ndjson_line("not json"), None);
         assert_eq!(session_id_from_ndjson_line(r#"{"type":"text"}"#), None);
+    }
+
+    #[test]
+    fn cloud_turns_force_serverless_and_translate_bootstrap_provider() {
+        for args in [
+            vec!["jcode", "--provider", "jcode", "--no-serverless", "serve"],
+            vec!["jcode", "-p", "jcode", "--socket", "/tmp/local", "serve"],
+        ] {
+            let routed = cloud_turn_args(args.into_iter().map(String::from));
+            assert_eq!(routed[0], "--serverless");
+            assert_eq!(routed[2], "auto");
+            assert!(
+                !routed
+                    .iter()
+                    .any(|arg| arg == "--no-serverless" || arg == "--socket")
+            );
+        }
+        assert_eq!(
+            cloud_turn_args(["jcode", "--provider=jcode", "--model=x", "serve"].map(String::from)),
+            vec!["--serverless", "--provider=auto", "--model=x"]
+        );
+    }
+
+    #[test]
+    fn cloud_turns_keep_explicit_byok_provider_and_model() {
+        assert_eq!(
+            cloud_turn_args(
+                [
+                    "jcode",
+                    "--provider",
+                    "openai",
+                    "-m",
+                    "future-model",
+                    "serve"
+                ]
+                .map(String::from)
+            ),
+            vec!["--serverless", "--provider", "openai", "-m", "future-model"]
+        );
+        assert_eq!(
+            cloud_turn_args(["jcode", "serve"].map(String::from)),
+            vec!["--serverless"]
+        );
     }
 
     #[test]

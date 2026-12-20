@@ -4,34 +4,9 @@ mod legacy {
     use super::*;
     include!("search_traversal_legacy.inc");
 }
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::hint::black_box;
-struct Allocator;
-thread_local! { static COUNTS: Cell<Option<(usize, usize)>> = const { Cell::new(None) }; }
 #[global_allocator]
-static ALLOCATOR: Allocator = Allocator;
-unsafe impl GlobalAlloc for Allocator {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let _ = COUNTS.try_with(|c| {
-            if let Some((n, b)) = c.get() {
-                c.set(Some((n + 1, b + l.size())));
-            }
-        });
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, s: usize) -> *mut u8 {
-        let _ = COUNTS.try_with(|c| {
-            if let Some((n, b)) = c.get() {
-                c.set(Some((n + 1, b + s)));
-            }
-        });
-        unsafe { System.realloc(p, l, s) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 fn compare(text: &str, q: &SessionSearchQueryProfile) {
     let a = legacy::score_session_search_text_match(text, q);
     let b = score_session_search_text_match(text, q);
@@ -91,15 +66,7 @@ fn exact_legacy_custom_profiles() {
 }
 #[cfg(target_os = "linux")]
 fn cpu() -> u128 {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) },
-        0
-    );
-    t.tv_sec as u128 * 1_000_000_000 + t.tv_nsec as u128
+    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos()
 }
 #[test]
 #[ignore = "optimized alternating Linux thread CPU probe"]
@@ -194,9 +161,8 @@ fn search_traversal_probe() {
             };
             let mut allocs = Vec::new();
             for new in [false, true] {
-                COUNTS.with(|c| c.set(Some((0, 0))));
-                run(new);
-                allocs.push(COUNTS.with(|c| c.replace(None).unwrap()));
+                let (_, c) = jcode_alloc_counter::count_thread(|| run(new));
+                allocs.push((c.calls as usize, c.bytes as usize));
             }
             assert!(allocs[1].0 <= allocs[0].0 && allocs[1].1 <= allocs[0].1);
             let n = (2_000_000 / text.len().max(1)).clamp(16, 20000);

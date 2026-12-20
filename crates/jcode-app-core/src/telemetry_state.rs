@@ -264,7 +264,7 @@ pub(super) fn new_event_id() -> String {
 }
 
 pub(super) fn build_channel() -> String {
-    if std::env::var(jcode_selfdev_types::CLIENT_SELFDEV_ENV).is_ok() {
+    if jcode_env::var(jcode_selfdev_types::CLIENT_SELFDEV_ENV).is_ok() {
         return "selfdev".to_string();
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -290,7 +290,7 @@ pub(super) fn is_git_checkout() -> bool {
 }
 
 pub(super) fn is_ci() -> bool {
-    if let Ok(value) = std::env::var("JCODE_CI") {
+    if let Ok(value) = jcode_env::var("JCODE_CI") {
         match value.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => return true,
             "0" | "false" | "no" | "off" => return false,
@@ -306,11 +306,11 @@ pub(super) fn is_ci() -> bool {
         "CIRCLECI",
     ]
     .iter()
-    .any(|key| std::env::var(key).is_ok())
+    .any(|key| jcode_env::var(key).is_ok())
 }
 
 pub(super) fn ran_from_cargo() -> bool {
-    std::env::var("CARGO").is_ok() || std::env::var("CARGO_MANIFEST_DIR").is_ok()
+    jcode_env::var("CARGO").is_ok() || jcode_env::var("CARGO_MANIFEST_DIR").is_ok()
 }
 
 pub(super) fn install_anchor_time(id: &str) -> Option<SystemTime> {

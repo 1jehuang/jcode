@@ -415,12 +415,26 @@ pub fn persist_anthropic_model_catalog(catalog: &AnthropicModelCatalog) {
 }
 
 pub fn persist_anthropic_model_catalog_for_scope(scope: &str, catalog: &AnthropicModelCatalog) {
+    // Use the same model-specific ladder as the picker, excluding swarm:
+    // swarm is a local orchestration mode, not a model capability.
+    let reasoning_efforts = catalog
+        .available_models
+        .iter()
+        .filter_map(|model| {
+            let efforts: Vec<String> = jcode_provider_core::anthropic_selectable_efforts(model)
+                .into_iter()
+                .filter(|effort| *effort != "swarm")
+                .map(str::to_owned)
+                .collect();
+            (!efforts.is_empty()).then(|| (model.clone(), efforts))
+        })
+        .collect();
     persist_scoped_model_catalog(
         ANTHROPIC_MODEL_CATALOG_CACHE_FILE,
         scope,
         &catalog.available_models,
         &catalog.context_limits,
-        &HashMap::new(),
+        &reasoning_efforts,
         &HashMap::new(),
         SystemTime::now(),
     );
