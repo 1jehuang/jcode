@@ -48,6 +48,14 @@ pub struct ModelInfo {
     #[serde(default)]
     pub name: String,
     pub context_length: Option<u64>,
+    /// Maximum input tokens advertised by the model catalog (e.g. `limit.input`
+    /// or `max_input_tokens`), when reported separately from `context_length`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u64>,
+    /// Maximum output tokens advertised by the model catalog (e.g.
+    /// `max_output_tokens`, `max_completion_tokens`, or `limit.output`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
     #[serde(default)]
     pub pricing: ModelPricing,
     #[serde(default)]
@@ -57,6 +65,16 @@ pub struct ModelInfo {
     /// rather than inferring a capability the source never claimed.
     #[serde(default)]
     pub input: Vec<String>,
+}
+
+impl ModelInfo {
+    /// Positive context window from catalog metadata, falling back to an
+    /// advertised `max_input_tokens` only when `context_length` is absent.
+    pub fn effective_context_length(&self) -> Option<u64> {
+        self.context_length
+            .filter(|&tokens| tokens > 0)
+            .or_else(|| self.max_input_tokens.filter(|&tokens| tokens > 0))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -934,5 +952,40 @@ mod tests {
             normalize_model_created_timestamp(Some(1_735_689_600)),
             Some(1_735_689_600)
         );
+    }
+
+    #[test]
+    fn model_info_token_limits_round_trip_and_resolve_effective_context() {
+        let legacy: ModelInfo =
+            serde_json::from_str(r#"{"id":"legacy","context_length":128000}"#).unwrap();
+        assert_eq!(legacy.effective_context_length(), Some(128_000));
+        assert_eq!(legacy.max_input_tokens, None);
+        assert_eq!(legacy.max_output_tokens, None);
+        let serialized_legacy = serde_json::to_string(&legacy).unwrap();
+        assert!(!serialized_legacy.contains("max_input_tokens"));
+        assert!(!serialized_legacy.contains("max_output_tokens"));
+
+        let input_only = ModelInfo {
+            id: "input-only".into(),
+            context_length: None,
+            max_input_tokens: Some(983_040),
+            max_output_tokens: Some(65_536),
+            ..Default::default()
+        };
+        assert_eq!(input_only.effective_context_length(), Some(983_040));
+
+        let full = ModelInfo {
+            id: "hy4-flash".into(),
+            context_length: Some(1_048_576),
+            max_input_tokens: Some(983_040),
+            max_output_tokens: Some(65_536),
+            ..Default::default()
+        };
+        assert_eq!(full.effective_context_length(), Some(1_048_576));
+        let round_tripped: ModelInfo =
+            serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+        assert_eq!(round_tripped.context_length, Some(1_048_576));
+        assert_eq!(round_tripped.max_input_tokens, Some(983_040));
+        assert_eq!(round_tripped.max_output_tokens, Some(65_536));
     }
 }
