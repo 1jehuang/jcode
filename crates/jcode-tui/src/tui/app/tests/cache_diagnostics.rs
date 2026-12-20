@@ -127,7 +127,7 @@ fn kv_cache_prefix_tag_requires_positive_complete_evidence() {
             );
             let notice = &app.display_messages().last().expect("notice").content;
             assert_eq!(
-                notice.contains("[prefix unchanged]"),
+                notice.contains("[agent prefix matched]"),
                 change == "none" && reason != KvCacheMissReason::HarnessToolsChanged,
                 "{change}: {notice}"
             );
@@ -290,4 +290,24 @@ fn kv_cache_openai_tail_rounding_is_below_miss_threshold() {
     assert_eq!(App::kv_cache_min_missed_tokens("openai-oauth"), 2_048);
     assert_eq!(App::kv_cache_min_missed_tokens("openai-api"), 2_048);
     assert_eq!(App::kv_cache_min_missed_tokens("anthropic"), 1_024);
+}
+
+#[test]
+fn kv_cache_first_fill_without_baseline_is_not_a_miss() {
+    for read in [None, Some(0), Some(5_000)] {
+        let mut app = create_test_app();
+        app.streaming.streaming_input_tokens = 10_000;
+        app.streaming.streaming_cache_read_tokens = read;
+        assert!(record_reported_test_cache_usage(&mut app));
+        assert!(!record_reported_test_cache_usage(&mut app));
+        let count = app
+            .display_messages()
+            .iter()
+            .filter(|message| {
+                message.content.contains("KV cache miss")
+                    || message.content.contains("KV cache cold")
+            })
+            .count();
+        assert_eq!(count, 0);
+    }
 }

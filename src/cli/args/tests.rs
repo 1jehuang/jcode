@@ -1,16 +1,48 @@
 use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
+fn on_cli_parser_stack(check: fn()) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[path = "tests/menubar.rs"]
+mod menubar;
+
 #[test]
 fn jarvis_is_explicitly_opt_in_and_supports_resume() {
+    on_cli_parser_stack(check_jarvis_is_explicitly_opt_in_and_supports_resume);
+}
+
+fn check_jarvis_is_explicitly_opt_in_and_supports_resume() {
     assert!(!Args::try_parse_from(["jcode"]).unwrap().jarvis);
     let args = Args::try_parse_from(["jcode", "--jarvis", "--resume", "voice-session"]).unwrap();
     assert!(args.jarvis);
     assert_eq!(args.resume.as_deref(), Some("voice-session"));
+    assert!(!args.jarvis_session_only);
+    let restored = Args::try_parse_from([
+        "jcode",
+        "self-dev",
+        "--resume",
+        "voice-session",
+        "--jarvis",
+        "--jarvis-session-only",
+    ])
+    .unwrap();
+    assert!(restored.jarvis_session_only && restored.jarvis);
+    assert!(Args::try_parse_from(["jcode", "--jarvis-session-only"]).is_err());
 }
 
 #[test]
 fn continuous_jarvis_and_screen_feed_are_separate_opt_ins() {
+    on_cli_parser_stack(check_continuous_jarvis_and_screen_feed_are_separate_opt_ins);
+}
+
+fn check_continuous_jarvis_and_screen_feed_are_separate_opt_ins() {
     let ordinary = Args::try_parse_from(["jcode"]).unwrap();
     assert!(!ordinary.jarvis_always_on && !ordinary.jarvis_screen);
     let voice = Args::try_parse_from(["jcode", "--jarvis-always-on"]).unwrap();
@@ -343,9 +375,24 @@ fn remote_working_dir_option_parses() {
 
 #[test]
 fn model_list_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose"]).unwrap();
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_model_list_subcommand)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_model_list_subcommand() {
+    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose", "--efforts"])
+        .unwrap();
     match args.command {
-        Some(Command::Model(ModelCommand::List { json, verbose })) => {
+        Some(Command::Model(ModelCommand::List {
+            json,
+            verbose,
+            efforts,
+        })) => {
+            assert!(efforts);
             assert!(json);
             assert!(verbose);
         }
@@ -947,39 +994,8 @@ fn acp_subcommand_parses() {
     }
 }
 
-#[test]
-fn run_json_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "run", "--json", "hello"]).unwrap();
-    match args.command {
-        Some(Command::Run {
-            json,
-            ndjson,
-            message,
-        }) => {
-            assert!(json);
-            assert!(!ndjson);
-            assert_eq!(message, "hello");
-        }
-        other => panic!("unexpected command: {:?}", other),
-    }
-}
-
-#[test]
-fn run_ndjson_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "run", "--ndjson", "hello"]).unwrap();
-    match args.command {
-        Some(Command::Run {
-            json,
-            ndjson,
-            message,
-        }) => {
-            assert!(!json);
-            assert!(ndjson);
-            assert_eq!(message, "hello");
-        }
-        other => panic!("unexpected command: {:?}", other),
-    }
-}
+#[path = "run_tests.rs"]
+mod run_tests;
 
 #[test]
 fn version_subcommand_parses() {
@@ -1046,6 +1062,10 @@ fn provider_current_subcommand_parses() {
 
 #[test]
 fn provider_add_subcommand_parses_agent_friendly_flags() {
+    on_cli_parser_stack(check_provider_add_subcommand_parses_agent_friendly_flags);
+}
+
+fn check_provider_add_subcommand_parses_agent_friendly_flags() {
     let args = Args::try_parse_from([
         "jcode",
         "provider",

@@ -4,9 +4,7 @@
 use super::*;
 use anyhow::Context;
 use std::{
-    fs::{File, OpenOptions},
-    io::Write,
-    path::PathBuf,
+    fs::File,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,8 +19,42 @@ struct Ledger {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct VerifiedAllowance {
-    limit_seconds: u64,
+    #[serde(default)]
+    pub account_created_at_unix_s: Option<u64>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    limit_seconds: Option<u64>,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    active: Option<bool>,
 }
+
+fn known_plan(plan: &str) -> Option<&str> {
+    match plan {
+        "none" | "plus" | "pro" | "max" | "ultra" | "flagship" => Some(plan),
+        _ => None,
+    }
+}
+
+fn effective_limit(tenant: &str, record: Option<&VerifiedAllowance>) -> u64 {
+    record.and_then(|r| r.limit_seconds).map_or_else(
+        || operator_limit(tenant),
+        |s| s.max(DEFAULT_LIMIT_MS / 1000).saturating_mul(1000),
+    )
+}
+
+fn current_used(ledger: &Ledger, month: u64) -> u64 {
+    if ledger.month_start == month {
+        ledger.used_ms
+    } else {
+        0
+    }
+}
+
+#[path = "usage_snapshot.rs"]
+mod snapshot;
+pub(super) use snapshot::EntitlementCache;
+pub use snapshot::TenantEntitlementSnapshot;
 
 /// Persist an allowance from a trusted, server-verified billing/account source.
 /// `limit_seconds` is calendar-month session time in seconds. Values below 50 hours are
@@ -36,33 +68,56 @@ pub fn set_verified_allowance(
     store: &crate::TenantStore,
     limit_seconds: Option<u64>,
 ) -> Result<()> {
+    write_verified(store, limit_seconds, None, None, None)
+}
+
+/// Only call after verifying the account with the Jcode account service.
+pub fn set_verified_account(
+    store: &crate::TenantStore,
+    limit_seconds: Option<u64>,
+    tier: &str,
+    active: bool,
+    account_created_at_unix_s: Option<u64>,
+) -> Result<()> {
+    write_verified(
+        store,
+        limit_seconds,
+        known_plan(tier),
+        Some(active),
+        account_created_at_unix_s,
+    )
+}
+
+fn write_verified(
+    store: &crate::TenantStore,
+    limit_seconds: Option<u64>,
+    plan: Option<&str>,
+    active: Option<bool>,
+    account_created_at_unix_s: Option<u64>,
+) -> Result<()> {
     anyhow::ensure!(
         !store.tenant_id().is_local(),
         "local usage has no serverless allowance"
     );
-    let store = Store {
-        root: store.root().join("serverless-usage"),
-    };
-    let _lock = store.lock()?;
-    let path = store.root.join("verified_allowance.json");
-    match limit_seconds {
-        Some(limit_seconds) => {
+    let _lock = Store(store.clone()).lock()?;
+    match (limit_seconds, active) {
+        (Some(_), _) | (_, Some(_)) => {
             let allowance = VerifiedAllowance {
-                limit_seconds: limit_seconds.max(DEFAULT_LIMIT_MS / 1000),
+                limit_seconds: limit_seconds.map(|v| v.max(DEFAULT_LIMIT_MS / 1000)),
+                plan: plan.map(str::to_owned),
+                active,
+                account_created_at_unix_s,
             };
-            let tmp = store.root.join("verified_allowance.json.pending");
-            let mut file = File::create(&tmp)?;
-            file.write_all(&serde_json::to_vec(&allowance)?)?;
-            file.sync_all()?;
-            std::fs::rename(tmp, path)?;
+            store.replace_scoped(ALLOWANCE, &serde_json::to_vec(&allowance)?)?;
         }
-        None => match std::fs::remove_file(path) {
+        (None, None) => match store.remove_scoped(ALLOWANCE) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(e) => return Err(e),
         },
     }
-    File::open(&store.root)?.sync_all()?;
     Ok(())
 }
 
@@ -100,7 +155,9 @@ fn operator_limit(tenant: &str) -> u64 {
     // Reservations run every second: report a bad configuration once, not per slice.
     static WARNING: std::sync::Once = std::sync::Once::new();
     WARNING.call_once(|| {
-        eprintln!("Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance")
+        crate::gateway::oplog::log(
+            "Invalid JCODE_SERVERLESS_TENANT_HOURS override, using default allowance",
+        )
     });
     DEFAULT_LIMIT_MS
 }
@@ -145,18 +202,12 @@ fn month_bounds(ms: u64) -> (u64, u64) {
     }
 }
 
-struct Store {
-    root: PathBuf,
-}
+const ALLOWANCE: &str = "serverless-usage/verified_allowance.json";
+const LEDGER: &str = "serverless-usage/usage.json";
+struct Store(crate::TenantStore);
 impl Store {
     fn lock(&self) -> Result<File> {
-        std::fs::create_dir_all(&self.root)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.root.join("usage.lock"))?;
+        let lock = self.0.scoped_lock_file("serverless-usage/usage.lock")?;
         lock.lock()?;
         Ok(lock)
     }
@@ -167,48 +218,29 @@ impl Store {
         op: impl FnOnce(&mut Ledger, u64, u64) -> Result<T>,
     ) -> Result<T> {
         let _lock = self.lock()?;
-        let path = self.root.join("usage.json");
-        let mut state: Ledger = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("decode usage ledger")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
-            Err(e) => return Err(e.into()),
+        let mut state: Ledger = match self.0.read_optional(LEDGER)? {
+            Some(bytes) => serde_json::from_slice(&bytes).context("decode usage ledger")?,
+            None => Ledger::default(),
         };
         let (month, end) = month_bounds(now);
-        if state.month_start != month {
-            state = Ledger {
-                month_start: month,
-                used_ms: 0,
-            };
-        }
+        state.used_ms = current_used(&state, month);
+        state.month_start = month;
         // Operator-only environment configuration, never request or transcript data.
         // Per-tenant overrides are a JSON object mapping tenant IDs to hour limits.
-        let tenant = self
-            .root
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
+        let tenant = self.0.tenant_id().as_key();
         // A verified downgrade must replace a prior paid allowance, not keep
         // the historical maximum. Usage itself is never reset by tier changes.
-        let limit = match std::fs::read(self.root.join("verified_allowance.json")) {
-            Ok(bytes) => {
+        let limit = match self.0.read_optional(ALLOWANCE)? {
+            Some(bytes) => {
                 let allowance: VerifiedAllowance =
                     serde_json::from_slice(&bytes).context("decode trusted verified allowance")?;
-                allowance
-                    .limit_seconds
-                    .max(DEFAULT_LIMIT_MS / 1000)
-                    .saturating_mul(1000)
+                effective_limit(tenant, Some(&allowance))
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => operator_limit(tenant),
-            Err(error) => return Err(error.into()),
+            None => effective_limit(tenant, None),
         };
         let result = op(&mut state, limit, end);
-        let tmp = self.root.join("usage.json.pending");
-        let mut file = File::create(&tmp)?;
-        file.write_all(&serde_json::to_vec(&state)?)?;
-        file.sync_all()?;
-        std::fs::rename(tmp, path)?;
-        File::open(&self.root)?.sync_all()?;
+        self.0
+            .replace_scoped(LEDGER, &serde_json::to_vec(&state)?)?;
         result
     }
     fn reserve(&self, now: u64) -> Result<(u64, u64)> {
@@ -239,9 +271,7 @@ struct Reservation {
 }
 impl Reservation {
     fn acquire(ctx: &TenantContext) -> Result<Self> {
-        let store = Store {
-            root: ctx.store.root().join("serverless-usage"),
-        };
+        let store = Store(ctx.store().clone());
         // Include tenant key in the override lookup without trusting client input.
         let (amount, month) = store.reserve(now_ms()?)?;
         Ok(Self {
@@ -268,18 +298,20 @@ impl Drop for Reservation {
                 Ok(())
             })
         }) {
-            eprintln!("usage reservation refund failed (prepaid usage retained): {error:#}");
+            crate::gateway::oplog::log(format!(
+                "usage reservation refund failed (prepaid usage retained): {error:#}"
+            ));
         }
     }
 }
 
 /// Covers the entire executor future, including tools and cancellation by dropping it.
 /// No accounting files or timers are created for local execution.
-pub(super) async fn meter<T>(
+pub async fn meter<T>(
     ctx: &TenantContext,
     future: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    if ctx.tenant_id.is_local() {
+    if ctx.tenant_id().is_local() {
         return future.await;
     }
     let mut reservation = Reservation::acquire(ctx)?;

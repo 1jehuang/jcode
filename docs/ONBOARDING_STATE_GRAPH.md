@@ -17,7 +17,7 @@ currently model only partially and in three different places:
 
 | Axis | Values (roughly) | Where it lives today |
 | --- | --- | --- |
-| UI phase | `Login`, `LoginOpenAi`, `ModelSelect`, `ContinuePrompt`, `StartChoice`, `Suggestions`, `Done` | `OnboardingPhase` |
+| UI phase | `Login`, `LoginOpenAi`, `Serverless`, `ModelSelect`, `ContinuePrompt`, `StartChoice`, `Suggestions`, `Done` | `OnboardingPhase` |
 | Credential state, per provider | absent / present / verified / expired / **permanently rejected** | scattered: `auth-refresh-state.json`, `AuthStatus`, ad-hoc strings |
 | Environment capability | tty? browser? bindable port? writable config dir? network? clock sane? keyring? | discovered *by failing*, then string-matched in `classify_auth_failure_message` |
 | Import candidates | 5 external CLIs x present/absent/importable/stale | `ImportReview` |
@@ -144,16 +144,18 @@ to fix it", which is a great last resort and a bad first resort.
 
 These are the payoff. Once the graph is data, you can assert over it:
 
-1. **No dead ends.** Every non-terminal node has ≥1 outgoing edge reachable by a key
-   the user can actually press, and that edge is named on screen.
+1. **No dead ends.** Every non-terminal node has at least one outgoing edge,
+   including nodes that advance automatically.
 2. **Every failure node has a recovery edge** that is not "restart jcode".
 3. **Bounded work.** `max steps-to-ready ≤ N` and `max keystrokes ≤ K` over all paths
    (Tier 1 of `onboarding_eval.rs` already counts this; the graph makes it exhaustive
    instead of authored-by-hand).
 4. **Reachability.** Every node is reachable from `Boot` under *some* `EnvFacts`, and
    any node reachable under *no* `EnvFacts` is dead code and must be deleted.
-5. **Escape hatch everywhere.** Every node accepts `Esc`/skip and lands in a usable
-   app, possibly degraded. Nobody is ever trapped in first-run.
+5. **Explicit forward actions.** Every interactive screen offers a way forward
+   without skipping. `Esc` can go back or cancel an overlay, not skip onboarding.
+   The provider picker's explicit **Skip** is `DeclineSignIn`. Only `EnvBlocked`
+   and `CredRejected` have `Skip` edges into degraded sessions.
 6. **Progress.** No cycle without a user-visible state change (kills retry loops like
    the one in today's log).
 7. **Terminal-state respect.** No effect targets a provider in `Rejected`.

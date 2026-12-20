@@ -67,7 +67,7 @@ fn include_old_saved_sessions_on_initial_load() -> bool {
 }
 
 const SESSION_LIST_CACHE_TTL: Duration = Duration::from_secs(5);
-const SESSION_LIST_DISK_CACHE_VERSION: u32 = 5;
+const SESSION_LIST_DISK_CACHE_VERSION: u32 = 6;
 const SESSION_LIST_DISK_CACHE_MAX_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SAVED_METADATA_TAIL_SCAN_BYTES: u64 = 64 * 1024;
 const INITIAL_TRANSCRIPT_SEARCH_BUDGET_BYTES: usize = 64 * 1024;
@@ -277,7 +277,73 @@ pub fn load_cached_sessions_grouped() -> Option<(Vec<ServerGroup>, Vec<SessionIn
     ) {
         return None;
     }
-    Some((cache.server_groups, cache.orphan_sessions))
+    let mut groups = cache.server_groups;
+    let mut orphans = cache.orphan_sessions;
+    freshen_cached_sessions(&sessions_dir, cache.generated_at, &mut groups, &mut orphans);
+    Some((groups, orphans))
+}
+
+/// The disk snapshot is only rewritten by a full picker scan, so sessions that
+/// changed since then (new turns, renames, status changes, brand new sessions)
+/// would render stale until the slow refresh lands. Re-parse just the files
+/// touched after the snapshot so the first frame is already current.
+fn freshen_cached_sessions(
+    sessions_dir: &Path,
+    generated_at: chrono::DateTime<chrono::Utc>,
+    groups: &mut [ServerGroup],
+    orphans: &mut Vec<SessionInfo>,
+) {
+    let Some(since) = generated_at
+        .timestamp_nanos_opt()
+        .and_then(|n| u128::try_from(n).ok())
+    else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(sessions_dir) else {
+        return;
+    };
+    let mut raw: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let Some((stem, _)) = session_file_stem_for_candidate(file_name) else {
+            continue;
+        };
+        if stem.starts_with("imported_") {
+            continue;
+        }
+        raw.push((stem.to_string(), entry.path()));
+    }
+    let changed: HashSet<String> = parallel_map(raw, |(stem, path)| {
+        (path_modified_sort_key(&path) > since).then_some(stem)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let catchup = crate::catchup::CatchupSeenSnapshot::load();
+    let fresh: HashMap<String, SessionInfo> = parallel_map(changed.into_iter().collect(), |stem| {
+        parse_jcode_session_info(sessions_dir, &stem, &catchup)
+    })
+    .into_iter()
+    .flatten()
+    .map(|info| (info.id.clone(), info))
+    .collect();
+    let mut fresh = fresh;
+    for session in groups
+        .iter_mut()
+        .flat_map(|g| g.sessions.iter_mut())
+        .chain(orphans.iter_mut())
+    {
+        if let Some(info) = fresh.remove(&session.id) {
+            *session = info;
+        }
+    }
+    orphans.extend(fresh.into_values());
 }
 
 /// Recover the exact recently closed sessions without enumerating historical
@@ -420,7 +486,7 @@ use super::transcript_search::source::{BucketSink, Source, Walk, message_role_so
 use search_text::raw_value_search_excerpt;
 pub(super) use search_text::{
     build_search_index, classified_search_excerpt, classify_json_into, push_sampled_search_text,
-    raw_value_display_text,
+    raw_value_display_text, transcript_paths,
 };
 
 #[cfg(test)]
@@ -469,31 +535,9 @@ pub(super) fn search_query_tokens(query: &str) -> Vec<String> {
 
 #[cfg(test)]
 fn session_transcript_contains_query(session: &SessionInfo, query_lower: &str) -> bool {
-    transcript_paths_for_session(session)
+    transcript_paths(session)
         .into_iter()
         .any(|path| file_contains_case_insensitive_query(&path, query_lower))
-}
-
-#[cfg(test)]
-fn transcript_paths_for_session(session: &SessionInfo) -> Vec<PathBuf> {
-    match &session.resume_target {
-        ResumeTarget::JcodeSession { session_id } => {
-            let Ok(sessions_dir) = storage::jcode_dir().map(|dir| dir.join("sessions")) else {
-                return Vec::new();
-            };
-            vec![
-                sessions_dir.join(format!("{session_id}.json")),
-                sessions_dir.join(format!("{session_id}.journal.jsonl")),
-            ]
-        }
-        ResumeTarget::ClaudeCodeSession { session_path, .. }
-        | ResumeTarget::CodexSession { session_path, .. }
-        | ResumeTarget::PiSession { session_path }
-        | ResumeTarget::OpenCodeSession { session_path, .. }
-        | ResumeTarget::CursorSession { session_path, .. } => {
-            vec![PathBuf::from(session_path)]
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1322,6 +1366,7 @@ struct SessionMessageSummaryData {
     visible_message_count: usize,
     user_message_count: usize,
     assistant_message_count: usize,
+    /// Observed lower bound only, including partial and response-only records.
     estimated_tokens: usize,
     first_user_prompt: Option<String>,
     /// A fork boundary overrides the opening intent of earlier snapshot/journal data.
@@ -1340,6 +1385,13 @@ impl SessionMessageSummaryData {
             self.first_user_prompt = None;
             self.saw_fork_marker = true;
         }
+        if matches!(message.role, Role::Assistant)
+            && let Some(usage) = &message.token_usage
+        {
+            self.estimated_tokens = self
+                .estimated_tokens
+                .saturating_add(usage.observed_tokens());
+        }
         if !summary_message_is_visible_conversation(message) {
             return;
         }
@@ -1353,11 +1405,6 @@ impl SessionMessageSummaryData {
                 }
             }
             Role::Assistant => self.assistant_message_count += 1,
-        }
-        if let Some(usage) = &message.token_usage {
-            self.estimated_tokens = self
-                .estimated_tokens
-                .saturating_add(usage.total_tokens() as usize);
         }
         if let Some(content) = &message.content_search {
             self.search_text
@@ -1609,20 +1656,25 @@ fn first_text_field_raw_starts_with_system_reminder(raw: &str) -> bool {
 
 #[derive(Deserialize)]
 struct SessionTokenUsageSummary {
-    input_tokens: u64,
-    output_tokens: u64,
-    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
-    #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
 }
 
 impl SessionTokenUsageSummary {
-    fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            + self.output_tokens
-            + self.cache_read_input_tokens.unwrap_or(0)
-            + self.cache_creation_input_tokens.unwrap_or(0)
+    fn observed_tokens(&self) -> usize {
+        // Legacy input may already include cache reads and writes. Never add both.
+        let prompt = self.prompt_tokens.unwrap_or_else(|| {
+            let cached = self
+                .cache_read_input_tokens
+                .unwrap_or(0)
+                .saturating_add(self.cache_creation_input_tokens.unwrap_or(0));
+            self.input_tokens.unwrap_or(0).max(cached)
+        });
+        usize::try_from(prompt.saturating_add(self.output_tokens.unwrap_or(0)))
+            .unwrap_or(usize::MAX)
     }
 }
 
@@ -1731,13 +1783,19 @@ pub(super) fn build_messages_preview_with_offset(
 ) -> (Vec<PreviewMessage>, usize) {
     let rendered = session::render_messages(session);
     let skip = rendered.len().saturating_sub(PREVIEW_MESSAGE_LIMIT);
-    let hidden_prompts = rendered[..skip]
-        .iter()
-        .filter(|msg| msg.role == "user" && !msg.content.trim().is_empty())
-        .count();
+    // Long tool runs must not push the user's own prompts out of the preview.
+    // Before the trailing window keep only (the newest) human prompts.
+    let is_prompt =
+        |msg: &session::RenderedMessage| msg.role == "user" && !msg.content.trim().is_empty();
+    let older: Vec<usize> = (0..skip).filter(|&i| is_prompt(&rendered[i])).collect();
+    let kept_from = older.len().saturating_sub(PREVIEW_MESSAGE_LIMIT);
+    let hidden_prompts = kept_from;
+    let keep: HashSet<usize> = older[kept_from..].iter().copied().collect();
     let preview = rendered
         .into_iter()
-        .skip(skip)
+        .enumerate()
+        .filter(|(i, _)| *i >= skip || keep.contains(i))
+        .map(|(_, msg)| msg)
         .map(crate::tui::DisplayMessage::from_rendered_message)
         .map(|msg| PreviewMessage {
             role: msg.role,

@@ -21,10 +21,124 @@ fn test_prompt_history_skips_slash_shell_and_empty_inputs() {
     app.record_prompt_history("!ls -la");
     app.record_prompt_history("   ");
     app.record_prompt_history("");
+    app.record_prompt_history("hf_0123456789abcdefABCDEF");
 
     assert_eq!(
         app.persisted_prompt_history.as_deref().unwrap_or_default(),
         &[] as &[String]
+    );
+}
+
+#[test]
+fn chat_key_never_becomes_an_echo_undo_or_historical_prompt() {
+    let key = "hf_0123456789abcdefABCDEF";
+    let mut app = create_test_app();
+    let before = app.session.messages.len();
+    app.handle_paste(key.to_owned());
+    assert!(app.input.is_empty());
+    assert!(
+        app.display_messages
+            .last()
+            .unwrap()
+            .content
+            .contains("Hugging Face")
+    );
+    app.set_input_for_test(key);
+    app.remember_input_undo_state();
+    app.submit_input();
+    app.undo_input_change();
+    assert!(app.input.is_empty());
+    assert!(
+        app.display_messages
+            .iter()
+            .all(|m| !m.content.contains(key))
+    );
+    assert_eq!(before, app.session.messages.len());
+    assert!(!app.is_processing);
+    assert!(app.merged_prompt_history().is_empty());
+    app.persisted_prompt_history = Some(vec![key.into(), "hello".into()]);
+    assert_eq!(app.merged_prompt_history(), ["hello"]);
+}
+
+#[test]
+fn chat_key_is_not_sent_queued_or_forked_by_either_enter_shortcut() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let key = "hf_0123456789abcdefABCDEF";
+    for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
+        for connected in [false, true] {
+            for (busy, fork) in [(false, false), (true, false), (true, true)] {
+                let mut app = create_test_app();
+                app.is_remote = connected;
+                app.is_processing = busy;
+                app.route_next_prompt_to_new_session = fork;
+                app.input = "[pasted 5 lines]".into();
+                app.pasted_contents = vec![format!("\n\n{key}\n\n\n")];
+                app.cursor_pos = app.input.len();
+                if connected {
+                    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+                    let next = connection.next_request_id_for_test();
+                    rt.block_on(remote::handle_remote_key(
+                        &mut app,
+                        KeyCode::Enter,
+                        modifiers,
+                        &mut connection,
+                    ))
+                    .unwrap();
+                    assert_eq!(connection.next_request_id_for_test(), next);
+                } else {
+                    app.handle_key(KeyCode::Enter, modifiers).unwrap();
+                }
+                assert_eq!(app.route_next_prompt_to_new_session, fork);
+                assert!(app.input.is_empty() && app.pasted_contents.is_empty());
+                assert!(app.queued_messages.is_empty() && app.interleave_message.is_none());
+                assert!(app.merged_prompt_history().is_empty());
+                assert!(
+                    app.display_messages
+                        .last()
+                        .unwrap()
+                        .content
+                        .contains("/login key")
+                );
+            }
+        }
+    }
+    let mut app = create_test_app();
+    app.set_input_for_test(key);
+    remote::handle_disconnected_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(app.queued_messages.is_empty() && app.input.is_empty());
+}
+
+#[test]
+fn chat_key_guard_preserves_explicit_login_instead_of_queueing_it() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    // An ambiguous key asks which provider to use without saving or validating it.
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.is_processing = true;
+    app.pending_login = Some(PendingLogin::AutoApiKey);
+    let key = "sk-0123456789abcdefABCDEF";
+    app.handle_paste(key.into());
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    let next = connection.next_request_id_for_test();
+    rt.block_on(remote::handle_remote_key(
+        &mut app,
+        KeyCode::Enter,
+        KeyModifiers::CONTROL,
+        &mut connection,
+    ))
+    .unwrap();
+    assert!(matches!(
+        app.pending_login,
+        Some(PendingLogin::ApiKeyChooseProvider { .. })
+    ));
+    assert_eq!(connection.next_request_id_for_test(), next);
+    assert!(app.queued_messages.is_empty() && app.merged_prompt_history().is_empty());
+    assert!(
+        app.display_messages
+            .iter()
+            .all(|m| !m.content.contains(key))
     );
 }
 

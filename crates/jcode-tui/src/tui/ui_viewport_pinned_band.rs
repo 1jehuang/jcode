@@ -13,6 +13,28 @@ pub(crate) fn pinned_todo_band_lines(
         width,
         viewport_height,
     );
+    let mut more = more;
+    if width > 0
+        && !lines.is_empty()
+        && let Some(row) = app.plan_balance_row()
+    {
+        let line = Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "Plan bottleneck ".to_string(),
+                Style::default().fg(ratatui::style::Color::Yellow),
+            ),
+            Span::styled(
+                row.to_string(),
+                Style::default().fg(super::super::dim_color()),
+            ),
+        ]);
+        lines.insert(
+            0,
+            super::super::truncate_line_with_ellipsis_to_width(&line, width as usize),
+        );
+        more = more.map(|index| index + 1);
+    }
     if width > 0
         && viewport_height >= 3
         && let Some(status) = app.justrust_status()
