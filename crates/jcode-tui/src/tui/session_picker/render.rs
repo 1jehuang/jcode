@@ -434,31 +434,47 @@ impl SessionPicker {
         }
         let label_style = Style::default().fg(rgb(130, 140, 155));
         let text_style = Style::default().fg(rgb(155, 165, 180));
-        if let Some(intention) = session.user_intention.as_deref() {
-            let lower = intention.to_lowercase();
-            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
-                let compact = intention.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut spans = vec![Span::styled("  intent: ", label_style)];
-                spans.extend(Self::highlight_spans(
-                    &compact,
-                    highlight_tokens,
-                    text_style,
-                ));
-                return (Some(Line::from(spans)), false);
+        // The user's own words come first. Generated intent is only a fallback.
+        let loaded_prompts = session
+            .messages_preview
+            .iter()
+            .filter(|msg| msg.role == "user")
+            .map(|msg| msg.content.as_str());
+        let prompts: Vec<&str> = session
+            .first_user_prompt
+            .as_deref()
+            .into_iter()
+            .chain(loaded_prompts)
+            .collect();
+        let matching = |text: &str, all: bool| {
+            let lower = text.to_lowercase();
+            let hit = |t: &String| lower.contains(t.as_str());
+            if all {
+                highlight_tokens.iter().all(hit)
+            } else {
+                highlight_tokens.iter().any(hit)
             }
-        }
-        if let Some(prompt) = session.first_user_prompt.as_deref() {
-            let lower = prompt.to_lowercase();
-            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
-                let compact = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-                let mut spans = vec![Span::styled("  prompt: ", label_style)];
-                spans.extend(Self::highlight_spans(
-                    &compact,
-                    highlight_tokens,
-                    text_style,
-                ));
-                return (Some(Line::from(spans)), false);
-            }
+        };
+        let best_prompt = prompts
+            .iter()
+            .find(|text| matching(text, true))
+            .or_else(|| prompts.iter().find(|text| matching(text, false)));
+        let candidates = best_prompt.map(|text| ("  prompt: ", *text)).or_else(|| {
+            session
+                .user_intention
+                .as_deref()
+                .filter(|text| matching(text, false))
+                .map(|text| ("  intent: ", text))
+        });
+        if let Some((label, text)) = candidates {
+            let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut spans = vec![Span::styled(label, label_style)];
+            spans.extend(Self::highlight_spans(
+                &compact,
+                highlight_tokens,
+                text_style,
+            ));
+            return (Some(Line::from(spans)), false);
         }
         (None, true)
     }

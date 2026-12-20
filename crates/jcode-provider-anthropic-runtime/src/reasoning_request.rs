@@ -51,7 +51,7 @@ pub(super) struct RetrySettings {
 impl RetrySettings {
     pub(super) fn from_provider(provider: &AnthropicProvider) -> Self {
         Self {
-            effort: provider.stored_reasoning_effort(),
+            effort: provider.request_reasoning_effort(),
             show_thinking: provider.tenant.is_none()
                 && jcode_base::config::config().display.show_thinking,
             max_tokens_override: provider.max_tokens_override,

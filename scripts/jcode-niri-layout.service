@@ -1,0 +1,14 @@
+[Unit]
+Description=Jcode mobile niri layout reporter
+PartOf=graphical-session.target
+After=niri.service
+ConditionEnvironment=NIRI_SOCKET
+
+[Service]
+ExecStart=%h/.local/bin/jcode-niri-layout
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target
