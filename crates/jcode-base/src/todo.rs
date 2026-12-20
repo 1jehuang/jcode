@@ -7,6 +7,9 @@ use std::path::PathBuf;
 
 pub use jcode_todo_policy::*;
 
+mod poke_guard;
+pub use poke_guard::{AutoPokeGuard, TOOL_FREE_POKE_NOTICE};
+
 use jcode_todo_policy::store::{TodoFile, TodoReviewState, todo_file_path};
 
 #[cfg(test)]
@@ -17,6 +20,47 @@ fn todo_state_path(session_id: &str, file: TodoFile) -> Result<PathBuf> {
     Ok(todo_file_path(&storage::jcode_dir()?, session_id, file))
 }
 
+/// Move the todo view with the conversation, but not the parent's live links.
+/// Background waits and worker assignments point at process-owned tasks and
+/// session ids that the fork cannot resume.
+pub fn copy_fork_todo_state(parent_session_id: &str, child_session_id: &str) -> anyhow::Result<()> {
+    let mut todos = load_todos(parent_session_id)?;
+    for todo in &mut todos {
+        todo.waiting_on.clear();
+        todo.waiting_reason = None;
+        todo.assigned_to = None;
+    }
+    for ((_, source), (_, dest)) in fork_sidecars(parent_session_id)?
+        .into_iter()
+        .zip(fork_sidecars(child_session_id)?)
+    {
+        if source.is_file() {
+            if let Some(dir) = dest.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::copy(source, dest)?;
+        }
+    }
+    // Publish and refresh the indexed title only once all metadata is visible.
+    save_todos(child_session_id, &todos)
+}
+
+/// Durable todo metadata for forks and cloud transport. Never copy lane links.
+pub fn fork_sidecars(session_id: &str) -> Result<[(&'static str, PathBuf); 5]> {
+    let home = storage::jcode_dir()?;
+    let path = |file| todo_file_path(&home, session_id, file);
+    Ok([
+        ("todo-plan.json", path(TodoFile::Plan)),
+        ("todo-goals.json", path(TodoFile::Goals)),
+        ("todo-review.json", path(TodoFile::ReviewState)),
+        ("todo-observations.json", path(TodoFile::GateObservations)),
+        (
+            "todo-cancellations.json",
+            store::cancellation_path(&home, session_id)?,
+        ),
+    ])
+}
+
 pub fn load_todos(session_id: &str) -> Result<Vec<TodoItem>> {
     let path = todo_path(session_id)?;
     if !path.exists() {
@@ -25,20 +69,91 @@ pub fn load_todos(session_id: &str) -> Result<Vec<TodoItem>> {
     storage::read_json(&path).or_else(|_| Ok(Vec::new()))
 }
 
+// UI snapshots tolerate decode failures, but an edit must never interpret a
+// damaged plan as an invitation to replace it with a single new lane.
+fn load_for_update(session_id: &str) -> Result<Vec<TodoItem>> {
+    let path = todo_path(session_id)?;
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    storage::read_json(&path)
+}
+
 pub fn todos_exist(session_id: &str) -> Result<bool> {
     Ok(todo_path(session_id)?.exists())
 }
 
+/// One writer per swarm, including workers replacing their own lane. Atomic
+/// JSON renames alone do not protect a read-modify-write, and locking the
+/// replaced file would leave the next reader locking a different inode.
+/// Only hold this across synchronous store operations, never a launch or await.
+pub struct TodoWrite<'a> {
+    session_id: &'a str,
+    _lock: std::fs::File,
+}
+
+impl<'a> TodoWrite<'a> {
+    pub fn lock(session_id: &'a str) -> Result<Self> {
+        let links = load_lane_links(session_id)?;
+        let owner = links
+            .iter()
+            .find(|link| link.worker == session_id)
+            .map_or(session_id, |link| link.coordinator.as_str());
+        let dir = storage::jcode_dir()?.join("todos");
+        storage::ensure_dir(&dir)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(todo_path(owner)?.with_extension("lock"))?;
+        lock.lock()?;
+        Ok(Self {
+            session_id,
+            _lock: lock,
+        })
+    }
+
+    pub fn load(&self) -> Result<Vec<TodoItem>> {
+        load_for_update(self.session_id)
+    }
+
+    pub fn save(&self, todos: &[TodoItem]) -> Result<()> {
+        self.persist(todos, None)
+    }
+
+    /// A spawn adds tasks or assigns ownership in exactly one lane. Avoid
+    /// scanning the full plan and reading a worker file for every old lane.
+    pub fn save_lane(&self, todos: &[TodoItem], lane: &str) -> Result<()> {
+        self.persist(todos, Some(lane))
+    }
+
+    fn persist(&self, todos: &[TodoItem], lane: Option<&str>) -> Result<()> {
+        let mut links = load_lane_links(self.session_id)?;
+        if let Some(lane) = lane {
+            links.retain(|link| link.worker == self.session_id || link.lane == lane);
+        }
+        let canonical;
+        let todos = if links.iter().any(|link| link.worker == self.session_id) {
+            canonical =
+                store::canonicalize_worker_todos(&storage::jcode_dir()?, self.session_id, todos);
+            &canonical[..]
+        } else {
+            todos
+        };
+        write_todos(self.session_id, todos)?;
+        sync_lanes_after_save(self.session_id, todos, &links);
+        Ok(())
+    }
+
+    pub fn link_worker(&self, worker: &str, lane: &str) -> Result<Vec<TodoItem>> {
+        link_worker_lane_locked(self.session_id, worker, lane)
+    }
+}
+
 /// Save a session's todos and mirror the change across any swarm lane links.
 pub fn save_todos(session_id: &str, todos: &[TodoItem]) -> Result<()> {
-    let todos = jcode_todo_policy::store::canonicalize_worker_todos(
-        &storage::jcode_dir()?,
-        session_id,
-        todos,
-    );
-    write_todos(session_id, &todos)?;
-    sync_lanes_after_save(session_id, &todos);
-    Ok(())
+    TodoWrite::lock(session_id)?.save(todos)
 }
 
 /// Save without lane mirroring (used by the mirror itself).
@@ -443,26 +558,24 @@ mod tests {
 // server's in-memory state.
 // ---------------------------------------------------------------------------
 
-fn load_lane_links(session_id: &str) -> Vec<stages::LaneLink> {
-    let path = match todo_state_path(session_id, TodoFile::LaneLinks) {
-        Ok(path) => path,
-        Err(error) => {
-            crate::logging::warn(&format!("Cannot locate todo lane links: {error}"));
-            return Vec::new();
-        }
-    };
-    match storage::read_json(&path) {
-        Ok(links) => links,
-        Err(error) => {
-            if path.exists() {
-                crate::logging::warn(&format!(
-                    "Cannot read todo lane links {}: {error}",
-                    path.display()
-                ));
-            }
-            Vec::new()
-        }
+// A worker with unreadable metadata must not choose an independent lock or
+// overwrite the coordinator's other links. Hosted session IDs can contain ':'.
+fn load_lane_links(session_id: &str) -> Result<Vec<stages::LaneLink>> {
+    let is_component =
+        |id: &str| std::path::Path::new(id).file_name() == Some(std::ffi::OsStr::new(id));
+    anyhow::ensure!(is_component(session_id), "Invalid todo session ID");
+    let path = todo_state_path(session_id, TodoFile::LaneLinks)?;
+    if !path.try_exists()? {
+        return Ok(Vec::new());
     }
+    let links: Vec<stages::LaneLink> = storage::read_json(&path)?;
+    anyhow::ensure!(
+        links
+            .iter()
+            .all(|l| is_component(&l.coordinator) && is_component(&l.worker)),
+        "Invalid todo lane link"
+    );
+    Ok(links)
 }
 
 fn save_lane_links(session_id: &str, links: &[stages::LaneLink]) -> Result<()> {
@@ -473,7 +586,15 @@ fn save_lane_links(session_id: &str, links: &[stages::LaneLink]) -> Result<()> {
 /// worker's todos with the lane and record the link on both sides. Returns the
 /// seeded todos (empty when the lane no longer exists).
 pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<Vec<TodoItem>> {
-    let seeded = stages::lane_todos_for_worker(&load_todos(coordinator)?, lane);
+    TodoWrite::lock(coordinator)?.link_worker(worker, lane)
+}
+
+fn link_worker_lane_locked(coordinator: &str, worker: &str, lane: &str) -> Result<Vec<TodoItem>> {
+    anyhow::ensure!(
+        coordinator != worker,
+        "A coordinator cannot own its own worker link"
+    );
+    let seeded = stages::lane_todos_for_worker(&load_for_update(coordinator)?, lane);
     if seeded.is_empty() {
         return Ok(seeded);
     }
@@ -482,16 +603,19 @@ pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<V
         worker: worker.to_string(),
         lane: lane.to_string(),
     };
-    for session in [coordinator, worker] {
-        let mut links = load_lane_links(session);
-        links.retain(|existing| {
-            !(existing.lane == link.lane && existing.coordinator == link.coordinator)
-                && !(session == worker && existing.worker == worker)
-        });
-        links.push(link.clone());
-        save_lane_links(session, &links)?;
-    }
+    // Stage the worker first. A failed seed must not displace the current
+    // owner in the coordinator's link index.
+    let mut root_links = load_lane_links(coordinator)?;
+    let mut worker_links = load_lane_links(worker)?;
+    root_links.retain(|old| {
+        !(old.coordinator == coordinator && (old.lane == lane || old.worker == worker))
+    });
+    worker_links.retain(|old| old.worker != worker);
+    worker_links.push(link.clone());
+    root_links.push(link);
     write_todos(worker, &seeded)?;
+    save_lane_links(worker, &worker_links)?;
+    save_lane_links(coordinator, &root_links)?;
     Ok(seeded)
 }
 
@@ -499,11 +623,26 @@ pub fn link_worker_lane(coordinator: &str, worker: &str, lane: &str) -> Result<V
 /// rewrites its lane in the coordinator's list; a coordinator's save reseeds
 /// each linked worker whose lane changed. Writes go through [`write_todos`],
 /// so mirroring never echoes back.
-fn sync_lanes_after_save(session_id: &str, todos: &[TodoItem]) {
-    for link in load_lane_links(session_id) {
+fn sync_lanes_after_save(session_id: &str, todos: &[TodoItem], links: &[stages::LaneLink]) {
+    for link in links {
+        // A retired worker may still have its old local link. Its final save
+        // must not take the lane back from the replacement.
+        let other = if link.worker == session_id {
+            &link.coordinator
+        } else {
+            &link.worker
+        };
+        match load_lane_links(other) {
+            Ok(peers) if peers.contains(link) => {}
+            Ok(_) => continue,
+            Err(error) => {
+                crate::logging::warn(&format!("Cannot check todo lane ownership: {error}"));
+                continue;
+            }
+        }
         let result = if link.worker == session_id {
-            load_todos(&link.coordinator).and_then(|coordinator_todos| {
-                match stages::merge_worker_lane(&coordinator_todos, &link, todos) {
+            load_for_update(&link.coordinator).and_then(|coordinator_todos| {
+                match stages::merge_worker_lane(&coordinator_todos, link, todos) {
                     Some(merged) => {
                         write_todos(&link.coordinator, &merged)?;
                         publish_todos(&link.coordinator, merged);
@@ -514,7 +653,7 @@ fn sync_lanes_after_save(session_id: &str, todos: &[TodoItem]) {
             })
         } else if link.coordinator == session_id {
             let mut lane = stages::lane_todos_for_worker(todos, &link.lane);
-            load_todos(&link.worker).and_then(|current| {
+            load_for_update(&link.worker).and_then(|current| {
                 for todo in &mut lane {
                     (todo.waiting_on, todo.waiting_reason) = current
                         .iter()

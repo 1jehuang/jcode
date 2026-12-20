@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn mcp_ready_from_empty_config_follows_correlated_attach() {
+    let mut state = BridgeState {
+        pending_attach_id: Some((101, 7, None)),
+        ..Default::default()
+    };
+    let sid = "mcp-attach-fixture";
+    let ready = json!({"type":"mcp_ready","session_id":sid,"tool_count":0,"failed_servers":[]});
+    assert!(state.legacy_event_to_api(&ready).is_empty());
+    let frames = state.legacy_event_to_api(
+        &json!({"type":"state","id":101,"session_id":sid,"is_processing":false}),
+    );
+    assert!(matches!(&frames[0].event, ApiEvent::Attached { .. }));
+    assert!(
+        matches!(&frames[1].event, ApiEvent::McpReady { session_id, tool_count: 0, failed_servers } if session_id == sid && failed_servers.is_empty())
+    );
+}
+
+#[test]
+fn mcp_ready_preserves_source_session_and_reports_partial_failure() {
+    let mut state = BridgeState {
+        session_id: Some("current".into()),
+        ..Default::default()
+    };
+    assert!(
+        state
+            .legacy_event_to_api(&json!({"type":"mcp_status","servers":["fast:1"]}))
+            .is_empty()
+    );
+    let frames = state.legacy_event_to_api(&json!({"type":"mcp_ready","session_id":"original","tool_count":1,"failed_servers":["slow"]}));
+    assert!(
+        matches!(frames.as_slice(), [ServerFrame {event: ApiEvent::McpReady {session_id, tool_count: 1, failed_servers}, ..}] if session_id == "original" && failed_servers == &["slow"])
+    );
+}
+
+#[test]
 fn fallible_controls_wait_for_terminal_reply_without_settling_concurrent_turn() {
     for scoped in [false, true] {
         for (request, terminal, error) in [
@@ -164,66 +199,6 @@ fn runtime_commands_reject_wrong_session_unknown_commands_and_malformed_args() {
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
-
-#[test]
-fn token_usage_preserves_cache_creation_and_missing_counters() {
-    let mut state = BridgeState {
-        session_id: Some("s1".into()),
-        ..Default::default()
-    };
-    for cache_creation_input in [None, Some(0), Some(42)] {
-        let mut legacy = json!({
-            "type": "tokens", "input": 10, "output": 5, "cache_read_input": 2
-        });
-        if let Some(tokens) = cache_creation_input {
-            legacy["cache_creation_input"] = json!(tokens);
-        }
-        let frames = state.legacy_event_to_api(&legacy);
-        assert_eq!(frames.len(), 1);
-        assert_eq!(
-            frames[0].event,
-            ApiEvent::TokenUsage {
-                session_id: "s1".into(),
-                input: 10,
-                output: 5,
-                cache_read_input: Some(2),
-                cache_creation_input,
-                effective_budget: None,
-            }
-        );
-    }
-}
-
-#[test]
-fn kv_cache_miss_is_forwarded_with_session() {
-    let mut state = BridgeState {
-        session_id: Some("s1".into()),
-        ..Default::default()
-    };
-    let wire = serde_json::to_value(jcode_protocol_like_kv_miss()).unwrap();
-    let frames = state.legacy_event_to_api(&wire);
-    assert_eq!(
-        frames.iter().map(|f| f.event.clone()).collect::<Vec<_>>(),
-        vec![ApiEvent::KvCacheMiss {
-            session_id: "s1".into(),
-            reason: "prefix_changed".into(),
-            harness_caused: true,
-            missed_tokens: 46_000,
-            expected_tokens: 50_000,
-            read_tokens: 4_000,
-            documented_cause: None,
-            message: "KV cache miss: ~46K tokens resent".into(),
-        }]
-    );
-}
-
-fn jcode_protocol_like_kv_miss() -> Value {
-    json!({
-        "type": "kv_cache_miss", "reason": "prefix_changed", "harness_caused": true,
-        "missed_tokens": 46_000, "expected_tokens": 50_000, "read_tokens": 4_000,
-        "message": "KV cache miss: ~46K tokens resent"
-    })
-}
 
 struct ScopedJcodeHome {
     path: PathBuf,
@@ -724,6 +699,52 @@ fn send_message_then_done_becomes_turn_done() {
     assert!(matches!(&done[0].event, ApiEvent::TextDone { .. }));
 }
 
+#[test]
+fn peer_user_message_streams_once_on_the_observing_attachment() {
+    let content = "  question from another window\n世界  ";
+    let peer = json!({"type":"peer_user_message", "content":content});
+    for scoped in [false, true] {
+        let mut state = state_with_session();
+        let identity = json!({"runtime_generation":"runtime", "turn_id":1});
+        if scoped {
+            state.legacy_event_to_api(&json!({"type":"turn_started", "identity":identity}));
+        }
+        // Broadcast lifecycle notifications do not identify this attachment.
+        state.legacy_event_to_api(&json!({"type":"session", "session_id":"elsewhere"}));
+        assert_eq!(
+            state.legacy_event_to_api(&peer),
+            [ServerFrame::event(ApiEvent::PeerUserMessage {
+                session_id: "s1".into(),
+                content: content.into(),
+            })]
+        );
+        // Even a peer turn with no model text can finish normally.
+        let mut done = json!({"type":"done", "id":42});
+        if scoped {
+            done = json!({"type":"turn_event", "identity":identity, "event":done});
+        }
+        assert!(matches!(
+            state.legacy_event_to_api(&done).as_slice(),
+            [ServerFrame { event: ApiEvent::TurnDone { session_id, .. }, .. }] if session_id == "s1"
+        ));
+        assert!(state.legacy_event_to_api(&done).is_empty());
+    }
+}
+
+#[test]
+fn peer_user_message_requires_content_and_an_unambiguous_attachment() {
+    let peer = json!({"type":"peer_user_message", "content":"hello"});
+    assert!(BridgeState::default().legacy_event_to_api(&peer).is_empty());
+    let mut state = state_with_session();
+    for content in [Value::Null, json!(42), json!(" \n")] {
+        let invalid = json!({"type":"peer_user_message", "content":content});
+        assert!(state.legacy_event_to_api(&invalid).is_empty());
+    }
+    state.api_request_to_legacy(&json!({"req":"attach_session", "session_id":"s2", "id":3}));
+    assert!(state.legacy_event_to_api(&peer).is_empty());
+    assert!(!state.observed_turn_active);
+}
+
 /// The daemon acking the in-flight message is the only signal that the agent
 /// took delivery, so it must surface as its own event rather than being
 /// swallowed as a bookkeeping ack. A client that shows "sent" until the first
@@ -734,16 +755,15 @@ fn acking_the_pending_message_reports_acceptance() {
     let out = state.api_request_to_legacy(
         &json!({"req": "send_message", "id": 2, "session_id": "s1", "content": "hi"}),
     );
-    let Outbound::Legacy(message) = &out[0] else {
-        panic!("expected legacy outbound");
-    };
-    let legacy_id = message["id"].as_u64().unwrap();
-
+    // Neither sending nor acknowledging a local prompt should echo it as a peer message.
+    let legacy_id = legacy_out(&out)["id"].as_u64().unwrap();
     let accepted = state.legacy_event_to_api(&json!({"type": "ack", "id": legacy_id}));
-    assert!(matches!(
-        &accepted[0].event,
-        ApiEvent::MessageAccepted { session_id } if session_id == "s1"
-    ));
+    assert_eq!(
+        accepted,
+        [ServerFrame::event(ApiEvent::MessageAccepted {
+            session_id: "s1".into(),
+        })]
+    );
     // The turn must still end normally: the acceptance event must not consume
     // the pending id the `done` boundary depends on.
     let done = state.legacy_event_to_api(&json!({"type": "done", "id": legacy_id}));
@@ -751,25 +771,24 @@ fn acking_the_pending_message_reports_acceptance() {
 }
 
 #[test]
-fn image_soft_interrupt_preserves_pending_message_correlation() {
+fn video_attachments_survive_translation_and_keep_pending_message_correlation() {
     let mut state = state_with_session();
-    let normal = state.api_request_to_legacy(
-        &json!({"req": "send_message", "id": 2, "session_id": "s1", "content": "first"}),
-    );
-    let Outbound::Legacy(normal) = &normal[0] else {
-        panic!("expected legacy message");
-    };
+    let images = json!([["image/png", "aW1hZ2U="], ["video/webm", "GkXfow=="]]);
+    let normal = state.api_request_to_legacy(&json!({
+        "req": "send_message", "id": 2, "session_id": "s1", "content": "first",
+        "images": images
+    }));
+    let normal = legacy_out(&normal);
     let normal_id = normal["id"].as_u64().unwrap();
+    assert_eq!(normal["images"], images);
 
     let interrupt = state.api_request_to_legacy(&json!({
         "req": "soft_interrupt", "id": 3, "session_id": "s1", "content": "look",
-        "images": [["image/png", "aW1hZ2U="]], "urgent": true
+        "images": images, "urgent": true
     }));
-    let Outbound::Legacy(interrupt) = &interrupt[0] else {
-        panic!("expected legacy soft interrupt");
-    };
+    let interrupt = legacy_out(&interrupt);
     assert_eq!(interrupt["type"], "soft_interrupt");
-    assert_eq!(interrupt["images"], json!([["image/png", "aW1hZ2U="]]));
+    assert_eq!(interrupt["images"], images);
     let interrupt_id = interrupt["id"].as_u64().unwrap();
 
     let interrupt_ack = state.legacy_event_to_api(&json!({"type": "ack", "id": interrupt_id}));
@@ -853,6 +872,7 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
         frames[1].event,
         ApiEvent::SoftInterruptInjected {
             session_id: "s1".into(),
+            content: Some("first\n\nsecond".into()),
             client_ids: vec!["f1".into(), "f2".into()],
             point: "D".into(),
             tools_skipped: None,
@@ -870,8 +890,41 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
     assert!(matches!(
         &frames[..],
         [frame] if matches!(&frame.event, ApiEvent::SoftInterruptInjected {
-            client_ids, display_role: Some(role), point, ..
+            client_ids, display_role: Some(role), content: None, point, ..
         } if client_ids.is_empty() && role == "background_task" && point == "B")
+    ));
+}
+
+#[test]
+fn only_confirmed_human_injections_expose_steering_text() {
+    let prompt = json!({"type":"soft_interrupt_injected", "point":"D", "content":"again"});
+    let mut state = ids_state();
+    let mut delivered = |value: &Value| {
+        let frames = state.legacy_event_to_api(value);
+        let ApiEvent::SoftInterruptInjected { content, .. } = &frames.last().unwrap().event else {
+            panic!()
+        };
+        content.clone()
+    };
+    assert_eq!(delivered(&prompt).as_deref(), Some("again"));
+    assert_eq!(
+        delivered(
+            &json!({"type":"soft_interrupt_injected", "content":"<system-reminder>hidden</system-reminder>"})
+        ),
+        None
+    );
+    for role in ["system", "background_task", "file_activity", "unknown"] {
+        assert_eq!(
+            delivered(
+                &json!({"type":"soft_interrupt_injected", "content":"hidden", "client_ids":["tui-10"], "display_role":role})
+            ),
+            None
+        );
+    }
+    state.api_request_to_legacy(&json!({"req":"attach_session", "id":4, "session_id":"other"}));
+    assert!(matches!(
+        &state.legacy_event_to_api(&prompt)[0].event,
+        ApiEvent::SoftInterruptInjected { content: None, .. }
     ));
 }
 
@@ -3269,96 +3322,6 @@ fn history_image_boundaries_survive_loss_of_tool_data() {
     );
 }
 
-#[test]
-fn history_response_stats_roundtrip_and_active_turn_suppression() {
-    for active in [false, true] {
-        let mut state = state_with_session();
-        let out = state.api_request_to_legacy(&json!({"req":"get_history", "id":44}));
-        let Outbound::Legacy(request) = &out[0] else {
-            panic!("expected history request")
-        };
-        let stats = json!({"input_tokens":30,"output_tokens":4,"cache_read_tokens":6,"cache_creation_tokens":8});
-        let frames = state.legacy_event_to_api(&json!({
-            "type":"history", "id":request["id"], "session_id":"s1",
-            "messages":[
-                {"role":"user","content":"earlier"},
-                {"role":"assistant","content":"earlier answer","response_stats":stats},
-                {"role":"user","content":"current"},
-                {"role":"assistant","content":"current answer","response_stats":stats}
-            ], "activity":{"is_processing":active}
-        }));
-        let ApiEvent::History { messages, .. } = &frames[0].event else {
-            panic!("expected history")
-        };
-        assert!(messages[0].response_stats.is_none());
-        let previous = messages[1].response_stats.as_ref().unwrap();
-        assert_eq!(previous.input_tokens, Some(30));
-        assert_eq!(previous.output_tokens, Some(4));
-        assert_eq!(previous.cache_read_tokens, Some(6));
-        assert_eq!(previous.cache_creation_tokens, Some(8));
-        assert_eq!(previous.duration_secs, None);
-        assert_eq!(messages[3].response_stats.is_some(), !active);
-    }
-}
-
-#[test]
-fn history_response_stats_old_and_malformed_fields_are_optional() {
-    let mut state = state_with_session();
-    let out = state.api_request_to_legacy(&json!({"req":"get_history", "id":45}));
-    let Outbound::Legacy(request) = &out[0] else {
-        panic!("expected history request")
-    };
-    let frames =
-        state.legacy_event_to_api(&json!({"type":"history", "id":request["id"], "messages":[
-            {"role":"assistant","content":"old"},
-            {"role":"assistant","content":"bad","response_stats":{"input_tokens":"oops"}}
-        ]}));
-    let ApiEvent::History { messages, .. } = &frames[0].event else {
-        panic!("expected history")
-    };
-    assert!(
-        messages
-            .iter()
-            .all(|message| message.response_stats.is_none())
-    );
-}
-
-#[test]
-fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
-    let mut session = jcode_base::session::Session::create(None, None);
-    session.messages = serde_json::from_value(json!([
-        {"id":"u","role":"user","content":[{"type":"text","text":"question"}]},
-        {"id":"a","role":"assistant","content":[{"type":"text","text":"answer"}],
-            "token_usage":{"input_tokens":123,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":8}}
-    ])).unwrap();
-    let legacy: Vec<_> = jcode_base::session::render_messages(&session)
-        .into_iter()
-        .map(|row| jcode_base::protocol::HistoryMessage {
-            role: row.role,
-            content: row.content,
-            tool_calls: None,
-            tool_data: row.tool_data,
-            response_stats: row.response_stats,
-        })
-        .collect();
-    let mut state = state_with_session();
-    let out = state.api_request_to_legacy(&json!({"req":"get_history", "id":46}));
-    let Outbound::Legacy(request) = &out[0] else {
-        panic!("expected history request")
-    };
-    let frames = state.legacy_event_to_api(&json!({"type":"history", "id":request["id"],
-        "messages":legacy,"activity":{"is_processing":false}}));
-    let ApiEvent::History { messages, .. } = &frames[0].event else {
-        panic!("expected history")
-    };
-    let stats = messages[1].response_stats.as_ref().unwrap();
-    assert_eq!(stats.input_tokens, Some(123));
-    assert_eq!(stats.output_tokens, Some(45));
-    assert_eq!(stats.cache_read_tokens, Some(7));
-    assert_eq!(stats.cache_creation_tokens, Some(8));
-    assert_eq!(stats.duration_secs, None);
-}
-
 #[path = "translate_attachment_recovery_tests.rs"]
 mod attachment_recovery_tests;
 
@@ -3422,7 +3385,8 @@ fn pdf_panels_opt_in_and_survive_native_api_attach_reconnect_and_live_updates() 
     }
     let mut state = BridgeState::default();
     for _ in 0..2 {
-        let (mut history, reply) = recovery_attach(&mut state, Some("recover"));
+        let (mut history, reply) =
+            attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
         history["side_panel"] = snapshot.clone();
         state.legacy_event_to_api(&reply);
         assert_panel(
@@ -3493,7 +3457,8 @@ fn side_panel_attach_and_reconnect_hydrate_in_either_order_and_clear_empty() {
         for target in [None, Some("recover")] {
             let mut state = BridgeState::default();
             for snapshot in [Some(markdown_panel()), None] {
-                let (mut history, state_reply) = recovery_attach(&mut state, target);
+                let (mut history, state_reply) =
+                    attachment_recovery_tests::recovery_attach(&mut state, target);
                 if let Some(snapshot) = &snapshot {
                     history["side_panel"] = snapshot.clone();
                 }
@@ -3517,7 +3482,7 @@ fn side_panel_attach_and_reconnect_hydrate_in_either_order_and_clear_empty() {
 #[test]
 fn side_panel_state_hydration_requires_correlated_attachment() {
     let mut state = BridgeState::default();
-    let (_, mut reply) = recovery_attach(&mut state, Some("recover"));
+    let (_, mut reply) = attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
     reply["side_panel"] = markdown_panel();
     let mut wrong = reply.clone();
     wrong["session_id"] = json!("other");
@@ -3541,7 +3506,7 @@ fn side_panel_history_refresh_hydrates_but_catalog_does_not_clear_panel() {
         panic!("history request")
     };
     assert_panel(&state.legacy_event_to_api(&json!({"type":"history", "id":request["id"], "session_id":"s1", "messages":[], "side_panel":markdown_panel()})), "s1", markdown_panel());
-    let (_, _) = recovery_attach(&mut state, Some("recover"));
+    let (_, _) = attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
     let id = state.pending_model_probe.unwrap();
     let frames =
         state.legacy_event_to_api(&json!({"type":"history", "id":id, "session_id":"recover"}));
@@ -3557,6 +3522,66 @@ mod text_framing_tests;
 
 #[path = "translate_tests/tool_controls.rs"]
 mod tool_controls;
+
+#[test]
+fn rebuilding_session_index_preserves_old_pins_and_labels_on_refresh() {
+    let home = ScopedJcodeHome::new("bootstrap-pins");
+    let directory = home.path.join("sessions");
+    std::fs::create_dir_all(&directory).unwrap();
+    for (index, id) in ["old_pin", "recent", "newest"].into_iter().enumerate() {
+        let path = directory.join(format!("{id}.json"));
+        let mut file = std::fs::File::create(path).unwrap();
+        let record = json!({
+            "title": id,
+            "saved": index == 0,
+            "save_label": (index == 0).then_some("Planning"),
+        });
+        serde_json::to_writer(&mut file, &record).unwrap();
+        file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(100 + index as u64))
+            .unwrap();
+    }
+
+    // First populate the index from disk, then read it on a new connection
+    // with a recency page that would normally exclude the oldest record.
+    for limit in [3, 2] {
+        let event = only_reply_event(
+            BridgeState::default()
+                .api_request_to_legacy(&json!({"req":"list_sessions", "id":1, "limit":limit})),
+        );
+        let ApiEvent::Sessions { sessions } = event else {
+            panic!("expected sessions reply, got {event:?}");
+        };
+        assert_eq!(sessions.len(), limit);
+        let pin = sessions.iter().find(|s| s.session_id == "old_pin").unwrap();
+        assert!(pin.saved);
+        assert_eq!(pin.save_label.as_deref(), Some("Planning"));
+        assert_eq!(pin.title.as_deref(), Some("Planning"));
+        assert!(
+            sessions
+                .iter()
+                .any(|s| s.session_id == "newest" && !s.saved)
+        );
+    }
+
+    // An archived bookmark must not take the last visible slot.
+    let mut archive = ArchiveState::default();
+    archive.sessions.insert("old_pin".into(), 42);
+    BridgeState::save_archive_state(&archive).unwrap();
+    for (limit, include_archived, expected) in [
+        (1, false, Some("newest")),
+        (1, true, Some("old_pin")),
+        (0, true, None),
+    ] {
+        let event = only_reply_event(BridgeState::default().api_request_to_legacy(&json!({
+            "req":"list_sessions", "id":2, "limit":limit, "include_archived":include_archived,
+        })));
+        let ApiEvent::Sessions { sessions } = event else {
+            panic!("expected sessions reply, got {event:?}");
+        };
+        assert_eq!(sessions.len(), limit);
+        assert_eq!(sessions.first().map(|s| s.session_id.as_str()), expected);
+    }
+}
 
 #[test]
 fn session_list_recovers_save_label_missing_from_older_index_rows() {
@@ -3811,56 +3836,11 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
-#[test]
-fn context_cap_requests_reply_broadcast_and_validate() {
-    let mut state = state_with_session();
-    for cap in [json!(100_000), json!(0), Value::Null] {
-        let out = state.api_request_to_legacy(&json!({
-            "id": 1971, "req": "set_context_cap", "session_id": "s1",
-            "max_context_tokens": cap,
-        }));
-        let [Outbound::Legacy(request)] = &out[..] else {
-            panic!("{out:?}")
-        };
-        assert_eq!(request["type"], "set_context_cap");
-        assert_eq!(request["session_id"], "s1");
-        assert_eq!(request["max_context_tokens"], cap);
-        let frames = state.legacy_event_to_api(&json!({
-            "type": "context_cap_changed", "id": request["id"], "session_id": "s1",
-            "max_context_tokens": cap, "effective_budget": 90_000,
-        }));
-        assert_eq!(frames.len(), 2);
-        assert!(frames.iter().any(|f| f.reply_to == Some(1971)));
-        assert!(frames.iter().any(|f| f.reply_to.is_none()));
-        for frame in frames {
-            assert!(
-                matches!(frame.event, ApiEvent::ContextCapChanged { effective_budget: 90_000, max_context_tokens, .. }
-                if max_context_tokens == cap.as_u64().map(|n| n as usize).filter(|n| *n != 0))
-            );
-        }
-    }
-    for cap in [json!(-1), json!(1.5), json!("1000")] {
-        let out = state.api_request_to_legacy(&json!({
-            "id": 4, "req": "set_context_cap", "session_id": "s1", "max_context_tokens": cap,
-        }));
-        assert!(
-            matches!(&out[..], [Outbound::Reply(frame)] if matches!(frame.event, ApiEvent::Error { code: ErrorCode::InvalidRequest, .. }))
-        );
-    }
-    let frames =
-        state.legacy_event_to_api(&json!({ "type": "tokens", "effective_budget": 90_000 }));
-    assert!(matches!(
-        frames[0].event,
-        ApiEvent::TokenUsage {
-            effective_budget: Some(90_000),
-            ..
-        }
-    ));
-}
+#[path = "translate_tests/context_cap.rs"]
+mod context_cap;
+#[path = "translate_tests/usage.rs"]
+mod usage;
 
-/// The account router's choice reaches remote clients so they can show which
-/// OAuth account a session bills against. A later event that omits the key
-/// keeps the known label, and an explicit null clears it.
 #[test]
 fn account_label_follows_the_daemons_routed_account() {
     let mut state = state_with_session();

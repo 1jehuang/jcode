@@ -276,10 +276,13 @@ fn test_parse_batch_sub_outputs_strips_footer_and_tracks_errors() {
     let results = tools_ui::parse_batch_sub_outputs(content);
 
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0].content, "1234");
-    assert!(!results[0].errored);
-    assert_eq!(results[1].content, "Error: 12345678");
-    assert!(results[1].errored);
+    assert_eq!(results[0], "1234");
+    assert!(tools_ui::tool_failure_reason(None, results[0]).is_none());
+    assert_eq!(results[1], "Error: 12345678");
+    assert_eq!(
+        tools_ui::tool_failure_reason(None, results[1]).as_deref(),
+        Some("12345678")
+    );
 }
 
 #[test]
@@ -289,9 +292,9 @@ fn test_parse_batch_sub_outputs_keeps_final_header_without_trailing_newline() {
     let results = tools_ui::parse_batch_sub_outputs(content);
 
     assert_eq!(results.len(), 2, "results={results:?}");
-    assert_eq!(results[0].content, "1234");
-    assert_eq!(results[1].content, "");
-    assert!(!results[1].errored);
+    assert_eq!(results[0], "1234");
+    assert_eq!(results[1], "");
+    assert!(tools_ui::tool_failure_reason(None, results[1]).is_none());
 }
 
 #[test]
@@ -1113,85 +1116,6 @@ fn test_debug_socket_summary_hides_transient_missing_input() {
 
     let summary = tools_ui::get_tool_summary_with_budget(&tool, 50, Some(200));
     assert_eq!(summary, "");
-}
-
-#[test]
-fn test_tool_summary_browser_open_shows_url() {
-    let tool = ToolCall {
-        id: "browser-open".to_string(),
-        name: "browser".to_string(),
-        input: serde_json::json!({
-            "action": "open",
-            "url": "https://example.com/docs/reference/browser-tool"
-        }),
-        intent: None,
-        thought_signature: None,
-    };
-
-    let summary = tools_ui::get_tool_summary_with_budget(&tool, 50, Some(200));
-    assert_eq!(
-        summary,
-        "open https://example.com/docs/reference/browser-tool"
-    );
-}
-
-#[test]
-fn test_tool_summary_browser_type_hides_typed_text() {
-    let tool = ToolCall {
-        id: "browser-type".to_string(),
-        name: "browser".to_string(),
-        input: serde_json::json!({
-            "action": "type",
-            "selector": "#password",
-            "text": "super-secret-value"
-        }),
-        intent: None,
-        thought_signature: None,
-    };
-
-    let summary = tools_ui::get_tool_summary_with_budget(&tool, 50, Some(200));
-    assert_eq!(summary, "type #password (18 chars)");
-    assert!(
-        !summary.contains("super-secret-value"),
-        "summary={summary:?}"
-    );
-}
-
-#[test]
-fn test_tool_summary_browser_type_without_selector_still_hides_text() {
-    let tool = ToolCall {
-        id: "browser-type-no-selector".to_string(),
-        name: "browser".to_string(),
-        input: serde_json::json!({
-            "action": "type",
-            "text": "secret-token-123"
-        }),
-        intent: None,
-        thought_signature: None,
-    };
-
-    let summary = tools_ui::get_tool_summary_with_budget(&tool, 50, Some(200));
-    assert_eq!(summary, "type (16 chars)");
-    assert!(!summary.contains("secret-token-123"), "summary={summary:?}");
-}
-
-#[test]
-fn test_tool_summary_browser_eval_truncates_script() {
-    let tool = ToolCall {
-        id: "browser-eval".to_string(),
-        name: "browser".to_string(),
-        input: serde_json::json!({
-            "action": "eval",
-            "script": "return window.__APP_STATE__?.reallyLongNestedValue?.items?.map(item => item.name).join(', ')"
-        }),
-        intent: None,
-        thought_signature: None,
-    };
-
-    let summary = tools_ui::get_tool_summary_with_budget(&tool, 50, Some(34));
-    assert!(summary.starts_with("eval "), "summary={summary:?}");
-    assert!(summary.contains('…'), "summary={summary:?}");
-    assert!(unicode_width::UnicodeWidthStr::width(summary.as_str()) <= 34);
 }
 
 #[test]

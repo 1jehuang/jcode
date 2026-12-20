@@ -14,7 +14,7 @@ fn api_bridge_socket_flags_do_not_collide() {
     assert_eq!(args.socket.as_deref(), Some("/tmp/daemon.sock"));
     assert!(matches!(
         args.command,
-        Some(Command::ApiBridge { api_socket: Some(ref path), stdio: false, require_serverless_context: false }) if path == "/tmp/api.sock"
+        Some(Command::ApiBridge { api_socket: Some(ref path), stdio: false, cleanup_on_eof: false, require_serverless_context: false }) if path == "/tmp/api.sock"
     ));
 
     // The bare form must resolve both paths from the environment.
@@ -24,6 +24,7 @@ fn api_bridge_socket_flags_do_not_collide() {
         Some(Command::ApiBridge {
             api_socket: None,
             stdio: false,
+            cleanup_on_eof: false,
             require_serverless_context: false
         })
     ));
@@ -39,6 +40,7 @@ fn api_bridge_socket_flags_do_not_collide() {
                 Some(Command::ApiBridge {
                     api_socket: None,
                     stdio: false,
+                    cleanup_on_eof: false,
                     require_serverless_context: false
                 })
             ))
@@ -79,6 +81,7 @@ fn api_stdio_parser_assertions() {
             Some(Command::ApiBridge {
                 api_socket: None,
                 stdio: true,
+                cleanup_on_eof: false,
                 require_serverless_context: false
             })
         ));
