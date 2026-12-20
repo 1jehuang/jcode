@@ -130,6 +130,7 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
             handle_resume_session(
                 46,
                 target_session_id.to_string(),
+                false,
                 None,
                 None,
                 false,
@@ -197,6 +198,8 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
     let early_peer = if !recovery_turn {
         use crate::mobile_runner::LocalSessionHost;
         let host = crate::server::mobile_local::DaemonSessions {
+            provider: provider.clone(),
+            mcp_pool: Arc::new(tokio::sync::OnceCell::new()),
             sessions: Arc::clone(&sessions),
             soft_interrupt_queues: Arc::clone(&soft_interrupt_queues),
             swarm: crate::server::live_turn::LiveTurnSwarmContext::new(

@@ -254,6 +254,13 @@ pub fn render_messages_and_images_with_compacted_history(
                     reasoning.push_str(&format_reasoning_markup(t));
                 }
                 ContentBlock::AnthropicThinking { .. } | ContentBlock::OpenAIReasoning { .. } => {}
+                ContentBlock::Video { .. } => {
+                    // Do not send video bytes to image renderers. Keep attachment-only
+                    // turns visible even when the submitting client had no marker.
+                    if current_tool.is_none() && !msg.content.iter().any(|b| matches!(b, ContentBlock::Text {text, ..} if text.contains("[video "))) {
+                        text.push_str("[Video] ");
+                    }
+                }
                 ContentBlock::Image { media_type, data } => {
                     let current_tool =
                         current_tool.and_then(|index| rendered[index].tool_data.as_ref());

@@ -303,7 +303,7 @@ fn dedupe_keep_last(entries: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut reversed: Vec<String> = Vec::with_capacity(entries.len());
     for entry in entries.into_iter().rev() {
-        if seen.insert(entry.clone()) {
+        if !crate::provider_catalog::is_standalone_api_key(&entry) && seen.insert(entry.clone()) {
             reversed.push(entry);
         }
     }
@@ -511,6 +511,7 @@ impl App {
         if !visible {
             return;
         }
+        self.start_poke_request();
         let notice = crate::todo::auto_poke_display_summary(text)
             .map(str::to_string)
             .unwrap_or_else(|| {
@@ -535,12 +536,11 @@ impl App {
             self.pending_queued_dispatch = false;
         }
         if let Some(fingerprint) = self.current_incomplete_poke_fingerprint()
-            && text.starts_with("You have ")
+            && crate::todo::unwrap_auto_poke_reminder(text).starts_with("You have ")
         {
             // A peer owns continuation for this unchanged state. Do not send
             // competing retries from every attached window.
-            self.last_auto_poke_fingerprint = Some(fingerprint);
-            self.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
+            self.peer_poke_fingerprint = Some(fingerprint);
         }
     }
 
@@ -793,11 +793,12 @@ impl App {
         self.queued_messages.clear();
         self.queued_images.clear();
         self.queued_commands.clear();
+        self.queued_command_attachments.clear();
         self.pasted_contents.clear();
         self.pending_images.clear();
         self.clear_inline_image_state();
         self.clear_streaming_render_state();
-        self.clear_live_usage_state();
+        self.reset_session_usage();
         // Full transcript discard: diagrams and side panel pages
         // are both orphaned (same rationale as
         // reset_current_session; side panel is #605).
@@ -947,7 +948,13 @@ impl App {
             return None;
         }
         let text = text.trim();
-        (!text.is_empty() && !text.starts_with('/') && !text.starts_with('!')).then_some(text)
+        // Slash commands and input-line shell commands are not conversational
+        // prompts, and a pasted standalone API key must never be stored.
+        (!text.is_empty()
+            && !text.starts_with('/')
+            && !text.starts_with('!')
+            && !crate::provider_catalog::is_standalone_api_key(text))
+        .then_some(text)
     }
 
     fn store_prompt_history(&mut self, text: &str) {

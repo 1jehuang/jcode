@@ -250,6 +250,9 @@ pub(crate) fn instantiate_expected_external_provider(key: &str) -> Option<Arc<dy
 #[derive(Clone)]
 pub struct TenantNativeProviderSpec {
     pub model: String,
+    /// Only an implicit gateway default may be replaced by a compatible model.
+    /// Account failover permission does not imply model substitution permission.
+    pub allow_model_fallback: bool,
     pub access_token: String,
     pub oauth: bool,
     pub account_id: Option<String>,

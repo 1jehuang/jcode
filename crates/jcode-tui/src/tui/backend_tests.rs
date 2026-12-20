@@ -8,21 +8,21 @@ async fn local_tool_registration_requires_ack_and_rejection_allows_retry() {
         .configure_cloud_tools(Default::default())
         .await
         .unwrap();
-    let first = remote.local_tools_request.unwrap();
+    let first = remote.local_tools_request.unwrap().0;
     assert!(!remote.jarvis_tools_configured);
-    assert!(!remote.finish_local_tools_request(first + 1, true));
-    assert_eq!(remote.local_tools_request, Some(first));
-    assert!(remote.finish_local_tools_request(first, false));
+    assert_eq!(remote.finish_local_tools_request(first + 1, true), None);
+    assert_eq!(remote.local_tools_request, Some((first, false)));
+    assert_eq!(remote.finish_local_tools_request(first, false), Some(false));
     assert!(remote.local_tools_request.is_none());
     assert!(!remote.jarvis_tools_configured);
     remote
         .configure_cloud_tools(Default::default())
         .await
         .unwrap();
-    let second = remote.local_tools_request.unwrap();
+    let second = remote.local_tools_request.unwrap().0;
     assert_ne!(first, second);
-    assert!(!remote.finish_local_tools_request(first, true));
-    assert!(remote.finish_local_tools_request(second, true));
+    assert_eq!(remote.finish_local_tools_request(first, true), None);
+    assert_eq!(remote.finish_local_tools_request(second, true), Some(false));
     assert!(remote.local_tools_request.is_none());
 }
 

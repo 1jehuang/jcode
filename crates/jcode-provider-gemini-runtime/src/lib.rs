@@ -292,7 +292,7 @@ impl GeminiProvider {
         method: &str,
         body: &impl Serialize,
     ) -> Result<T> {
-        let tokens = gemini_auth::load_or_refresh_tokens().await?;
+        let tokens = code_assist_tokens().await?;
         let url = format!("{}:{method}", Self::base_url());
         let body_bytes = replayable_json_body(body)?;
         // Code Assist enforces a short-window burst limiter that returns 429
@@ -362,7 +362,7 @@ impl GeminiProvider {
     /// with the same transient 429/5xx retry policy as `post_json`, returning
     /// the raw streaming `reqwest::Response` once HTTP 200 OK is established.
     async fn post_sse(&self, method: &str, body: &impl Serialize) -> Result<reqwest::Response> {
-        let tokens = gemini_auth::load_or_refresh_tokens().await?;
+        let tokens = code_assist_tokens().await?;
         let url = format!("{}:{method}?alt=sse", Self::base_url());
         let body_bytes = replayable_json_body(body)?;
         let mut attempt: u32 = 0;
@@ -581,7 +581,7 @@ impl GeminiProvider {
     }
 
     async fn get_operation<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
-        let tokens = gemini_auth::load_or_refresh_tokens().await?;
+        let tokens = code_assist_tokens().await?;
         let url = format!("{}/{}", Self::base_url(), name.trim_start_matches('/'));
         let resp = self
             .send_with_retry(
@@ -963,8 +963,15 @@ impl Clone for GeminiProvider {
     }
 }
 
+// Dropping the request may cancel HTTP waits and backoff, but never interrupt
+// a token rotation between the remote response and local persistence.
+async fn code_assist_tokens() -> Result<gemini_auth::GeminiTokens> {
+    jcode_base::auth::oauth::run_refresh_transaction(gemini_auth::load_or_refresh_tokens()).await
+}
+
 fn is_vpc_sc_error(err: &anyhow::Error) -> bool {
     err.to_string().contains("SECURITY_POLICY_VIOLATED")
+        && jcode_provider_core::recovery::turn_stop(&format!("{err:#}")).is_none()
 }
 
 const MAX_HTTP_RETRIES: u32 = 5;
@@ -979,6 +986,7 @@ fn gemini_http_retry_delay(
     // Onboarding mutates account state. Do not replay it automatically when a
     // server error cannot tell us whether the first request completed.
     if attempt >= MAX_HTTP_RETRIES
+        || jcode_provider_core::recovery::turn_stop(body).is_some()
         || !matches!(
             method,
             "generateContent" | "streamGenerateContent" | "loadCodeAssist" | "interactions"
