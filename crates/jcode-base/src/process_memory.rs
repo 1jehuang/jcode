@@ -201,7 +201,7 @@ pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot 
 fn windows_memory_snapshot(rss: u64, peak_rss: u64, private_commit: u64) -> ProcessMemorySnapshot {
     ProcessMemorySnapshot {
         rss_bytes: Some(rss),
-        peak_rss_bytes: Some(peak_rss),
+        peak_rss_bytes: Some(peak_rss.max(rss)),
         // GetProcessMemoryInfo reports private commit, not total virtual space.
         virtual_bytes: None,
         os: Some(OsProcessMemoryInfo {

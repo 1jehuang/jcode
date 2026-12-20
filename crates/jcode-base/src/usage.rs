@@ -548,17 +548,16 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
 }
 
 fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>) -> usize {
-    let accounts = match auth::claude::list_accounts() {
+    let accounts = match auth::claude::list_accounts_with_refresh_sources() {
         Ok(a) if !a.is_empty() => a,
-        _ => match auth::claude::load_credentials() {
-            Ok(creds) if !creds.access_token.is_empty() => {
+        _ => match auth::claude::load_credentials_with_source() {
+            Ok((creds, source)) if !creds.access_token.is_empty() => {
                 tasks.spawn(async move {
                     let report = fetch_anthropic_usage_for_token(
                         "Anthropic (Claude)".to_string(),
-                        creds.access_token,
-                        creds.refresh_token,
-                        "default".to_string(),
-                        creds.expires_at,
+                        creds,
+                        None,
+                        source,
                     )
                     .await;
                     Some(sourced(report, "claude:oauth:default"))
@@ -571,7 +570,7 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
 
     let active_label = auth::claude::active_account_label();
     let account_count = accounts.len();
-    for account in accounts {
+    for (account, source) in accounts {
         let label = if account_count > 1 {
             let active_marker = if active_label.as_deref() == Some(&account.label) {
                 " ✦"
@@ -594,10 +593,15 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
             let source_key = format!("claude:oauth:{}", account.label);
             let report = fetch_anthropic_usage_for_token(
                 label,
-                account.access,
-                account.refresh,
-                account.label,
-                account.expires,
+                auth::claude::ClaudeCredentials {
+                    access_token: account.access,
+                    refresh_token: account.refresh,
+                    expires_at: account.expires,
+                    scopes: account.scopes,
+                    subscription_type: account.subscription_type,
+                },
+                Some(account.label),
+                source,
             )
             .await;
             Some(sourced(report, source_key))
@@ -765,3 +769,7 @@ fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsag
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "usage/claude_refresh_source_tests.rs"]
+mod claude_refresh_source_tests;

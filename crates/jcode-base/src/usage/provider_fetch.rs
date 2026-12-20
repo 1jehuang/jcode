@@ -21,41 +21,68 @@ pub(super) fn usage_percent_from_remaining_limit(remaining: f64, limit: f64) -> 
 
 pub(super) async fn fetch_anthropic_usage_for_token(
     display_name: String,
-    access_token: String,
-    refresh_token: String,
-    account_label: String,
-    expires_at: i64,
+    creds: auth::claude::ClaudeCredentials,
+    account_scope: Option<String>,
+    refresh_source: auth::claude::ClaudeRefreshSource,
 ) -> ProviderUsage {
-    let initial_key = anthropic_usage_cache_key(&access_token, Some(&account_label));
+    fetch_anthropic_usage_with(
+        display_name,
+        creds,
+        account_scope,
+        refresh_source,
+        |token, source| async move {
+            auth::oauth::refresh_claude_tokens_from_source(&token, &source).await
+        },
+        fetch_anthropic_usage_data,
+    )
+    .await
+}
+
+pub(super) async fn fetch_anthropic_usage_with<R, RF, P, PF>(
+    display_name: String,
+    creds: auth::claude::ClaudeCredentials,
+    account_scope: Option<String>,
+    refresh_source: auth::claude::ClaudeRefreshSource,
+    refresh: R,
+    probe: P,
+) -> ProviderUsage
+where
+    R: FnOnce(String, auth::claude::ClaudeRefreshSource) -> RF,
+    RF: std::future::Future<Output = Result<auth::oauth::OAuthTokens>>,
+    P: FnOnce(String, String) -> PF,
+    PF: std::future::Future<Output = Result<UsageData>>,
+{
+    let access_token = creds.access_token;
+    let refresh_token = creds.refresh_token;
+    let expires_at = creds.expires_at;
+    let account_label = account_scope.as_deref().unwrap_or("default");
+    let initial_key = anthropic_usage_cache_key(&access_token, Some(account_label));
     let cached = cached_or_shared_anthropic_usage(&initial_key);
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let access_token = if cached.is_none()
-        && expires_at < now_ms + 300_000
-        && !refresh_token.is_empty()
-    {
-        match crate::auth::oauth::refresh_claude_tokens_for_account(&refresh_token, &account_label)
-            .await
-        {
-            Ok(refreshed) => refreshed.access_token,
-            Err(error) => {
-                if expires_at < now_ms {
-                    return ProviderUsage {
-                        provider_name: display_name,
-                        error: Some(anthropic_response::credential_error(error).to_string()),
-                        ..Default::default()
-                    };
+    let access_token =
+        if cached.is_none() && expires_at < now_ms + 300_000 && !refresh_token.is_empty() {
+            let refreshed = refresh(refresh_token, refresh_source).await;
+            match refreshed {
+                Ok(refreshed) => refreshed.access_token,
+                Err(error) => {
+                    if expires_at < now_ms {
+                        return ProviderUsage {
+                            provider_name: display_name,
+                            error: Some(anthropic_response::credential_error(error).to_string()),
+                            ..Default::default()
+                        };
+                    }
+                    access_token
                 }
-                access_token
             }
-        }
-    } else {
-        access_token
-    };
+        } else {
+            access_token
+        };
 
-    let cache_key = anthropic_usage_cache_key(&access_token, Some(&account_label));
+    let cache_key = anthropic_usage_cache_key(&access_token, Some(account_label));
     let usage = match cached {
         Some(data) => Ok(data),
-        None => fetch_anthropic_usage_data(access_token.clone(), cache_key).await,
+        None => probe(access_token.clone(), cache_key).await,
     };
     match usage {
         Ok(data) => {
@@ -71,9 +98,9 @@ pub(super) async fn fetch_anthropic_usage_for_token(
                     .any(|account| account.label == account_label);
                 let (offer, ineligible) = super::anthropic_reset::cached_limit_reset_offer(
                     &access_token,
-                    stored.then_some(account_label.as_str()),
+                    stored.then_some(account_label),
                 );
-                super::banked::record_anthropic_offer(&account_label, offer.as_ref());
+                super::banked::record_anthropic_offer(account_label, offer.as_ref());
                 report.anthropic_limit_reset = offer;
                 if ineligible {
                     report
