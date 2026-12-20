@@ -28,9 +28,10 @@ work=$(mktemp -d)
 staged=''
 cleanup() { rm -rf -- "$work"; [[ -z "$staged" ]] || rm -f -- "$staged"; }
 trap cleanup EXIT
-curl --fail --location --silent --show-error --retry 5 --retry-delay 2 \
+# Schannel offline-revocation failures are not retried by --retry alone.
+curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 \
     --output "$work/$archive" "$base/$archive"
-curl --fail --location --silent --show-error --retry 5 --retry-delay 2 \
+curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 \
     --output "$work/checksum" "$base/$archive.sha256"
 # Parse only a single digest. Do not let a downloaded manifest select filesystem paths.
 expected=$(awk 'NR == 1 {print $1} END {if (NR != 1) exit 1}' "$work/checksum") || fail 'invalid checksum manifest'
