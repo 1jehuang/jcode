@@ -37,6 +37,9 @@ use crate::auth::router_transfer;
 use crate::auth::transfer::{self, CloudCredentialTransfer, TransferProvider};
 use crate::{session, storage};
 
+mod todo_state;
+use todo_state::{install_todo_state, stage_todo_state, todo_file};
+
 mod transport;
 pub(crate) use transport::Target;
 use transport::retry_ssh;
@@ -474,7 +477,7 @@ pub(crate) fn run_move(
             });
             if let Some(account) = &auth_account {
                 // Pin an implicit OAuth route to the exact account being transferred.
-                sess.route_api_method = Some(account.route());
+                sess.pin_route(account.route());
             }
             let auth_accounts = cloud_accounts()?;
             let epoch = storage::read_session_lease(&session_id)
@@ -525,7 +528,7 @@ pub(crate) fn run_move(
                 stage.join("manifest.json"),
                 serde_json::to_vec_pretty(&manifest)?,
             )?;
-            copy_if_exists(&todo_file(&session_id)?, &stage.join("todos.json"))?;
+            stage_todo_state(&session_id, stage)?;
             // Last known account limits, so the cloud UI shows them instantly
             // instead of waiting on fresh usage probes.
             std::fs::write(
@@ -591,6 +594,7 @@ pub(crate) fn run_move(
                 "manifest.json",
                 "session.json",
                 "todos.json",
+                "todo-state",
                 "project_memory.json",
                 "limits.json",
                 "repo.bundle",
@@ -1342,7 +1346,7 @@ fn export_return_archive(
             stage.join("manifest.json"),
             serde_json::to_vec_pretty(&manifest)?,
         )?;
-        copy_if_exists(&todo_file(session_id)?, &stage.join("todos.json"))?;
+        stage_todo_state(session_id, stage)?;
         if require_completion {
             std::fs::write(stage.join("return-completion-v1"), b"1")?;
         }
@@ -1354,6 +1358,7 @@ fn export_return_archive(
                 "manifest.json",
                 "session.json",
                 "todos.json",
+                "todo-state",
                 "repo.bundle",
                 "return-completion-v1",
             ],
@@ -2421,14 +2426,7 @@ fn install_session(sess: &session::Session, stage: &Path) -> Result<()> {
     let journal = session::session_journal_path_from_snapshot(&path);
     let _ = std::fs::remove_file(&journal);
     storage::write_json(&path, sess)?;
-    let todos = stage.join("todos.json");
-    if todos.is_file() {
-        let dest = todo_file(&sess.id)?;
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(&todos, dest)?;
-    }
+    install_todo_state(&sess.id, stage)?;
     if let Ok(limits) = std::fs::read(stage.join("limits.json")) {
         crate::usage::import_limits_snapshot(&limits);
     }
@@ -2502,12 +2500,6 @@ fn local_host_label() -> String {
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "local".to_string())
-}
-
-fn todo_file(session_id: &str) -> Result<PathBuf> {
-    Ok(storage::jcode_dir()?
-        .join("todos")
-        .join(format!("{session_id}.json")))
 }
 
 fn inbox_dir() -> Result<PathBuf> {

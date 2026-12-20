@@ -71,3 +71,33 @@ priority values. Older files without this object continue to load.
 API keys remain manual unless explicitly added to the pool. Antigravity is also
 manual by default. Exclusion takes precedence over membership if a file contains
 conflicting entries. Accounts remain available for explicit manual selection.
+
+## OpenAI API key monthly cap (optional)
+
+If your OpenAI project key already has a monthly USD spending limit, its
+Account router row can show `monthly cap: ~$12.35 left`. This estimates the
+key's cap minus its reported costs since the start of the UTC month. Costs can
+lag. This is **not** the organization's prepaid credit balance, a guarantee of
+available funds, or a ChatGPT subscription quota. Check OpenAI Platform's
+Billing overview for prepaid funds.
+
+Keep your regular `OPENAI_API_KEY` configured as usual. To opt in, put these
+settings in the local `~/.config/jcode/openai-admin.env` file (owner-only,
+mode `0600`). Environment variables with the same names take precedence.
+
+```dotenv
+JCODE_OPENAI_API_KEY_ID=key_...
+OPENAI_PROJECT_ID=proj_...
+OPENAI_ADMIN_API_KEY=<admin credential>
+```
+
+Use the project's key **ID**, not its secret, on the first line. The admin
+credential is privileged. Keep it out of source control, router exports and
+chat. It must be able to read project key metadata and organization costs.
+Remove `JCODE_OPENAI_API_KEY_ID` to disable the feature.
+
+The local TUI checks the key's ID and redacted value against your configured
+key and refreshes about every five minutes while the row is eligible. It omits
+the amount for unavailable or mismatched data, missing caps, SSH inventories,
+and vault-only credentials. This does not add a key to the pool, change a
+limit, buy credits, or affect routing.

@@ -151,7 +151,7 @@ async fn system_prompt_socket_creation_attach_resume_fork_and_no_leaking() {
         send(
             &mut owner_writer,
             json!({"type":"subscribe","id":101,
-            "working_dir":home._home.path(),"system_prompt":prompt}),
+            "working_dir":home._home.path(),"system_prompt":prompt,"tool_allowlist":["read"]}),
         )
         .await;
         until(&mut owner_reader, |e| {
@@ -175,6 +175,7 @@ async fn system_prompt_socket_creation_attach_resume_fork_and_no_leaking() {
         };
         let saved = crate::session::Session::load(&parent_id).unwrap();
         assert_eq!(saved.system_prompt.as_deref(), Some(prompt));
+        assert_eq!(saved.tool_allowlist, Some(vec!["read".to_string()]));
         assert_eq!(saved.visible_conversation_message_count(), 0);
 
         // Repeated Subscribe cannot mutate even the current owner's prompt.
