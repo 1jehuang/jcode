@@ -24,8 +24,8 @@ impl Drop for GeminiOauthEnvReset {
 
 fn set_test_gemini_oauth_env() -> GeminiOauthEnvReset {
     let reset = GeminiOauthEnvReset {
-        prev_client_id: std::env::var(GEMINI_CLIENT_ID_ENV).ok(),
-        prev_client_secret: std::env::var(GEMINI_CLIENT_SECRET_ENV).ok(),
+        prev_client_id: jcode_env::var(GEMINI_CLIENT_ID_ENV).ok(),
+        prev_client_secret: jcode_env::var(GEMINI_CLIENT_SECRET_ENV).ok(),
     };
     crate::env::set_var(
         GEMINI_CLIENT_ID_ENV,
@@ -148,7 +148,7 @@ fn uses_hardcoded_credentials_when_env_missing() {
 fn imports_cli_oauth_tokens_when_native_tokens_missing() {
     let _guard = lock_test_env();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let cli_path = gemini_cli_oauth_path().expect("cli path");
@@ -176,6 +176,46 @@ fn imports_cli_oauth_tokens_when_native_tokens_missing() {
     }
 }
 
+#[tokio::test]
+async fn gemini_import_skips_only_logins_that_need_a_rejected_refresh_token() -> Result<()> {
+    let future = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    for (refresh, expiry, usable) in [
+        ("rejected", 1, false),
+        ("replacement", 1, true),
+        ("rejected", future, true),
+    ] {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        crate::auth::refresh_state::record_permanent_rejection(
+            "gemini",
+            "rejected",
+            "invalid_grant",
+        )?;
+        let path = gemini_cli_oauth_path()?;
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "access_token": "access",
+                "refresh_token": refresh,
+                "expiry_date": expiry,
+            })
+            .to_string(),
+        )?;
+        let candidates = crate::external_auth::pending_external_auth_review_candidates()?;
+        let index = candidates.iter().position(|c| c.path() == path).unwrap();
+        let outcome =
+            crate::external_auth::run_external_auth_auto_import_candidates(&candidates, &[index])
+                .await?;
+        assert_eq!(outcome.imported, usize::from(usable), "{outcome:?}");
+        assert_eq!(
+            outcome.preferred_activation_provider(),
+            usable.then_some("gemini")
+        );
+        assert_eq!(has_unconsented_cli_auth(), !usable);
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn imports_cli_oauth_tokens_without_changing_external_permissions() {
@@ -183,7 +223,7 @@ fn imports_cli_oauth_tokens_without_changing_external_permissions() {
 
     let _guard = lock_test_env();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let cli_path = gemini_cli_oauth_path().expect("cli path");

@@ -28,6 +28,7 @@ fn borrowed_commit_matches_materialized_merge_bytes() {
                     enabled: true,
                     generation: 7,
                     phone_messages_off,
+                    opted_out: false,
                     sessions: ["b", "d", "f"]
                         .map(|id| (id.to_string(), old.clone()))
                         .into(),

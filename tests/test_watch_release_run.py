@@ -44,6 +44,14 @@ class WatchReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("RUN STILL RUNNING", result.stdout)
 
+    def test_persistent_api_error_stops_without_leaking_output(self):
+        (self.directory / 'gh').write_text('#!/bin/sh\necho private-error >&2\nexit 1\n')
+        result = subprocess.run(['bash', str(SCRIPT), '123', '20', '0'], env=self.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('5 consecutive attempts', result.stderr)
+        self.assertNotIn('private-error', result.stdout + result.stderr)
+
     def test_default_budget_covers_release_job_timeouts(self):
         script = SCRIPT.read_text()
         self.assertIn('MAX_POLLS="${2:-480}"', script)

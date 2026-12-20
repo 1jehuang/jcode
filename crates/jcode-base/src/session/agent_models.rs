@@ -49,7 +49,9 @@ impl Session {
 
     /// Reload lock-independent routing metadata, including explicit clears.
     pub fn refresh_agent_model_overrides(&mut self) -> Result<()> {
-        if let Some(saved) = read_saved(&path(&self.id)?) {
+        if !self.externally_stored
+            && let Some(saved) = read_saved(&path(&self.id)?)
+        {
             self.agent_model_overrides = saved;
         }
         Ok(())
@@ -77,7 +79,9 @@ impl Session {
                 overrides.remove(target);
             }
         }
-        crate::storage::write_json(&path(&self.id)?, &overrides)?;
+        if !self.externally_stored {
+            crate::storage::write_json(&path(&self.id)?, &overrides)?;
+        }
         self.agent_model_overrides = overrides;
         Ok(())
     }
@@ -100,7 +104,7 @@ mod tests {
     fn with_temp_home(f: impl FnOnce(&std::path::Path)) {
         let _lock = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(temp.path())));
         if let Some(previous) = previous {
@@ -178,7 +182,7 @@ mod tests {
     fn session_agent_models_isolate_clear_inherit_and_resume() {
         let _lock = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         let mut first = Session::create_with_id("first".into(), None, None);
         let mut second = Session::create_with_id("second".into(), None, None);

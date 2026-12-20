@@ -1,6 +1,6 @@
 //! Exercise the real OpenAI login prompt in a child process, without completing
 //! OAuth, opening a browser, or touching saved credentials.
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Same wiring as the CLI's terminal presenter.
 struct TerminalPresenter;
@@ -23,7 +23,7 @@ impl jcode_base::auth::login_ui::LoginPresenter for TerminalPresenter {
 
 #[test]
 fn openai_browserless_login_prints_qr() {
-    if std::env::var_os("JCODE_QR_LOGIN_TEST_CHILD").is_some() {
+    if jcode_env::var_os("JCODE_QR_LOGIN_TEST_CHILD").is_some() {
         jcode_base::auth::login_ui::install(Box::new(TerminalPresenter));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -37,7 +37,7 @@ fn openai_browserless_login_prints_qr() {
     }
 
     let home = tempfile::tempdir().unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let output = jcode_env::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "openai_browserless_login_prints_qr",

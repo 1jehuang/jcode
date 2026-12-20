@@ -137,7 +137,7 @@ fn short_path(path: &str) -> String {
 pub fn timeline_record_commit_if_changed() {
     std::thread::spawn(|| {
         use std::process::Command;
-        let output = Command::new("git")
+        let output = jcode_env::command("git")
             .args(["log", "-1", "--no-color", "--pretty=format:%h\x1f%s"])
             .output()
             .ok();

@@ -239,7 +239,7 @@ fn onboarding_banner_stacks_actions_when_narrow() {
 
 #[test]
 fn onboarding_start_label_marks_home_directory() {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = jcode_env::home_dir() else {
         return;
     };
     let mut picker = SessionPicker::new(Vec::new());
