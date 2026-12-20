@@ -4,7 +4,7 @@ use super::*;
 /// Point the process at a temp jcode home and return it with a restore guard.
 fn temp_jcode_home() -> (tempfile::TempDir, Option<std::ffi::OsString>) {
     let dir = tempfile::TempDir::new().expect("tempdir");
-    let prev = std::env::var_os("JCODE_HOME");
+    let prev = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::config::Config::invalidate_cache();
     (dir, prev)

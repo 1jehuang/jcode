@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 mod anchor;
 mod cache;
 pub mod jarvis;

@@ -1,3 +1,14 @@
+// Other tests can initialize the process-wide image picker. Pin the mode so
+// glyph and badge assertions never race an asynchronous image render.
+fn math_copy_mode(mode: &str) -> (LatexCommandEnv, crate::tui::ui::RenderStateTestGuard) {
+    let env = LatexCommandEnv::new();
+    let render_lock = scroll_render_test_lock();
+    crate::env::set_var("JCODE_LATEX_RENDERING", mode);
+    crate::config::Config::invalidate_cache();
+    crate::tui::markdown::install_jcode_markdown_hooks();
+    (env, render_lock)
+}
+
 fn create_math_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend::TestBackend>) {
     let mut app = create_test_app();
     app.display_messages = vec![
@@ -32,7 +43,7 @@ fn create_math_copy_test_app() -> (App, ratatui::Terminal<ratatui::backend::Test
 
 #[test]
 fn test_copy_selection_select_all_copies_rendered_math_as_latex() {
-    let _render_lock = scroll_render_test_lock();
+    let (_env, _render_lock) = math_copy_mode("unicode");
     let (mut app, mut terminal) = create_math_copy_test_app();
 
     let screen = render_and_snap(&app, &mut terminal);
@@ -64,16 +75,15 @@ fn test_copy_selection_select_all_copies_rendered_math_as_latex() {
 
 #[test]
 fn test_copy_selection_over_inline_math_copies_latex_only_when_fully_selected() {
-    let _render_lock = scroll_render_test_lock();
+    let (_env, _render_lock) = math_copy_mode("unicode");
     let (mut app, mut terminal) = create_math_copy_test_app();
     render_and_snap(&app, &mut terminal);
     app.handle_key(KeyCode::Char('y'), KeyModifiers::ALT)
         .unwrap();
 
     let layout = crate::tui::ui::last_layout_snapshot().expect("layout snapshot");
-    let (visible_start, visible_end) =
-        crate::tui::ui::copy_viewport_visible_range().expect("visible copy range");
-    let (line_idx, text) = (visible_start..visible_end)
+    let (visible_start, mut reply_rows) = visible_copy_message_rows(1);
+    let (line_idx, text) = reply_rows
         .find_map(|abs| {
             let text = crate::tui::ui::copy_viewport_line_text(abs).unwrap_or_default();
             text.contains("Euler").then_some((abs, text))
@@ -112,14 +122,17 @@ fn test_copy_selection_over_inline_math_copies_latex_only_when_fully_selected() 
         unicode_width::UnicodeWidthStr::width(partial.as_str()),
         "Euler ".len() + 2
     );
-    assert!(!partial.contains('$') && !partial.contains('\\'), "{partial}");
+    assert!(
+        !partial.contains('$') && !partial.contains('\\'),
+        "{partial}"
+    );
     // The whole formula highlighted: copy its LaTeX source.
     assert_eq!(drag(euler_col, done_col), "Euler $e^{i\\pi_{3}} + 1 = 0$");
 }
 
 #[test]
 fn test_unicode_math_copy_badge_copies_latex_to_clipboard() {
-    let _render_lock = scroll_render_test_lock();
+    let (_env, _render_lock) = math_copy_mode("unicode");
     let clipboard = CapturedClipboard::new();
     let (mut app, mut terminal) = create_math_copy_test_app();
     let screen = render_and_snap(&app, &mut terminal);

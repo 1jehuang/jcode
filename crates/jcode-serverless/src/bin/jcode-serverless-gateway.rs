@@ -15,18 +15,18 @@ use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let bind_addr: SocketAddr = std::env::var("JCODE_GATEWAY_BIND")
+    let bind_addr: SocketAddr = jcode_env::var("JCODE_GATEWAY_BIND")
         .unwrap_or_else(|_| "0.0.0.0:8080".to_string())
         .parse()
         .context("invalid JCODE_GATEWAY_BIND")?;
     let storage_root = PathBuf::from(
-        std::env::var("JCODE_GATEWAY_STORAGE_ROOT")
+        jcode_env::var("JCODE_GATEWAY_STORAGE_ROOT")
             .unwrap_or_else(|_| "/var/lib/jcode-serverless".to_string()),
     );
-    let proxy_endpoint = std::env::var("JCODE_AUTH_PROXY_URL")
+    let proxy_endpoint = jcode_env::var("JCODE_AUTH_PROXY_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string());
     let signing_key = SecretString::new(
-        std::env::var("JCODE_PROXY_SIGNING_KEY").context("JCODE_PROXY_SIGNING_KEY is required")?,
+        jcode_env::var("JCODE_PROXY_SIGNING_KEY").context("JCODE_PROXY_SIGNING_KEY is required")?,
     );
 
     let gw = ServerlessGateway::start(

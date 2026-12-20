@@ -504,7 +504,7 @@ impl RuntimeMemoryLogController {
 }
 
 pub fn server_logging_enabled() -> bool {
-    match std::env::var("JCODE_RUNTIME_MEMORY_LOG") {
+    match jcode_env::var("JCODE_RUNTIME_MEMORY_LOG") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
@@ -550,7 +550,7 @@ pub fn server_logging_config() -> RuntimeMemoryLogConfig {
 }
 
 pub fn client_logging_enabled() -> bool {
-    match std::env::var("JCODE_CLIENT_RUNTIME_MEMORY_LOG") {
+    match jcode_env::var("JCODE_CLIENT_RUNTIME_MEMORY_LOG") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
@@ -752,7 +752,7 @@ pub fn thread_stack_estimate(
 }
 
 fn env_u64(name: &str) -> Option<u64> {
-    std::env::var(name).ok()?.parse::<u64>().ok()
+    jcode_env::var(name).ok()?.parse::<u64>().ok()
 }
 
 fn event_sink() -> &'static Mutex<Option<mpsc::UnboundedSender<RuntimeMemoryLogEvent>>> {

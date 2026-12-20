@@ -7,7 +7,7 @@ impl RestoreEnv {
         Self(
             names
                 .iter()
-                .map(|&name| (name, std::env::var_os(name)))
+                .map(|&name| (name, jcode_env::var_os(name)))
                 .collect(),
         )
     }

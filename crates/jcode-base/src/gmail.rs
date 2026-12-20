@@ -38,7 +38,7 @@ impl GmailBackend {
     /// Defaults to `Direct`. Set `JCODE_GMAIL_BACKEND=composio` (with
     /// `COMPOSIO_API_KEY` present) to broker Gmail through Composio.
     pub fn from_env() -> Self {
-        let selection = std::env::var("JCODE_GMAIL_BACKEND")
+        let selection = jcode_env::var("JCODE_GMAIL_BACKEND")
             .unwrap_or_default()
             .trim()
             .to_lowercase();
@@ -63,26 +63,26 @@ impl GmailBackend {
 
 impl ComposioConfig {
     fn from_env() -> Option<Self> {
-        let api_key = std::env::var("COMPOSIO_API_KEY")
+        let api_key = jcode_env::var("COMPOSIO_API_KEY")
             .ok()
             .filter(|s| !s.is_empty())?;
-        let base_url = std::env::var("COMPOSIO_BASE_URL")
+        let base_url = jcode_env::var("COMPOSIO_BASE_URL")
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| COMPOSIO_DEFAULT_BASE.to_string());
         // A previously completed Connect Link flow persists the connection so
         // the user does not have to re-run setup each session.
         let persisted = ComposioConnection::load().ok().flatten();
-        let connected_account_id = std::env::var("COMPOSIO_GMAIL_CONNECTED_ACCOUNT_ID")
+        let connected_account_id = jcode_env::var("COMPOSIO_GMAIL_CONNECTED_ACCOUNT_ID")
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| persisted.as_ref().map(|p| p.connected_account_id.clone()));
-        let user_id = std::env::var("COMPOSIO_GMAIL_USER_ID")
-            .or_else(|_| std::env::var("COMPOSIO_USER_ID"))
+        let user_id = jcode_env::var("COMPOSIO_GMAIL_USER_ID")
+            .or_else(|_| jcode_env::var("COMPOSIO_USER_ID"))
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| persisted.as_ref().map(|p| p.user_id.clone()));
-        let auth_config_id = std::env::var("COMPOSIO_GMAIL_AUTH_CONFIG_ID")
+        let auth_config_id = jcode_env::var("COMPOSIO_GMAIL_AUTH_CONFIG_ID")
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| persisted.as_ref().and_then(|p| p.auth_config_id.clone()));
