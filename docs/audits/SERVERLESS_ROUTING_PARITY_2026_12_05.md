@@ -139,3 +139,23 @@ connections were left running. Real public `PARITY_OK` round trips passed for
 OpenAI and Anthropic after the switch.
 
 Rollback new traffic with `systemctl stop jcode-serverless-gen20261208-switch`.
+
+## Provider-scoped grants, 2026-12-17 18:47 UTC
+
+The gateway was already serving `29fff2f8f`, which contains the grant and
+framing fixes. Its separate auth proxy still used the December 6 archive.
+The proxy now runs the locked release built from `da73281de`. The SHA-256 of
+the executable serving the private listener matched the staged binary:
+`1f2974cfbd6272fc995dcf5e89854e890292306ceaa8793fd005aead4cdd7475`.
+
+The handoff took 375 ms. The old writer first finished its requests and
+released the vault lock. The new process acquired the same lock. Both
+dependent gateway processes kept their PIDs. A queued request without a grant
+returned the expected 403. The temporary queue drained and its route was
+removed. Authenticated status confirmed the gateway was not draining, and
+public health returned 200 with all 22 capabilities.
+
+The forward and rollback rehearsals used isolated fixtures. Each preserved
+the dependent process and completed four queued requests. All 31 auth-proxy
+tests passed after deployment. Provider mismatch and refresh behavior were
+tested with synthetic tenants, not customer credentials.

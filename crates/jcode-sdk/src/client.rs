@@ -18,6 +18,7 @@ use jcode_harness_api::{
     PermissionDecision, ServerFrame, SessionInfo, SessionToolDefinition, TextMatch,
     ToolConfiguration, api_socket_path, read_frame, write_frame,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -42,6 +43,8 @@ pub struct ConnectOptions {
     pub ensure_runtime: bool,
     /// Desktop inline Markdown response renderer. Other clients leave false.
     pub supports_user_response: bool,
+    /// Opt in only with an isolated inline HTML renderer.
+    pub supports_inline_html: bool,
 }
 
 impl Default for ConnectOptions {
@@ -52,6 +55,7 @@ impl Default for ConnectOptions {
             request_timeout: Some(Duration::from_secs(30)),
             ensure_runtime: true,
             supports_user_response: false,
+            supports_inline_html: false,
         }
     }
 }
@@ -124,20 +128,10 @@ impl UnixTransport {
 
 impl Transport for UnixTransport {
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        #[cfg(unix)]
-        {
-            let socket = self.0.try_clone().ok()?;
-            Some(Arc::new(move || {
-                let _ = socket.shutdown(std::net::Shutdown::Both);
-            }))
-        }
-        #[cfg(windows)]
-        {
-            let pipe = self.0.try_clone().ok()?;
-            Some(Arc::new(move || {
-                let _ = pipe.shutdown(std::net::Shutdown::Both);
-            }))
-        }
+        let stream = self.0.try_clone().ok()?;
+        Some(Arc::new(move || {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }))
     }
 
     fn split(self: Box<Self>) -> Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
@@ -155,23 +149,82 @@ impl Transport for UnixTransport {
 /// have one loop rendering the attached session while another waits for a
 /// single acknowledgement without either stealing frames from the other.
 pub struct EventStream {
-    rx: Receiver<ApiEvent>,
+    rx: Receiver<(u64, ApiEvent)>,
+    lookahead: Cell<Option<(u64, ApiEvent)>>,
     id: u64,
     inner: Arc<Inner>,
+}
+
+/// One history reply and the unread events this subscription received before it.
+/// These events may overlap the snapshot. Later events remain on the stream.
+pub struct HistorySnapshot {
+    pub messages: Vec<HistoryMessage>,
+    pub images: Vec<jcode_harness_api::RenderedImage>,
+    pub preceding: Vec<ApiEvent>,
 }
 
 impl EventStream {
     /// Block for the next event. `None` once the connection closes.
     pub fn next(&self) -> Option<ApiEvent> {
-        self.rx.recv().ok()
+        self.lookahead
+            .take()
+            .or_else(|| self.rx.recv().ok())
+            .map(|(_, event)| event)
     }
 
     /// Block for the next event, up to `timeout`.
     pub fn next_timeout(&self, timeout: Duration) -> Option<ApiEvent> {
-        match self.rx.recv_timeout(timeout) {
-            Ok(event) => Some(event),
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => None,
+        self.lookahead
+            .take()
+            .or_else(|| self.rx.recv_timeout(timeout).ok())
+            .map(|(_, event)| event)
+    }
+
+    /// Bootstrap a transcript without a subscribe-after-history gap. Unlike
+    /// draining until timeout, the reader's frame order gives a fixed boundary
+    /// even if the next (possibly identical) prompt arrives immediately.
+    /// A failed request leaves all unread events on the stream.
+    pub fn history_snapshot(
+        &self,
+        client: &JcodeClient,
+        session_id: &str,
+    ) -> Result<HistorySnapshot> {
+        if !Arc::ptr_eq(&self.inner, &client.inner) {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "history and events must use the same connection",
+            ));
         }
+        let (reply, boundary) = client.request_ordered(
+            ApiRequest::GetHistory {
+                session_id: session_id.to_owned(),
+            },
+            self.inner.request_timeout,
+        )?;
+        let (messages, images) = match reply.event {
+            ApiEvent::History {
+                session_id: id,
+                messages,
+                images,
+            } if id == session_id => (messages, images),
+            ApiEvent::Error { code, message } => {
+                return Err(Error::new(ErrorKind::Harness(code), message));
+            }
+            other => return Err(unexpected("history for the requested session", &other)),
+        };
+        let mut preceding = Vec::new();
+        while let Some((order, event)) = self.lookahead.take().or_else(|| self.rx.try_recv().ok()) {
+            if order > boundary {
+                self.lookahead.set(Some((order, event)));
+                break;
+            }
+            preceding.push(event);
+        }
+        Ok(HistorySnapshot {
+            messages,
+            images,
+            preceding,
+        })
     }
 }
 
@@ -330,12 +383,12 @@ fn stop_global_stream(control: &GlobalEventControl, error: Option<Error>) {
 }
 
 /// A live subscription: (id, session filter, sink).
-type Subscriber = (u64, Option<String>, Sender<ApiEvent>);
+type Subscriber = (u64, Option<String>, Sender<(u64, ApiEvent)>);
 
 struct Inner {
     writer: Mutex<Box<dyn Write + Send>>,
     /// Requests waiting for their `reply_to` frame.
-    pending: Mutex<HashMap<u64, Sender<ServerFrame>>>,
+    pending: Mutex<HashMap<u64, Sender<(ServerFrame, u64)>>>,
     /// Live subscriptions: (id, session filter, sink).
     subscribers: Mutex<Vec<Subscriber>>,
     next_id: AtomicU64,
@@ -420,6 +473,7 @@ impl JcodeClient {
             socket_path: None,
             client_name: options.client_name.clone(),
             supports_user_response: options.supports_user_response,
+            supports_inline_html: options.supports_inline_html,
             request_timeout: options.request_timeout,
             ensure_runtime: false,
         };
@@ -469,6 +523,7 @@ impl JcodeClient {
         let connect = ConnectOptions {
             socket_path: Some(instance.socket_path.clone()),
             supports_user_response: false,
+            supports_inline_html: false,
             client_name: options.client_name.clone(),
             request_timeout: options.request_timeout,
             ensure_runtime: false,
@@ -553,6 +608,7 @@ impl JcodeClient {
                 client: options.client_name.clone(),
                 supports_tool_output_delta: true,
                 supports_user_response: options.supports_user_response,
+                supports_inline_html: options.supports_inline_html,
             },
             hello_timeout,
         )?;
@@ -599,6 +655,15 @@ impl JcodeClient {
         request: ApiRequest,
         timeout: Option<Duration>,
     ) -> Result<ServerFrame> {
+        self.request_ordered(request, timeout)
+            .map(|(frame, _)| frame)
+    }
+
+    fn request_ordered(
+        &self,
+        request: ApiRequest,
+        timeout: Option<Duration>,
+    ) -> Result<(ServerFrame, u64)> {
         let (tx, rx) = channel();
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.pending.lock().map_err(poisoned)?.insert(id, tx);
@@ -692,6 +757,7 @@ impl JcodeClient {
         }
         EventStream {
             rx,
+            lookahead: Cell::new(None),
             id,
             inner: Arc::clone(&self.inner),
         }
@@ -757,7 +823,8 @@ impl JcodeClient {
         }
     }
 
-    /// List only the newest persisted sessions, for bounded dashboard startup.
+    /// Select up to `limit` persisted sessions, prioritizing bookmarks and
+    /// then recency. Connected user sessions are included separately.
     pub fn list_sessions_limited(&self, limit: u32) -> Result<Vec<SessionInfo>> {
         match self
             .request_ok(ApiRequest::ListSessions {
@@ -887,7 +954,7 @@ impl JcodeClient {
         })
     }
 
-    /// Send a user message.
+    /// Send a user message with optional images or videos (see [`RunOptions::images`]).
     ///
     /// The harness does not reply to `send_message` at the request level: it
     /// acknowledges by emitting `message_accepted` once the agent has the
@@ -955,7 +1022,7 @@ impl JcodeClient {
         self.soft_interrupt_with_images(session_id, content, Vec::new(), urgent)
     }
 
-    /// Inject text and image attachments at the next safe point without cancelling.
+    /// Inject text and image or video attachments at the next safe point without cancelling.
     pub fn soft_interrupt_with_images(
         &self,
         session_id: &str,
@@ -1539,152 +1606,16 @@ impl JcodeClient {
         self.request_ok(ApiRequest::Ping).map(drop)
     }
 
-    /// Send a message and collect the assistant reply until the turn ends.
-    ///
-    /// The convenience path for scripts: one call in, the text and tool calls
-    /// of one turn out. Streaming consumers should use `events()` instead.
-    pub fn run(&self, session_id: &str, content: &str, options: RunOptions) -> Result<TurnResult> {
-        let stream = self.events(Some(session_id));
-        self.send_message(
-            session_id,
-            content,
-            options.images.clone(),
-            Some(Duration::from_secs(10)),
-        )?;
-        let mut result = TurnResult::default();
-        let mut text_stream = TextCollector::default();
-        let mut tool_output = HashMap::<String, String>::new();
-        while let Some(event) = stream.next() {
-            if let Some(on_event) = &options.on_event {
-                on_event(&event);
-            }
-            match event {
-                ApiEvent::TextDelta {
-                    text, message_id, ..
-                } => {
-                    text_stream.message(message_id).0.text.push_str(&text);
-                }
-                ApiEvent::TextReplace {
-                    text, message_id, ..
-                } => {
-                    text_stream.message(message_id).0.text = text;
-                }
-                ApiEvent::TextDone { message_id, .. } => {
-                    if let Some(index) = text_stream.index(&message_id) {
-                        text_stream.parts[index].1 = true;
-                    }
-                }
-                ApiEvent::ReasoningDelta { text, .. } => result.reasoning.push_str(&text),
-                ApiEvent::ToolOutputDelta { call_id, delta, .. } => {
-                    tool_output.entry(call_id).or_default().push_str(&delta);
-                }
-                ApiEvent::ToolDone {
-                    call_id,
-                    name,
-                    output,
-                    error,
-                    ..
-                } => result.tool_calls.push(ToolCall {
-                    output: match tool_output.remove(&call_id) {
-                        Some(prefix) => prefix + &output,
-                        None => output,
-                    },
-                    call_id,
-                    name,
-                    error,
-                }),
-                ApiEvent::TokenUsage {
-                    input,
-                    output,
-                    cache_read_input,
-                    cache_creation_input,
-                    effective_budget,
-                    ..
-                } => {
-                    result.usage = Some(Usage {
-                        input,
-                        output,
-                        cache_read_input,
-                        cache_creation_input,
-                        effective_budget,
-                    })
-                }
-                ApiEvent::PermissionRequest { request_id, .. } if options.auto_approve => {
-                    self.respond_to_permission(session_id, &request_id, PermissionDecision::Allow)?;
-                }
-                ApiEvent::TurnStopped {
-                    reason, message, ..
-                } => {
-                    result.stop_reason = Some(reason);
-                    result.stop_message = Some(message);
-                }
-                ApiEvent::TurnDone { .. } => {
-                    text_stream.finish(&mut result);
-                    return Ok(result);
-                }
-                ApiEvent::Error { code, message } => {
-                    return Err(Error::new(ErrorKind::Harness(code), message));
-                }
-                _ => {}
-            }
-        }
-        Err(self.disconnect_error())
-    }
-
     /// Whether the connection has been closed or lost.
     pub fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Relaxed)
     }
 }
 
+mod run;
 mod session_tools;
 mod types;
 pub use types::*;
-
-#[derive(Default)]
-struct TextCollector {
-    parts: Vec<(AssistantTextMessage, bool)>,
-}
-
-impl TextCollector {
-    fn index(&self, id: &Option<String>) -> Option<usize> {
-        self.parts
-            .iter()
-            .rposition(|(part, done)| &part.message_id == id && (id.is_some() || !done))
-    }
-
-    fn message(&mut self, id: Option<String>) -> &mut (AssistantTextMessage, bool) {
-        let index = self.index(&id).unwrap_or_else(|| {
-            self.parts.push((
-                AssistantTextMessage {
-                    message_id: id,
-                    text: String::new(),
-                },
-                false,
-            ));
-            self.parts.len() - 1
-        });
-        &mut self.parts[index]
-    }
-
-    fn finish(self, result: &mut TurnResult) {
-        result.text = self
-            .parts
-            .iter()
-            .map(|(part, _)| part.text.as_str())
-            .collect();
-        result.messages = self
-            .parts
-            .into_iter()
-            .filter_map(|(part, done)| (done && !part.text.is_empty()).then_some(part))
-            .collect();
-        result.final_text = result
-            .messages
-            .last()
-            .map(|part| part.text.clone())
-            .unwrap_or_else(|| result.text.clone());
-    }
-}
 
 #[path = "client/global_session_workers.rs"]
 mod global_session_workers;
@@ -1719,6 +1650,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | TurnStopped { session_id, .. }
         | BackgroundProgress { session_id, .. }
         | MessageAccepted { session_id, .. }
+        | PeerUserMessage { session_id, .. }
         | PermissionRequest { session_id, .. }
         | SessionStatus { session_id, .. }
         | SessionRecovery { session_id, .. }
