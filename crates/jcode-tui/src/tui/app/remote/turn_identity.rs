@@ -21,6 +21,16 @@ impl TurnFence {
         self.generation.is_some()
     }
 
+    pub(super) fn different_generation(&self, next: &str) -> bool {
+        self.generation
+            .as_deref()
+            .is_some_and(|current| current != next)
+    }
+
+    pub(super) fn newer_turn(&self, latest: u64) -> bool {
+        latest > self.latest
+    }
+
     pub(super) fn bootstrap(
         &mut self,
         session_id: String,

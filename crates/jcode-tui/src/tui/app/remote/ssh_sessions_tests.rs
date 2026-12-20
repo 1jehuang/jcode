@@ -400,7 +400,8 @@ fn assert_child_wait_keeps_clear_draft(command: &str, test_name: &str) {
                     app.queued_commands.clone(),
                 );
                 if queued {
-                    super::super::run_next_queued_remote_command(&mut app, &mut remote).await;
+                    super::super::followups::run_next_queued_remote_command(&mut app, &mut remote)
+                        .await;
                 } else {
                     app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote)
                         .await

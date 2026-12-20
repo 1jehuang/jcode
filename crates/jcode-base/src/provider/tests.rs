@@ -6,7 +6,7 @@ mod session_binding;
 mod startup_pool;
 use crate::provider::models::{ensure_model_allowed_for_subscription, filtered_display_models};
 
-fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
+pub(super) fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     // Concrete provider runtimes live downstream (jcode-provider-*-runtime),
     // so base tests register shared stubs through the same composition-root

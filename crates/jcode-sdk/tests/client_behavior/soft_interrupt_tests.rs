@@ -11,14 +11,13 @@ fn soft_interrupt_with_images_preserves_attachments_and_legacy_helper() {
         reply(frame, ApiEvent::Ok, writer);
     });
 
+    let attachments = vec![
+        ("image/png".into(), "aW1hZ2U=".into()),
+        ("video/webm".into(), "GkXfow==".into()),
+    ];
     client
-        .soft_interrupt_with_images(
-            "s1",
-            "look",
-            vec![("image/png".into(), "aW1hZ2U=".into())],
-            true,
-        )
-        .expect("image interrupt");
+        .soft_interrupt_with_images("s1", "look", attachments.clone(), true)
+        .expect("media interrupt");
     client
         .soft_interrupt("s1", "text only", false)
         .expect("legacy helper");
@@ -34,7 +33,7 @@ fn soft_interrupt_with_images_preserves_attachments_and_legacy_helper() {
             ..
         } if session_id == "s1"
             && content == "look"
-            && images == &vec![("image/png".into(), "aW1hZ2U=".into())]
+            && images == &attachments
     ));
     assert!(matches!(
         &requests[1],

@@ -54,6 +54,7 @@ async fn turn(token: &str, oauth: bool) -> (String, Value) {
     let (endpoint, wire) = fixture().await;
     let provider = AnthropicProvider::new_tenant(TenantNativeProviderSpec {
         model: "claude-future-tenant".into(),
+        allow_model_fallback: false,
         access_token: token.into(),
         oauth,
         account_id: Some("tenant-account".into()),

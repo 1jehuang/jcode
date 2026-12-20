@@ -209,6 +209,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if app.handle_local_resume_key(code, modifiers) {
+        return Ok(());
+    }
+
     // Accept an armed post-error fallback offer: stage the route switch and
     // resend so the remote dispatcher applies it (SetRoute + payload resend).
     // Checked before the merge offer to match the local key-handling order
@@ -668,7 +672,9 @@ pub(super) async fn handle_remote_key_internal(
         }
 
         if !app.input.is_empty() {
-            let prepared = input::take_prepared_input(app);
+            let Some(prepared) = take_remote_draft(app, remote) else {
+                return Ok(());
+            };
 
             if app.route_next_prompt_to_new_session {
                 route_prepared_input_to_new_remote_session(app, remote, prepared).await?;

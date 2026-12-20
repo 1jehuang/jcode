@@ -34,6 +34,8 @@ impl App {
             self.remote_available_service_tiers = None;
         }
         self.remote_session_id = Some(session_id.to_string());
+        let totals = session.token_usage_totals();
+        self.apply_history_usage(totals.has_history().then_some(totals), None, true, false);
         session.strip_transcript_for_remote_client();
         // Strip clears transcript vectors but keeps capacity; free buffers.
         session.messages.shrink_to_fit();
