@@ -474,6 +474,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
             turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
+            mobile_device: None,
             account_verifier: None,
             reload_handler: None,
             admin_token: Some(SecretString::new("super-secret-admin")),

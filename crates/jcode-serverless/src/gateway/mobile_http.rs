@@ -86,6 +86,11 @@ impl MobileWorkspace {
         &self.scoped_session
     }
 
+    /// Unscoped, validated ID for matching a chat-specific device share.
+    pub fn mobile_id(&self) -> Option<&str> {
+        self.is_mobile().then_some(self.session_id.as_str())
+    }
+
     pub fn directory(&self) -> &str {
         match &self.origin {
             WorkspaceOrigin::Native => "/home/jcode",
