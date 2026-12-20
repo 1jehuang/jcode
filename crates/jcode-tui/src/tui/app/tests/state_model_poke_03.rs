@@ -1126,6 +1126,7 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
 
+    with_temp_jcode_home(|| {
         let refreshes = StdArc::new(AtomicUsize::new(0));
         let set_model_attempts = StdArc::new(AtomicUsize::new(0));
         let provider: Arc<dyn Provider> = Arc::new(FailingPostLoginCatalogProvider {
@@ -1194,6 +1195,7 @@ fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
 
+    with_temp_jcode_home(|| {
         let calls = StdArc::new(AtomicUsize::new(0));
         let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
             calls: StdArc::clone(&calls),

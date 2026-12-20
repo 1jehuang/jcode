@@ -297,7 +297,7 @@ impl DaemonSessions {
         }
         // A soft interrupt joins an already issued turn. Never change the
         // active issuer or leak this phone's opt-in to a later turn.
-        if queue_soft_interrupt_with_images_for_session(
+        match queue_soft_interrupt_with_images_for_session(
             session_id,
             text.to_string(),
             images,
@@ -308,9 +308,12 @@ impl DaemonSessions {
         )
         .await
         {
-            Ok(())
-        } else {
-            anyhow::bail!("that session is busy and could not queue the message")
+            super::state::QueueOutcome::Delivered | super::state::QueueOutcome::PersistedOnly => {
+                Ok(())
+            }
+            super::state::QueueOutcome::NotFound => {
+                anyhow::bail!("that session is busy and could not queue the message")
+            }
         }
     }
 }
