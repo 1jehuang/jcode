@@ -3841,6 +3841,9 @@ mod context_cap;
 #[path = "translate_tests/usage.rs"]
 mod usage;
 
+/// The account router's choice reaches remote clients so they can show which
+/// OAuth account a session bills against. A later event that omits the key
+/// keeps the known label, and an explicit null clears it.
 #[test]
 fn account_label_follows_the_daemons_routed_account() {
     let mut state = state_with_session();
