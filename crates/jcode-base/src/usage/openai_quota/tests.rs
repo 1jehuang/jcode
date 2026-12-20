@@ -96,6 +96,24 @@ fn isolated(test: &str) -> bool {
 }
 
 #[test]
+fn refreshing_after_a_429_does_not_look_like_redeeming_a_reset() {
+    if !isolated("refreshing_after_a_429_does_not_look_like_redeeming_a_reset") {
+        return;
+    }
+    let label = "openai-1";
+    let key = format!("label:{label}");
+    usage::store_openai_usage(key.clone(), sample(1.0, 0.1));
+    assert!(usage::cached_account_usage_snapshot(OpenAI, label).is_some());
+    futures::executor::block_on(usage::invalidate_openai_usage_cache(Some(label)));
+    assert!(usage::cached_account_usage_snapshot(OpenAI, label).is_none());
+    assert!(usage::request_account_exhausted(OpenAI, label));
+    assert_eq!(load()[&key].deadline(), Some(ms(SHORT)));
+    futures::executor::block_on(usage::invalidate_openai_usage_reset_state(Some(label)));
+    assert!(!usage::request_account_exhausted(OpenAI, label));
+    assert_eq!(load()[&key].deadline(), None);
+}
+
+#[test]
 fn confirmed_denials_merge_until_a_newer_probe_or_explicit_reset() {
     if !isolated("confirmed_denials_merge_until_a_newer_probe_or_explicit_reset") {
         return;
