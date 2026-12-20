@@ -43,6 +43,9 @@ def main():
         for d in (home, run, tmp):
             d.mkdir(mode=0o700)
         (home / "config.toml").write_text("[display]\npin_todos = true\n")
+        (home / "setup_hints.json").write_text(
+            json.dumps({"launch_count": 10, "onboarding_start_choice_shown": True})
+        )
         env = dict(
             os.environ,
             JCODE_HOME=str(home),
@@ -101,6 +104,7 @@ def main():
                     goal["delivery_state"] = state
                     args = {"intent": "Assess actual outcome", "goals": [goal]}
                     if not i:
+                        args["future_work"] = []
                         args["phases"] = [
                             {
                                 "phase": 1,
@@ -147,8 +151,6 @@ def main():
                                 assert actual == color, (state, actual, color)
                                 print(f"{state}: #{actual}", flush=True)
                                 break
-                        if any("esc to skip onboarding" in row.lower() for row in rows):
-                            client.send(b"\x1b")
                         time.sleep(0.1)
                     else:
                         raise AssertionError(

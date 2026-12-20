@@ -231,28 +231,25 @@ pub(crate) fn configure_provider_profile(
         .transpose()?
         .map(path_to_string);
 
+    let command_prefix = format!(
+        "jcode --provider-profile {} --model {}",
+        shell_quote(&name),
+        shell_quote(&model)
+    );
     Ok(ProviderSetupReport {
         status: "ok",
-        profile: name.clone(),
+        profile: name,
         config_path: path_to_string(config_path),
         api_base,
-        model: model.clone(),
+        model,
         api_key_env,
         env_file,
         env_file_path,
         api_key_stored,
         auth: auth_label(&auth).to_string(),
         default_set: options.set_default,
-        run_command: format!(
-            "jcode --provider-profile {} --model {} run 'hello'",
-            shell_quote(&name),
-            shell_quote(&model)
-        ),
-        auth_test_command: format!(
-            "jcode --provider-profile {} auth-test --prompt {}",
-            shell_quote(&name),
-            shell_quote("Reply exactly JCODE_PROVIDER_SETUP_OK")
-        ),
+        run_command: format!("{command_prefix} run 'hello'"),
+        auth_test_command: format!("{command_prefix} auth-test"),
     })
 }
 
@@ -679,6 +676,10 @@ mod tests {
         let report = configure_provider_profile(base_options()).expect("configure provider");
 
         assert_eq!(report.profile, "my-api");
+        assert_eq!(
+            report.auth_test_command,
+            "jcode --provider-profile my-api --model model-a auth-test"
+        );
         let config = std::fs::read_to_string(&config_path).expect("read config");
         assert!(config.contains("# keep this comment"));
         assert!(config.contains("default_provider = \"my-api\""));
@@ -728,10 +729,15 @@ mod tests {
         let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
         let mut options = base_options();
         options.base_url = "http://localhost:8000/v1".to_string();
+        options.model = "local model".to_string();
         options.api_key = None;
         options.set_default = false;
 
-        configure_provider_profile(options).expect("localhost no-auth should work");
+        let report = configure_provider_profile(options).expect("localhost no-auth should work");
+        assert_eq!(
+            report.auth_test_command,
+            "jcode --provider-profile my-api --model 'local model' auth-test"
+        );
         let config = std::fs::read_to_string(temp.path().join("config.toml")).expect("config");
         assert!(config.contains("auth = \"none\""));
         assert!(config.contains("requires_api_key = false"));

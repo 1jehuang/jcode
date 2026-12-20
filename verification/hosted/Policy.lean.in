@@ -1,0 +1,24 @@
+import FormLang.Refine
+
+namespace HostedPolicy
+-- FORM_RUST_DEFS
+
+theorem ownership (a s b r : String) :
+    owns_session a s b r = true ↔ a = b ∧ s = r := by
+  by_cases h : a = b <;> simp [owns_session, h]
+
+theorem credential (a p b q : String) :
+    credential_key a p = credential_key b q ↔ a = b ∧ p = q := by
+  simp [credential_key]
+
+theorem turn (a s t b r u : String) :
+    turn_key a s t = turn_key b r u ↔ a = b ∧ s = r ∧ t = u := by
+  simp [turn_key]
+
+theorem parts (a s : String) : session_parts a s = [a, "::", s] := by rfl
+
+#print axioms ownership
+#print axioms credential
+#print axioms turn
+#print axioms parts
+end HostedPolicy
