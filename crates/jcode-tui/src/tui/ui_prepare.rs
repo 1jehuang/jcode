@@ -54,6 +54,16 @@ fn assistant_aux_cache() -> &'static std::sync::Mutex<AssistantAuxCacheState> {
     CACHE.get_or_init(|| std::sync::Mutex::new(AssistantAuxCacheState::default()))
 }
 
+/// Release the logical selection rows along with the other render caches.
+/// Drop potentially large markdown strings after releasing the mutex.
+pub(super) fn clear_assistant_aux_cache() {
+    let _old = std::mem::take(
+        &mut *assistant_aux_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()),
+    );
+}
+
 /// Diagnostic-only snapshot of unique auxiliary payload allocations.
 pub(super) fn debug_assistant_aux_memory_profile() -> serde_json::Value {
     let cache = assistant_aux_cache()

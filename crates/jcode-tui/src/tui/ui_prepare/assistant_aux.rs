@@ -112,6 +112,35 @@ mod tests {
     }
 
     #[test]
+    fn idle_hibernation_releases_cached_assistant_rows_and_capacity() {
+        let _render_lock = ui::render_state_test_lock();
+        // Unit-test renders normally bypass this global memoization cache.
+        let key = AssistantAuxKey {
+            message_hash: 19,
+            content_len: 4096,
+            content_width: 80,
+            centered: false,
+            diff_mode: Default::default(),
+            cached_len: 1,
+        };
+        let data = Arc::new(AssistantAuxData {
+            content_line_count: 1,
+            logical_plain_lines: vec!["a".repeat(key.content_len)],
+        });
+        let weak = Arc::downgrade(&data);
+        {
+            let mut cache = assistant_aux_cache().lock().unwrap();
+            cache.entries.insert(key.clone(), data);
+            cache.order.push_back(key);
+        }
+        ui::release_idle_render_caches();
+        assert!(weak.upgrade().is_none());
+        let cache = assistant_aux_cache().lock().unwrap();
+        assert_eq!(cache.entries.capacity(), 0);
+        assert_eq!(cache.order.capacity(), 0);
+    }
+
+    #[test]
     fn assistant_aux_ordinary_skips_count_render_and_preserves_logical_lines() {
         let cases = [
             "",
