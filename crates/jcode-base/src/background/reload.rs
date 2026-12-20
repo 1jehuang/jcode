@@ -102,8 +102,7 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
             );
-            self.write_status_file(&task.status_path, &final_status)
-                .await;
+            Self::write_status_file(&task.status_path, &final_status).await;
             if notify_flag || wake_flag {
                 pending_completions.push(BackgroundTaskCompleted {
                     task_id: final_status.task_id.clone(),
@@ -209,11 +208,7 @@ impl BackgroundTaskManager {
                     String::new()
                 }
             };
-            let output_preview = if output.len() > 500 {
-                format!("{}...", crate::util::truncate_str(&output, 500))
-            } else {
-                output
-            };
+            let output_preview = status.completion_preview(output);
             completions.push(BackgroundTaskCompleted {
                 task_id,
                 tool_name,

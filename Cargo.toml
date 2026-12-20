@@ -1,6 +1,6 @@
 [package]
 name = "jcode"
-version = "1.5.0"
+version = "1.11.8"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false
@@ -27,6 +27,7 @@ members = [
     "crates/jcode-batch-types",
     "crates/jcode-build-support",
     "crates/jcode-compaction-core",
+    "crates/jcode-compose",
     "crates/jcode-config-types",
     "crates/jcode-command-risk",
     "crates/jcode-core",
@@ -310,6 +311,11 @@ incremental = true
 [profile.selfdev]
 inherits = "release"
 opt-level = 0
+
+# The dashboard installer ships selfdev. Its per-second status decoder and
+# indexes are monomorphized here, not in serde_json or the terminal backend.
+[profile.selfdev.package."jcode-serverless-tui"]
+opt-level = 2
 
 # Full LTO release for stable/distribution builds
 [profile.release-lto]

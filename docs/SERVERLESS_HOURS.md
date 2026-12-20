@@ -66,3 +66,21 @@ new generation from replaying checkpoints still owned by the old generation.
 Cold starts recover by default. Do not enable recovery on a shared rolling
 generation until the old owner has drained and stale failed checkpoints have
 been inspected. Never restart an active gateway solely to refresh its binary.
+
+### December 8, 2026 gateway rollout (16:06 Pacific)
+
+`runtime.jcode.sh` switched new Caddy connections to `ba4233477`, including
+session telemetry schema `389486d04`. The candidate listened only on loopback.
+It retained the previous gateway's health capabilities, recovered zero in-flight
+turns, and passed the authenticated status check before cutover. The previous
+service kept its PID and was left running for existing connections.
+
+After cutover the public `/v1/admin/status` rejected anonymous access. The
+same endpoint, authenticated, returned the exact candidate revision and a
+`session_usage` array. The array was empty at acceptance, so optional fields
+(`last_prompt`, `plan_title`, `runtime_version`, `client_version`) were not
+observed in a live row. Status bodies and tenant content were not logged.
+
+Rollback: `systemctl disable --now jcode-serverless-usageba4233477-switch` on
+the gateway host restores the prior route for new connections. Leave both
+gateway services running until their established connections have drained.

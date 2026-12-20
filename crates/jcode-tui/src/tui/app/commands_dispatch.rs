@@ -48,6 +48,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/observe"
             | "/splitview"
             | "/split-view"
+            | "/jarvis"
             | "/voice"
             | "/dictate"
             | "/dictation"
@@ -264,6 +265,14 @@ fn dispatch_command_sequence(
 }
 
 fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
+    let handled = try_local_command(app, trimmed);
+    if handled && let Some(action) = App::builtin_action(trimmed) {
+        app.note_client_action(action);
+    }
+    handled
+}
+
+fn try_local_command(app: &mut App, trimmed: &str) -> bool {
     if handle_ssh_unsupported_command(app, trimmed) {
         return true;
     }
@@ -520,6 +529,7 @@ mod tests {
             "/observe status",
             "/splitview status",
             "/split-view status",
+            "/jarvis on",
             "/voice",
             "/dictate",
             "/dictation",
