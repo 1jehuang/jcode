@@ -168,8 +168,15 @@ mod tests {
         let sid = "env-tool-test-session";
         let (a_rt, _a_worker) = tokio::io::duplex(1024);
         let (ar, aw) = tokio::io::split(a_rt);
-        remote_exec::attach_named_session_worker_stream(sid, Some("laptop".into()), ar, aw, None)
-            .await;
+        remote_exec::attach_named_session_worker_stream(
+            sid,
+            Some("laptop".into()),
+            None,
+            ar,
+            aw,
+            None,
+        )
+        .await;
         let envs = remote_exec::list_envs(sid);
         assert_eq!(envs.len(), 1);
         assert!(envs[0].active && envs[0].online);
@@ -186,8 +193,15 @@ mod tests {
         // Cloud attaches: takes over as active because laptop is offline.
         let (c_rt, _c_worker) = tokio::io::duplex(1024);
         let (cr, cw) = tokio::io::split(c_rt);
-        remote_exec::attach_named_session_worker_stream(sid, Some("cloud".into()), cr, cw, None)
-            .await;
+        remote_exec::attach_named_session_worker_stream(
+            sid,
+            Some("cloud".into()),
+            None,
+            cr,
+            cw,
+            None,
+        )
+        .await;
         let active: Vec<_> = remote_exec::list_envs(sid)
             .into_iter()
             .filter(|e| e.active)
@@ -198,8 +212,15 @@ mod tests {
         // Laptop comes back: the waiter wakes.
         let (b_rt, _b_worker) = tokio::io::duplex(1024);
         let (br, bw) = tokio::io::split(b_rt);
-        remote_exec::attach_named_session_worker_stream(sid, Some("laptop".into()), br, bw, None)
-            .await;
+        remote_exec::attach_named_session_worker_stream(
+            sid,
+            Some("laptop".into()),
+            None,
+            br,
+            bw,
+            None,
+        )
+        .await;
         match waiter.await.unwrap() {
             remote_exec::EnvWaitOutcome::Online(env) => assert_eq!(env.name, "laptop"),
             other => panic!("unexpected {other:?}"),

@@ -6,10 +6,10 @@
 
 use super::onboarding_flow::{
     ExternalCli, ImportReview, OnboardingFlow, OnboardingPendingValidation, OnboardingPhase,
-    SummaryPill,
 };
 use super::{App, DisplayMessage, SessionPickerMode};
 use crate::import::repo_ranking::{self, SessionLocation};
+use crate::serverless::gateway::client_view::Choice;
 use crate::tui::session_picker::{SessionPicker, load_sessions};
 use chrono::Utc;
 use crossterm::event::KeyCode;
@@ -17,6 +17,9 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[path = "onboarding_validation.rs"]
+mod validation;
 
 impl App {
     /// How long the onboarding flow waits on an in-flight login import before
@@ -63,6 +66,13 @@ impl App {
             crate::logging::warn(&format!(
                 "onboarding transition {} -> {} is not declared in onboarding_graph; \
                  the graph and the live flow have drifted",
+                from.label(),
+                to.label()
+            ));
+        }
+        if self.onboarding_sim {
+            crate::logging::info(&format!(
+                "onboarding rehearsal: {} -> {}",
                 from.label(),
                 to.label()
             ));
@@ -289,10 +299,7 @@ impl App {
         self.set_status_notice("Login: opening OpenAI sign-in (or type /login for others)");
     }
 
-    /// Advance out of a login phase once credentials are available. Prompt and
-    /// transcript content sharing stays off unless the user explicitly opted in
-    /// on the "Telemetry settings" page, so we only write the default when no
-    /// choice has been recorded. Advance straight to model selection.
+    /// Advance after login without changing the user's telemetry preferences.
     /// No-op unless the flow is in a login phase.
     pub(super) fn onboarding_after_login(&mut self) {
         if !matches!(
@@ -375,7 +382,7 @@ impl App {
     /// Intercept keys for the guided onboarding welcome phases:
     /// - `ModelSelect`: we tell the user to run /model; Enter is also a
     ///   shortcut that opens the model picker from the welcome screen.
-    /// - `ContinuePrompt`: Y/Enter continues, N/Esc declines.
+    /// - `ContinuePrompt`: Y continues, N declines, Enter confirms the selection.
     /// - `LoginOpenAi`: arrows/hl/jk/Tab move between OpenAI, Claude, API key,
     ///   and Skip; 1/2/3/4 or o/c/a/s (plus y/n) commit directly; Enter/Space
     ///   commit the highlighted choice.
@@ -393,40 +400,20 @@ impl App {
         if self.pending_login.is_some() || self.pending_account_input.is_some() {
             return false;
         }
-        // Universal escape hatch. From any guided pre-ready phase, Esc always
-        // leaves onboarding to the normal new-session screen. This is the last
-        // line of the liveness guarantee: no matter what state the flow is in
-        // (including async-wait states), one key the user always has gets them
-        // out. We only handle it on the welcome card itself; when an inline
-        // overlay (picker / sign-in) is open we let Esc close that first.
-        if code == KeyCode::Esc
-            && self.inline_interactive_state.is_none()
-            // The telemetry settings sub-page owns Esc (it means "go back to the
-            // import screen"), so the global bail-out does not apply there.
-            && !self.onboarding_telemetry_page_open()
-            && self.session_picker_overlay.is_none()
-            && self.login_picker_overlay.is_none()
-            && self.account_picker_overlay.is_none()
-            && matches!(
-                self.onboarding_phase(),
-                Some(
-                    OnboardingPhase::Login { .. }
-                        | OnboardingPhase::LoginOpenAi { .. }
-                        | OnboardingPhase::ModelSelect
-                        | OnboardingPhase::ContinuePrompt { .. }
-                )
-            )
-        {
-            self.onboarding_import_in_progress = None;
-            self.onboarding_import_error = None;
-            self.onboarding_finish();
-            let login = Self::onboarding_login_suggestion();
-            self.set_status_notice(format!(
-                "Onboarding skipped - run {login} when you're ready"
-            ));
-            return true;
-        }
         match self.onboarding_phase() {
+            // Esc never accepts or skips a welcome card. Let open pickers handle
+            // cancellation, and let account sign-in handle its own back steps.
+            Some(
+                OnboardingPhase::Login { .. }
+                | OnboardingPhase::LoginOpenAi { .. }
+                | OnboardingPhase::ModelSelect
+                | OnboardingPhase::ContinuePrompt { .. },
+            ) if code == KeyCode::Esc => {
+                self.inline_interactive_state.is_none()
+                    && self.session_picker_overlay.is_none()
+                    && self.login_picker_overlay.is_none()
+                    && self.account_picker_overlay.is_none()
+            }
             Some(OnboardingPhase::Login { import }) => {
                 // No detected imports remaining: this is the recovery fallback
                 // (an import failed or the user declined every detected login).
@@ -435,6 +422,7 @@ impl App {
                 if import.is_none() {
                     return match code {
                         KeyCode::Enter if self.inline_interactive_state.is_none() => {
+                            self.note_setup_choice(Choice::RecoveryChooseProvider);
                             // Clear the failure notice now that the user is acting
                             // on it, so a later retry starts from a clean screen.
                             self.onboarding_import_error = None;
@@ -446,6 +434,7 @@ impl App {
                         KeyCode::Char('h') | KeyCode::Char('H')
                             if self.onboarding_import_error.is_some() =>
                         {
+                            self.note_setup_choice(Choice::RecoveryRepairBrief);
                             self.onboarding_prepare_agent_repair_brief();
                             true
                         }
@@ -492,12 +481,11 @@ impl App {
     }
 
     /// Handle a key while the "continue where you left off?" prompt is up.
-    /// Yes/No sit side by side (default highlight is "Yes"), matching the
-    /// import and telemetry-consent prompts:
+    /// Yes/No sit side by side (default highlight is "Yes"):
     ///   - Left / h  -> highlight "Yes"
     ///   - Right / l -> highlight "No"
     ///   - Up / Down / k / j / Tab -> toggle
-    ///   - y / Y -> continue;  n / N / Esc -> decline (both commit)
+    ///   - y / Y -> continue;  n / N -> decline (both commit)
     ///   - Enter / Space -> commit the highlighted choice
     fn handle_onboarding_continue_choice_key(&mut self, code: KeyCode) -> bool {
         let cli = match self.onboarding_phase() {
@@ -537,7 +525,7 @@ impl App {
                 self.onboarding_answer_continue(true);
                 true
             }
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+            KeyCode::Char('n') | KeyCode::Char('N') => {
                 self.onboarding_answer_continue(false);
                 true
             }
@@ -554,87 +542,41 @@ impl App {
     /// Returns true if the key was consumed.
     ///
     /// The screen has two modes:
-    ///   * Summary: detected logins plus Continue, Import less, and Telemetry
-    ///     pills. Arrows/Tab move; Enter/Space commits.
+    ///   * Summary: arrows/Tab switch between Continue and Import less.
+    ///     Enter/Space activates the focused action.
     ///   * Choose (checkbox list): per-login Yes/No rows.
     ///     - Up / Down / k / j -> move the cursor between logins
     ///     - Left / h / y -> choose "Yes" (import) for the highlighted login
     ///     - Right / l / n -> choose "No" (skip) for the highlighted login
     ///     - Space -> toggle the highlighted login between Yes and No
-    ///     - Enter -> import every "Yes" login and finish
+    ///     - Enter -> toggle a login, or commit when Continue is focused
     fn handle_onboarding_import_review_key(&mut self, code: KeyCode) -> bool {
         // `finished` means the user committed the import (so we kick it off
         // outside the borrow).
         let mut finished = false;
-        // Set when the user committed a telemetry level, so we persist it
-        // outside the review borrow.
-        let mut telemetry_choice = None;
         {
             let Some(review) = self.onboarding_import_review_mut() else {
                 return false;
             };
-            if let Some(settings) = review.telemetry.as_mut() {
-                // Telemetry settings sub-page: Continue button on top
-                // (focused), then one checkbox per category. Up/Down move,
-                // Space/Enter toggle a row, Enter on Continue saves and
-                // returns, a/n set all on/off, Esc returns unchanged.
-                match code {
-                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => settings.step(false),
-                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => settings.step(true),
-                    KeyCode::Char('a') | KeyCode::Char('A') => settings.set_all(true),
-                    KeyCode::Char('n') | KeyCode::Char('N') => settings.set_all(false),
-                    // Left = Yes, Right = No on a category row, like the
-                    // "Import less" page.
-                    KeyCode::Left
-                    | KeyCode::Char('h')
-                    | KeyCode::Char('y')
-                    | KeyCode::Char('Y')
-                        if settings.cursor > 0 =>
-                    {
-                        settings.checked[settings.cursor - 1] = true
-                    }
-                    KeyCode::Right | KeyCode::Char('l') if settings.cursor > 0 => {
-                        settings.checked[settings.cursor - 1] = false
-                    }
-                    KeyCode::Esc => review.close_telemetry(),
-                    KeyCode::Enter | KeyCode::Char(' ') => {
-                        if !settings.toggle() {
-                            telemetry_choice = Some(*settings);
-                            review.close_telemetry();
-                            // Saving returns focus to Continue so the next
-                            // Enter moves onboarding forward.
-                            review.summary_pill = SummaryPill::Continue;
-                            review.continue_focused = true;
-                        }
-                    }
-                    _ => return false,
-                }
-            } else if !review.choosing {
-                // Summary: Continue, Import less, and Telemetry pills.
-                // Arrows/Tab move; Enter/Space commits the focused one.
+            if !review.choosing {
                 match code {
                     KeyCode::Left
+                    | KeyCode::Right
                     | KeyCode::Up
-                    | KeyCode::BackTab
-                    | KeyCode::Char('h')
-                    | KeyCode::Char('k') => review.summary_step(false),
-                    KeyCode::Right
                     | KeyCode::Down
+                    | KeyCode::BackTab
                     | KeyCode::Tab
-                    | KeyCode::Char('j')
-                    | KeyCode::Char('l') => review.summary_step(true),
-                    // c is a direct shortcut into choose mode.
-                    KeyCode::Char('c') | KeyCode::Char('C') => review.enter_choose_mode(),
-                    // t jumps straight to the telemetry settings page.
-                    KeyCode::Char('t') | KeyCode::Char('T') => review.open_telemetry(),
-                    // y = "yes, import everything" regardless of pill focus, so
-                    // the timeout is never a forced wait.
-                    KeyCode::Char('y') | KeyCode::Char('Y') => finished = true,
-                    KeyCode::Enter | KeyCode::Char(' ') => match review.summary_pill {
-                        SummaryPill::Continue => finished = true,
-                        SummaryPill::ImportLess => review.enter_choose_mode(),
-                        SummaryPill::Telemetry => review.open_telemetry(),
-                    },
+                    | KeyCode::Char('h' | 'j' | 'k' | 'l') => {
+                        review.continue_focused = !review.continue_focused;
+                    }
+                    KeyCode::Char('y' | 'Y') => finished = true,
+                    KeyCode::Enter | KeyCode::Char(' ') if review.continue_focused => {
+                        finished = true;
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ' | 'c' | 'C') => {
+                        review.enter_choose_mode();
+                        self.note_setup_choice(Choice::ImportLess);
+                    }
                     _ => return false,
                 }
             } else {
@@ -662,19 +604,8 @@ impl App {
                 }
             }
         }
-        if let Some(level) = telemetry_choice {
-            self.onboarding_telemetry_choice_made = true;
-            if self.onboarding_sim_active() {
-                // A rehearsal must leave this machine's real settings alone.
-                self.set_status_notice(format!("{} (rehearsal, not saved)", level.status_label()));
-            } else {
-                level.persist();
-                self.set_status_notice(level.status_label());
-            }
-            return true;
-        }
         if finished {
-            self.onboarding_finish_import_review();
+            self.onboarding_finish_import_review(true);
         } else {
             self.update_onboarding_import_review_status();
         }
@@ -773,6 +704,7 @@ impl App {
         }
         match choice {
             OnboardingLoginChoice::OpenAi => {
+                self.note_setup_choice(Choice::LoginOpenAi);
                 if Self::openai_already_connected() {
                     self.onboarding_after_login();
                     self.set_status_notice("OpenAI is already connected");
@@ -781,6 +713,7 @@ impl App {
                 }
             }
             OnboardingLoginChoice::Claude => {
+                self.note_setup_choice(Choice::LoginClaude);
                 if Self::claude_already_connected() {
                     self.onboarding_after_login();
                     self.set_status_notice("Claude is already connected");
@@ -793,10 +726,12 @@ impl App {
                 }
             }
             OnboardingLoginChoice::ApiKey => {
+                self.note_setup_choice(Choice::LoginApiKey);
                 crate::telemetry::record_setup_step_once("login_picker_opened");
                 self.start_auto_api_key_login();
             }
             OnboardingLoginChoice::Skip => {
+                self.note_setup_choice(Choice::SkipLogin);
                 self.onboarding_finish();
                 let login = Self::onboarding_login_suggestion();
                 let hint = if login == "/login" {
@@ -852,18 +787,6 @@ impl App {
         }
     }
 
-    /// Whether the import screen's telemetry settings sub-page is currently
-    /// showing. Used so Esc means "go back" there rather than "leave
-    /// onboarding", and so the import countdown pauses while it is open.
-    pub(super) fn onboarding_telemetry_page_open(&self) -> bool {
-        matches!(
-            self.onboarding_phase(),
-            Some(OnboardingPhase::Login {
-                import: Some(review)
-            }) if review.telemetry.is_some()
-        )
-    }
-
     /// Refresh the status notice to reflect the current import-list selection.
     fn update_onboarding_import_review_status(&mut self) {
         if let Some(review) = self.onboarding_import_review_mut() {
@@ -871,14 +794,10 @@ impl App {
             let total = review.total();
             let secs = review.seconds_remaining();
             let notice = if !review.choosing {
-                if review.telemetry.is_some() {
-                    "Telemetry settings - arrows move, Space toggles, Enter on Continue saves, Esc goes back".to_string()
-                } else {
-                    format!(
-                        "Found {total} login{} - Enter imports all (auto in {secs}s), or pick \"Import less\"",
-                        if total == 1 { "" } else { "s" },
-                    )
-                }
+                format!(
+                    "Found {total} login{} - Enter imports all (auto in {secs}s), or pick \"Import less\"",
+                    if total == 1 { "" } else { "s" },
+                )
             } else {
                 format!(
                     "Import {checked} of {total} login{} - Enter/Space toggles, arrows move, Continue imports",
@@ -891,13 +810,24 @@ impl App {
 
     /// The walkthrough is complete: run the import for the approved candidates
     /// (if any), then either advance the flow or wait for the import result.
-    fn onboarding_finish_import_review(&mut self) {
+    fn onboarding_finish_import_review(&mut self, user_initiated: bool) {
         // Take the candidates and approved indices out of the phase, then clear
         // the import sub-state so the welcome card stops rendering the prompt.
         let (candidates, approved) = match self.onboarding_import_review_mut() {
             Some(review) => (review.candidates.clone(), review.approved_indices()),
             None => return,
         };
+        // A countdown expiring is not a user decision. Report only the final
+        // action, never which logins were available, checked, or toggled.
+        if user_initiated {
+            self.note_setup_choice(if approved.is_empty() {
+                Choice::SkipImport
+            } else if approved.len() == candidates.len() {
+                Choice::ImportAll
+            } else {
+                Choice::ImportSelected
+            });
+        }
         if let Some(flow) = self.onboarding_flow.as_mut()
             && let OnboardingPhase::Login { ref mut import } = flow.phase
         {
@@ -1280,7 +1210,8 @@ impl App {
     fn onboarding_default_model_id_is_concrete(&self) -> bool {
         let model = self.onboarding_default_model_id();
         let trimmed = model.trim();
-        !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown")
+        jcode_provider_core::is_listable_model_name(trimmed)
+            && !trimmed.eq_ignore_ascii_case("unknown")
     }
 
     /// Spawn the background validation ping for the current default model.
@@ -1309,7 +1240,7 @@ impl App {
             }
             let (ok, detail) = match Self::onboarding_run_model_validation(provider).await {
                 Ok(()) => (true, None),
-                Err(err) => (false, Some(Self::onboarding_trim_validation_error(&err))),
+                Err(err) => (false, Some(validation::detail(&err))),
             };
             crate::bus::Bus::global().publish(crate::bus::BusEvent::OnboardingModelValidated(
                 crate::bus::OnboardingModelValidated {
@@ -1376,16 +1307,23 @@ impl App {
     fn onboarding_validation_provider(
         &self,
     ) -> Option<std::sync::Arc<dyn crate::provider::Provider>> {
+        if !self.onboarding_default_model_id_is_concrete() {
+            return None;
+        }
         if !self.is_remote {
             return Some(self.provider.fork());
         }
+        let selection = validation::remote_selection(
+            &self.onboarding_default_model_id(),
+            self.current_route_api_method().as_deref(),
+            &self.remote_model_options,
+        )?;
         let provider: std::sync::Arc<dyn crate::provider::Provider> =
             std::sync::Arc::new(crate::provider::MultiProvider::new_fast());
-        let model = self.onboarding_default_model_id();
-        if !model.trim().is_empty() && !model.eq_ignore_ascii_case("unknown") {
-            // Best-effort: if the model can't be set locally we still ping the
-            // provider default, which is enough to confirm credentials work.
-            let _ = provider.set_model(&model);
+        // Never validate a different login (or bill a local API key) just
+        // because the remote session's exact route is unavailable here.
+        if provider.set_route_selection(&selection).is_err() {
+            return None;
         }
         Some(provider)
     }
@@ -1422,41 +1360,6 @@ impl App {
             anyhow::bail!("empty response");
         }
         Ok(())
-    }
-
-    /// Condense a validation error into a short, user-facing detail string.
-    ///
-    /// Provider errors are often a full JSON blob on a single line; we map the
-    /// common cases to a tidy phrase so the onboarding summary stays readable,
-    /// and otherwise fall back to a clipped first line.
-    fn onboarding_trim_validation_error(err: &anyhow::Error) -> String {
-        let msg = err.to_string();
-        let lower = msg.to_ascii_lowercase();
-        // Common, recognizable failures get a short canonical phrase.
-        if lower.contains("401")
-            || lower.contains("unauthorized")
-            || lower.contains("invalid authentication")
-            || lower.contains("invalid api key")
-            || lower.contains("invalid x-api-key")
-        {
-            return "login expired or invalid".to_string();
-        }
-        if lower.contains("timed out") || lower.contains("timeout") {
-            return "timed out".to_string();
-        }
-        if lower.contains("429") || lower.contains("rate limit") {
-            return "rate limited".to_string();
-        }
-        if lower.contains("empty response") {
-            return "no response".to_string();
-        }
-        let first_line = msg.lines().next().unwrap_or(&msg).trim();
-        let trimmed: String = first_line.chars().take(100).collect();
-        if trimmed.is_empty() {
-            "unknown error".to_string()
-        } else {
-            trimmed
-        }
     }
 
     /// Whether a validation detail string looks like an authentication failure
@@ -1640,11 +1543,18 @@ impl App {
             for row in &attention {
                 body.push_str(&format!("- ✕ {row}\n"));
             }
-            let login = Self::onboarding_login_suggestion();
-            let fix_hint = if looks_like_auth || !ready.is_empty() {
-                format!("Run {login} to fix a login, or /model to pick another.")
+            let fix_hint = if let Some(hint) = validation::action(&detail_text) {
+                hint.to_owned()
+            } else if looks_like_auth || !ready.is_empty() {
+                format!(
+                    "Run {} to fix a login, or /model to pick another.",
+                    Self::onboarding_login_suggestion()
+                )
             } else {
-                format!("Run {login} to add a login, or /model to pick another.")
+                format!(
+                    "Run {} to add a login, or /model to pick another.",
+                    Self::onboarding_login_suggestion()
+                )
             };
             body.push_str(&format!("\n{fix_hint}"));
         }
@@ -1669,7 +1579,9 @@ impl App {
                 if attention.len() == 1 { "" } else { "s" }
             ));
         } else {
-            let hint = if looks_like_auth {
+            let hint = if let Some(hint) = validation::action(&detail_text) {
+                hint.to_owned()
+            } else if looks_like_auth {
                 format!(
                     "{} to fix credentials, or /model",
                     Self::onboarding_login_suggestion()
@@ -1837,9 +1749,7 @@ impl App {
             changed = true;
         }
 
-        // Drive the longer (60s) yes/no decision phases: the login-import
-        // walkthrough and the telemetry consent prompt. On timeout we pick the
-        // highlighted default; otherwise we keep the countdown notice fresh.
+        // Drive the import summary and legacy continue prompt countdowns.
         let decision_timed_out = self
             .onboarding_flow
             .as_ref()
@@ -1851,7 +1761,7 @@ impl App {
             }) => {
                 if decision_timed_out {
                     // Timeout default: import every currently-checked login.
-                    self.onboarding_finish_import_review();
+                    self.onboarding_finish_import_review(false);
                     return true;
                 }
                 // Keep the countdown notice fresh.

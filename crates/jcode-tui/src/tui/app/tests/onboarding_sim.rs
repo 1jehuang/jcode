@@ -85,23 +85,22 @@ fn rehearsal_finds_logins_jcode_already_trusts() {
 
 #[test]
 fn rehearsal_keys_drive_the_real_import_summary() {
-    use crate::tui::app::onboarding_flow::SummaryPill;
     with_temp_jcode_home(|| {
         write_fake_gemini_cli_login();
         let mut app = create_test_app();
         app.start_onboarding_simulator();
 
-        let pill = |app: &App| match app.onboarding_phase() {
+        let continue_focused = |app: &App| match app.onboarding_phase() {
             Some(OnboardingPhase::Login {
                 import: Some(review),
-            }) => review.summary_pill,
+            }) if !review.choosing => review.continue_focused,
             other => panic!("expected import summary, got {other:?}"),
         };
-        assert_eq!(pill(&app), SummaryPill::Continue);
+        assert!(continue_focused(&app));
         app.handle_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
-        assert_eq!(pill(&app), SummaryPill::ImportLess);
+        assert!(!continue_focused(&app));
         app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-        assert_eq!(pill(&app), SummaryPill::Telemetry);
+        assert!(continue_focused(&app));
 
         // Enter on "Import less" opens the real checkbox list.
         app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
@@ -110,30 +109,6 @@ fn rehearsal_keys_drive_the_real_import_summary() {
             app.onboarding_phase(),
             Some(OnboardingPhase::Login { import: Some(review) }) if review.choosing
         ));
-    });
-}
-
-#[test]
-fn rehearsal_telemetry_choice_is_not_saved() {
-    with_temp_jcode_home(|| {
-        write_fake_gemini_cli_login();
-        let mut app = create_test_app();
-        app.start_onboarding_simulator();
-        let before = crate::telemetry::category_settings();
-
-        // Open telemetry settings, uncheck everything, Continue.
-        app.handle_key(KeyCode::Char('t'), KeyModifiers::NONE)
-            .unwrap();
-        app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE).unwrap();
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-
-        assert_eq!(
-            crate::telemetry::category_settings(),
-            before
-        );
-        let marker = std::path::Path::new(&jcode_env::var_os("JCODE_HOME").unwrap())
-            .join("no_telemetry");
-        assert!(!marker.exists(), "rehearsal must not write telemetry markers");
     });
 }
 

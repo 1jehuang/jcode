@@ -60,12 +60,12 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn("2/3", self.messages[-1])
         self.assertTrue(self.calls[-1][2])
 
-    def test_missing_push_workflow_can_be_dispatched(self):
+    def test_missing_preview_workflow_can_be_dispatched(self):
         self.assertTrue(self.run_recovery())
         self.assertIn("1/3", self.messages[-1])
 
     def test_pending_and_failed_source_ci_never_dispatch(self):
-        for outcome in ("missing exact-SHA main push CI run", recovery.Rejected("compile failed")):
+        for outcome in ("missing exact-SHA main-branch CI run", recovery.Rejected("compile failed")):
             with self.subTest(outcome=outcome):
                 self.heads = [SHA, SHA]
                 self.calls.clear()
@@ -135,21 +135,22 @@ class RecoveryTests(unittest.TestCase):
 
     def test_workflow_only_executes_trusted_master_with_no_publish_permission(self):
         workflow = (ROOT / ".github/workflows/preview-recovery.yml").read_text()
-        for required in ("workflows: [CI]", "types: [completed]", "branches: [master]",
-                         "schedule:", "cancel-in-progress: false", "contents: read",
+        for required in ("workflow_dispatch:", "cancel-in-progress: false", "contents: read",
                          "actions: write", "ref: master", "persist-credentials: false",
-                         "github.event.workflow_run.event == 'push'",
-                         "github.event.workflow_run.head_repository.full_name == github.repository",
+                         "github.ref == 'refs/heads/master'", "github.repository == '1jehuang/jcode'",
                          "vars.JCODE_V1_PREVIEW_ENABLED != 'false'"):
             self.assertIn(required, workflow)
+        for automatic in ('  push:', '  workflow_run:', '  schedule:'):
+            self.assertNotIn(automatic, workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("download-artifact", workflow)
         self.assertNotIn("head_sha }}", workflow)
         # API list consistency must not let a retry cancel an unseen active build.
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'push' }}",
+        self.assertIn("cancel-in-progress: false",
                       (ROOT / ".github/workflows/preview.yml").read_text())
-        self.assertIn("python3 scripts/test_reconcile_preview_release.py",
-                      (ROOT / ".github/workflows/ci.yml").read_text())
+        self.assertIn("python3 -m unittest discover -s scripts -p 'test_*release*.py'",
+                      (ROOT / ".github/workflows/release-recovery.yml").read_text())
+        self.assertTrue(Path(__file__).match('test_*release*.py'))
 
 
 if __name__ == "__main__":

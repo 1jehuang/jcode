@@ -18,12 +18,21 @@ mod tests;
 /// becomes at most one wire message; `seq` is the stored index so uploads are
 /// stable and idempotent.
 pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
-    session
-        .messages
+    wire_range(
+        &session.messages[start.min(session.messages.len())..],
+        start,
+    )
+    .collect()
+}
+
+pub(super) fn wire_range(
+    messages: &[crate::session::StoredMessage],
+    offset: usize,
+) -> impl Iterator<Item = WireMessage> + '_ {
+    messages
         .iter()
         .enumerate()
-        .skip(start)
-        .filter_map(|(seq, message)| {
+        .filter_map(move |(index, message)| {
             // Match desktop history visibility, including images accompanying
             // model-only generated-image visual context reminders.
             if message
@@ -64,6 +73,7 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                         has_parts = true;
                         continue;
                     }
+                    ContentBlock::Video { .. } => std::borrow::Cow::Borrowed("[Video]"),
                     ContentBlock::ToolResult { content, .. } => {
                         std::borrow::Cow::Owned(truncate(content, MAX_TOOL_RESULT_CHARS))
                     }
@@ -80,12 +90,11 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
             }
             let role = if is_tool_result {
                 "tool"
-            } else if message.has_context_display_role() {
-                "system"
             } else {
-                match message.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
+                match crate::session::display_role(message) {
+                    "user" | "jarvis_user" => "user",
+                    "assistant" => "assistant",
+                    _ => "system",
                 }
             };
             let structured = structured_tools(&message.content);
@@ -101,7 +110,7 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                 );
             }
             Some(WireMessage {
-                seq,
+                seq: offset + index,
                 role,
                 display_text,
                 tool_calls,
@@ -111,7 +120,6 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                 created_at: message.timestamp.map(|t| t.to_rfc3339()),
             })
         })
-        .collect()
 }
 
 pub(super) fn message_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {

@@ -32,7 +32,6 @@ pub(super) fn reset_timestamp_from_json_value(value: &serde_json::Value) -> Opti
 }
 
 pub(super) fn openai_provider_display_name(
-    label: &str,
     email: Option<&str>,
     account_count: usize,
     is_active: bool,
@@ -46,7 +45,8 @@ pub(super) fn openai_provider_display_name(
         format!("OpenAI (ChatGPT){}", email_suffix)
     } else {
         let active_marker = if is_active { " ✦" } else { "" };
-        format!("OpenAI - {}{}{}", label, email_suffix, active_marker)
+        let name = crate::auth::account_store::masked_account_name(email);
+        format!("OpenAI - {name}{active_marker}")
     }
 }
 
@@ -217,6 +217,7 @@ pub struct OpenAIUsageData {
     pub seven_day: Option<OpenAIUsageWindow>,
     pub spark: Option<OpenAIUsageWindow>,
     pub hard_limit_reached: bool,
+    pub openai_credits: Option<jcode_usage_types::OpenAiCredits>,
     pub openai_reset_credits: Option<jcode_usage_types::OpenAiResetCredits>,
     pub fetched_at: Option<Instant>,
     pub last_error: Option<String>,
@@ -384,6 +385,8 @@ pub struct AccountUsageSnapshot {
     pub primary_label: Option<String>,
     pub five_hour_ratio: Option<f32>,
     pub secondary_label: Option<String>,
+    pub five_hour_resets_at: Option<String>,
+    pub seven_day_resets_at: Option<String>,
     pub seven_day_ratio: Option<f32>,
     pub resets_at: Option<String>,
     pub error: Option<String>,
