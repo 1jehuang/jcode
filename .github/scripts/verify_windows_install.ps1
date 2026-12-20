@@ -52,7 +52,7 @@ $env:JCODE_WINDOWS_SETUP_SKIP_PROCESS_LIFECYCLE = '1'
 $installScript = Join-Path $repoRoot 'scripts\install.ps1'
 
 # Simulate a previous CLI update that populated current before reinstall.
-$buildsDir = Join-Path $localAppData 'jcode\builds'
+$buildsDir = Join-Path $jcodeHome 'builds'
 $currentDir = Join-Path $buildsDir 'current'
 $currentPath = Join-Path $currentDir 'jcode.exe'
 New-Item -ItemType Directory -Force -Path $currentDir | Out-Null
@@ -65,8 +65,8 @@ Set-Content -Path (Join-Path $buildsDir 'current-version') -Value '0.0.1'
     -ArtifactExePath $resolvedArtifact
 
 $launcherPath = Join-Path $installDir 'jcode.exe'
-$versionDir = Join-Path $localAppData ('jcode\builds\versions\' + $Version.TrimStart('v') + '\jcode.exe')
-$stablePath = Join-Path $localAppData 'jcode\builds\stable\jcode.exe'
+$versionDir = Join-Path $jcodeHome ('builds\versions\' + $Version.TrimStart('v') + '\jcode.exe')
+$stablePath = Join-Path $jcodeHome 'builds\stable\jcode.exe'
 
 foreach ($path in @($launcherPath, $versionDir, $stablePath, $currentPath)) {
     if (-not (Test-Path -LiteralPath $path)) {
