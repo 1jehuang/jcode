@@ -1,6 +1,6 @@
 //! Reconnect only while the native turn is still local. No turn ID, submission,
 //! handoff, or provider retry belongs in this loop.
-use super::{NativeTurn, Progress, conversation};
+use super::{NativeTurn, Progress, conversation, credential_lifecycle::sandbox::Enrollment};
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkChanges, SERVERLESS_RECONNECT_EXHAUSTED};
 use crate::turn_cancel_registry;
@@ -47,6 +47,12 @@ fn transient(error: &anyhow::Error) -> bool {
         })
 }
 
+pub(super) struct Prepared {
+    pub grant: String,
+    pub progress: conversation::ProgressMode,
+    pub sandbox: Option<Enrollment>,
+}
+
 impl NativeTurn<'_> {
     pub(super) async fn prepare(
         &self,
@@ -54,7 +60,7 @@ impl NativeTurn<'_> {
         session: &str,
         fallback_grant: &str,
         request: &TurnRequest,
-    ) -> Result<(String, conversation::ProgressMode)> {
+    ) -> Result<Prepared> {
         // Stop must interrupt even a stalled upgrade. There is nothing to
         // cancel on the gateway until handoff::submit creates a turn ID.
         let stop = CancellationToken::new();
@@ -81,7 +87,7 @@ impl NativeTurn<'_> {
                 request.provider == "worker",
             )
         };
-        let connect = async |retry: bool| -> Result<(String, conversation::ProgressMode)> {
+        let connect = async |retry: bool| -> Result<Prepared> {
             check_binding()?;
             // Keep the healthy path at one capability check. On recovery gate
             // both grant renewal and worker rotation on the *actual* gateway,
@@ -100,17 +106,32 @@ impl NativeTurn<'_> {
                 sid == session,
                 "execution workspace changed before turn submission"
             );
-            let mode = if let Some(mode) = recovered {
-                mode
+            let support = if let Some(support) = recovered {
+                support
             } else {
-                let mode = health().await?;
+                let support = health().await?;
                 // A slow capability probe may have outlived the first worker.
                 check_binding()?;
                 self.execution.ensure_ready(gateway, &grant).await?;
-                mode
+                support
             };
             check_binding()?;
-            Ok((grant, mode))
+            let sandbox = if support.sandbox
+                && let Some(lifecycle) = self.grant_lifecycle
+            {
+                let enrollment = lifecycle
+                    .sandbox_enrollment(gateway, session, &grant, request)
+                    .await;
+                check_binding()?;
+                enrollment
+            } else {
+                None
+            };
+            Ok(Prepared {
+                grant,
+                progress: support.progress,
+                sandbox,
+            })
         };
         let reconnect = async {
             let mut changes = NetworkChanges::new();
@@ -219,7 +240,7 @@ mod tests {
             } else {
                 advance(MAX_WAIT).await;
             }
-            let err = attempt.await.unwrap().unwrap_err();
+            let err = attempt.await.unwrap().err().unwrap();
             tokio::time::resume();
             if rebind {
                 assert!(err.to_string().contains("workspace changed"));

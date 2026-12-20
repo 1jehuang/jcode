@@ -14,6 +14,63 @@ mod preflight_tests;
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
 
+#[tokio::test]
+async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_post() {
+    use reqwest::header::{AUTHORIZATION, HeaderValue};
+    let (client, post, _) = turn_post(DEFAULT_SERVERLESS_URL, "native", false, || {
+        let mut bearer = HeaderValue::from_static("Bearer synthetic-key");
+        bearer.set_sensitive(true);
+        Some(bearer)
+    })
+    .unwrap();
+    let post = post.build().unwrap();
+    assert_eq!(post.method(), reqwest::Method::POST);
+    assert_eq!(
+        post.url().as_str(),
+        "https://runtime.jcode.sh/v1/sessions/native/turn"
+    );
+    assert_eq!(
+        post.headers()[CAPABILITIES_HEADER],
+        "turns.v1,turns.recovery.v1,env.sandbox.v1"
+    );
+    assert_eq!(post.headers()[AUTHORIZATION], "Bearer synthetic-key");
+    assert!(post.headers()[AUTHORIZATION].is_sensitive());
+    assert!(!format!("{post:?}").contains("synthetic-key"));
+    let other = client
+        .get("https://runtime.jcode.sh/v1/sessions/native/turns/id/result")
+        .build()
+        .unwrap();
+    assert!(!other.headers().contains_key(AUTHORIZATION));
+    assert!(!other.headers().contains_key(CAPABILITIES_HEADER));
+
+    for (url, session, resumed) in [
+        (DEFAULT_SERVERLESS_URL, "native", true),
+        (DEFAULT_SERVERLESS_URL, "native?signature=custom", false),
+        ("https://runtime.jcode.sh/", "native", false),
+        ("https://runtime.jcode.sh?sig=custom", "native", false),
+        ("https://runtime.jcode.sh.example", "native", false),
+    ] {
+        let (_, post, _) =
+            turn_post(url, session, resumed, || panic!("unexpected login lookup")).unwrap();
+        let post = post.build().unwrap();
+        if resumed {
+            assert_eq!(post.url().path(), "/v1/sessions/native/resume");
+        }
+        assert_eq!(
+            post.headers()[CAPABILITIES_HEADER],
+            "turns.v1,turns.recovery.v1"
+        );
+        assert!(!post.headers().contains_key(AUTHORIZATION));
+    }
+    let (_, ordinary, _) = turn_post(DEFAULT_SERVERLESS_URL, "native", false, || None).unwrap();
+    let ordinary = ordinary.build().unwrap();
+    assert!(!ordinary.headers().contains_key(AUTHORIZATION));
+    assert_eq!(
+        ordinary.headers()[CAPABILITIES_HEADER],
+        "turns.v1,turns.recovery.v1"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn interleaves_wake_on_enqueue_without_a_timer_and_restore_unconfirmed_input() {
     use jcode_agent_runtime::{InterruptSignal, SoftInterruptQueue, SoftInterruptSource};
@@ -206,6 +263,7 @@ async fn after_submission(response: &[u8]) -> Result<String> {
     let server = async {
         let (mut socket, headers) = next_request(&listener).await;
         assert!(headers.starts_with("POST /v1/sessions/delivery/turn "));
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
         assert!(!headers.contains(SUPERSEDE_STALE_TURN_HEADER));
         assert_eq!(
             header(&headers, CAPABILITIES_HEADER),
@@ -395,6 +453,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
         for stage in 0..3 {
             let (mut worker, headers) = next_request(&listener).await;
             assert!(headers.starts_with("POST /v1/sessions/rolling_session/worker "));
+            assert!(!headers.to_ascii_lowercase().contains("authorization:"));
             assert_eq!(
                 header(&headers, CLIENT_ENV_HEADER),
                 provider.execution.client_env.to_string()
@@ -407,6 +466,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             if stage == 0 {
                 let (mut health, headers) = next_request(&listener).await;
                 assert!(headers.starts_with("GET /health "));
+                assert!(!headers.to_ascii_lowercase().contains("authorization:"));
                 reply(
                     &mut health,
                     "application/json",
@@ -415,6 +475,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                 .await;
             }
             let (mut socket, headers) = next_request(&listener).await;
+            assert!(!headers.to_ascii_lowercase().contains("authorization:"));
             assert_eq!(header(&headers, "x-jcode-handoff"), "v1");
             assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
             assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
@@ -557,7 +618,7 @@ async fn stop_during_handoff_prevents_continuation_submission() {
     };
     crate::turn_cancel_registry::remote::fire(session);
     let token = uuid::Uuid::new_v4().to_string();
-    let result = turn.attempt(Some(&token)).await;
+    let result = turn.attempt(Some(&token), None).await;
     assert!(
         result
             .err()
@@ -570,6 +631,7 @@ async fn stop_during_handoff_prevents_continuation_submission() {
             .await
             .unwrap();
     assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turns/{id}/cancel ")));
+    assert!(!headers.to_ascii_lowercase().contains("authorization:"));
     assert_eq!(header(&headers, GRANT_HEADER), "grant");
     reply(&mut cancel, "application/json", "{}").await;
 }
