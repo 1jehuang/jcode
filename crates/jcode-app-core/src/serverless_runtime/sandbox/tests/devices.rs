@@ -229,7 +229,7 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
     assert_eq!(guest.opens.load(Ordering::SeqCst), 0);
     // Warm sandbox and a shared laptop in the same chat, including reuse.
     let sandbox = || ("env", json!({"action":"sandbox"}));
-    let (seen, rows) = turn(
+    let coordinator = turn(
         "alice",
         &alice,
         vec![
@@ -246,8 +246,22 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
             select("desk"),
             read(),
         ],
-    )
-    .await?;
+    );
+    // Bind to the guest while the coordinator's first command is in flight.
+    // Later switching the coordinator to a laptop must not redirect this child.
+    let parent = TenantId::remote("alice")?.session_key(&format!("mobile::{alice}"));
+    let child = format!("gateway-swarm:::{}", uuid::Uuid::new_v4());
+    let bind = async {
+        loop {
+            if let Ok(binding) = remote_exec::bind_swarm_child(&parent, &child) {
+                return binding;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (result, binding) = tokio::join!(coordinator, timeout(Duration::from_secs(5), bind));
+    let (seen, rows) = result?;
+    let binding = binding?;
     assert!(
         seen.contains("10001:/home/jcode")
             && seen.contains("desk (active)")
@@ -267,6 +281,28 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
         assert_eq!(history("alice", &other, req).await?, json!([]));
         assert_eq!(history("bob", &bob, req).await?, json!([desk]));
     }
+    // No coordinator turn or earlier request is holding the activity ledger.
+    // A child starts a fresh call and a reattachment must still see it busy.
+    let child_ctx = ToolContext {
+        session_id: child,
+        message_id: "child".into(),
+        tool_call_id: "after-parent".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    let call = remote_exec::execute("bash", json!({"command":"pwd"}), &child_ctx);
+    tokio::pin!(call);
+    assert!(futures::poll!(&mut call).is_pending());
+    let mut busy = both.clone();
+    busy[0]["state"] = "busy".into();
+    assert_eq!(history("alice", &alice, "get_history").await?, busy);
+    let (_, overlap) = turn("alice", &alice, vec![list()]).await?;
+    assert_eq!(overlap.last(), Some(&busy));
+    assert_eq!(call.await?.output, "10001:/home/jcode");
+    drop(binding);
+    assert_eq!(history("alice", &alice, "get_history").await?, both);
     // Never auto-select the device OR fall back to the still-warm guest.
     let (cold, rows) = turn("alice", &alice, vec![read()]).await?;
     assert!(
