@@ -794,6 +794,10 @@ mod utf8_truncation_tests;
 
 pub struct BashTool;
 
+// Set only around authenticated device calls. Never infer this from a
+// caller-supplied session ID or a process-wide worker switch.
+tokio::task_local! { pub(super) static SHARED_DEVICE_CALL: (); }
+
 impl BashTool {
     pub fn new() -> Self {
         Self
@@ -882,6 +886,10 @@ impl Tool for BashTool {
         }
 
         if run_in_background {
+            anyhow::ensure!(
+                SHARED_DEVICE_CALL.try_with(|_| ()).is_err(),
+                "Shared background commands must be managed by the runtime"
+            );
             return self.execute_background(params, ctx).await;
         }
 
@@ -927,8 +935,9 @@ impl BashTool {
         params: &BashInput,
         ctx: &ToolContext,
     ) -> Result<ToolOutput> {
+        let shared = SHARED_DEVICE_CALL.try_with(|_| ()).is_ok();
         #[cfg(unix)]
-        if self.supports_reload_persistence(ctx) {
+        if !shared && self.supports_reload_persistence(ctx) {
             return self
                 .execute_reload_persistable_foreground(params, ctx)
                 .await;
@@ -968,6 +977,36 @@ impl BashTool {
         let stdout_progress = std::sync::Arc::clone(&promoted_progress);
         let stderr_progress = std::sync::Arc::clone(&promoted_progress);
 
+        let finish = move |mut stdout: String, stderr: String, code| {
+            if !stdout.is_empty() && !stderr.is_empty() {
+                stdout.push('\n');
+            }
+            stdout.push_str(&stderr);
+            ToolOutput::new(format_command_output(stdout, code)).with_title(title_for_work)
+        };
+
+        if shared {
+            // No detached JoinHandle or local background promotion. Cancel,
+            // disconnect and timeout all drop this work. Drain before wait so
+            // the group leader's PID cannot be recycled while the guard is live.
+            drop(stdin_handle);
+            let work = async {
+                #[cfg(unix)]
+                let mut group = ProcessGroupKillGuard::new(child.id());
+                let (stdout, stderr) = tokio::join!(
+                    collect_output_reporting_progress(stdout_handle, stdout_progress),
+                    collect_output_reporting_progress(stderr_handle, stderr_progress),
+                );
+                let status = child.wait().await;
+                #[cfg(unix)]
+                group.disarm();
+                Ok(finish(stdout, stderr, status?.code()))
+            };
+            return tokio::time::timeout(timeout_duration, work)
+                .await
+                .map_err(|_| anyhow::anyhow!("Shared command timed out and was stopped"))?;
+        }
+
         // Run the command (read stdout/stderr, service stdin, wait for exit) in a
         // dedicated task so that, if it exceeds the foreground timeout, we can hand
         // the still-running task off to the background manager instead of killing it.
@@ -992,18 +1031,7 @@ impl BashTool {
                 let stdout = stdout_task.await.unwrap_or_default();
                 let stderr = stderr_task.await.unwrap_or_default();
 
-                let mut output = String::new();
-                if !stdout.is_empty() {
-                    output.push_str(&stdout);
-                }
-                if !stderr.is_empty() {
-                    if !output.is_empty() {
-                        output.push('\n');
-                    }
-                    output.push_str(&stderr);
-                }
-                let output = format_command_output(output, status.code());
-                Ok(ToolOutput::new(output).with_title(title_for_work))
+                Ok(finish(stdout, stderr, status.code()))
             });
 
         match tokio::time::timeout(timeout_duration, &mut work_handle).await {
