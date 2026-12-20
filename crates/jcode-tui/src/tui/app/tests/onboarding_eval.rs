@@ -659,7 +659,7 @@ fn node_props(n: GraphNode) -> NodeProps {
         LoginImport => NodeProps { is_decision: true, has_default: true, is_ready: false, is_terminal: false },
         // Recovery fallback: a single Enter opens the provider picker.
         LoginRecovery => NodeProps { is_decision: true, has_default: false, is_ready: false, is_terminal: false },
-        // Optional account offer: Esc/Skip continues without it.
+        // The account chooser waits for the user to sign in.
         Serverless => NodeProps { is_decision: true, has_default: false, is_ready: false, is_terminal: false },
         // Transient: auto-advances, the user never chooses here.
         ModelSelect => NodeProps { is_decision: false, has_default: true, is_ready: false, is_terminal: false },
@@ -700,11 +700,11 @@ fn flow_edges() -> Vec<Edge> {
         Edge { from: LoginImport, to: LoginRecovery, keystrokes: 1 },
         // Recovery: Enter opens the provider picker, ending at suggestions.
         Edge { from: LoginRecovery, to: StartChoice, keystrokes: 1 },
-        // Serverless account offer (first run only). Skip is one key.
+        // First-run account setup advances on successful sign-in.
         Edge { from: LoginOpenAi, to: Serverless, keystrokes: 1 },
         Edge { from: LoginImport, to: Serverless, keystrokes: 1 },
         Edge { from: LoginRecovery, to: Serverless, keystrokes: 1 },
-        Edge { from: Serverless, to: ModelSelect, keystrokes: 1 },
+        Edge { from: Serverless, to: ModelSelect, keystrokes: 2 },
         // Transient model-select auto-advances with no keystroke.
         Edge { from: ModelSelect, to: StartChoice, keystrokes: 0 },
         // The two actions either enter the normal blank-session suggestions or

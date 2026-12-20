@@ -633,6 +633,9 @@ impl Session {
     }
 
     fn save_inner(&mut self, force: bool) -> Result<()> {
+        if self.externally_stored {
+            return Ok(());
+        }
         // Shutdown waits for this guard so it cannot exit mid-checkpoint.
         let pre_start = Instant::now();
         let _save_guard = SAVES_IN_FLIGHT
@@ -689,6 +692,7 @@ impl Session {
             && self.title.is_none()
             && self.parent_id.is_none()
             && self.system_prompt.is_none()
+            && self.tool_allowlist.is_none()
             && !self.is_canary
             && !self.is_debug
         {
