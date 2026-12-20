@@ -37,6 +37,14 @@ pub(super) async fn require_context_support(
     Ok(support)
 }
 
+pub(super) fn has_video(c: &TurnContext) -> bool {
+    c.current_message.iter().chain(&c.history).any(|message| {
+        message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
+    })
+}
+
 fn check_context_support(
     health: &serde_json::Value,
     context: Option<&TurnContext>,
@@ -61,13 +69,7 @@ fn check_context_support(
     if context.is_some_and(|c| c.allow_account_failover || c.reasoning_effort.is_some()) {
         required.push(jcode_serverless::gateway::CAP_TURN_CONTROLS_V1);
     }
-    if let Some(c) = context
-        && c.current_message.iter().chain(&c.history).any(|message| {
-            message["content"]
-                .as_array()
-                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
-        })
-    {
+    if context.is_some_and(has_video) {
         required.push(jcode_serverless::gateway::CAP_VIDEO_INPUT_V1);
     }
     let capabilities = health["capabilities"].as_array();

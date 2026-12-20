@@ -17,7 +17,7 @@ mod receipt_tests;
 #[tokio::test]
 async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_post() {
     use reqwest::header::{AUTHORIZATION, HeaderValue};
-    let (client, post, _) = turn_post(DEFAULT_SERVERLESS_URL, "native", false, || {
+    let (client, post, _) = turn_post(DEFAULT_SERVERLESS_URL, "native", PostKind::Initial, || {
         let mut bearer = HeaderValue::from_static("Bearer synthetic-key");
         bearer.set_sensitive(true);
         Some(bearer)
@@ -50,8 +50,17 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         ("https://runtime.jcode.sh?sig=custom", "native", false),
         ("https://runtime.jcode.sh.example", "native", false),
     ] {
-        let (_, post, _) =
-            turn_post(url, session, resumed, || panic!("unexpected login lookup")).unwrap();
+        let (_, post, _) = turn_post(
+            url,
+            session,
+            if resumed {
+                PostKind::Resume
+            } else {
+                PostKind::Initial
+            },
+            || panic!("unexpected login lookup"),
+        )
+        .unwrap();
         let post = post.build().unwrap();
         if resumed {
             assert_eq!(post.url().path(), "/v1/sessions/native/resume");
@@ -62,7 +71,31 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         );
         assert!(!post.headers().contains_key(AUTHORIZATION));
     }
-    let (_, ordinary, _) = turn_post(DEFAULT_SERVERLESS_URL, "native", false, || None).unwrap();
+    assert!(
+        turn_post(
+            DEFAULT_SERVERLESS_URL,
+            "native",
+            PostKind::WithoutDevice,
+            || None
+        )
+        .is_err()
+    );
+    let (_, offline, _) = turn_post(
+        DEFAULT_SERVERLESS_URL,
+        "native",
+        PostKind::WithoutDevice,
+        || Some(HeaderValue::from_static("Bearer fixture")),
+    )
+    .unwrap();
+    assert!(
+        offline
+            .build()
+            .unwrap()
+            .headers()
+            .contains_key(AUTHORIZATION)
+    );
+    let (_, ordinary, _) =
+        turn_post(DEFAULT_SERVERLESS_URL, "native", PostKind::Initial, || None).unwrap();
     let ordinary = ordinary.build().unwrap();
     assert!(!ordinary.headers().contains_key(AUTHORIZATION));
     assert_eq!(
