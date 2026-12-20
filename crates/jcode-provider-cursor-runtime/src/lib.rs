@@ -102,6 +102,9 @@ fn build_cli_prompt(system: &str, messages: &[Message]) -> String {
                 ContentBlock::Image { .. } => {
                     out.push_str("[image]\n");
                 }
+                ContentBlock::Video { .. } => {
+                    out.push_str("[video]\n");
+                }
                 ContentBlock::OpenAICompaction { .. } => {
                     out.push_str("[openai native compaction]\n");
                 }
@@ -401,31 +404,33 @@ impl ToolResultMultiplexer {
     }
 
     pub fn register(&self, stream_uuid: &str, tx: mpsc::Sender<NativeToolResult>) -> StreamGuard {
-        if let Ok(mut routes) = self.routes.lock() {
-            routes.insert(stream_uuid.to_string(), tx);
-        }
+        let mut routes = self.routes.lock().unwrap_or_else(|err| err.into_inner());
+        routes.insert(stream_uuid.to_string(), tx);
         StreamGuard {
             stream_uuid: stream_uuid.to_string(),
             routes: self.routes.clone(),
         }
     }
 
-    pub fn dispatch(&self, result: NativeToolResult) {
+    pub fn dispatch(&self, result: NativeToolResult) -> Result<()> {
         let stream_uuid = result
             .request_id
             .split(':')
             .next()
-            .unwrap_or(&result.request_id);
-        let sender = self
-            .routes
-            .lock()
-            .ok()
-            .and_then(|routes| routes.get(stream_uuid).cloned());
-        if let Some(sender) = sender {
-            tokio::spawn(async move {
-                let _ = sender.send(result).await;
-            });
+            .unwrap_or_default()
+            .to_owned();
+        let mut routes = self.routes.lock().unwrap_or_else(|err| err.into_inner());
+        let sender = routes
+            .get(&stream_uuid)
+            .context("Late or unroutable Cursor native tool result")?;
+        // Never start an unbounded number of detached sends, or let one
+        // stalled stream block callbacks for all other provider forks. Closing
+        // a failed route makes that turn fail instead of losing a receipt.
+        if let Err(error) = sender.try_send(result) {
+            routes.remove(&stream_uuid);
+            anyhow::bail!("Cursor native tool result route failed: {error}");
         }
+        Ok(())
     }
 }
 
@@ -436,9 +441,28 @@ pub struct StreamGuard {
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        if let Ok(mut routes) = self.routes.lock() {
-            routes.remove(&self.stream_uuid);
-        }
+        self.routes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(&self.stream_uuid);
+    }
+}
+
+async fn forward_turn(
+    tx: mpsc::Sender<Result<StreamEvent>>,
+    guard: StreamGuard,
+    turn: impl Future<Output = Result<()>>,
+) {
+    // Consumer cancellation also covers credential resolution, handshakes,
+    // receipt waits and a stream which never emits another byte.
+    let result = tokio::select! {
+        biased;
+        _ = tx.closed() => return,
+        result = turn => result,
+    };
+    drop(guard);
+    if let Err(error) = result {
+        let _ = tx.send(Err(error)).await;
     }
 }
 
@@ -505,7 +529,9 @@ impl CursorCliProvider {
             let multiplexer = self.multiplexer.clone();
             tokio::spawn(async move {
                 while let Some(result) = rx.recv().await {
-                    multiplexer.dispatch(result);
+                    if let Err(error) = multiplexer.dispatch(result) {
+                        jcode_base::logging::warn(&error.to_string());
+                    }
                 }
             });
         }
@@ -592,8 +618,7 @@ impl Provider for CursorCliProvider {
             .clone();
 
         tokio::spawn(async move {
-            let _stream_guard = stream_guard;
-            let result = run_native_text_command(
+            let turn = run_native_text_command(
                 client,
                 tx.clone(),
                 &prompt,
@@ -606,12 +631,8 @@ impl Provider for CursorCliProvider {
                 &tools,
                 &system,
                 tool_result_rx,
-            )
-            .await;
-
-            if let Err(err) = result {
-                let _ = tx.send(Err(err)).await;
-            }
+            );
+            forward_turn(tx, stream_guard, turn).await;
         });
 
         Ok(Box::pin(ReceiverStream::new(rx)))
@@ -856,7 +877,7 @@ async fn run_native_text_command(
 
     match first_result {
         Ok(()) => Ok(()),
-        Err(err) if cursor_auth::error_indicates_not_logged_in(&err) => {
+        Err(err) if !tx.is_closed() && err.is::<agent_transport::PreAcceptanceAuth>() => {
             let refreshed = cursor_auth::refresh_resolved_tokens(&client, &tokens)
                 .await
                 .with_context(|| {

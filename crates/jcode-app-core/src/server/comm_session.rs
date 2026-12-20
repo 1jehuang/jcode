@@ -49,9 +49,8 @@ async fn client_terminal_env_for_session(
 
 fn create_visible_spawn_session(
     working_dir: Option<&str>,
-    model_override: Option<&str>,
+    selection: &SwarmSpawnSelection,
     provider_key_override: Option<&str>,
-    route_api_method_override: Option<&str>,
     effort_override: Option<&str>,
     selfdev_requested: bool,
 ) -> anyhow::Result<(String, PathBuf)> {
@@ -61,18 +60,15 @@ fn create_visible_spawn_session(
 
     let mut session = Session::create(None, None);
     session.working_dir = Some(cwd.display().to_string());
-    if let Some(model) = model_override {
-        session.model = Some(model.to_string());
-    }
-    if let Some(provider_key) = provider_key_override {
-        session.provider_key = Some(provider_key.to_string());
-    }
-    if let Some(route_api_method) = route_api_method_override
+    let mut selection = selection.clone();
+    selection.provider_key = provider_key_override.map(str::to_string);
+    selection.route_api_method = selection
+        .route_api_method
+        .as_deref()
         .map(str::trim)
         .filter(|route| !route.is_empty())
-    {
-        session.route_api_method = Some(route_api_method.to_string());
-    }
+        .map(str::to_string);
+    selection.apply_to(&mut session);
     if let Some(effort) = effort_override.map(str::trim).filter(|e| !e.is_empty()) {
         // Persisted effort is restored (and validated against the resolved
         // provider/model) by `restore_reasoning_effort_from_session` when the
@@ -160,9 +156,10 @@ fn spawn_visible_session_window_with_context(
 
 #[path = "spawn_model_selection.rs"]
 mod spawn_model_selection;
+pub(super) use spawn_model_selection::SwarmSpawnSelection;
 use spawn_model_selection::{
-    CoordinatorSpawnIdentity, SwarmSpawnSelection, provider_key_for_spawn_model,
-    resolve_coordinator_spawn_identity, resolve_swarm_spawn_selection, session_swarm_model,
+    CoordinatorSpawnIdentity, provider_key_for_spawn_model, resolve_coordinator_spawn_identity,
+    resolve_swarm_spawn_selection, session_swarm_model,
 };
 
 fn persist_headed_startup_message(session_id: &str, message: &str) {
@@ -214,12 +211,9 @@ fn cleanup_prepared_visible_spawn_session(session_id: &str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_visible_spawn_session<F>(
     working_dir: Option<&str>,
-    model_override: Option<&str>,
-    provider_key_override: Option<&str>,
-    route_api_method_override: Option<&str>,
+    selection: &SwarmSpawnSelection,
     effort_override: Option<&str>,
     selfdev_requested: bool,
     startup_message: Option<&str>,
@@ -228,12 +222,14 @@ fn prepare_visible_spawn_session<F>(
 where
     F: FnOnce(&str, &std::path::Path, bool, Option<&str>) -> anyhow::Result<bool>,
 {
-    let provider_key = provider_key_for_spawn_model(model_override, provider_key_override);
+    let provider_key = provider_key_for_spawn_model(
+        selection.model.as_deref(),
+        selection.provider_key.as_deref(),
+    );
     let (new_session_id, cwd) = create_visible_spawn_session(
         working_dir,
-        model_override,
+        selection,
         provider_key.as_deref(),
-        route_api_method_override,
         effort_override,
         selfdev_requested,
     )?;
@@ -400,9 +396,6 @@ pub(super) async fn spawn_swarm_agent(
         configured_swarm_model.clone(),
         &coordinator,
     );
-    let spawn_model = selection.model.clone();
-    let spawn_provider_key = selection.provider_key.clone();
-    let spawn_route_api_method = selection.route_api_method.clone();
     let spawn_effort = resolve_swarm_spawn_effort(
         requested_effort.as_deref(),
         agents_config.swarm_effort.as_deref(),
@@ -416,9 +409,9 @@ pub(super) async fn spawn_swarm_agent(
         coordinator.model,
         coordinator.provider_key,
         coordinator.route_api_method,
-        spawn_model,
-        spawn_provider_key,
-        spawn_route_api_method,
+        selection.model,
+        selection.provider_key,
+        selection.route_api_method,
     ));
 
     // Validate the explicit lane before allocating or launching a worker.
@@ -441,9 +434,7 @@ pub(super) async fn spawn_swarm_agent(
         }
         SwarmSpawnMode::Visible | SwarmSpawnMode::Auto => prepare_visible_spawn_session(
             resolved_working_dir.as_deref(),
-            spawn_model.as_deref(),
-            spawn_provider_key.as_deref(),
-            spawn_route_api_method.as_deref(),
+            &selection,
             spawn_effort.as_deref(),
             coordinator_is_canary,
             startup_message.as_deref(),
@@ -497,9 +488,7 @@ pub(super) async fn spawn_swarm_agent(
                 swarm_plans,
                 soft_interrupt_queues,
                 coordinator_is_canary,
-                spawn_model.clone(),
-                spawn_provider_key.clone(),
-                spawn_route_api_method.clone(),
+                selection,
                 spawn_effort.clone(),
                 Some(Arc::clone(mcp_pool)),
                 Some(req_session_id.to_string()),

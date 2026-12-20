@@ -1,5 +1,7 @@
 #[path = "remote_events_reload_04/debug_frames.rs"]
 mod debug_frames;
+#[path = "remote_events_reload_04/guardrail_reroute.rs"]
+mod guardrail_reroute;
 
 fn test_pending_remote_message(
     content: &str,
@@ -124,8 +126,15 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
 #[test]
 fn hosted_turn_uncertainty_does_not_replay_pending_input() {
     for message in [
+        "hosted turn outcome unknown: could not verify original turn result: error sending request for url (https://example.org/sessions/private-id/turns/123/result): client",
+        "hosted turn outcome unknown: turn stream interrupted: https://example.org/sessions/private-id",
+        "hosted turn outcome unknown: turn stream ended without a result",
+        "hosted turn outcome unknown: turn stream interrupted: tool outcome unknown: SDK callback timed out",
+        "tool outcome unknown: SDK callback timed out after 120s. HTTP 429",
         "hosted turn outcome unknown: lost submission response",
         "turn failed (409 Conflict): session already has an active turn",
+        "turn failed (409 Conflict): session already owned or unavailable",
+        "turn failed (409 Conflict): invalid or unavailable handoff",
     ] {
         let mut app = create_test_app();
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -133,20 +142,169 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
         app.rate_limit_pending_message =
             Some(test_pending_remote_message("original", true, true, 0));
+        let before = app.display_messages().len();
         app.handle_server_event(
             crate::protocol::ServerEvent::Error {
                 id: 11,
                 message: message.to_string(),
+                retry_after_secs: Some(5),
+            },
+            &mut remote,
+        );
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        let messages = app.display_messages();
+        let notices = &messages[before..];
+        if message.contains("private-id") || message.ends_with("without a result") {
+            assert_eq!(notices.len(), 1);
+            let text = &notices[0].content;
+            assert!(text.contains("Could not confirm"));
+            assert!(text.contains("did not resend"));
+            assert!(!text.contains("https://") && !text.contains("private-id"));
+        } else {
+            assert!(notices.iter().any(|m| m.content.contains(message)));
+        }
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Check the session"))
+        );
+    }
+}
+
+#[test]
+fn hosted_terminal_failure_is_not_a_whole_turn_retry_or_poke_off() {
+    for marker in [
+        crate::network_retry::HOSTED_NO_REPLAY,
+        crate::network_retry::HOSTED_RETRIES_EXHAUSTED,
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.auto_poke_incomplete_todos = true;
+        app.auto_poke_default_on = true;
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.handle_server_event(crate::protocol::ServerEvent::Error {
+            id: 11,
+            message: format!("turn failed (429 Too Many Requests): turn execution or persistence failed: {marker} connection reset"),
+            retry_after_secs: Some(1),
+        }, &mut remote);
+        assert!(app.auto_poke_default_on && app.auto_poke_incomplete_todos);
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert_eq!(app.input, "original");
+    }
+}
+
+#[test]
+fn committed_inference_cannot_start_payload_context_or_account_recovery() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for reason in [
+        "413 Payload Too Large",
+        "context_length_exceeded: prompt is too long",
+        "429 Too Many Requests",
+    ] {
+        let mut app = create_test_app();
+        let error = format!("{}: {reason}", crate::network_retry::INFERENCE_NO_REPLAY);
+        assert!(!is_request_payload_too_large_error(&error));
+        assert!(!is_context_limit_error(&error));
+        assert!(!app.offer_fallback_after_error(&error));
+        app.last_submitted_input = Some("original".into());
+        app.queued_messages.push("user follow-up".into());
+        app.handle_turn_error(error);
+        assert_eq!(app.input, "original");
+        assert_eq!(app.queued_messages, ["user follow-up"]);
+        assert!(app.pending_provider_failover.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert!(app.rate_limit_reset.is_none());
+    }
+}
+
+#[test]
+fn hosted_stop_and_failed_vault_repair_restore_input_without_replay() {
+    for message in [
+        "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted inference retries exhausted: connection reset by peer",
+        "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled",
+        "The selected account is missing from the cloud vault. Check /login.",
+        "No AI provider account is signed in on this machine.",
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: message.into(),
+                retry_after_secs: None,
+            },
+            &mut remote,
+        );
+        assert_eq!(app.input, "original");
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+    }
+}
+
+#[test]
+fn hosted_route_rejection_explains_receipt_and_never_replays_the_same_route() {
+    for (status, detail, hint) in [
+        (
+            "409 Conflict",
+            "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model.",
+            "automatic pool",
+        ),
+        (
+            "409 Conflict",
+            "selected serverless account is cooling down",
+            "temporarily unavailable",
+        ),
+        (
+            "429 Too Many Requests",
+            "selected serverless account has exhausted its usage quota",
+            "out of quota",
+        ),
+        (
+            "502 Bad Gateway",
+            r#"OpenAI API error 400 Bad Request: {"detail":"The model is not supported when using Codex with a ChatGPT account."}"#,
+            "cannot use",
+        ),
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.auto_poke_incomplete_todos = true;
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: format!(
+                    "turn failed ({status}): turn execution or persistence failed: {detail}"
+                ),
                 retry_after_secs: None,
             },
             &mut remote,
         );
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
+        assert!(!app.auto_poke_incomplete_todos);
         assert!(
             app.display_messages()
                 .iter()
-                .any(|m| m.content.contains("Check the session"))
+                .any(|m| m.content.contains("received your message")
+                    && m.content.contains(hint)
+                    && m.content.contains("/model")),
+            "{detail}"
         );
     }
 }
@@ -259,9 +417,9 @@ fn test_remote_non_retryable_error_gets_short_auto_poke_retry() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         0,
@@ -322,9 +480,9 @@ fn test_remote_non_retryable_error_stops_auto_poke_after_short_retry_budget() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         2,
@@ -364,7 +522,7 @@ fn test_remote_fatal_model_endpoint_error_fails_fast_without_retry_budget() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message("continue", true, true, 0));
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
@@ -410,9 +568,9 @@ fn test_remote_connectivity_error_waits_for_network_with_bounded_retry_budget() 
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         0,
@@ -469,7 +627,7 @@ fn test_remote_connectivity_error_without_auto_retry_still_waits_for_network() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
         "Continue working on the task.",
         true,
@@ -536,161 +694,6 @@ fn test_schedule_pending_remote_retry_respects_retry_limit() {
 /// A provider guardrail refusal (e.g. Anthropic stop_reason "refusal") should
 /// arm a one-keypress reroute offer to claude-opus-4-8, carrying the refused
 /// payload so accepting the offer resends it on the stronger route.
-#[test]
-fn test_provider_guardrail_event_offers_opus_reroute_with_resend_payload() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.remote_provider_name = Some("OpenAI".to_string());
-    app.remote_provider_model = Some("gpt-5.5".to_string());
-    app.remote_model_options = vec![
-        openai_oauth_route("gpt-5.5"),
-        claude_oauth_route("claude-sonnet-4"),
-        claude_oauth_route("claude-opus-4-8"),
-    ];
-    app.rate_limit_pending_message =
-        Some(test_pending_remote_message("please help", false, false, 0));
-    app.last_submitted_input = Some("please help".to_string());
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::ProviderGuardrail {
-            stop_reason: Some("refusal".to_string()),
-            message: "Provider guardrail stopped the response (stop_reason: refusal). The model declined to answer this request.".to_string(),
-        },
-        &mut remote,
-    );
-
-    let offer = app
-        .pending_fallback_offer
-        .as_ref()
-        .expect("guardrail event should arm a reroute offer");
-    assert_eq!(offer.selection.model, "claude-opus-4-8");
-    assert_eq!(offer.selection.provider_label, "Anthropic");
-    let resend = offer
-        .remote_resend
-        .as_ref()
-        .expect("offer should capture the refused payload for resend");
-    assert_eq!(resend.content, "please help");
-    assert!(
-        app.display_messages()
-            .iter()
-            .any(|m| m.role == "system" && m.content.contains("Reroute available")),
-        "reroute offer message should be shown"
-    );
-    assert!(
-        app.display_messages()
-            .iter()
-            .any(|m| m.role == "system" && m.content.contains("[guardrail]")),
-        "guardrail notice itself should still be shown"
-    );
-}
-
-/// The reroute offer must prefer native Anthropic auth over aggregator routes
-/// that also expose claude-opus-4-8.
-#[test]
-fn test_guardrail_reroute_prefers_native_anthropic_route() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.remote_provider_name = Some("OpenAI".to_string());
-    app.remote_provider_model = Some("gpt-5.5".to_string());
-    app.remote_model_options = vec![
-        openai_oauth_route("gpt-5.5"),
-        crate::provider::ModelRoute {
-            model: "claude-opus-4-8".to_string(),
-            provider: "OpenRouter".to_string(),
-            api_method: "openrouter".to_string(),
-            available: true,
-            detail: String::new(),
-            usage: None,
-            cheapness: None,
-        },
-        claude_oauth_route("claude-opus-4-8"),
-    ];
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::ProviderGuardrail {
-            stop_reason: Some("refusal".to_string()),
-            message: "refused".to_string(),
-        },
-        &mut remote,
-    );
-
-    let offer = app
-        .pending_fallback_offer
-        .as_ref()
-        .expect("guardrail event should arm a reroute offer");
-    assert_eq!(offer.selection.provider_label, "Anthropic");
-    assert_eq!(offer.selection.api_method, "claude-oauth");
-}
-
-/// No reroute offer when the session is already on claude-opus-4-8: there is
-/// nothing stronger to hop to, so only the guardrail notice should appear.
-#[test]
-fn test_guardrail_reroute_not_offered_when_already_on_opus() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.remote_provider_name = Some("Anthropic".to_string());
-    app.remote_provider_model = Some("claude-opus-4-8".to_string());
-    app.remote_model_options = vec![
-        claude_oauth_route("claude-opus-4-8"),
-        claude_oauth_route("claude-sonnet-4"),
-    ];
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::ProviderGuardrail {
-            stop_reason: Some("refusal".to_string()),
-            message: "refused".to_string(),
-        },
-        &mut remote,
-    );
-
-    assert!(
-        app.pending_fallback_offer.is_none(),
-        "no reroute offer when already on the reroute target"
-    );
-    assert!(
-        app.display_messages()
-            .iter()
-            .any(|m| m.role == "system" && m.content.contains("[guardrail]")),
-        "guardrail notice should still be shown"
-    );
-}
-
-/// No reroute offer when no claude-opus-4-8 route exists in the catalog.
-#[test]
-fn test_guardrail_reroute_not_offered_without_opus_route() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.remote_provider_name = Some("OpenAI".to_string());
-    app.remote_provider_model = Some("gpt-5.5".to_string());
-    app.remote_model_options = vec![openai_oauth_route("gpt-5.5"), openai_oauth_route("gpt-5.4")];
-
-    app.handle_server_event(
-        crate::protocol::ServerEvent::ProviderGuardrail {
-            stop_reason: Some("refusal".to_string()),
-            message: "refused".to_string(),
-        },
-        &mut remote,
-    );
-
-    assert!(app.pending_fallback_offer.is_none());
-}
-
 #[test]
 fn test_info_widget_data_includes_connection_type() {
     let mut app = create_test_app();
@@ -1196,7 +1199,7 @@ fn test_info_widget_remote_opencode_shows_cost_based_usage() {
         usage.provider,
         crate::tui::info_widget::UsageProvider::CostBased
     );
-    assert!(usage.available);
+    assert!(!usage.available, "tokens alone are not a price");
     assert_eq!(usage.input_tokens, 12_000);
     assert_eq!(usage.output_tokens, 3_400);
 }
@@ -1321,152 +1324,8 @@ fn test_info_widget_remote_openai_uses_explicit_route_when_credential_is_missing
     );
 }
 
-#[test]
-fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
-    let _guard = crate::storage::lock_test_env();
-    // Restore on unwind, not only on the success path: a mid-test assertion
-    // panic used to leave these vars cleared, poisoning concurrently running
-    // auth tests that read the same process env (openrouter/named-profile
-    // state) and turning this test into a cross-suite flake source.
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (key, value) in self.0.drain(..) {
-                if let Some(value) = value {
-                    crate::env::set_var(key, value);
-                } else {
-                    crate::env::remove_var(key);
-                }
-            }
-            crate::auth::AuthStatus::invalidate_cache();
-        }
-    }
-    let tracked_env = [
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
-        "JCODE_OPENROUTER_API_BASE",
-        "JCODE_OPENROUTER_PROVIDER_FEATURES",
-        "JCODE_OPENROUTER_TRANSPORT_STATE",
-        "JCODE_OPENROUTER_CACHE_NAMESPACE",
-        "JCODE_NAMED_PROVIDER_PROFILE",
-        "JCODE_PROVIDER_PROFILE_ACTIVE",
-        "JCODE_PROVIDER_PROFILE_NAME",
-    ];
-    let _restore = RestoreEnv(
-        tracked_env
-            .into_iter()
-            .map(|key| (key, jcode_env::var_os(key)))
-            .collect(),
-    );
-    for key in tracked_env {
-        crate::env::remove_var(key);
-    }
-
-    let cases = [
-        (
-            "claude-api",
-            "anthropic",
-            "claude-sonnet-4-6",
-            crate::tui::info_widget::AuthMethod::AnthropicApiKey,
-        ),
-        (
-            "openai-api",
-            "openai",
-            "gpt-5.4",
-            crate::tui::info_widget::AuthMethod::OpenAIApiKey,
-        ),
-        (
-            "openrouter",
-            "openrouter",
-            "anthropic/claude-sonnet-4",
-            crate::tui::info_widget::AuthMethod::OpenRouterApiKey,
-        ),
-        (
-            "openai-compatible",
-            "openrouter",
-            "direct-compatible-model",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-        (
-            "openai-compatible",
-            "cerebras",
-            "gpt-oss-120b",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-        (
-            "bedrock",
-            "bedrock",
-            "anthropic.claude-3-5-sonnet-20241022-v2:0",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-    ];
-
-    for (runtime_provider, provider_name, model, expected_auth) in cases {
-        crate::env::set_var("JCODE_RUNTIME_PROVIDER", runtime_provider);
-        crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
-        crate::auth::AuthStatus::invalidate_cache();
-
-        let mut app = create_named_provider_test_app(provider_name, model);
-        app.streaming.streaming_input_tokens = 1_000;
-        app.streaming.streaming_output_tokens = 1_000;
-        app.token_accounting.total_input_tokens = 12_000;
-        app.token_accounting.total_output_tokens = 3_400;
-        app.update_cost_impl();
-
-        assert!(
-            app.cost.total_cost > 0.0,
-            "{runtime_provider} should accrue token cost"
-        );
-
-        let data = crate::tui::TuiState::info_widget_data(&app);
-        assert_eq!(data.auth_method, expected_auth);
-        let usage = data
-            .usage_info
-            .as_ref()
-            .expect("direct API runtime usage info");
-        assert_eq!(
-            usage.provider,
-            crate::tui::info_widget::UsageProvider::CostBased
-        );
-        assert_eq!(usage.input_tokens, 12_000);
-        assert_eq!(usage.output_tokens, 3_400);
-        assert!(usage.total_cost > 0.0);
-    }
-
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", "jcode");
-    crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
-    let mut app = create_named_provider_test_app("openrouter", "subscription-model");
-    app.streaming.streaming_input_tokens = 1_000;
-    app.streaming.streaming_output_tokens = 1_000;
-    app.token_accounting.total_input_tokens = 12_000;
-    app.token_accounting.total_output_tokens = 3_400;
-    app.update_cost_impl();
-    assert_eq!(app.cost.total_cost, 0.0);
-
-    let data = crate::tui::TuiState::info_widget_data(&app);
-    assert_eq!(
-        data.auth_method,
-        crate::tui::info_widget::AuthMethod::Unknown
-    );
-    assert!(data.usage_info.is_none());
-
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-compatible");
-    crate::env::set_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", "1");
-    let mut app = create_named_provider_test_app("openrouter", "local-model");
-    app.streaming.streaming_input_tokens = 1_000;
-    app.streaming.streaming_output_tokens = 1_000;
-    app.token_accounting.total_input_tokens = 12_000;
-    app.token_accounting.total_output_tokens = 3_400;
-    app.update_cost_impl();
-    assert_eq!(app.cost.total_cost, 0.0);
-
-    let data = crate::tui::TuiState::info_widget_data(&app);
-    assert_eq!(
-        data.auth_method,
-        crate::tui::info_widget::AuthMethod::Unknown
-    );
-    assert!(data.usage_info.is_none());
-}
+#[path = "remote_events_reload_04/direct_api_usage.rs"]
+mod direct_api_usage;
 
 #[test]
 fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
@@ -1493,6 +1352,10 @@ fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
     app.streaming.streaming_cache_read_tokens = Some(40_000); // served from cache
     app.streaming.streaming_cache_creation_tokens = Some(100_000); // written to cache (premium)
     app.streaming.streaming_output_tokens = 2_000;
+    app.cost.remote_call.cache_write_ttls = Some(crate::message::CacheWriteTtls {
+        five_minutes: 0,
+        one_hour: 100_000,
+    });
     app.update_cost_impl();
 
     // Expected:
@@ -1537,6 +1400,13 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     // One completed call with split-accounting cache telemetry.
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: Some(crate::message::CacheWriteTtls {
+                five_minutes: 0,
+                one_hour: 100_000,
+            }),
             effective_budget: None,
             input: 1_000,
             output: 2_000,
@@ -1566,6 +1436,10 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     oauth_app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 2_000,
@@ -1580,20 +1454,12 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
 
 #[test]
 fn test_resumed_session_seeds_cost_from_history_token_totals() {
-    // Reopening an older session restores token totals from history but never
-    // ran the live per-call cost path, so the cost widget showed $0. The resume
-    // path must price the restored totals once to seed total_cost.
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-
     let mut app = create_test_app();
     app.is_remote = true;
-    app.remote_provider_name = Some("Claude".to_string());
-    app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
+    app.remote_provider_name = Some("Claude".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
-    crate::provider::anthropic::set_cache_ttl_1h(true);
-
-    let totals = crate::protocol::TokenUsageTotals {
+    let mut totals = crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(141_000),
         messages_with_token_usage: 3,
         input_tokens: 1_000,
@@ -1601,33 +1467,27 @@ fn test_resumed_session_seeds_cost_from_history_token_totals() {
         cache_reported_input_tokens: 1_000,
         cache_read_input_tokens: 40_000,
         cache_creation_input_tokens: 100_000,
+        ..Default::default()
     };
     app.seed_cost_from_history_totals(&totals);
-
-    // Same split-accounting math as the live-call test above.
-    let expected = 0.003 + 0.030 + 0.012 + 0.600;
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "resumed session cost should be seeded to ~${expected:.4}, got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // Idempotent: a repeated history snapshot must not double the cost.
+    assert!(app.cost.incomplete, "no repricing of legacy aggregates");
+    totals.metered_cost_nanos = Some(153_000_000);
+    for credential in [
+        jcode_provider_core::ResolvedCredential::ApiKey,
+        jcode_provider_core::ResolvedCredential::Oauth,
+    ] {
+        app.remote_resolved_credential = Some(credential);
+        app.seed_cost_from_history_totals(&totals);
+        assert_eq!(
+            app.cost.total_cost, 0.153,
+            "a route switch cannot rewrite the past"
+        );
+        assert!(!app.cost.incomplete);
+    }
+    totals.metered_cost_nanos = Some(0);
     app.seed_cost_from_history_totals(&totals);
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "re-seeding must overwrite (not accrue), got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // OAuth subscription sessions are not metered per token; cost stays $0.
-    let mut oauth_app = create_test_app();
-    oauth_app.is_remote = true;
-    oauth_app.remote_provider_name = Some("Claude".to_string());
-    oauth_app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
-    oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
-    oauth_app.seed_cost_from_history_totals(&totals);
-    assert_eq!(oauth_app.cost.total_cost, 0.0);
+    assert!(app.cost.priced && !app.cost.incomplete);
+    assert_eq!(app.cost.total_cost, 0.0);
 }
 
 #[test]
@@ -1645,22 +1505,16 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.remote_provider_model = Some("claude-opus-4-6".to_string());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
 
-    // Each TokenUsage below simulates a separate completed API call, so reset
-    // the per-call usage bookkeeping between them (a real session does this at
-    // call start).
-    let reset_call_state = |app: &mut App| {
-        app.kv_cache.current_api_usage_recorded = false;
-        app.streaming.streaming_input_tokens = 0;
-        app.streaming.streaming_output_tokens = 0;
-        app.streaming.streaming_cache_read_tokens = None;
-        app.streaming.streaming_cache_creation_tokens = None;
-    };
-
+    // Each TokenUsage below simulates a separate provider request.
     // Standard tier first: 1k in / 1k out = $0.005 + $0.025 = $0.030.
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,
@@ -1677,9 +1531,13 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 
     // Fast mode on: same usage now bills $0.030 + $0.150 = $0.180.
     app.remote_service_tier = Some("auto".to_string());
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,
@@ -1696,10 +1554,14 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 
     // Fast mode off again: pricing drops back to standard rates.
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,

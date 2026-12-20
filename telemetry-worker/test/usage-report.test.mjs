@@ -9,6 +9,69 @@ function body(extra = {}) { return { id: "install-a", event: "usage_report", eve
 function d1(db) { return { prepare(statement) { const execute = (values) => ({ async run() { const r = db.prepare(statement).run(...values.map((value) => value instanceof ArrayBuffer ? new Uint8Array(value) : value)); return { meta: { changes: Number(r.changes) } }; }, async all() { return { results: db.prepare(statement).all(...values) }; } }); return { ...execute([]), bind: (...values) => execute(values) }; } }; }
 async function ingest(db, value, extra = {}, path = "/v1/event") { const response = await worker.fetch(new Request(`https://example.test${path}`, { method: "POST", body: JSON.stringify(value) }), { DB: d1(db), ...extra }, {}); return { status: response.status, ...await response.json() }; }
 const usage = (db) => db.prepare("SELECT * FROM daily_model_usage").all();
+
+test("lifecycle token counters preserve unknown, measured zero and partial evidence in D1", async (t) => {
+  const db = database();
+  t.after(() => db.close());
+  const base = { id: "install-a", session_id: "session-a", version: "test", os: "linux", arch: "x64" };
+  const counters = db.prepare(`SELECT input_tokens, output_tokens, cache_read_input_tokens,
+    cache_creation_input_tokens, total_tokens FROM events WHERE event_id = ?`);
+  const turn = db.prepare("SELECT input_tokens, output_tokens, total_tokens FROM turn_details WHERE event_id = ?");
+  const unknown = [null, null, null, null, null];
+  const cases = [
+    ["absent", {}, unknown],
+    ["measured", { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0, total_tokens: 0 }, [0, 0, 0, 0, 0]],
+    ["partial", { input_tokens: 12, output_tokens: 0, cache_read_input_tokens: 5 }, [12, 0, 5, null, null]],
+    ["invalid", { input_tokens: -1, output_tokens: 0.5, cache_read_input_tokens: "3",
+      cache_creation_input_tokens: true, total_tokens: Number.MAX_SAFE_INTEGER + 1 }, unknown],
+    ["mixed", { input_tokens: null, output_tokens: {}, cache_read_input_tokens: [],
+      cache_creation_input_tokens: 4, total_tokens: 60_000_000 }, [null, null, null, 4, 60_000_000]],
+  ];
+  for (const event of ["turn_end", "session_end", "session_crash"]) {
+    for (const [label, fields, expected] of cases) {
+      const event_id = `${event}-${label}`;
+      assert.equal((await ingest(db, { ...base, event, event_id, ...fields })).durable, true, event_id);
+      assert.deepEqual(Object.values(counters.get(event_id)), expected, event_id);
+      if (event === "turn_end") {
+        assert.deepEqual(Object.values(turn.get(event_id)), [expected[0], expected[1], expected[4]], event_id);
+      }
+    }
+  }
+  // An older row written using schema defaults must not be rewritten on replay.
+  db.exec(`INSERT INTO events (telemetry_id, event, version, os, arch, event_id)
+    VALUES ('install-a', 'turn_end', 'old', 'linux', 'x64', 'historical')`);
+  await ingest(db, { ...base, event: "turn_end", event_id: "historical" });
+  assert.deepEqual(Object.values(counters.get("historical")), [0, 0, 0, 0, 0]);
+  assert.equal(turn.get("historical"), undefined);
+  assert.equal(db.prepare("SELECT count(*) n FROM usage_report_ledger").get().n, 0);
+});
+
+test("ingested silent and switched sessions cannot become covered legacy estimates", async (t) => {
+  const db = database();
+  t.after(() => db.close());
+  db.exec("INSERT INTO model_prices (model, price_kind, input_usd_per_mtok) VALUES ('m', 'catalog', 5)");
+  const event = { id: "install-a", event: "session_end", version: "test", os: "linux", arch: "x64",
+    model_end: "m", provider_end: "OpenAI" };
+  const measured = { input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0, total_tokens: 1_000_000 };
+  for (const [i, data] of [{}, measured, { ...measured, model_start: "other" },
+      { ...measured, provider_start: "Claude" }].entries()) {
+    assert.equal((await ingest(db, { ...event, ...data, event_id: `lifecycle-${i}` })).durable, true);
+  }
+  const [day] = db.prepare(sql("token-value-daily.sql")).all();
+  assert.equal(day.sessions, 4);
+  const headline = db.prepare(sql("token-value.sql")).all().find(r => r.bucket === "last_24h");
+  for (const row of [day, headline]) {
+    assert.equal(row.tokens, 3_000_000);
+    assert.equal(row.incomplete_sessions, 1);
+    assert.equal(row.unpriced_tokens, 2_000_000);
+    assert.equal(row.usd ?? row.usd_value, 5);
+    assert.equal(row.panel ? row.priced_token_pct : row.priced_pct, null);
+  }
+  assert.deepEqual(db.prepare(sql("model-usage.sql")).all(), []);
+});
+
 test("response model drives rollup while coarse attribution and firehose retain alias", async () => {
   const db = database();
   const points = [];

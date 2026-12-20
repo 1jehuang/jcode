@@ -15,8 +15,10 @@ pub(super) fn split_machine(machine: Option<String>) -> (Option<String>, Option<
 }
 
 /// Draw the badge at the left edge of `area` and return the remaining area.
-pub(super) fn render(frame: &mut Frame, label: &str, area: Rect) -> Rect {
-    let badge = overscroll_serverless_badge(label, area.width as usize / 3);
+pub(super) fn render(frame: &mut Frame, label: &str, area: Rect, route_width: usize) -> Rect {
+    let width = usize::from(area.width);
+    let room = width.saturating_sub(route_width + 2);
+    let badge = overscroll_serverless_badge(label, room.min(width / 3));
     let badge_width = badge.iter().map(|s| s.width()).sum::<usize>() as u16;
     if badge_width == 0 || badge_width >= area.width {
         return area;
@@ -38,7 +40,7 @@ pub(super) fn render(frame: &mut Frame, label: &str, area: Rect) -> Rect {
 fn overscroll_serverless_badge(label: &str, max_width: usize) -> Vec<Span<'static>> {
     let icon = Style::default().fg(rgb(142, 134, 178));
     let text = Style::default().fg(rgb(162, 154, 194));
-    if max_width < 2 {
+    if max_width == 0 {
         return Vec::new();
     }
     let room = max_width.saturating_sub(2);

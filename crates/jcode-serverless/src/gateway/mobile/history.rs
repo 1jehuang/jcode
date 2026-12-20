@@ -1,0 +1,271 @@
+//! Project only displayable native messages. Provider context, thinking blocks,
+//! checkpoint data, and credentials never become fields of a history reply.
+
+use super::valid_media;
+use crate::gateway::turns::StoredTranscript;
+use jcode_harness_api::{
+    ApiEvent, HistoryMessage, HistoryTool, RenderedImage, RenderedImageAnchor, RenderedImageSource,
+    transcript::user_prompt_text,
+};
+use jcode_message_types::ContentBlock;
+use serde_json::Value;
+use std::collections::HashMap;
+
+// The transport caps the entire JSON envelope at 32 MiB.
+const HISTORY_BYTES: usize = 30 * 1024 * 1024;
+const SUMMARY_PREFIX: &str = "## Previous Conversation Summary\n\n";
+
+pub(super) fn visible_prompt(text: &str) -> Option<&str> {
+    user_prompt_text(text).filter(|text| !text.starts_with(SUMMARY_PREFIX))
+}
+
+struct Row {
+    message: HistoryMessage,
+    media: Vec<(String, String)>,
+}
+
+impl Row {
+    fn new(role: &str, content: String, tool: Option<HistoryTool>) -> Self {
+        Self {
+            message: HistoryMessage {
+                role: role.into(),
+                content,
+                tool,
+                response_stats: None,
+            },
+            media: Vec::new(),
+        }
+    }
+}
+
+fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
+    let mut rows = Vec::new();
+    let mut calls = HashMap::new();
+    let mut compacted = false;
+    for mut message in history {
+        let user = match message["role"].as_str() {
+            Some("user") => true,
+            Some("assistant") => false,
+            _ => continue,
+        };
+        if let Some(role) = message["display_role"].as_str()
+            && !matches!(role, "user" | "jarvis_user" | "assistant" | "tool")
+        {
+            continue;
+        }
+        let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let mut text = Vec::new();
+        let mut media = Vec::new();
+        let mut result = None;
+        for block in blocks.drain(..) {
+            // Skip unknown provider blocks individually. Never render a whole
+            // native message or a tool-use block's private signature as text.
+            let Ok(block) = serde_json::from_value::<ContentBlock>(block) else {
+                continue;
+            };
+            match block {
+                ContentBlock::OpenAICompaction { .. } => compacted = true,
+                ContentBlock::Text { text: part, .. } if result.is_none() => text.push(part),
+                ContentBlock::ToolUse {
+                    id,
+                    name,
+                    mut input,
+                    ..
+                } if !user => {
+                    crate::gateway::session_index::redact_replay(&mut input);
+                    calls.insert(id.clone(), HistoryTool { id, name, input });
+                }
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } if user => {
+                    result = Some(rows.len());
+                    if let Some(tool) = calls.remove(&tool_use_id) {
+                        rows.push(Row::new("tool", content, Some(tool)));
+                    }
+                }
+                ContentBlock::Image { media_type, data }
+                | ContentBlock::Video { media_type, data }
+                    if user =>
+                {
+                    if let Some(index) = result {
+                        if let Some(row) = rows.get_mut(index) {
+                            row.media.push((media_type, data));
+                        }
+                    } else {
+                        media.push((media_type, data));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if result.is_some() {
+            continue;
+        }
+        let text = text.join("\n");
+        if user {
+            compacted |= text.starts_with(SUMMARY_PREFIX);
+            let Some(text) = visible_prompt(&text) else {
+                continue;
+            };
+            if text
+                .trim()
+                .starts_with("[Attached image associated with the preceding tool result:")
+            {
+                if let Some(row) = rows.last_mut().filter(|r| r.message.tool.is_some()) {
+                    row.media.extend(media);
+                }
+                continue;
+            }
+            if text.trim().is_empty() && media.is_empty() {
+                continue;
+            }
+            // Empty rows are discarded by the mobile reducer, including their images.
+            let prompt = if text.trim().is_empty() {
+                "[Attachment]"
+            } else {
+                text
+            };
+            let mut row = Row::new("user", prompt.to_owned(), None);
+            row.media = media;
+            rows.push(row);
+        } else if !text.trim().is_empty() {
+            rows.push(Row::new("assistant", text, None));
+        }
+    }
+    (rows, compacted)
+}
+
+fn display_rows(saved: StoredTranscript) -> Vec<Row> {
+    let native = saved
+        .context
+        .map(|c| c.history)
+        .filter(|h| !h.is_empty())
+        .or(saved.relay_history.filter(|h| !h.is_empty()));
+    let legacy = native.is_none();
+    let (tail, compacted) = native.map(native_rows).unwrap_or_default();
+    // Compaction replaces the prefix with a private model summary. Recover
+    // preceding display pairs only where the retained tail has a clear start.
+    let prefix = if legacy || (compacted && tail.is_empty()) {
+        saved.turns.len()
+    } else if compacted && let Some(first) = tail.first().filter(|row| row.message.role == "user") {
+        saved
+            .turns
+            .iter()
+            .position(|t| visible_prompt(&t.prompt) == Some(first.message.content.as_str()))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    if prefix == 0 {
+        return tail;
+    }
+    let mut rows = Vec::new();
+    for turn in saved.turns.into_iter().take(prefix) {
+        if let Some(prompt) = visible_prompt(&turn.prompt).filter(|s| !s.trim().is_empty()) {
+            rows.push(Row::new("user", prompt.to_owned(), None));
+        }
+        if !turn.response.trim().is_empty() {
+            rows.push(Row::new("assistant", turn.response, None));
+        }
+    }
+    rows.extend(tail);
+    rows
+}
+
+fn window(rows: &mut Vec<Row>, limit: usize, mut budget: usize) {
+    // Bill the actual escaped JSON for text and tool arguments. Only decode
+    // media inside the visible window, preferring the most recent prompts.
+    let mut first = rows.len();
+    let mut remaining_images = 128;
+    for row in rows.iter_mut().rev().take(limit) {
+        let Ok(message) = serde_json::to_vec(&row.message) else {
+            break;
+        };
+        if message.len() >= budget {
+            break;
+        }
+        budget -= message.len() + 1;
+        first -= 1;
+        // Base64 is JSON-safe. Allow for the image fields and worst-case
+        // escaping of a repeated tool name and call ID on each image.
+        let overhead = 512
+            + row
+                .message
+                .tool
+                .as_ref()
+                .map_or(0, |t| 6 * (t.name.len() + t.id.len()));
+        row.media.retain(|(kind, data)| {
+            let bytes = overhead + data.len();
+            if remaining_images == 0 || bytes > budget || !valid_media(kind, data) {
+                return false;
+            }
+            remaining_images -= 1;
+            budget -= bytes;
+            true
+        });
+    }
+    rows.drain(..first);
+}
+
+pub(super) fn event(session_id: String, saved: StoredTranscript, limit: usize) -> ApiEvent {
+    let mut rows = display_rows(saved);
+    // Apply the window before assigning zero-based prompt ordinals and tool
+    // boundaries so a peek cannot attach a photo to a different message.
+    window(&mut rows, limit, HISTORY_BYTES);
+    let mut messages = Vec::with_capacity(rows.len());
+    let mut images = Vec::new();
+    let mut ordinal = 0;
+    for Row { message, media } in rows {
+        for (media_type, data) in media {
+            let (source, anchor, history_message_index) = if let Some(tool) = &message.tool {
+                (
+                    RenderedImageSource::ToolResult {
+                        tool_name: tool.name.clone(),
+                    },
+                    RenderedImageAnchor::ToolCall {
+                        id: tool.id.clone(),
+                    },
+                    Some(messages.len() + 1),
+                )
+            } else {
+                (
+                    RenderedImageSource::UserInput,
+                    RenderedImageAnchor::UserPrompt { ordinal },
+                    None,
+                )
+            };
+            images.push(RenderedImage {
+                media_type,
+                data,
+                label: None,
+                source,
+                anchor: Some(anchor),
+                history_message_index,
+            });
+        }
+        ordinal += usize::from(message.role == "user");
+        messages.push(message);
+    }
+    ApiEvent::History {
+        session_id,
+        messages,
+        images,
+    }
+}
+
+#[test]
+fn history_budget_counts_escaped_json_and_keeps_newest_media() {
+    let mut latest = Row::new("user", "tail".into(), None);
+    latest.media.push(("image/png".into(), "AQID".into()));
+    let mut rows = vec![Row::new("assistant", "\0".repeat(128), None), latest];
+    window(&mut rows, 10, 800);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].media.len(), 1);
+    window(&mut rows, 10, 100);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].media.is_empty());
+}

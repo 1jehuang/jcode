@@ -11,7 +11,7 @@ fn local_tool_registration_error_is_visible_without_settling_active_turn() {
     app.is_processing = true;
     app.current_message_id = Some(99);
     app.input = "unsent draft".into();
-    remote.local_tools_request = Some(42);
+    remote.local_tools_request = Some((42, false));
     assert!(handle_server_event(
         &mut app,
         ServerEvent::Error {
@@ -33,7 +33,7 @@ fn local_tool_registration_error_is_visible_without_settling_active_turn() {
             .content
             .contains("registration failed")
     );
-    remote.local_tools_request = Some(43);
+    remote.local_tools_request = Some((43, false));
     assert!(!handle_server_event(
         &mut app,
         ServerEvent::Ack { id: 43 },
