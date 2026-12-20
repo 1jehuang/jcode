@@ -275,8 +275,25 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
     );
     assert_eq!(rows, [both.clone()]);
     // Even a malformed switch cannot leave tools pointing at the laptop.
-    let (missing, _) = turn("alice", &alice, vec![select("desk"), select(""), read()]).await?;
-    assert!(missing.contains("No execution environment") && !missing.contains("from-alice-device"));
+    for invalid in [
+        select(""),
+        (
+            "env",
+            json!({"action":"switch","name":"only-alice","timeout_seconds":1}),
+        ),
+        (
+            "env",
+            json!({"action":"switch","name":"only-alice","operation":"connect"}),
+        ),
+        ("env", json!({"action":"sandbox","name":"desk"})),
+    ] {
+        let (missing, rows) = turn("alice", &alice, vec![select("desk"), invalid, read()]).await?;
+        assert!(
+            missing.contains("No execution environment") && !missing.contains("from-alice-device"),
+            "{missing}"
+        );
+        assert_eq!(rows.last(), Some(&both), "bad arguments are not a visit");
+    }
     let (_, rows) = turn("alice", &alice, vec![sandbox()]).await?;
     assert_eq!(rows.last(), Some(&both));
     let (cold, _) = turn("alice", &alice, vec![("bash", json!({"command":"pwd"}))]).await?;
