@@ -55,11 +55,31 @@ async fn initial_upload(phone: bool, delay: Duration) -> Vec<usize> {
     .await
     .unwrap();
     let elapsed = start.elapsed();
-    assert_eq!(pass.unwrap().messages_uploaded, 672);
+    assert_eq!(
+        pass.unwrap(),
+        SyncReport {
+            sessions_uploaded: 1,
+            messages_uploaded: 672,
+            errors: 0,
+        }
+    );
     assert_eq!(load_state().sessions[&session.id].uploaded, 672);
-    assert_eq!(take_phone_upload_hint(), phone);
+    assert_eq!(
+        take_phone_upload_hint(),
+        phone && session_source() == "local"
+    );
     eprintln!("phone={phone} chunks={chunks:?} bytes={bytes} delay={delay:?} elapsed={elapsed:?}");
     chunks
+}
+
+#[tokio::test]
+async fn only_initial_local_phone_uploads_use_the_full_row_limit() {
+    let _lock = storage::lock_test_env();
+    let ordinary = [200, 200, 200, 72];
+    assert_eq!(initial_upload(false, Duration::ZERO).await, ordinary);
+    assert_eq!(initial_upload(true, Duration::ZERO).await, [500, 172]);
+    let _cloud = EnvVarGuard::set("JCODE_CLOUD_MACHINE", "1");
+    assert_eq!(initial_upload(true, Duration::ZERO).await, ordinary);
 }
 
 #[tokio::test]

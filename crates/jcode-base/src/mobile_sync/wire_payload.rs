@@ -134,15 +134,13 @@ pub(super) fn wire_range(
         })
 }
 
-pub(super) fn message_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {
+pub(super) fn message_chunks(messages: &[WireMessage], row_limit: usize) -> Vec<&[WireMessage]> {
     let mut chunks = Vec::new();
     let mut start = 0;
     let mut bytes = 0;
     for (index, message) in messages.iter().enumerate() {
         let size = serialized_byte_len(message).unwrap_or(0);
-        if index > start
-            && (bytes + size > 3 * 1024 * 1024 || index - start >= MAX_MESSAGES_PER_UPLOAD)
-        {
+        if index > start && (bytes + size > 3 * 1024 * 1024 || index - start >= row_limit) {
             chunks.push(&messages[start..index]);
             start = index;
             bytes = 0;

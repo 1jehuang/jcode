@@ -71,8 +71,13 @@ fn enable_fixture(home: &Path, listener: &TcpListener) -> [EnvVarGuard; 3] {
 }
 
 fn fixture(id: &str, count: usize) -> Session {
+    fixture_with_origin(id, count, false)
+}
+
+fn fixture_with_origin(id: &str, count: usize, phone: bool) -> Session {
     let mut session = Session::create_with_id(id.into(), None, Some(id.into()));
     session.is_debug = false;
+    session.created_from_phone = phone;
     for index in 0..count {
         session.add_message(
             Role::User,
@@ -803,26 +808,33 @@ async fn retry_skips_only_verified_acknowledged_chunks_and_never_commits_partial
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let _env = enable_fixture(home.path(), &listener);
     let client = reqwest::Client::new();
-    for (id, rewrite) in [("append", false), ("rewrite", true)] {
-        let mut session = fixture(id, MAX_MESSAGES_PER_UPLOAD + 1);
+    for (id, rewrite, phone) in [
+        ("append", false, false),
+        ("rewrite", true, false),
+        ("phone-append", false, true),
+        ("phone-rewrite", true, true),
+    ] {
+        let limit = if phone { 500 } else { 200 };
+        let mut session = fixture_with_origin(id, limit + 1, phone);
         timeout(Duration::from_secs(5), async {
             let (first, ()) = tokio::join!(sync_pass(&client, false), async {
                 let (chunk, body) = upload_fixture(&listener, id).await;
                 assert_eq!(body["messages"][0]["seq"], 0);
                 respond(chunk, "200 OK", "{}").await;
                 let (tail, body) = upload_fixture(&listener, id).await;
-                assert_eq!(body["messages"][0]["seq"], MAX_MESSAGES_PER_UPLOAD);
+                assert_eq!(body["messages"][0]["seq"], limit);
                 respond(tail, "503 Unavailable", "{}").await;
             });
             assert_eq!(
                 first.unwrap(),
                 SyncReport {
                     sessions_uploaded: 0,
-                    messages_uploaded: MAX_MESSAGES_PER_UPLOAD,
+                    messages_uploaded: limit,
                     errors: 1
                 }
             );
             assert!(!load_state().sessions.contains_key(id));
+            assert!(!take_phone_upload_hint());
             if rewrite {
                 let mut messages = session.messages.clone();
                 messages[0].content = vec![ContentBlock::Text {
@@ -848,20 +860,17 @@ async fn retry_skips_only_verified_acknowledged_chunks_and_never_commits_partial
                     respond(chunk, "200 OK", "{}").await;
                 }
                 let (tail, body) = upload_fixture(&listener, id).await;
-                assert_eq!(body["messages"][0]["seq"], MAX_MESSAGES_PER_UPLOAD);
+                assert_eq!(body["messages"][0]["seq"], limit);
                 assert_eq!(body["messages"][1]["text"], "latest");
                 respond(tail, "200 OK", "{}").await;
             });
             assert_eq!(
                 retry.unwrap().messages_uploaded,
-                if rewrite {
-                    MAX_MESSAGES_PER_UPLOAD + 2
-                } else {
-                    2
-                }
+                if rewrite { limit + 2 } else { 2 }
             );
+            assert_eq!(take_phone_upload_hint(), phone);
             let progress = load_state().sessions[id].clone();
-            assert_eq!(progress.uploaded, MAX_MESSAGES_PER_UPLOAD + 2);
+            assert_eq!(progress.uploaded, limit + 2);
             assert_eq!(
                 progress.fingerprint,
                 Some(wire_fingerprint(

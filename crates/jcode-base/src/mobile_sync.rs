@@ -67,6 +67,9 @@ pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
 /// other replayed system text is eligible for mobile publication.
 pub const AUTO_ACCOUNT_ENABLED: &str = "Automatic account switching enabled.\nSend your next message to continue. No previous message was resent.";
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
+// A new phone fork waits for every chunk before its first presence hint.
+// Use the API's full row allowance there, keeping the same byte budget.
+const MAX_INITIAL_PHONE_MESSAGES_PER_UPLOAD: usize = 500;
 const MAX_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 // The 3 MiB message budget leaves room for four JSON-escaped metadata
 // fields (up to six bytes per input byte), todos, delimiters and counters.
