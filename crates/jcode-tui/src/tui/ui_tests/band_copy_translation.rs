@@ -10,9 +10,8 @@ fn single_line_frame(lines: &[&str]) -> Arc<PreparedChatFrame> {
             .iter()
             .map(|text| Line::from(text.to_string()))
             .collect(),
-        wrapped_plain_lines: Arc::new(lines.iter().map(|text| text.to_string()).collect()),
         wrapped_copy_offsets: Arc::new(vec![0; lines.len()]),
-        raw_plain_lines: Arc::new(Vec::new()),
+        raw_plain_lines: Arc::new(lines.iter().map(|text| text.to_string()).collect()),
         wrapped_line_map: Arc::new(Vec::new()),
         wrapped_user_indices: Vec::new(),
         wrapped_user_prompt_starts: Vec::new(),

@@ -1931,7 +1931,7 @@ impl crate::tui::TuiState for App {
                 .cost
                 .total_cost
                 .is_finite()
-                .then_some(self.cost.total_cost)
+                .then_some(self.cost.total_cost as f32)
                 .filter(|cost| *cost > 0.0),
             avg_tokens_per_second: show_tps
                 .then(|| self.token_accounting.avg_tokens_per_second())

@@ -43,7 +43,7 @@ pub(super) fn copy_point_from_snapshot(
         return Some(crate::tui::CopySelectionPoint {
             pane: snapshot.pane,
             abs_line,
-            column: clamp_display_col(text, wide_col).max(copy_start),
+            column: clamp_display_col(&text, wide_col).max(copy_start),
         });
     }
 

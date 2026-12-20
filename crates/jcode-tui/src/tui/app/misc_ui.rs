@@ -441,7 +441,10 @@ impl App {
     }
 
     pub(super) fn compute_streaming_tps(&self) -> Option<f32> {
-        if self.streaming.streaming_tps_incomplete || self.cost.remote_call.tps_incomplete() {
+        if !crate::config::config().display.show_tps
+            || self.streaming.streaming_tps_incomplete
+            || self.cost.remote_call.tps_incomplete()
+        {
             return None;
         }
         let elapsed_secs = self.streaming.streaming_tps_observed_elapsed.as_secs_f32();

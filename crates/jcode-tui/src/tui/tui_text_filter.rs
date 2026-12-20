@@ -57,6 +57,13 @@ impl PickerEntry {
         // Include the pretty name so "opus 4.8" finds `claude-opus-4-8`.
         let pretty = crate::tui::app::helpers::model_names::pretty_known_model_family(name)
             .unwrap_or_default();
-        format!("{name} {pretty} {provider} {method} {detail}")
+        // The label is what the row shows, so it must also match here.
+        // Remote clients resolve it from the row's provider, not the
+        // daemon's profile env marker.
+        let configured_label = crate::tui::app::helpers::model_names::picker_model_display_name(
+            name,
+            route.map(|option| option.provider.as_str()),
+        );
+        format!("{name} {pretty} {configured_label} {provider} {method} {detail}")
     }
 }

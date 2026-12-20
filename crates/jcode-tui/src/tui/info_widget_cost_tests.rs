@@ -27,7 +27,7 @@ fn cost_based_usage_widgets_show_tokens_but_price_only_in_overscroll() {
     );
     assert!(expanded_text.contains("12.3K in + 678 out"));
 
-    let compact_text = lines_text(&render_usage_compact(&usage, 40, false));
+    let compact_text = lines_text(&render_usage_compact(&usage, 40, false, None));
     assert!(!compact_text.contains('$'));
     assert!(compact_text.contains("12.3K in + 678 out"));
 }
@@ -64,7 +64,7 @@ fn cost_based_usage_keeps_partial_and_unpriced_tokens_in_both_layouts() {
         let standalone = render_usage_widget(&data, inner);
         data.upstream_provider = Some("upstream".into());
         assert!(data.has_data_for(WidgetKind::Overview));
-        let overview = render_sections(&data, inner, None);
+        let overview = render_sections(&data, inner, 0);
         let layout = compute_page_layout(&data, 40, 8);
         assert_eq!(layout.max_page_height as usize, overview.len());
         for text in [lines_text(&standalone.all_lines()), lines_text(&overview)] {
