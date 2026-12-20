@@ -1,9 +1,8 @@
 use crate::session::GitState;
 use std::path::Path;
-use std::process::Command;
 
 pub(super) fn trace_enabled() -> bool {
-    match std::env::var("JCODE_TRACE") {
+    match jcode_env::var("JCODE_TRACE") {
         Ok(value) => {
             let value = value.trim();
             !value.is_empty() && value != "0" && value.to_lowercase() != "false"
@@ -27,7 +26,7 @@ pub(super) fn git_state_for_dir(dir: &Path) -> Option<GitState> {
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let output = jcode_env::command("git")
         .args(args)
         .current_dir(dir)
         .output()

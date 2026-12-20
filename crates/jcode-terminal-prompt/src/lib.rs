@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 //! Terminal login presentation for jcode clients.
 //!
 //! Masked secret entry and Unicode QR rendering are interactive terminal

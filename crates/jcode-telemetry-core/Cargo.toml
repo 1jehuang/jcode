@@ -9,6 +9,7 @@ name = "jcode_telemetry_core"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 jcode-build-meta = { path = "../jcode-build-meta" }
@@ -27,3 +28,6 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

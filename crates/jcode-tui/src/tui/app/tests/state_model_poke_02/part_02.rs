@@ -399,7 +399,7 @@ fn test_model_command_provider_suggestions_include_auto_for_normalized_bare_open
 #[test]
 fn test_remote_fallback_provider_suggestions_normalize_bare_openai_openrouter_routes() {
     with_temp_jcode_home(|| {
-        let prev_api_key = std::env::var_os("OPENROUTER_API_KEY");
+        let prev_api_key = jcode_env::var_os("OPENROUTER_API_KEY");
         crate::env::set_var("OPENROUTER_API_KEY", "test-openrouter-key");
         crate::auth::AuthStatus::invalidate_cache();
 

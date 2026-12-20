@@ -145,7 +145,7 @@ pub(crate) fn clients(session: &str, profiles: &[Profile]) -> Result<Vec<reqwest
 }
 
 fn daemon_env(key: &str) -> Option<String> {
-    match std::env::var(key) {
+    match jcode_env::var(key) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => {

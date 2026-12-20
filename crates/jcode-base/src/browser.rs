@@ -49,7 +49,7 @@ const REQUIRED_BRIDGE_ACTION_PROBES: &[(&str, &str)] = &[
 
 fn jcode_dir() -> PathBuf {
     storage::jcode_dir().unwrap_or_else(|_| {
-        dirs::home_dir()
+        jcode_env::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".jcode")
     })
@@ -128,7 +128,7 @@ fn save_browser_preference(kind: BrowserKind) {
 
 /// Which browser jcode should set up and launch.
 pub fn detect_target_browser() -> BrowserDetection {
-    let env = std::env::var("JCODE_BROWSER").ok();
+    let env = jcode_env::var("JCODE_BROWSER").ok();
     let env = env
         .as_deref()
         .filter(|v| !v.trim().is_empty() && *v != "auto");
@@ -196,7 +196,7 @@ pub use browser_update::{
 /// `FAB_BROWSER`. A user-set `FAB_BROWSER` (e.g. `helium` for a fork jcode does
 /// not know) is left alone.
 pub fn apply_bridge_browser_env<C: BridgeEnv>(command: &mut C, browser: Option<&str>) {
-    if std::env::var_os("FAB_BROWSER").is_some() {
+    if jcode_env::var_os("FAB_BROWSER").is_some() {
         return;
     }
     if let Some(browser) = browser.filter(|b| !b.is_empty() && *b != "auto") {
@@ -886,7 +886,7 @@ pub fn ensure_relay_host_running() -> Result<bool> {
     }
     let host = host_binary_path();
     anyhow::ensure!(host.exists(), "Host binary not found at {}", host.display());
-    let mut cmd = std::process::Command::new(&host);
+    let mut cmd = jcode_env::command(&host);
     cmd.arg("--relay")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -914,7 +914,7 @@ async fn run_browser_cli_capped(
     timeout: std::time::Duration,
     kind: Option<BrowserKind>,
 ) -> Result<Option<std::process::Output>> {
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = jcode_env::tokio_command(bin);
     cmd.args(args).kill_on_drop(true);
     apply_bridge_browser_env(&mut cmd, kind.map(bridge_browser_name));
 
@@ -1171,7 +1171,7 @@ pub fn is_browser_running(kind: BrowserKind) -> bool {
     #[cfg(target_os = "macos")]
     {
         names.iter().any(|name| {
-            std::process::Command::new("pgrep")
+            jcode_env::command("pgrep")
                 .args(["-ix", name])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1184,7 +1184,7 @@ pub fn is_browser_running(kind: BrowserKind) -> bool {
     #[cfg(target_os = "windows")]
     {
         names.iter().any(|image| {
-            std::process::Command::new("tasklist")
+            jcode_env::command("tasklist")
                 .args(["/FI", &format!("IMAGENAME eq {}", image), "/NH"])
                 .output()
                 .map(|o| {
@@ -1216,7 +1216,7 @@ fn launch_browser_detached(kind: BrowserKind, url: Option<&str>) -> bool {
     #[cfg(target_os = "linux")]
     {
         for candidate in kind.linux_commands() {
-            let mut cmd = std::process::Command::new(candidate[0]);
+            let mut cmd = jcode_env::command(candidate[0]);
             cmd.args(&candidate[1..]);
             if let Some(url) = url {
                 cmd.arg(url);
@@ -1237,7 +1237,7 @@ fn launch_browser_detached(kind: BrowserKind, url: Option<&str>) -> bool {
             ["-a", kind.macos_app_name()],
             ["-b", kind.macos_bundle_id()],
         ] {
-            let mut cmd = std::process::Command::new("open");
+            let mut cmd = jcode_env::command("open");
             cmd.args(selector);
             if let Some(url) = url {
                 cmd.arg(url);
@@ -1261,7 +1261,7 @@ fn launch_browser_detached(kind: BrowserKind, url: Option<&str>) -> bool {
         if target.is_empty() {
             return false;
         }
-        let mut cmd = std::process::Command::new("cmd");
+        let mut cmd = jcode_env::command("cmd");
         cmd.args(["/C", "start", "", target]);
         if let Some(url) = url {
             cmd.arg(url);
@@ -1295,7 +1295,7 @@ pub fn should_attempt_firefox_launch(status: &BrowserStatus, firefox_running: bo
 /// its own. Tests also use this to stay hermetic.
 pub fn firefox_autolaunch_disabled() -> bool {
     matches!(
-        std::env::var("JCODE_BROWSER_AUTOLAUNCH").as_deref(),
+        jcode_env::var("JCODE_BROWSER_AUTOLAUNCH").as_deref(),
         Ok("0") | Ok("false") | Ok("off") | Ok("no")
     )
 }
@@ -1431,7 +1431,7 @@ async fn install_safari_extension() -> Result<String> {
             "Safari extension not found at {}",
             ext.display()
         );
-        let has_xcode = tokio::process::Command::new("xcrun")
+        let has_xcode = jcode_env::tokio_command("xcrun")
             .args(["--find", "safari-web-extension-converter"])
             .output()
             .await
@@ -1445,7 +1445,7 @@ async fn install_safari_extension() -> Result<String> {
         if project.exists() {
             std::fs::remove_dir_all(&project)?;
         }
-        let convert = tokio::process::Command::new("xcrun")
+        let convert = jcode_env::tokio_command("xcrun")
             .arg("safari-web-extension-converter")
             .arg(&ext)
             .arg("--project-location")
@@ -1482,7 +1482,7 @@ async fn install_safari_extension() -> Result<String> {
             .find(|p| p.extension().is_some_and(|e| e == "xcodeproj"))
             .context("Converted Xcode project not found")?;
         let derived = project.join("build");
-        let build = tokio::process::Command::new("xcodebuild")
+        let build = jcode_env::tokio_command("xcodebuild")
             .arg("-project")
             .arg(&xcodeproj)
             .args(["-configuration", "Release", "-derivedDataPath"])
@@ -1508,10 +1508,7 @@ async fn install_safari_extension() -> Result<String> {
             .join("Build/Products/Release")
             .join("Browser Agent Bridge.app");
         anyhow::ensure!(app.exists(), "Built app not found at {}", app.display());
-        let _ = tokio::process::Command::new("open")
-            .arg(&app)
-            .status()
-            .await;
+        let _ = jcode_env::tokio_command("open").arg(&app).status().await;
         ensure_relay_host_running().ok();
         let mut msg = String::new();
         msg.push_str(&format!("       Built and opened {}.\n", app.display()));

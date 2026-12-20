@@ -38,6 +38,8 @@ try {
     $installDir = Join-Path $env:LOCALAPPDATA 'jcode\bin'
     $launcherPath = Join-Path $installDir 'jcode.exe'
 
+    & (Join-Path $PSScriptRoot 'test_windows_offline_install.ps1')
+
     Write-Host 'test_launcher_path_localappdata'
     Assert-Equal $installDir (Get-DefaultJcodeInstallDir) 'default installer path should live under LOCALAPPDATA\jcode\bin'
     Assert-Equal $launcherPath (Join-Path (Get-DefaultJcodeInstallDir) 'jcode.exe') 'launcher path should be LOCALAPPDATA\jcode\bin\jcode.exe'

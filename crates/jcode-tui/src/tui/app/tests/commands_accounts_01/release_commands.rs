@@ -103,7 +103,16 @@ fn test_remote_release_command_uses_tag_only_ci_path() {
         .contains("Starting logical commits + push + remote release"));
 
     let prompt = super::commands::build_remote_release_prompt();
-    assert!(prompt.contains("quick-release.sh --remote"));
+    let preflight = prompt.find("scripts/remote_release.py preflight").unwrap();
+    let push = prompt.find("one release-metadata commit, and push").unwrap();
+    let driver = prompt.find("scripts/remote_release.py publish").unwrap();
+    let tag = prompt.find("quick-release.sh --remote").unwrap();
+    assert!(preflight < push && push < driver && driver < tag);
+    assert!(prompt.contains("one normal push"));
+    assert!(prompt.contains("resume with the same tag and SHA"));
+    assert!(prompt.contains("rerun its original workflow, never retag"));
+    assert!(prompt.contains("actual signing mode"));
+    assert!(!prompt.contains("Stop on missing, pending"));
     assert!(prompt.contains("without any local build"));
     assert!(prompt.contains("publication gated"));
     assert!(prompt.contains("Only use the following Jcode-specific procedure"));
@@ -161,6 +170,7 @@ fn test_help_topic_shows_remote_release_command_details() {
     assert_eq!(msg.role, "system");
     assert!(msg.content.contains("/remote-release"));
     assert!(msg.content.contains("--remote"));
+    assert!(msg.content.contains("Pending checks are not failures"));
     assert!(msg.content.contains("without running any local build"));
     assert!(msg.content.contains("remains a draft"));
 }
@@ -185,8 +195,25 @@ fn test_release_prompts_require_green_metadata_ci_before_tagging_or_staging() {
         assert!(!prompt.contains("publish that Linux asset and the GitHub release immediately"));
         assert!(!prompt.contains("publish the prepared macOS arm64 asset and GitHub release immediately"));
         let gate = prompt.find("Before invoking a tagging or staging release helper").unwrap();
-        let helper = prompt.find("Then run scripts/quick-release.sh").unwrap();
+        let helper = prompt.find("Then run scripts/quick-release.sh")
+            .or_else(|| prompt.find("calls scripts/quick-release.sh --remote only after green CI"))
+            .unwrap();
         assert!(gate < helper, "metadata CI must precede tagging or staging");
+        let scene = prompt
+            .find("changelog/visuals/v<version>/<bullet-slug>.json")
+            .unwrap();
+        let metadata = prompt
+            .find("one release-metadata commit, and push")
+            .unwrap();
+        let verified = prompt.find("installer smoke checks").unwrap();
+        let gallery = prompt
+            .find("python3 scripts/release_visuals/render.py")
+            .unwrap();
+        assert!(scene < metadata && metadata < gate);
+        assert!(helper < verified && verified < gallery);
+        assert!(prompt.contains("four bullets require four distinct PNGs"));
+        assert!(prompt.contains("against the published binaries"));
+        assert!(prompt.contains("verify their live links on desktop and mobile"));
     }
 }
 

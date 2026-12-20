@@ -59,7 +59,7 @@ fn swarm_file_lock(swarm_id: &str) -> Arc<StdMutex<()>> {
 
 fn dormant_plan_retention() -> Duration {
     Duration::from_secs(
-        std::env::var("JCODE_SWARM_DORMANT_PLAN_RETENTION_SECS")
+        jcode_env::var("JCODE_SWARM_DORMANT_PLAN_RETENTION_SECS")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|value| *value > 0)
@@ -157,7 +157,7 @@ fn state_dir() -> PathBuf {
 /// resolver; otherwise use a process-local temp directory.
 #[cfg(test)]
 fn state_dir() -> PathBuf {
-    if std::env::var_os("JCODE_RUNTIME_DIR").is_some() {
+    if jcode_env::var_os("JCODE_RUNTIME_DIR").is_some() {
         storage::durable_state_dir().join(SWARM_STATE_DIR)
     } else {
         std::env::temp_dir()
@@ -367,6 +367,40 @@ pub(super) fn read_transfer_snapshot(
         "swarm persistence path collision for {swarm_id}"
     );
     Ok(Some(snapshot))
+}
+
+/// `jcode run` owns its loop outside the daemon. Read ownership from the
+/// durable roster, but use live turn markers, not saved status, for activity.
+/// Never start a daemon or register a swarm just to consider a reminder.
+pub(crate) fn standalone_active_workers(session_id: &str) -> Option<usize> {
+    if !crate::config::config().features.swarm {
+        return None;
+    }
+    let id = super::util::swarm_id_for_session(session_id)?;
+    let snapshot = match read_transfer_snapshot(&id) {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return Some(0),
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Skipping worker count: cannot read swarm roster: {error:#}"
+            ));
+            return None;
+        }
+    };
+    let active = crate::session::streaming_session_ids();
+    let mut count = 0;
+    for member in snapshot.members {
+        let worker = member.record;
+        if worker.session_id == session_id && worker.report_back_to_session_id.is_some() {
+            return None;
+        }
+        if worker.report_back_to_session_id.as_deref() == Some(session_id)
+            && active.contains(&worker.session_id)
+        {
+            count += 1;
+        }
+    }
+    Some(count)
 }
 
 fn append_recovery_detail(detail: Option<String>, note: &str) -> Option<String> {

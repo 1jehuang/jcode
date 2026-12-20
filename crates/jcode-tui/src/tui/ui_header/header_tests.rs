@@ -74,7 +74,11 @@ fn changelog_override_is_cleared_after_a_render_test_panics() {
     );
 }
 
-struct MockProvider;
+#[derive(Clone, Default)]
+struct MockProvider {
+    serverless: bool,
+    served_label: Option<&'static str>,
+}
 
 #[async_trait]
 impl Provider for MockProvider {
@@ -91,18 +95,39 @@ impl Provider for MockProvider {
     }
 
     fn name(&self) -> &str {
-        "mock"
+        if self.serverless {
+            "serverless"
+        } else {
+            "mock"
+        }
+    }
+
+    fn model(&self) -> String {
+        if self.serverless {
+            "claude-opus-5-5".into()
+        } else {
+            "unknown".into()
+        }
+    }
+
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        self.served_label.map(str::to_owned)
+    }
+
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        self.served_label
+            .map(|_| jcode_provider_core::ResolvedCredential::Oauth)
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(MockProvider)
+        Arc::new(self.clone())
     }
 }
 
 fn ensure_test_jcode_home_if_unset() {
     static TEST_HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
 
-    if std::env::var_os("JCODE_HOME").is_some() {
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
 
@@ -117,10 +142,35 @@ fn ensure_test_jcode_home_if_unset() {
 fn create_test_app() -> crate::tui::app::App {
     ensure_test_jcode_home_if_unset();
 
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider::default());
     let rt = tokio::runtime::Runtime::new().expect("test runtime");
     let registry = rt.block_on(Registry::new(provider.clone()));
     crate::tui::app::App::new_for_test_harness(provider, registry)
+}
+
+#[test]
+fn serverless_header_only_marks_an_identified_gateway_account() {
+    ensure_test_jcode_home_if_unset();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for served_label in [None, Some("failover")] {
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider {
+            serverless: true,
+            served_label,
+        });
+        let registry = rt.block_on(Registry::new(provider.clone()));
+        let app = crate::tui::app::App::new_for_test_harness(provider, registry);
+        assert_eq!(app.startup_oauth_account_label().as_deref(), served_label);
+        assert_eq!(
+            router_provider_name(&app) != "serverless",
+            served_label.is_some()
+        );
+        let header = rendered_header_lines(&app, 120).join("\n");
+        assert_eq!(
+            header.contains("oauth:"),
+            served_label.is_some(),
+            "{header}"
+        );
+    }
 }
 
 #[test]
@@ -484,7 +534,7 @@ fn configured_auth_count_includes_non_model_auth_surfaces() {
 #[test]
 fn header_provider_auth_tag_reports_active_credential_for_openai() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let prev = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
     crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
     let auth = AuthStatus {
         openai: AuthState::Available,
@@ -507,7 +557,7 @@ fn header_provider_auth_tag_reports_active_credential_for_openai() {
 #[test]
 fn header_provider_auth_tag_prefers_app_resolved_credential_over_env() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let prev = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
     // The TUI client usually does not inherit JCODE_RUNTIME_PROVIDER, so the
     // env heuristic would answer "oauth" here; the app's resolution must win.
     crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
@@ -539,7 +589,7 @@ fn header_provider_auth_tag_prefers_app_resolved_credential_over_env() {
 #[test]
 fn header_provider_auth_tag_honors_runtime_selection_and_oauth_first() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let prev = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
 
     let both = AuthStatus {
         anthropic: ProviderAuth {
@@ -607,8 +657,8 @@ fn header_provider_auth_tag_honors_runtime_selection_and_oauth_first() {
 #[test]
 fn build_persistent_header_prefers_configured_model_during_remote_connect() {
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MODEL");
-    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = jcode_env::var_os("JCODE_MODEL");
+    let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
     crate::env::set_var("JCODE_MODEL", "gpt-5.4");
     crate::env::set_var("JCODE_PROVIDER", "openai");
 
@@ -645,8 +695,8 @@ fn build_header_lines_omits_placeholder_provider_label_when_unknown() {
     // ("unknown" also suppresses the shared test home's config
     // default_model fallback, which another test may have persisted).
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MODEL");
-    let prev_provider = std::env::var_os("JCODE_PROVIDER");
+    let prev_model = jcode_env::var_os("JCODE_MODEL");
+    let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
     crate::env::set_var("JCODE_MODEL", "unknown");
     crate::env::remove_var("JCODE_PROVIDER");
 
