@@ -34,7 +34,7 @@ fn header_invalidation_discards_composed_account_quota_frames() {
     *header_prep_cache().lock().unwrap() = Some(HeaderPrepCacheState {
         signature: 42,
         built_at: Instant::now(),
-        prepared: Arc::new(empty_prepared_messages()),
+        prepared: (Arc::new(empty_prepared_messages()), 0),
     });
     invalidate_header_prep_cache();
     assert!(header_prep_cache().lock().unwrap().is_none());

@@ -183,7 +183,9 @@ fn check_status_output_read_keeps_other_tasks_responsive(detached: bool) -> Resu
                     }).collect();
                 if change == "delivery" {
                     assert_eq!(completions.len(), 1, "completion must have exactly one publisher");
-                    assert_eq!(completions[0].output_preview, output);
+                    // A failed (orphaned) preview leads with its cause (see preview.rs).
+                    let saved: TaskStatusFile = serde_json::from_slice(&std::fs::read(&info.status_file)?)?;
+                    assert_eq!(completions[0].output_preview, saved.completion_preview(output.clone()));
                     assert!(completions[0].notify && completions[0].wake);
                 } else {
                     assert!(completions.is_empty(), "stale output read published a completion");
@@ -544,7 +546,11 @@ async fn cancellation_preserves_finished_result_while_output_is_being_read() -> 
         );
         assert_eq!(delivered.status, saved.status);
         assert_eq!(delivered.exit_code, saved.exit_code);
-        assert_eq!(delivered.output_preview, "original task output");
+        // A failed preview leads with its cause (see preview.rs).
+        assert_eq!(
+            delivered.output_preview,
+            saved.completion_preview("original task output".into())
+        );
         assert!(delivered.notify && delivered.wake);
         assert_eq!(Some(delivered.duration_secs), saved.duration_secs);
         assert!(!manager.is_live_task(&info.task_id));

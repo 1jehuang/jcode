@@ -1,14 +1,107 @@
 //! Render Responses URL annotations without guessing a URL from a search ID.
 //!
-//! The completed output item is authoritative: annotation events may arrive
-//! after the text deltas. Indices are character offsets, not UTF-8 byte offsets.
+//! Indices are character offsets in the original part, not UTF-8 byte offsets.
+//! Do not omit unresolved native references until after applying annotations.
 
+use pulldown_cmark::{Event, Parser, Tag};
 use serde_json::Value;
+use std::ops::Range;
+
+const PREFIX: &str = "\u{e200}cite\u{e202}";
+const END: char = '\u{e201}';
+const MAX_MARKER: usize = 1024;
+
+fn turn_reference(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("turn") else {
+        return false;
+    };
+    let kind = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let index = kind.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    kind.len() < rest.len()
+        && index.len() < kind.len()
+        && !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn markers(text: &str) -> impl Iterator<Item = Range<usize>> {
+    text.match_indices(PREFIX).filter_map(|(start, _)| {
+        let tail = &text[start..];
+        let end = tail[..tail.floor_char_boundary(MAX_MARKER)].find(END)?;
+        tail[PREFIX.len()..end]
+            .split('\u{e202}')
+            .all(turn_reference)
+            .then_some(start..start + end + END.len_utf8())
+    })
+}
+
+fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    Parser::new(text)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))).then_some(range)
+        })
+        .collect()
+}
+
+pub(super) fn omit_markers(text: &str) -> String {
+    if !text.contains(PREFIX) {
+        return text.to_owned();
+    }
+    let code = code_ranges(text);
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for marker in markers(text) {
+        if code.iter().any(|range| range.contains(&marker.start)) {
+            continue;
+        }
+        output.push_str(&text[cursor..marker.start]);
+        cursor = marker.end;
+        // Drop one orphan separator, never indentation or Markdown line breaks.
+        let next = text[cursor..].chars().next();
+        if output.ends_with(' ')
+            && !output.ends_with("  ")
+            && next
+                .is_none_or(|ch| ch.is_whitespace() || ".,;:!?)]}。，、；：！？）】".contains(ch))
+        {
+            output.pop();
+        }
+    }
+    output.push_str(&text[cursor..]);
+    output
+}
+
+/// Keep only a possible split control sequence between deltas. Normal text,
+/// including text following a citation, never waits for completion metadata.
+pub(super) fn visible_delta(held: &mut String, delta: String) -> String {
+    if held.is_empty() && !delta.contains('\u{e200}') {
+        return delta;
+    }
+    held.push_str(&delta);
+    let mut ready = std::mem::take(held);
+    if let Some(start) = ready.rfind('\u{e200}') {
+        let tail = &ready[start..];
+        if tail.len() < MAX_MARKER
+            && (PREFIX.starts_with(tail)
+                || tail.strip_prefix(PREFIX).is_some_and(|ids| {
+                    ids.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '\u{e202}')
+                }))
+        {
+            *held = ready.split_off(start);
+        }
+    }
+    omit_markers(&ready)
+}
 
 pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> String {
-    let Some(annotations) = annotations.and_then(Value::as_array) else {
-        return text.to_string();
+    let Some(annotations) = annotations
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    else {
+        return omit_markers(text);
     };
+    let code = code_ranges(text);
+    let markers: Vec<_> = markers(text).collect();
     let boundaries: Vec<usize> = text
         .char_indices()
         .map(|(index, _)| index)
@@ -26,12 +119,31 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
             if start >= boundaries.len() as u64 || end >= boundaries.len() as u64 {
                 return None;
             }
-            let start = boundaries[start as usize];
-            let end = boundaries[end as usize];
+            let mut start = boundaries[start as usize];
+            let mut end = boundaries[end as usize];
             if start > end {
                 return None;
             }
+            // Some endpoints annotate only the ID inside the control sequence.
+            // Never splice Markdown into the middle of a reference or code.
+            for marker in &markers {
+                if marker.contains(&start) {
+                    start = marker.start;
+                }
+                if end > marker.start && end < marker.end {
+                    end = marker.end;
+                }
+            }
+            if code
+                .iter()
+                .any(|range| range.contains(&start) || (range.start < end && end < range.end))
+            {
+                return None;
+            }
             let url = annotation.get("url")?.as_str()?;
+            // URL parsers also accept relative-looking forms such as
+            // `https:example.org`. Only emit explicit absolute destinations.
+            let (scheme, rest) = url.split_once("://")?;
             let parsed = match reqwest::Url::parse(url) {
                 Ok(parsed) => parsed,
                 Err(_) => {
@@ -41,6 +153,8 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
             };
             // Never make file:, javascript:, or terminal-control payloads clickable.
             if !matches!(parsed.scheme(), "http" | "https")
+                || !scheme.eq_ignore_ascii_case(parsed.scheme())
+                || rest.starts_with(['/', '\\'])
                 || parsed.host_str().is_none()
                 || url.chars().any(char::is_control)
             {
@@ -112,9 +226,9 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
         rendered.push_str(&text[cursor..start]);
         let cited = &text[start..end];
         let trimmed = cited.trim();
-        let is_marker = trimmed.starts_with("\u{e200}cite\u{e202}")
-            && trimmed.ends_with('\u{e201}')
-            && !trimmed[..trimmed.len() - '\u{e201}'.len_utf8()].contains('\u{e201}');
+        let is_marker = trimmed.starts_with(PREFIX)
+            && trimmed.ends_with(END)
+            && !trimmed[..trimmed.len() - END.len_utf8()].contains(END);
         if is_marker {
             // Preserve whitespace surrounding a marker covered by the annotation.
             rendered.push_str(&cited[..cited.len() - cited.trim_start().len()]);
@@ -138,7 +252,11 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
         cursor = end;
     }
     rendered.push_str(&text[cursor..]);
-    rendered
+    if rendered.contains(PREFIX) {
+        omit_markers(&rendered)
+    } else {
+        rendered
+    }
 }
 
 #[cfg(test)]
@@ -212,20 +330,54 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_invalid_metadata_never_hides_or_invents_sources() {
-        let marker = "\u{e200}cite\u{e202}turn0search12\u{e201}";
-        assert_eq!(render_annotated_text(marker, None), marker);
+    fn missing_or_invalid_metadata_omits_the_marker_without_inventing_a_source() {
+        let marker = "\u{e200}cite\u{e202}turn0view0\u{e201}";
+        assert_eq!(render_annotated_text(marker, None), "");
+        assert_eq!(render_annotated_text(marker, Some(&json!({}))), "");
         for bad in [
             json!({"type":"url_citation", "start_index":0, "end_index":999, "url":"https://a.example"}),
             json!({"type":"url_citation", "start_index":9, "end_index":2, "url":"https://a.example"}),
             citation(marker, marker, "javascript:alert(1)", "Unsafe"),
             citation(marker, marker, "file:///etc/passwd", "Unsafe"),
+            citation(marker, marker, "https:example.org", "Malformed"),
+            citation(marker, marker, "https:///example.org", "Malformed"),
             citation(marker, marker, "https://a.example/\u{1b}]8", "Unsafe"),
             json!({"type":"file_citation", "start_index":0, "end_index":marker.chars().count(), "url":"https://a.example"}),
             json!({"type":"url_citation", "start_index":0, "end_index":marker.chars().count()}),
         ] {
-            assert_eq!(render_annotated_text(marker, Some(&json!([bad]))), marker);
+            assert_eq!(render_annotated_text(marker, Some(&json!([bad]))), "");
         }
+    }
+
+    #[test]
+    fn only_real_annotations_resolve_when_mixed_with_unavailable_sources() {
+        let a = "\u{e200}cite\u{e202}turn0view0\u{e201}";
+        let b = "\u{e200}cite\u{e202}turn0search1\u{e201}";
+        let text = format!("Claim {a}. Next {b}. Literal `{a}`");
+        let annotations = json!([
+            citation(&text, "turn0view0", "http://example.org", "Source"),
+            citation(&text, b, "data:text/html,unsafe", "Unsafe"),
+        ]);
+        assert_eq!(
+            render_annotated_text(&text, Some(&annotations)),
+            format!("Claim [Source](<http://example.org>). Next. Literal `{a}`")
+        );
+    }
+
+    #[test]
+    fn unresolved_markers_leave_prose_markdown_and_literal_examples_alone() {
+        let marker = "\u{e200}cite\u{e202}turn0view0\u{e202}turn1search23\u{e201}";
+        let text = format!(
+            "中文{marker}字 🦀 {marker}. **a** {marker} b {marker}c {marker}\n\n[link](https://a.example) {marker}"
+        );
+        assert_eq!(
+            render_annotated_text(&text, None),
+            "中文字 🦀. **a** b c\n\n[link](https://a.example)"
+        );
+        let literal = format!(
+            "turn0view0 `x {marker}`\n\n~~~rs\nlet x = \"{marker}\";\n~~~\n\n\u{e200}cite\u{e202}not a reference\u{e201} \u{e200}emoji\u{e201}"
+        );
+        assert_eq!(render_annotated_text(&literal, None), literal);
     }
 
     #[test]
