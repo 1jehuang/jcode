@@ -373,6 +373,7 @@ impl RemoteConnection {
             supports_user_response: false,
             supports_server_failover: false,
             supports_turn_identity: true,
+            supports_session_identity: true,
             id: conn.next_request_id,
             working_dir,
             selfdev,

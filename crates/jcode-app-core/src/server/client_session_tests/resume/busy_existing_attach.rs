@@ -141,6 +141,7 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
         &swarm_event_tx,
         false,
         false,
+        false,
     )
     .await?;
 

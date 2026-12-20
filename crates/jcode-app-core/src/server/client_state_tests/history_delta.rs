@@ -300,6 +300,7 @@ async fn recent_history_live_and_busy_bootstrap_and_expansion() {
                     None,
                     false,
                     false,
+                    false,
                     visible.map(crate::protocol::HistoryBase::recent),
                 ),
             )
