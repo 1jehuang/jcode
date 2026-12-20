@@ -16,39 +16,38 @@ static NORMALIZED_NULL_TOOL_ARGUMENTS: AtomicU64 = AtomicU64::new(0);
 
 use crate::websocket_health::{is_structured_response_event, is_websocket_fallback_notice};
 
-fn extract_error_with_retry(
-    response: &Option<Value>,
-    top_level_error: &Option<Value>,
-) -> (String, Option<u64>) {
-    let error = response
-        .as_ref()
-        .and_then(|r| r.get("error"))
-        .or(top_level_error.as_ref());
+#[path = "stream_text.rs"]
+mod text;
+pub use text::ResponseText;
 
-    let error = match error {
-        Some(e) => e,
-        None => {
-            if let Some(resp) = response.as_ref()
-                && let Some(msg) = resp
-                    .get("status_message")
-                    .or_else(|| resp.get("message"))
-                    .and_then(|v| v.as_str())
-            {
-                return (msg.to_string(), None);
-            }
-            return (
-                "OpenAI response stream error (no error details)".to_string(),
-                None,
-            );
-        }
-    };
+/// Only for `error` / `response.failed` envelopes. Preserve sibling causes
+/// before selecting the human-readable message and retry hint.
+pub fn extract_error_with_retry(frame: &Value) -> (String, Option<u64>) {
+    let response = &frame["response"];
+    let error = [&response["error"], &frame["error"]]
+        .into_iter()
+        .find(|error| !error.is_null())
+        .unwrap_or(frame);
+    let (message, hint) = format_stream_error(response, error);
+    match jcode_provider_core::recovery::error_envelope_stop(frame) {
+        Some(stop) => (format!("{} {message}", stop.marker()), None),
+        None => (message, hint),
+    }
+}
 
+fn format_stream_error(response: &Value, error: &Value) -> (String, Option<u64>) {
     let message = error
         .get("message")
         .and_then(|v| v.as_str())
+        .or_else(|| error.as_str())
+        .or_else(|| response["status_message"].as_str())
+        .or_else(|| response["message"].as_str())
         .unwrap_or("OpenAI response stream error (unknown)")
         .to_string();
-    let error_type = error.get("type").and_then(|v| v.as_str());
+    let error_type = error
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| !matches!(*kind, "error" | "response.failed" | "response.error"));
     let code = error.get("code").and_then(|v| v.as_str());
 
     let message_lower = message.to_lowercase();
@@ -71,12 +70,7 @@ fn extract_error_with_retry(
     let retry_after = error
         .get("retry_after")
         .and_then(|v| v.as_u64())
-        .or_else(|| {
-            response
-                .as_ref()
-                .and_then(|r| r.get("retry_after"))
-                .and_then(|v| v.as_u64())
-        });
+        .or_else(|| response["retry_after"].as_u64());
 
     (message, retry_after)
 }
@@ -88,13 +82,17 @@ struct ResponseSseEvent {
     delta: Option<String>,
     item_id: Option<String>,
     output_index: Option<u64>,
+    content_index: Option<Value>,
+    annotation: Option<Value>,
+    annotations: Option<Value>,
+    part: Option<Value>,
+    text: Option<Value>,
     summary_index: Option<u64>,
     call_id: Option<String>,
     name: Option<String>,
     arguments: Option<String>,
     input: Option<String>,
     response: Option<Value>,
-    error: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -301,47 +299,95 @@ fn complete_tool_arguments(state: &mut StreamingToolCallState, arguments: Option
 
 pub fn parse_openai_response_event(
     data: &str,
-    saw_text_delta: &mut bool,
+    response_text: &mut ResponseText,
     saw_thinking_delta: &mut bool,
     streaming_tool_calls: &mut HashMap<String, StreamingToolCallState>,
     completed_tool_items: &mut HashSet<String>,
     pending: &mut VecDeque<StreamEvent>,
 ) -> Option<StreamEvent> {
-    // Use only upstream response metadata, never the requested model alias.
-    // Keep this in the shared parser so WebSocket and HTTP transports agree.
-    let mut model = None;
-    let event = parse_openai_response_event_inner(
+    parse_event(
         data,
-        saw_text_delta,
+        response_text,
         saw_thinking_delta,
         streaming_tool_calls,
         completed_tool_items,
         pending,
-        &mut model,
+        &mut EventMetadata::default(),
+    )
+}
+
+#[derive(Default)]
+struct EventMetadata {
+    model: Option<String>,
+    persistent: bool,
+    // A previous message's late citations and boundary precede any next item.
+    before: VecDeque<StreamEvent>,
+    // Only stateless, client-executed tools need complete output replay. Keep
+    // it on this stream, never in general provider-native history or logs.
+    output: Option<Vec<Value>>,
+    completed: bool,
+}
+
+fn parse_event(
+    data: &str,
+    response_text: &mut ResponseText,
+    saw_thinking_delta: &mut bool,
+    streaming_tool_calls: &mut HashMap<String, StreamingToolCallState>,
+    completed_tool_items: &mut HashSet<String>,
+    pending: &mut VecDeque<StreamEvent>,
+    metadata: &mut EventMetadata,
+) -> Option<StreamEvent> {
+    // Use only upstream response metadata, never the requested model alias.
+    // Keep this in the shared parser so WebSocket and HTTP transports agree.
+    let mut event = parse_openai_response_event_inner(
+        data,
+        response_text,
+        saw_thinking_delta,
+        streaming_tool_calls,
+        completed_tool_items,
+        pending,
+        metadata,
     );
-    if let Some(model) = model {
+    if let Some(model) = metadata.model.take() {
         if let Some(event) = event {
             pending.push_front(event);
         }
-        return Some(StreamEvent::ResolvedModel { model });
+        event = Some(StreamEvent::ResolvedModel { model });
+    }
+    if !metadata.before.is_empty() {
+        if let Some(event) = event {
+            pending.push_front(event);
+        }
+        while let Some(prior) = metadata.before.pop_back() {
+            pending.push_front(prior);
+        }
+        return pending.pop_front();
     }
     event
 }
 
 fn parse_openai_response_event_inner(
     data: &str,
-    saw_text_delta: &mut bool,
+    response_text: &mut ResponseText,
     saw_thinking_delta: &mut bool,
     streaming_tool_calls: &mut HashMap<String, StreamingToolCallState>,
     completed_tool_items: &mut HashSet<String>,
     pending: &mut VecDeque<StreamEvent>,
-    resolved_model: &mut Option<String>,
+    metadata: &mut EventMetadata,
 ) -> Option<StreamEvent> {
     if data == "[DONE]" {
-        return Some(StreamEvent::MessageEnd { stop_reason: None });
+        response_text.finish(None, pending);
+        pending.push_back(StreamEvent::MessageEnd { stop_reason: None });
+        return pending.pop_front();
     }
 
     if is_websocket_fallback_notice(data) {
+        if let Some(stop) = jcode_provider_core::recovery::error_body_stop(data) {
+            return Some(StreamEvent::Error {
+                message: stop.marker().into(),
+                retry_after_secs: None,
+            });
+        }
         jcode_logging::warn("OpenAI stream transport notice (body omitted)");
         return None;
     }
@@ -357,7 +403,7 @@ fn parse_openai_response_event_inner(
         });
     }
 
-    let event: ResponseSseEvent = match serde_json::from_str(data) {
+    let mut event: ResponseSseEvent = match serde_json::from_str(data) {
         Ok(parsed) => parsed,
         Err(error) => {
             jcode_logging::warn(&format!(
@@ -368,7 +414,7 @@ fn parse_openai_response_event_inner(
         }
     };
 
-    *resolved_model = event
+    metadata.model = event
         .response
         .as_ref()
         .and_then(|response| response.get("model"))
@@ -388,17 +434,43 @@ fn parse_openai_response_event_inner(
     }
 
     match event.kind.as_str() {
+        "response.completed" | "response.incomplete" => {
+            response_text.finish(event.response.as_ref(), pending)
+        }
+        "response.output_text.annotation.added"
+        | "response.output_text.done"
+        | "response.content_part.done" => {
+            response_text.metadata(event);
+            return None;
+        }
+        "response.in_progress" | "rate_limits.updated" => {}
+        _ if !response_text.boundary.is_empty() => response_text.finish(None, &mut metadata.before),
+        _ => {}
+    }
+
+    if let Some(items) = metadata.output.as_mut() {
+        match event.kind.as_str() {
+            "response.output_item.done" => items.extend(event.item.iter().cloned()),
+            "response.completed" => {
+                metadata.completed = true;
+                // Prefer the authoritative output. Some compatible endpoints
+                // only expose the completed items in the preceding SSE frames.
+                if let Some(Value::Array(output)) =
+                    event.response.as_mut().and_then(|r| r.get_mut("output"))
+                    && !output.is_empty()
+                {
+                    *items = std::mem::take(output);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    match event.kind.as_str() {
         "response.created" => {
             return event.response.as_ref().and_then(extract_service_tier);
         }
-        "response.output_text.delta" => {
-            if let Some(delta) = event.delta {
-                *saw_text_delta = true;
-                // Text is data, even when it quotes a tool-call example. Only
-                // structured function/custom-tool events may start a tool call.
-                return (!delta.is_empty()).then_some(StreamEvent::TextDelta(delta));
-            }
-        }
+        "response.output_text.delta" => return response_text.delta(event),
         "response.reasoning_summary_part.added" => {
             // Each summary part is a separate paragraph, not another token
             // chunk. Preserve its boundary just as the item.done fallback's
@@ -482,6 +554,15 @@ fn parse_openai_response_event_inner(
         }
         "response.output_item.done" => {
             if let Some(item) = event.item {
+                use jcode_message_types::provider_native::{
+                    OPENAI_MESSAGE_PHASE, PROVIDER_NATIVE_OPENAI, is_openai_timing_item,
+                };
+                if metadata.persistent && is_openai_timing_item(&item) {
+                    return Some(StreamEvent::ProviderNative {
+                        provider: PROVIDER_NATIVE_OPENAI.into(),
+                        item,
+                    });
+                }
                 if matches!(
                     item.get("type").and_then(|v| v.as_str()),
                     Some("function_call") | Some("custom_tool_call")
@@ -505,23 +586,49 @@ fn parse_openai_response_event_inner(
                     return stream_tool_calls(streaming_tool_calls, completed_tool_items, pending);
                 }
                 let is_message = item.get("type").and_then(Value::as_str) == Some("message");
+                let phase = if metadata.persistent && is_message {
+                    item["phase"]
+                        .as_str()
+                        .filter(|p| matches!(*p, "commentary" | "final_answer"))
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
                 let first =
-                    handle_openai_output_item(item, saw_text_delta, saw_thinking_delta, pending);
+                    handle_openai_output_item(item, response_text, saw_thinking_delta, pending);
                 if is_message {
+                    // Some endpoints only supply URLs on response.completed.
+                    // Keep the citation frame open for that snapshot, but do
+                    // not delay ordinary messages or their streamed text.
+                    let boundary = if response_text.has_markers() {
+                        &mut response_text.boundary
+                    } else {
+                        &mut *pending
+                    };
+                    // Follow the text (including late citation corrections) with
+                    // its phase without saving a second copy of the answer.
+                    if let Some(phase) = phase {
+                        boundary.push_back(StreamEvent::ProviderNative {
+                            provider: PROVIDER_NATIVE_OPENAI.into(),
+                            item: serde_json::json!({"type":OPENAI_MESSAGE_PHASE, "phase":phase}),
+                        });
+                    }
                     // output_item.done, not reasoning or response.completed, is
                     // the actual assistant-message boundary. Preserve fallback
                     // text before the marker and reset deduplication per message.
-                    pending.push_back(StreamEvent::TextDone);
-                    *saw_text_delta = false;
+                    boundary.push_back(StreamEvent::TextDone);
                 }
                 return first.or_else(|| pending.pop_front());
             }
         }
         "response.incomplete" => {
+            if let Some(tier) = event.response.as_ref().and_then(extract_service_tier) {
+                pending.push_back(tier);
+            }
             let stop_reason = event
                 .response
                 .as_ref()
-                .and_then(extract_stop_reason_from_response)
+                .and_then(|response| extract_stop_reason_from_response(response, false))
                 .or_else(|| Some("incomplete".to_string()));
             if let Some(response) = event.response
                 && let Some(usage_event) = extract_usage_from_response(&response)
@@ -535,10 +642,15 @@ fn parse_openai_response_event_inner(
             if let Some(tier) = event.response.as_ref().and_then(extract_service_tier) {
                 pending.push_back(tier);
             }
+            // A progress message can precede a tool call in the same response.
+            // Marking that batch as truncated discards its calls and forces a
+            // full replay instead of answering them on the warm WebSocket.
+            let tools_complete =
+                !completed_tool_items.is_empty() && streaming_tool_calls.is_empty();
             let stop_reason = event
                 .response
                 .as_ref()
-                .and_then(extract_stop_reason_from_response);
+                .and_then(|response| extract_stop_reason_from_response(response, tools_complete));
             if let Some(response) = event.response
                 && let Some(usage_event) = extract_usage_from_response(&response)
             {
@@ -552,8 +664,20 @@ fn parse_openai_response_event_inner(
                 "OpenAI stream error event (type={}, body omitted)",
                 event.kind
             ));
-            let (message, retry_after_secs) =
-                extract_error_with_retry(&event.response, &event.error);
+            // Decode uncommon error frames in full without allocating for
+            // arbitrary extra fields on every token or tool-argument delta.
+            let (message, retry_after_secs) = match serde_json::from_str(data) {
+                Ok(frame) => extract_error_with_retry(&frame),
+                // The typed event may have skipped an invalid diagnostic
+                // field. An error still ends the stream, never silently drop it.
+                Err(_) => {
+                    let message = jcode_provider_core::recovery::turn_stop(data)
+                        .map_or("OpenAI stream returned an invalid error envelope", |stop| {
+                            stop.marker()
+                        });
+                    (message.to_owned(), None)
+                }
+            };
             return Some(StreamEvent::Error {
                 message,
                 retry_after_secs,
@@ -627,10 +751,12 @@ fn extract_last_assistant_message_phase(response: &Value) -> Option<String> {
     })
 }
 
-fn extract_stop_reason_from_response(response: &Value) -> Option<String> {
+fn extract_stop_reason_from_response(response: &Value, tools_complete: bool) -> Option<String> {
     let status = response.get("status").and_then(|v| v.as_str());
     if status == Some("completed") {
-        if extract_last_assistant_message_phase(response).as_deref() == Some("commentary") {
+        if !tools_complete
+            && extract_last_assistant_message_phase(response).as_deref() == Some("commentary")
+        {
             return Some("commentary".to_string());
         }
         return None;
@@ -652,7 +778,7 @@ fn extract_stop_reason_from_response(response: &Value) -> Option<String> {
 
 pub fn handle_openai_output_item(
     item: Value,
-    saw_text_delta: &mut bool,
+    response_text: &mut ResponseText,
     saw_thinking_delta: &mut bool,
     pending: &mut VecDeque<StreamEvent>,
 ) -> Option<StreamEvent> {
@@ -719,33 +845,7 @@ pub fn handle_openai_output_item(
                 item,
             });
         }
-        "message" => {
-            let mut text = String::new();
-            let mut rendered = String::new();
-            if let Some(content) = item.get("content").and_then(|v| v.as_array()) {
-                for entry in content {
-                    let entry_type = entry.get("type").and_then(|v| v.as_str());
-                    if matches!(entry_type, Some("output_text") | Some("text"))
-                        && let Some(t) = entry.get("text").and_then(|v| v.as_str())
-                    {
-                        text.push_str(t);
-                        rendered.push_str(&crate::citations::render_annotated_text(
-                            t,
-                            entry.get("annotations"),
-                        ));
-                    }
-                }
-            }
-            if *saw_text_delta {
-                // URL annotations arrive after raw deltas. Correct only this
-                // completed message, before TextDone closes its render frame.
-                return (rendered != text).then_some(StreamEvent::TextSuffixReplace {
-                    old_text: text,
-                    new_text: rendered,
-                });
-            }
-            return (!rendered.is_empty()).then_some(StreamEvent::TextDelta(rendered));
-        }
+        "message" => return response_text.message(&item),
         "reasoning" => {
             let id = item
                 .get("id")
@@ -923,6 +1023,7 @@ fn handle_openai_image_generation_item(
 }
 
 pub struct OpenAIResponsesStream {
+    metadata: EventMetadata,
     last_transport_activity: std::time::Instant,
     transport_bytes: u64,
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
@@ -932,7 +1033,7 @@ pub struct OpenAIResponsesStream {
     utf8: jcode_core::util::Utf8StreamDecoder,
     pending: VecDeque<StreamEvent>,
     resolved_model: Option<String>,
-    saw_text_delta: bool,
+    response_text: ResponseText,
     saw_thinking_delta: bool,
     streaming_tool_calls: HashMap<String, StreamingToolCallState>,
     completed_tool_items: HashSet<String>,
@@ -941,18 +1042,37 @@ pub struct OpenAIResponsesStream {
 impl OpenAIResponsesStream {
     pub fn new(stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static) -> Self {
         Self {
+            metadata: EventMetadata::default(),
             last_transport_activity: std::time::Instant::now(),
             transport_bytes: 0,
-            inner: Box::pin(stream),
+            inner: Box::pin(futures::StreamExt::fuse(stream)),
             buffer: String::new(),
             utf8: jcode_core::util::Utf8StreamDecoder::new(),
             pending: VecDeque::new(),
             resolved_model: None,
-            saw_text_delta: false,
+            response_text: ResponseText::default(),
             saw_thinking_delta: false,
             streaming_tool_calls: HashMap::new(),
             completed_tool_items: HashSet::new(),
         }
+    }
+
+    /// Only native Persistent Responses support replay of hosted clock state.
+    pub fn with_persistent_reasoning(mut self, persistent: bool) -> Self {
+        self.metadata.persistent = persistent;
+        self
+    }
+
+    pub fn capture_output(&mut self) {
+        self.metadata.output = Some(Vec::new());
+    }
+
+    /// A truncated response or bare [DONE] is not authorization to execute a call.
+    pub fn take_completed_output(&mut self) -> Option<Vec<Value>> {
+        self.metadata
+            .output
+            .take()
+            .filter(|_| self.metadata.completed)
     }
 
     /// Includes SSE comments and status events that do not produce agent events.
@@ -985,13 +1105,14 @@ impl OpenAIResponsesStream {
             }
 
             let data = data_lines.join("\n");
-            if let Some(event) = parse_openai_response_event(
+            if let Some(event) = parse_event(
                 &data,
-                &mut self.saw_text_delta,
+                &mut self.response_text,
                 &mut self.saw_thinking_delta,
                 &mut self.streaming_tool_calls,
                 &mut self.completed_tool_items,
                 &mut self.pending,
+                &mut self.metadata,
             ) {
                 return Some(event);
             }
@@ -1001,39 +1122,10 @@ impl OpenAIResponsesStream {
     }
 }
 
-fn extract_input_token_detail(usage: &Value, field: &str) -> Option<u64> {
-    // Fall back per field: an empty/null Responses detail object should not
-    // hide a value reported under the compatibility prompt_tokens_details key.
-    ["input_tokens_details", "prompt_tokens_details"]
-        .iter()
-        .find_map(|key| usage.get(key)?.get(field)?.as_u64())
-}
-
-/// Extract provider counters without converting inclusive OpenAI input totals.
-pub fn extract_usage_from_response(response: &Value) -> Option<StreamEvent> {
-    let usage = response.get("usage")?;
-    let input_tokens = usage.get("input_tokens").and_then(|v| v.as_u64());
-    let output_tokens = usage.get("output_tokens").and_then(|v| v.as_u64());
-    // OpenAI input_tokens is the total, including both cache-read and
-    // cache-write subsets. Do not add these details to it or infer writes from
-    // an uncached remainder: missing details mean unknown, not zero.
-    let cache_read_input_tokens = extract_input_token_detail(usage, "cached_tokens");
-    let cache_creation_input_tokens = extract_input_token_detail(usage, "cache_write_tokens");
-    if input_tokens.is_some()
-        || output_tokens.is_some()
-        || cache_read_input_tokens.is_some()
-        || cache_creation_input_tokens.is_some()
-    {
-        Some(StreamEvent::TokenUsage {
-            input_tokens,
-            output_tokens,
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-        })
-    } else {
-        None
-    }
-}
+#[path = "stream_usage.rs"]
+mod usage;
+use usage::extract_input_token_detail;
+pub use usage::extract_usage_from_response;
 
 impl Stream for OpenAIResponsesStream {
     type Item = Result<StreamEvent>;
@@ -1063,7 +1155,9 @@ impl Stream for OpenAIResponsesStream {
                     return Poll::Ready(Some(Err(anyhow::Error::new(e).context("Stream error"))));
                 }
                 Poll::Ready(None) => {
-                    return Poll::Ready(None);
+                    let this = &mut *self;
+                    this.response_text.finish(None, &mut this.pending);
+                    return Poll::Ready(this.pending.pop_front().map(Ok));
                 }
                 Poll::Pending => {
                     return Poll::Pending;

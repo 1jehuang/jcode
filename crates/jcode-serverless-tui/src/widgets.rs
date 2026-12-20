@@ -76,6 +76,21 @@ pub fn provider_color(provider: &str) -> Color {
     }
 }
 
+/// A counter may reach u64::MAX or briefly exceed its sampled total.
+pub fn percentage(part: u64, total: u64) -> Option<u8> {
+    (100 * u128::from(part.min(total)))
+        .checked_div(u128::from(total))
+        .map(|pct| pct as u8)
+}
+
+#[test]
+fn percentages_are_bounded_even_for_large_or_missing_totals() {
+    assert_eq!(percentage(0, 0), None);
+    assert_eq!(percentage(9, 8), Some(100));
+    assert_eq!(percentage(1, 3), Some(33));
+    assert_eq!(percentage(u64::MAX, u64::MAX), Some(100));
+}
+
 pub fn health_color(pct: u8) -> Color {
     match pct {
         0..=20 => BAD,
@@ -102,6 +117,23 @@ pub fn clip_str(text: &str, max_cells: usize) -> String {
     if max_cells == 0 {
         return String::new();
     }
+    // Prompts and paths are often much longer than the displayed column.
+    // For printable ASCII we only need to copy the visible prefix.
+    if text.is_ascii()
+        && !text
+            .as_bytes()
+            .iter()
+            .take(max_cells)
+            .any(u8::is_ascii_control)
+    {
+        if text.len() <= max_cells {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(max_cells + 2);
+        out.push_str(&text[..max_cells - 1]);
+        out.push('…');
+        return out;
+    }
     let clean: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -125,6 +157,16 @@ pub fn clip_str(text: &str, max_cells: usize) -> String {
     }
     out.push('…');
     out
+}
+
+#[test]
+fn clipped_previews_keep_cell_width_and_sanitize_controls() {
+    assert_eq!(clip_str("abc", 0), "");
+    assert_eq!(clip_str("abc", 1), "…");
+    assert_eq!(clip_str("abc", 3), "abc");
+    assert_eq!(clip_str(&"ab".repeat(4096), 5), "abab…");
+    assert_eq!(clip_str("a\nbc", 3), "a …");
+    assert_eq!(clip_str("界abc", 4), "界a…");
 }
 
 /// Fit spans into a single visual row of at most `max_cells`, clipping with `…`.
