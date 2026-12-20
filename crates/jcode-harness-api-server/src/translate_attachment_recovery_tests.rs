@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn recovery_attach(state: &mut BridgeState, target: Option<&str>) -> (Value, Value) {
+pub(super) fn recovery_attach(state: &mut BridgeState, target: Option<&str>) -> (Value, Value) {
     let request = match target {
         Some(target) => json!({"req":"attach_session", "id":71, "session_id":target}),
         None => json!({"req":"create_session", "id":71}),
