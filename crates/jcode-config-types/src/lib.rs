@@ -1183,7 +1183,7 @@ pub struct ProviderConfig {
     pub default_model: Option<String>,
     /// Default provider to use (claude|openai|copilot|openrouter)
     pub default_provider: Option<String>,
-    /// Reasoning effort for OpenAI Responses API (none|minimal|low|medium|high|xhigh|max)
+    /// Explicit OpenAI effort override. Unset selects persistent where supported, otherwise low if available.
     pub openai_reasoning_effort: Option<String>,
     /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
     pub anthropic_reasoning_effort: Option<String>,
@@ -1219,6 +1219,9 @@ pub struct ProviderConfig {
     /// Preserve earned resets while the account pool router has another ready route.
     /// Applies to both OpenAI and Anthropic automatic resets. Default: true.
     pub auto_reset_only_when_no_routes: bool,
+    /// When set, only eligible routes with priority below this tier precede a reset.
+    /// Overrides auto_reset_only_when_no_routes.
+    pub auto_reset_before_priority: Option<u32>,
     /// Copilot premium request mode: "normal", "one", or "zero"
     /// "zero" means all requests are free (no premium requests consumed)
     pub copilot_premium: Option<String>,
@@ -1266,7 +1269,7 @@ impl Default for ProviderConfig {
         Self {
             default_model: None,
             default_provider: None,
-            openai_reasoning_effort: Some("low".to_string()),
+            openai_reasoning_effort: None,
             anthropic_reasoning_effort: Some("low".to_string()),
             anthropic_cache_ttl_1h: true,
             openai_transport: None,
@@ -1281,6 +1284,7 @@ impl Default for ProviderConfig {
             openai_auto_banked_reset: true,
             anthropic_auto_fable_reset: false,
             auto_reset_only_when_no_routes: true,
+            auto_reset_before_priority: None,
             copilot_premium: None,
             gemini_force_oauth: false,
             gemini_project: None,

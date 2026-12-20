@@ -9,6 +9,107 @@
 use crate::tests::{ENV_LOCK, EnvVarGuard};
 use crate::*;
 
+#[test]
+fn video_input_respects_live_and_persisted_modalities_across_model_switches() {
+    let _lock = ENV_LOCK.lock();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let _key = EnvVarGuard::set("OPENROUTER_API_KEY", "test-key");
+    let provider = OpenRouterProvider::new_openrouter_api_key_runtime().unwrap();
+    let models = parse_openai_compatible_models_response(
+        r#"{"data":[
+            {"id":"vendor/future-2099", "architecture":{"input_modalities":["text","video"]}},
+            {"id":"google/gemini-test", "architecture":{"input_modalities":["text","image"]}}
+        ]}"#,
+    )
+    .unwrap();
+    save_disk_cache_with_source(&models, Some(DEFAULT_API_BASE));
+    provider.set_model("vendor/future-2099").unwrap();
+    assert!(provider.supports_video_input());
+    assert!(!provider.supports_image_input());
+    let fork = provider.fork();
+    provider.set_model("google/gemini-test").unwrap();
+    assert!(provider.supports_image_input());
+    assert!(
+        !provider.supports_video_input(),
+        "catalog beats Gemini fallback"
+    );
+    assert!(fork.supports_video_input());
+
+    let mut refreshed = models;
+    refreshed[0].input = vec!["text".into()];
+    provider.models_cache.blocking_write().models = refreshed;
+    assert!(!fork.supports_video_input(), "memory beats the disk cache");
+}
+
+#[test]
+fn uncached_openrouter_video_fallback_is_limited_to_gemini_chat() {
+    let _lock = ENV_LOCK.lock();
+    let _key = EnvVarGuard::set("OPENROUTER_API_KEY", "test-key");
+    let _key_name = EnvVarGuard::set("JCODE_OPENROUTER_API_KEY_NAME", DEFAULT_API_KEY_NAME);
+    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "openrouter");
+    let _base = EnvVarGuard::set("JCODE_OPENROUTER_API_BASE", DEFAULT_API_BASE);
+    let _catalog = EnvVarGuard::set("JCODE_OPENROUTER_MODEL_CATALOG", "false");
+    let provider = OpenRouterProvider::new().unwrap();
+    for (model, supported) in [
+        ("google/gemini-3.6-flash", true),
+        ("~google/gemini-flash-latest", true),
+        ("google/gemini-3.1-flash-image", false),
+        ("another/gemini-3.6-flash", false),
+        ("vendor/unlisted", false),
+    ] {
+        provider.set_model(model).unwrap();
+        assert_eq!(provider.supports_video_input(), supported, "{model}");
+    }
+}
+
+#[tokio::test]
+async fn direct_compatible_and_responses_routes_reject_video_before_dispatch() {
+    let _lock = ENV_LOCK.lock();
+    let _key = EnvVarGuard::set("OPENROUTER_API_KEY", "test-key");
+    let mut provider = OpenRouterProvider::new_openrouter_api_key_runtime().unwrap();
+    let messages = [Message::user_with_images(
+        "Watch this",
+        vec![("video/mp4".into(), "AAAAAGZ0eXA=".into())],
+    )];
+    for (base, profile, model) in [
+        (
+            "https://openrouter.ai.example.org/api/v1",
+            None,
+            "google/gemini-3.6-flash",
+        ),
+        (
+            "https://opencode.ai/zen/go/v1",
+            Some("opencode-go"),
+            "grok-4.6",
+        ),
+        (
+            "https://example.org/openai/v1",
+            Some("azure-openai"),
+            "gpt-5",
+        ),
+    ] {
+        // Neither forced routing features nor an advertised video modality
+        // should opt a different service into OpenRouter's wire protocol.
+        provider.api_base = base.into();
+        provider.profile_id = profile.map(str::to_string);
+        provider.builtin_azure = profile == Some("azure-openai");
+        *provider.model.write().await = model.into();
+        provider.models_cache.write().await.models = vec![ModelInfo {
+            id: model.into(),
+            input: vec!["text".into(), "video".into()],
+            ..Default::default()
+        }];
+        assert!(!provider.supports_video_input(), "{base}");
+        let Err(error) = provider.complete(&messages, &[], "", None).await else {
+            panic!("unsupported video reached {base}");
+        };
+        assert!(error.to_string().contains("video"));
+        assert!(!error.to_string().contains("AAAAAGZ0eXA="));
+    }
+}
+
 /// The catalogue declares image support, so the model must be treated as
 /// vision-capable even though the provider-level fallback says otherwise.
 #[test]
@@ -201,8 +302,9 @@ fn cold_start_uses_the_persisted_catalog_for_image_support() {
         );
     }
 
-    assert!(
-        provider.catalog_declares_image_input("vendor/cold-vision"),
+    assert_eq!(
+        provider.catalog_input_support("vendor/cold-vision", "image"),
+        Some(true),
         "a cold provider must still honour the persisted image declaration"
     );
 }

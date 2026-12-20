@@ -851,6 +851,23 @@ fn description_token_estimate_uses_chars_per_token_heuristic() {
 }
 
 #[test]
+fn parse_background_task_notification_keeps_paragraphs_inside_the_fence() {
+    let preview = "building\n\n_Failure:_ example from a test\n\n_Full output:_ `not a command`\n\n[stderr] error: bad input";
+    let body = format!(
+        "**Background task** `id` · `bash` · ✗ failed · 1.0s · exit 1\n\n_Failure:_ bad input\n\n```text\n{preview}\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"id\"`"
+    );
+    for body in [body.clone(), body.replace('\n', "\r\n")] {
+        let parsed = parse_background_task_notification_markdown(&body).unwrap();
+        assert_eq!(parsed.failure_summary.as_deref(), Some("bad input"));
+        assert_eq!(parsed.preview.as_deref(), Some(preview));
+        assert_eq!(
+            parsed.full_output_command,
+            "bg action=\"output\" task_id=\"id\""
+        );
+    }
+}
+
+#[test]
 fn parse_background_task_notification_markdown_extracts_fields() -> Result<()> {
     let rendered = format_background_task_notification_markdown(&BackgroundTaskCompleted {
         task_id: "abc123".to_string(),

@@ -30,7 +30,7 @@ impl Drop for TestEnv {
 
 #[test]
 fn retry_deadlines_are_per_session_exponential_bounded_and_change_aware() {
-    let mut cache = FailureBackoff::default();
+    let mut cache = SyncMemory::default();
     let start = Instant::now();
     let revision = [1, 2, 3, 4];
     let mut now = start;
@@ -48,15 +48,15 @@ fn retry_deadlines_are_per_session_exponential_bounded_and_change_aware() {
     }
     cache.failed("bad", revision, now);
     assert!(!cache.deferred("bad", [2, 2, 3, 4], false, now));
-    assert!(!cache.sessions.contains_key("bad"));
+    assert!(!cache.failures.contains_key("bad"));
     cache.failed("bad", revision, now);
     assert!(!cache.deferred("bad", revision, true, now));
     cache.failed("bad", revision, now);
-    assert_eq!(cache.sessions["bad"].attempts, 1);
+    assert_eq!(cache.failures["bad"].attempts, 1);
     for i in 0..MAX_DIRTY_SESSIONS + 10 {
         cache.failed(&format!("session-{i}"), revision, now);
     }
-    assert_eq!(cache.sessions.len(), MAX_DIRTY_SESSIONS);
+    assert_eq!(cache.failures.len(), MAX_DIRTY_SESSIONS);
 }
 
 #[tokio::test]
@@ -100,14 +100,14 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
         DIRTY_SESSIONS.lock().unwrap().is_empty(),
         "failure is not a fresh save"
     );
-    let deadline = FAILURE_BACKOFF.lock().unwrap().as_ref().unwrap().sessions["failing"].retry_at;
+    let deadline = SYNC_MEMORY.lock().unwrap().as_ref().unwrap().failures["failing"].retry_at;
     for reconcile in [true, false, true] {
         assert_eq!(
             sync_pass(&client, reconcile).await.unwrap(),
             SyncReport::default()
         );
-        let cache = FAILURE_BACKOFF.lock().unwrap();
-        let failed = &cache.as_ref().unwrap().sessions["failing"];
+        let cache = SYNC_MEMORY.lock().unwrap();
+        let failed = &cache.as_ref().unwrap().failures["failing"];
         assert_eq!(
             failed.attempts, 1,
             "a reload/upload error would increase attempts"
@@ -122,18 +122,18 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     session.save().unwrap();
     DIRTY_SESSIONS.lock().unwrap().clear();
     assert_eq!(sync_once(&client).await.unwrap().errors, 1);
-    FAILURE_BACKOFF
+    SYNC_MEMORY
         .lock()
         .unwrap()
         .as_mut()
         .unwrap()
-        .sessions
+        .failures
         .get_mut("failing")
         .unwrap()
         .retry_at = Instant::now();
     assert_eq!(sync_once(&client).await.unwrap().errors, 1);
     assert_eq!(
-        FAILURE_BACKOFF.lock().unwrap().as_ref().unwrap().sessions["failing"].attempts,
+        SYNC_MEMORY.lock().unwrap().as_ref().unwrap().failures["failing"].attempts,
         2
     );
     // Successful/empty sessions must still advance independently of failures.
@@ -157,7 +157,7 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     .unwrap();
     assert_eq!(sync_once(&client).await.unwrap().errors, 1);
     assert_eq!(
-        FAILURE_BACKOFF.lock().unwrap().as_ref().unwrap().sessions["failing"].attempts,
+        SYNC_MEMORY.lock().unwrap().as_ref().unwrap().failures["failing"].attempts,
         1
     );
     DIRTY_SESSIONS.lock().unwrap().clear();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::app::{ImproveMode, commands::session_improve_mode_for};
 
 pub(super) fn persist_replay_display_message(
     app: &mut App,
@@ -60,6 +61,48 @@ where
     session.save()?;
     app.session = session;
     Ok(())
+}
+
+pub(super) fn set_remote_improve_mode(app: &mut App, mode: Option<ImproveMode>) {
+    app.improve_mode = mode;
+    app.session.improve_mode = mode.map(session_improve_mode_for);
+    // The daemon may have just started writing the prompt. Even an existing
+    // transcript can be checkpointed by a metadata change, so wait for the
+    // turn boundary rather than racing that write. A draft that has not yet
+    // attached gets its actual server ID in bind_remote_session.
+    app.pending_improve_mode_session = Some(
+        app.reconnect_target_session_id()
+            .unwrap_or_else(|| app.session.id.clone()),
+    );
+}
+
+pub(super) fn flush_pending_improve_mode(app: &mut App) {
+    let Some(id) = app.pending_improve_mode_session.take() else {
+        return;
+    };
+    if app.remote_session_id.as_ref() != Some(&id) {
+        return;
+    }
+    let saved = app.improve_mode.map(session_improve_mode_for);
+    let Err(error) = persist_remote_session_metadata(app, |session| session.improve_mode = saved)
+    else {
+        return;
+    };
+
+    // Interruption can precede the daemon's first save. Never create a
+    // transcript from the client's shadow copy.
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        if saved.is_some() {
+            app.pending_improve_mode_session = Some(id);
+        }
+        return;
+    }
+    app.push_display_message(DisplayMessage::error(format!(
+        "Could not save the loop mode. Resume may not work after reopening this session: {error}"
+    )));
 }
 
 pub(super) fn reload_marker_active() -> bool {

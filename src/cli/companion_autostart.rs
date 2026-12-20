@@ -4,6 +4,13 @@
 
 use std::time::Duration;
 
+// Benchmarks and other isolated sessions often run the real client binary,
+// not a Rust test harness. Match the session marker's false values.
+fn test_session(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+}
+
 /// Whether this client should try to start a companion.
 fn should_autostart(
     enabled: bool,
@@ -24,7 +31,10 @@ pub fn spawn_if_needed(native_ssh: bool) {
     if !should_autostart(
         enabled,
         native_ssh,
-        crate::auth::running_in_test_harness(),
+        crate::auth::running_in_test_harness()
+            || jcode_env::var("JCODE_TEST_SESSION")
+                .as_deref()
+                .is_ok_and(test_session),
         env_off,
         jcode_env::var_os("JCODE_COMPANION").is_some(),
     ) {
@@ -79,7 +89,16 @@ fn spawn_detached() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_autostart;
+    use super::{should_autostart, test_session};
+
+    #[test]
+    fn isolated_session_marker_matches_session_flags() {
+        assert!(test_session("1"));
+        assert!(test_session(" true "));
+        assert!(!test_session(""));
+        assert!(!test_session("0"));
+        assert!(!test_session(" FALSE "));
+    }
 
     #[test]
     fn autostart_respects_config_ssh_tests_env_and_self() {

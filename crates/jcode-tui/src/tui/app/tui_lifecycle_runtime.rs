@@ -29,6 +29,7 @@ impl App {
         app.queued_messages.clear();
         app.queued_images.clear();
         app.queued_commands.clear();
+        app.queued_command_attachments.clear();
         app.hidden_queued_system_messages.clear();
         app.status_notice = None;
         // Historical replay must never show today's on-disk todo state.
@@ -36,28 +37,29 @@ impl App {
         let model_name = app.session.model.clone().unwrap_or_default();
         let session_name = app.session.short_name.clone().unwrap_or_default();
 
-        // Set provider/model info so status widgets show correct values
+        // Set provider/model info so status widgets show correct values.
+        // Never invent a model: a transcript without one shows "unknown".
         let effective_model = if model_name.is_empty() {
-            // Try to infer model from message content (e.g., usage events)
-            // Default to a sensible value for demo purposes
-            "claude-sonnet-4-20250514".to_string()
+            "unknown".to_string()
         } else {
             model_name
         };
         app.remote_provider_model = Some(effective_model.clone());
-        // Infer provider name from model string
-        let provider_name = match crate::provider::provider_for_model(&effective_model) {
-            Some("claude") => "anthropic",
-            Some("openai") => "openai",
-            Some("openrouter") => "openrouter",
-            Some("bedrock") => "bedrock",
-            Some("gemini") => "gemini",
-            Some("cursor") => "cursor",
-            Some("antigravity") => "antigravity",
-            Some(other) => other,
-            None => "claude",
-        };
-        app.remote_provider_name = Some(provider_name.to_string());
+        let recorded_provider = app
+            .session
+            .provider_key
+            .clone()
+            .filter(|key| !key.trim().is_empty());
+        // Prefer the recorded provider; otherwise infer it from the model.
+        let provider_name = recorded_provider.unwrap_or_else(|| {
+            match crate::provider::provider_for_model(&effective_model) {
+                Some("claude") => "anthropic",
+                Some(other) => other,
+                None => "unknown",
+            }
+            .to_string()
+        });
+        app.remote_provider_name = Some(provider_name);
 
         app.suppress_terminal_title_updates = !set_title;
         if set_title && !session_name.is_empty() {
@@ -138,6 +140,35 @@ impl App {
             is_canary,
         );
         self.set_terminal_title_base(session_id, window_title);
+    }
+
+    /// Both SessionId and History can be the first message to identify the
+    /// draft. Only a later switch invalidates reads started before attachment.
+    pub(super) fn bind_remote_session(&mut self, session_id: &str) {
+        self.jarvis_session_changed(session_id);
+        self.cloud_environment_session_changed(session_id);
+        if self.remote_session_id.as_deref() != Some(session_id) {
+            self.remote_available_service_tiers = None;
+            // A loop can be submitted before the first SessionId or History.
+            // Only that initial attach may adopt a pending draft, never a switch.
+            if let Some(target) = &mut self.pending_improve_mode_session {
+                if self.remote_session_id.is_none() && self.resume_session_id.is_none() {
+                    *target = session_id.to_owned();
+                } else if target != session_id {
+                    self.pending_improve_mode_session = None;
+                }
+            }
+            if self.remote_session_id.is_some() {
+                self.observation = Default::default();
+                self.accept_startup_pastes = false;
+                // A failed-turn offer cannot follow a switch, even if we
+                // switch back. AwaitingHistory checks the actual attach ID.
+                if !self.awaiting_local_history() {
+                    self.local_resume = None;
+                }
+            }
+            self.remote_session_id = Some(session_id.to_owned());
+        }
     }
 
     pub(super) fn reconnect_target_session_id(&self) -> Option<String> {
@@ -388,6 +419,7 @@ impl App {
             // process restarts. The messages are restored, so Claude will get full context.
             self.provider_session_id = None;
             self.session = session;
+            self.restore_local_usage();
             crate::memory::sync_injected_memories(
                 &self.session.id,
                 &self.session.injected_memory_ids(),
@@ -401,6 +433,7 @@ impl App {
                     &model,
                     self.session.provider_key.as_deref(),
                     self.session.route_api_method.as_deref(),
+                    self.session.allow_account_failover,
                 ) {
                     Err(e) => {
                         self.push_display_message(DisplayMessage {
@@ -413,6 +446,8 @@ impl App {
                         });
                     }
                     Ok(restore) => {
+                        self.session.allow_account_failover =
+                            self.provider.automatic_account_failover();
                         if let Some(healed) = restore.healed_route {
                             self.session.provider_key = healed.provider_key;
                             self.session.route_api_method = healed.route_api_method;
@@ -634,7 +669,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
                     "off"
                 };
                 app.push_display_message(DisplayMessage::system(format!(
-                    "Onboarding rehearsal is {status}. Alt+5 starts it over; Cmd+5 toggles it; `/onboarding-sim on` / `off` also work. It runs the real first-run flow as if jcode were new on this machine. Esc skips onboarding, as it does for new users."
+                    "Onboarding rehearsal is {status}. Alt+5 starts it over. Cmd+5 toggles it. `/onboarding-sim on` and `/onboarding-sim off` also work. It runs the real first-run flow as if jcode were new on this machine."
                 )));
             }
             "" | "on" => {

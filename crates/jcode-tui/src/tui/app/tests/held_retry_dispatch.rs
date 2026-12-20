@@ -58,6 +58,148 @@ fn held_retry_message(attempts: u8, auto_retry: bool) -> PendingRemoteMessage {
 }
 
 #[test]
+fn held_retry_network_hint_requires_online_probe_and_dispatch_guards() {
+    use futures::FutureExt;
+    use std::cell::Cell;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    let request = connection.next_request_id_for_test();
+    app.rate_limit_pending_message = Some(held_retry_message(1, false));
+    assert!(app.schedule_pending_remote_network_wait_with_force("DNS error", true));
+    let deadline = app.held_network_deadline().unwrap();
+
+    let hint = tokio::sync::Notify::new();
+    let probes = Cell::new(0);
+    let wait = remote::wait_for_held_network_with(
+        deadline,
+        async |delay| {
+            assert!(!delay.is_zero());
+            hint.notified().await;
+            true
+        },
+        async || {
+            probes.set(probes.get() + 1);
+            probes.get() == 2
+        },
+    );
+    tokio::pin!(wait);
+    assert!(wait.as_mut().now_or_never().is_none());
+    assert_eq!(probes.get(), 0, "no probe just because a turn was held");
+    hint.notify_one();
+    assert!(wait.as_mut().now_or_never().is_none());
+    assert_eq!(probes.get(), 1);
+    assert_eq!(app.held_network_deadline(), Some(deadline));
+    assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+
+    hint.notify_one();
+    let online = wait.as_mut().now_or_never().expect("verified hint");
+    assert!(app.finish_held_network_wait(deadline, online));
+    assert!(app.rate_limit_reset.unwrap() < deadline);
+    app.remote_model_switch_in_flight = true;
+    assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+    assert_eq!(connection.next_request_id_for_test(), request);
+    app.remote_model_switch_in_flight = false;
+    assert!(rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+    assert_eq!(connection.next_request_id_for_test(), request + 1);
+    assert_eq!(app.rate_limit_pending_message.unwrap().retry_attempts, 2);
+}
+
+#[test]
+fn held_retry_network_timeout_waits_for_probe_and_rearms_without_spending_attempts() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    app.rate_limit_pending_message = Some(held_retry_message(2, true));
+    assert!(app.schedule_pending_remote_network_wait("offline"));
+    let deadline = Instant::now() - Duration::from_secs(1);
+    app.rate_limit_reset = Some(deadline);
+    app.rate_limit_pending_message.as_mut().unwrap().retry_at = Some(deadline);
+    assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+    let online = rt.block_on(remote::wait_for_held_network_with(
+        deadline,
+        async |_| panic!("already due"),
+        async || false,
+    ));
+    assert!(!app.finish_held_network_wait(deadline, online));
+    let next = app.held_network_deadline().unwrap();
+    assert!(next > Instant::now());
+    assert!(
+        !app.finish_held_network_wait(deadline, true),
+        "stale signal"
+    );
+    assert_eq!(app.held_network_deadline(), Some(next));
+    assert_eq!(app.rate_limit_pending_message.unwrap().retry_attempts, 2);
+}
+
+#[test]
+fn held_retry_network_cancel_drops_inflight_probe_and_ignores_late_result() {
+    use futures::FutureExt;
+
+    let mut app = create_test_app();
+    app.rate_limit_pending_message = Some(held_retry_message(1, true));
+    assert!(app.schedule_pending_remote_network_wait("offline"));
+    let deadline = app.held_network_deadline().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    let mut probe = Some(async { rx.await.unwrap() });
+    let mut start = |_| probe.take().expect("must not restart on each tick");
+    let mut active = None;
+    for _ in 0..2 {
+        remote::sync_held_network_wait(&mut active, app.held_network_deadline(), &mut start);
+        assert!(active.as_mut().unwrap().1.as_mut().now_or_never().is_none());
+    }
+    assert!(commands::handle_cancel_command(&mut app, "/cancel"));
+    remote::sync_held_network_wait(&mut active, app.held_network_deadline(), &mut start);
+    assert!(active.is_none());
+    assert!(tx.is_closed());
+    assert!(!app.finish_held_network_wait(deadline, true));
+    assert!(app.rate_limit_pending_message.is_none());
+    assert!(app.rate_limit_reset.is_none());
+}
+
+#[test]
+fn held_retry_network_signal_cannot_shorten_rate_limit_or_transient_backoff() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    app.rate_limit_pending_message = Some(held_retry_message(0, true));
+    assert!(app.schedule_pending_remote_network_wait("offline"));
+    let old = app.held_network_deadline().unwrap();
+    app.handle_server_event(
+        crate::protocol::ServerEvent::Error {
+            id: 41,
+            message: "429 Too Many Requests".into(),
+            retry_after_secs: Some(60),
+        },
+        &mut connection,
+    );
+    let reset = app.rate_limit_reset.unwrap();
+    assert!(reset > old);
+    assert!(app.held_network_deadline().is_none());
+    assert!(!app.finish_held_network_wait(old, true));
+    assert_eq!(app.rate_limit_reset, Some(reset));
+    assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+
+    assert!(app.schedule_pending_remote_network_wait("offline"));
+    let replaced = app.held_network_deadline().unwrap();
+    assert!(app.schedule_pending_remote_retry("transient failure"));
+    let backoff = app.rate_limit_reset.unwrap();
+    assert!(app.held_network_deadline().is_none());
+    assert!(!app.finish_held_network_wait(replaced, true));
+    assert!(!app.finish_held_network_wait(backoff, true));
+    assert_eq!(app.rate_limit_reset, Some(backoff));
+    assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+}
+
+#[test]
 fn held_retry_waits_for_bootstrap_active_turn_and_route_confirmation() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -91,6 +233,39 @@ fn held_retry_waits_for_bootstrap_active_turn_and_route_confirmation() {
         assert!(app.rate_limit_reset.is_none());
         assert_eq!(connection.next_request_id_for_test(), request_id + 1);
     }
+}
+
+#[test]
+fn held_retry_waits_for_video_support_without_spending_attempts() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    let mut pending = held_retry_message(2, false);
+    pending.content = "[video 1]".into();
+    pending.images = vec![("video/mp4".into(), "Y2xpcA==".into())];
+    let deadline = Instant::now();
+    app.rate_limit_reset = Some(deadline);
+    app.rate_limit_pending_message = Some(pending.clone());
+    let before = app.display_messages().len();
+    let request_id = connection.next_request_id_for_test();
+    for capabilities in [vec![], vec!["session_tools".into()]] {
+        connection.note_server_capabilities(&capabilities);
+        assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+        assert_eq!(connection.next_request_id_for_test(), request_id);
+        assert_eq!(app.rate_limit_reset, Some(deadline));
+        assert_eq!(app.display_messages().len(), before);
+        let held = app.rate_limit_pending_message.as_ref().unwrap();
+        assert_eq!(held.retry_attempts, 2);
+        assert!(!held.auto_retry);
+        assert_eq!(held.images, pending.images);
+    }
+    connection.note_server_capabilities(&[crate::protocol::VIDEO_INPUT_CAPABILITY.into()]);
+    assert!(rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+    assert_eq!(connection.next_request_id_for_test(), request_id + 1);
+    assert!(app.rate_limit_reset.is_none());
 }
 
 #[test]
@@ -146,6 +321,55 @@ fn held_retry_failed_write_at_limit_restores_draft_and_images() {
             .iter()
             .any(|message| message.content.contains("Automatic retry limit reached"))
     );
+}
+
+#[test]
+fn serverless_reconnect_exhausted_restores_unsent_draft_without_fallback() {
+    use crate::network_retry::SERVERLESS_RECONNECT_EXHAUSTED;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_model_options = vec![openai_oauth_route("gpt-5.4")];
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    let draft = "Check this [image 1]";
+    let images = vec![("image/png".to_string(), "aW1hZ2U=".to_string())];
+    rt.block_on(remote::submit_prepared_remote_input(
+        &mut app,
+        &mut connection,
+        input::PreparedInput {
+            raw_input: draft.into(),
+            expanded: "Expanded instructions [image 1]".into(),
+            images: images.clone(),
+        },
+    ))
+    .unwrap();
+    let before = app.display_messages().len();
+    app.handle_server_event(
+        crate::protocol::ServerEvent::Error {
+            id: app.current_message_id.unwrap(),
+            message: SERVERLESS_RECONNECT_EXHAUSTED.into(),
+            retry_after_secs: Some(1),
+        },
+        &mut connection,
+    );
+
+    assert!(!app.is_processing);
+    assert!(app.current_message_id.is_none());
+    assert_eq!(app.input, draft);
+    assert_eq!(app.pending_images, images);
+    assert!(app.rate_limit_pending_message.is_none());
+    assert!(app.rate_limit_reset.is_none());
+    assert!(app.pending_provider_failover.is_none());
+    assert!(app.pending_automatic_failover_route.is_none());
+    assert!(app.pending_fallback_offer.is_none());
+    assert!(app.pending_fallback_resend.is_none());
+    let notices = &app.display_messages()[before..];
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].role, "error");
+    assert_eq!(notices[0].content, SERVERLESS_RECONNECT_EXHAUSTED);
 }
 
 #[test]
