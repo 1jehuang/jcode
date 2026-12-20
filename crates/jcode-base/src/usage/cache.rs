@@ -631,6 +631,15 @@ mod account_snapshot_tests {
 }
 
 pub(super) fn invalidate_openai_usage_after_reset(access_token: &str, account_label: Option<&str>) {
+    invalidate_openai_report(access_token, account_label, true);
+}
+
+/// Forcing a probe is not evidence that a subscription has recovered.
+pub(super) fn invalidate_openai_report(
+    access_token: &str,
+    account_label: Option<&str>,
+    reset: bool,
+) {
     let key = openai_usage_cache_key(access_token, account_label);
     let cleared = Observation::cleared();
     if let Ok(mut cache) = openai_usage_cache().lock() {
@@ -644,13 +653,15 @@ pub(super) fn invalidate_openai_usage_after_reset(access_token: &str, account_la
             cache
                 .reports
                 .remove(&openai_usage_cache_key(access_token, None));
-            if openai_quota::saved_key(&key) {
+            if reset && openai_quota::saved_key(&key) {
                 cache.observations.insert(key.clone(), cleared);
             }
         }
         routing_usage_changed();
     }
-    openai_quota::persist(key, cleared, None);
+    if reset {
+        openai_quota::persist(key, cleared, None);
+    }
     if let Ok(mut cache) = super::PROVIDER_USAGE_CACHE.lock() {
         // Removing just OpenAI can leave an all-fresh map of other providers,
         // causing fetch_all_provider_usage to skip fetching OpenAI entirely.
