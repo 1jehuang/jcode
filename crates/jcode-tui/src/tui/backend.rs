@@ -1010,11 +1010,20 @@ impl RemoteConnection {
         &mut self,
         selection: crate::provider::RouteSelection,
     ) -> Result<u64> {
+        self.set_route_selection_with_retry(selection, false).await
+    }
+
+    pub(super) async fn set_route_selection_with_retry(
+        &mut self,
+        selection: crate::provider::RouteSelection,
+        retry_failed_input: bool,
+    ) -> Result<u64> {
         let id = self.next_request_id;
         let request = Request::SetRoute {
             id,
             selection,
             automatic_failover: false,
+            retry_failed_input,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -1032,6 +1041,7 @@ impl RemoteConnection {
             id,
             selection,
             automatic_failover: true,
+            retry_failed_input: false,
         })
         .await?;
         Ok(id)

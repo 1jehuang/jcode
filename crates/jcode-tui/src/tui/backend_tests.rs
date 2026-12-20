@@ -499,7 +499,7 @@ async fn account_usage_poll_sends_once_and_filters_control_done() {
 }
 
 #[tokio::test]
-async fn route_selection_wire_marks_only_automatic_failover() {
+async fn route_selection_wire_distinguishes_manual_retry_from_automatic_failover() {
     let mut remote = RemoteConnection::dummy();
     let peer = remote.take_dummy_peer().unwrap();
     let (reader, _writer) = peer.into_split();
@@ -517,6 +517,17 @@ async fn route_selection_wire_marks_only_automatic_failover() {
     let manual: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(manual["type"], "set_route");
     assert!(manual.get("automatic_failover").is_none());
+    assert!(manual.get("retry_failed_input").is_none());
+    remote
+        .set_route_selection_with_retry(selection.clone(), true)
+        .await
+        .unwrap();
+    line.clear();
+    reader.read_line(&mut line).await.unwrap();
+    let retry: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(retry["type"], "set_route");
+    assert!(retry.get("automatic_failover").is_none());
+    assert_eq!(retry["retry_failed_input"], true);
     remote
         .set_route_selection_for_failover(selection)
         .await
@@ -526,6 +537,7 @@ async fn route_selection_wire_marks_only_automatic_failover() {
     let automatic: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(automatic["type"], "set_route");
     assert_eq!(automatic["automatic_failover"], true);
+    assert!(automatic.get("retry_failed_input").is_none());
 }
 
 #[tokio::test]

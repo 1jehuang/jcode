@@ -736,12 +736,16 @@ async fn apply_terminal_event<B: Backend>(
                 if let Some(selection) = app.pending_route_selection.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
                     app.pending_model_switch = None;
-                    match remote.set_route_selection(selection.clone()).await {
+                    let retry_failed_input = app.pending_fallback_resend.is_some();
+                    match remote
+                        .set_route_selection_with_retry(selection.clone(), retry_failed_input)
+                        .await
+                    {
                         Ok(id) => {
                             // Manual fallback offers use unrestricted SetRoute,
                             // but need the same exact acknowledgement fence as
                             // automatic failover before releasing their resend.
-                            if app.pending_fallback_resend.is_some() {
+                            if retry_failed_input {
                                 app.pending_automatic_failover_route = Some(selection);
                                 app.pending_automatic_failover_request_id = Some(id);
                                 app.pending_automatic_failover_started = Some(Instant::now());

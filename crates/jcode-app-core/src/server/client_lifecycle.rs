@@ -2004,8 +2004,8 @@ pub(super) async fn handle_client(
                 handle_set_model(id, model, &agent, &client_event_tx).await;
             }
 
-            Request::SetRoute { id, selection, automatic_failover } => {
-                account_retry.select(&selection, automatic_failover);
+            Request::SetRoute { id, selection, automatic_failover, retry_failed_input } => {
+                account_retry.select(&selection, automatic_failover || retry_failed_input);
                 handle_set_route(id, selection, automatic_failover, &agent, &client_event_tx).await;
             }
 
