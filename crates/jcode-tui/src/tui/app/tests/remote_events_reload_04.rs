@@ -2,6 +2,8 @@
 mod debug_frames;
 #[path = "remote_events_reload_04/guardrail_reroute.rs"]
 mod guardrail_reroute;
+#[path = "remote_events_reload_04/hosted_history.rs"]
+mod hosted_history;
 
 fn test_pending_remote_message(
     content: &str,
