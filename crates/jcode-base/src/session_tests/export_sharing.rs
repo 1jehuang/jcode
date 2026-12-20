@@ -88,6 +88,7 @@ fn legacy_redact(blocks: &mut [ContentBlock]) {
             ContentBlock::ToolUse { input, .. } => redact_json_value(input),
             ContentBlock::ProviderNative { item, .. } => redact_json_value(item),
             ContentBlock::Image { .. }
+            | ContentBlock::Video { .. }
             | ContentBlock::OpenAICompaction { .. }
             | ContentBlock::ToolReference { .. } => {}
         }

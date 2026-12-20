@@ -22,19 +22,19 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
         Self { key, previous }
     }
@@ -205,7 +205,7 @@ impl LiveOpenAITestEnv {
 }
 
 fn real_codex_auth_path() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
+    let home = jcode_env::home_dir()?;
     let path = home.join(".codex").join("auth.json");
     path.exists().then_some(path)
 }
@@ -256,7 +256,7 @@ include!("openai_tests/parsing_tools.rs");
 #[test]
 fn openai_credential_mode_runtime_provider_identity_round_trips() {
     let _guard = jcode_base::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let previous = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
 
     jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", "openai");
     assert_eq!(
@@ -346,9 +346,14 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
     *provider.model.write().await = "gpt-5.5".to_string();
     provider.revalidate_reasoning_effort();
     assert_eq!(
-        provider.reasoning_effort(),
+        *provider.reasoning_effort.read().unwrap(),
         None,
-        "an effort unsupported by the newly selected model must not remain active"
+        "an unsupported explicit effort must be cleared on a model switch"
+    );
+    assert_eq!(
+        provider.reasoning_effort().as_deref(),
+        Some("low"),
+        "the fallback model should report its own effective catalog default"
     );
     assert!(provider.set_reasoning_effort("typo").is_err());
 }

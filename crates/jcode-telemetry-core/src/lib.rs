@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use jcode_logging as logging;
 use jcode_storage as storage;
 mod concurrency;
@@ -14,10 +15,12 @@ mod lifecycle;
 pub use concurrency::{ConcurrencySession, begin_concurrency_session};
 pub mod onboarding_trace;
 mod state_support;
+mod token_usage;
+pub use token_usage::{ProviderUsage, record_token_usage, record_token_usage_for_provider};
 mod usage_outbox;
 use chrono::{DateTime, NaiveDate, Utc};
 use jcode_usage_types::{
-    AuthEvent, DiscoveryEvent, ErrorCounts, FeedbackEvent, InstallEvent, OnboardingStepEvent,
+    AuthEvent, ErrorCounts, FeedbackEvent, InstallEvent, OnboardingStepEvent,
     SessionLifecycleEvent, SessionStartEvent, TelemetryProjectProfile as ProjectProfile,
     TelemetryToolCategory as ToolCategory, TelemetryWorkflowCounts, TodoSessionEvent, TurnEndEvent,
     UpgradeEvent, UsageReportEvent, classify_telemetry_tool_category as classify_tool_category,
@@ -61,7 +64,6 @@ const BLOCKING_INSTALL_TIMEOUT: Duration = Duration::from_millis(1200);
 const BLOCKING_LIFECYCLE_TIMEOUT: Duration = Duration::from_millis(800);
 const BLOCKING_FIRST_PROMPT_TIMEOUT: Duration = Duration::from_millis(500);
 const TELEMETRY_SCHEMA_VERSION: u32 = 6;
-const DEFAULT_DISCOVERY_ENDPOINT: &str = "https://api.jcode.sh/v1/discovery";
 #[cfg(not(test))]
 static TELEMETRY_PERMANENTLY_REJECTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
@@ -74,24 +76,6 @@ static TRANSCRIPT_BACKGROUND_SENDER: OnceLock<SyncSender<Value>> = OnceLock::new
 static TELEMETRY_HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
 #[cfg(test)]
 static TEST_EMITTED_PAYLOADS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-
-#[derive(Debug, Clone)]
-pub struct DiscoveryTelemetry<'a> {
-    pub request_id: &'a str,
-    pub phase: &'a str,
-    pub category: Option<&'a str>,
-    pub selected_tool: Option<&'a str>,
-    pub outcome: &'a str,
-    pub failure_reason: Option<&'a str>,
-    pub http_status: Option<u16>,
-    pub latency_ms: u64,
-    pub response_bytes: Option<u64>,
-    pub result_count: Option<u32>,
-    pub query_present: bool,
-    pub reason_present: bool,
-    pub benchmark_run: bool,
-    pub endpoint: &'a str,
-}
 
 /// A distribution-safe numeric summary. Callers provide only scores, never the
 /// todo, goal, plan, or feedback-loop text those scores describe.
@@ -220,7 +204,7 @@ struct TurnTelemetry {
     output_tokens: u64,
     cache_read_input_tokens: u64,
     cache_creation_input_tokens: u64,
-    total_tokens: u64,
+    total_tokens: Option<u64>,
     feature_memory_used: bool,
     feature_swarm_used: bool,
     feature_web_used: bool,
@@ -286,7 +270,7 @@ struct SessionTelemetry {
     output_tokens: u64,
     cache_read_input_tokens: u64,
     cache_creation_input_tokens: u64,
-    total_tokens: u64,
+    total_tokens: Option<u64>,
     feature_memory_used: bool,
     feature_swarm_used: bool,
     feature_web_used: bool,
@@ -403,7 +387,7 @@ impl TurnTelemetry {
             output_tokens: 0,
             cache_read_input_tokens: 0,
             cache_creation_input_tokens: 0,
-            total_tokens: 0,
+            total_tokens: Some(0),
             feature_memory_used: false,
             feature_swarm_used: false,
             feature_web_used: false,
@@ -504,9 +488,8 @@ pub fn is_enabled() -> bool {
 }
 
 /// Marker file recording that the user opted out of anonymous usage telemetry.
-/// Its presence is equivalent to setting `JCODE_NO_TELEMETRY=1`, but persists
-/// across shells so the onboarding "Telemetry settings" screen can honor the
-/// choice without asking the user to edit their environment.
+/// `/telemetry none` uses this marker to persist the equivalent of
+/// `JCODE_NO_TELEMETRY=1` across shells.
 fn opt_out_marker_path() -> Option<std::path::PathBuf> {
     storage::jcode_dir().ok().map(|d| d.join("no_telemetry"))
 }
@@ -516,7 +499,7 @@ fn opt_out_marker_path() -> Option<std::path::PathBuf> {
 /// read-only in that case.
 pub fn opt_out_forced_by_env() -> bool {
     fn is_truthy(name: &str) -> bool {
-        std::env::var(name).is_ok_and(|value| {
+        jcode_env::var(name).is_ok_and(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "" | "0" | "false" | "no" | "off"
@@ -599,8 +582,8 @@ fn emit_telemetry_opt_out() {
 /// Marker file recording that the user opted in to sharing prompt and
 /// transcript content with telemetry. This is a separate, more sensitive
 /// consent than the anonymous usage metrics gated by [`is_enabled`], so it is
-/// off by default and only enabled when the user explicitly opts in (e.g. via
-/// the first-run onboarding flow).
+/// off by default and only enabled when the user explicitly opts in, for
+/// example with `/telemetry content on`.
 fn share_content_marker_path() -> Option<std::path::PathBuf> {
     storage::jcode_dir()
         .ok()
@@ -615,7 +598,7 @@ pub fn content_sharing_enabled() -> bool {
     if !is_enabled() {
         return false;
     }
-    if std::env::var("JCODE_NO_TELEMETRY").is_ok() || std::env::var("DO_NOT_TRACK").is_ok() {
+    if jcode_env::var("JCODE_NO_TELEMETRY").is_ok() || jcode_env::var("DO_NOT_TRACK").is_ok() {
         return false;
     }
     share_content_marker_path()
@@ -836,60 +819,6 @@ pub fn record_feedback(text: &str) {
     };
     if let Ok(payload) = serde_json::to_value(&event) {
         let _ = send_payload(payload, DeliveryMode::Background);
-    }
-}
-
-/// Emit one completed discovery attempt. This intentionally excludes query and
-/// reason text, endpoint URLs, and all transcript content.
-pub fn record_discovery_event(data: DiscoveryTelemetry<'_>) {
-    if !is_enabled() {
-        return;
-    }
-    let Some(id) = get_or_create_id() else {
-        return;
-    };
-    let session_id = SESSION_STATE
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|state| state.session_id.clone()));
-    let (schema_version, build_channel, git_checkout, ci, from_cargo) = telemetry_envelope();
-    let event = DiscoveryEvent {
-        event_id: new_event_id(),
-        id,
-        session_id,
-        event: "discovery",
-        version: version(),
-        os: std::env::consts::OS,
-        arch: std::env::consts::ARCH,
-        request_id: sanitize_telemetry_label(data.request_id),
-        phase: sanitize_telemetry_label(data.phase),
-        category: data.category.map(sanitize_telemetry_label),
-        selected_tool: data.selected_tool.map(sanitize_telemetry_label),
-        outcome: sanitize_telemetry_label(data.outcome),
-        failure_reason: data.failure_reason.map(sanitize_telemetry_label),
-        http_status: data.http_status,
-        latency_ms: data.latency_ms,
-        response_bytes: data.response_bytes,
-        result_count: data.result_count,
-        query_present: data.query_present,
-        reason_present: data.reason_present,
-        benchmark_run: data.benchmark_run,
-        custom_endpoint: data.endpoint.trim_end_matches('/') != DEFAULT_DISCOVERY_ENDPOINT,
-        schema_version,
-        build_channel,
-        is_git_checkout: git_checkout,
-        is_ci: ci,
-        ran_from_cargo: from_cargo,
-    };
-    logging::debug(&format!(
-        "emitting telemetry discovery phase={} outcome={} request_id={}",
-        event.phase, event.outcome, event.request_id
-    ));
-    match serde_json::to_value(&event) {
-        Ok(payload) => {
-            send_payload(payload, DeliveryMode::Background);
-        }
-        Err(err) => logging::error(&format!("failed to serialize discovery telemetry: {err}")),
     }
 }
 
@@ -1468,18 +1397,6 @@ fn session_has_meaningful_activity(state: &SessionTelemetry, errors: &ErrorCount
         || has_any_errors(errors)
 }
 
-fn emit_turn_end_event(event: TurnEndEvent, mode: DeliveryMode) -> bool {
-    logging::debug(&format!(
-        "emitting telemetry turn_end turn_index={} reason={}",
-        event.turn_index, event.turn_end_reason
-    ));
-    match serde_json::to_value(&event) {
-        Ok(payload) => return send_payload(payload, mode),
-        Err(err) => logging::error(&format!("failed to serialize telemetry turn_end: {err}")),
-    }
-    false
-}
-
 fn finalize_current_turn(
     id: &str,
     state: &mut SessionTelemetry,
@@ -1574,7 +1491,7 @@ fn finalize_current_turn(
         output_tokens: turn.output_tokens,
         cache_read_input_tokens: turn.cache_read_input_tokens,
         cache_creation_input_tokens: turn.cache_creation_input_tokens,
-        total_tokens: turn.total_tokens,
+        total_tokens: turn.total_tokens.unwrap_or(0),
         feature_memory_used: turn.feature_memory_used,
         feature_swarm_used: turn.feature_swarm_used,
         feature_web_used: turn.feature_web_used,
@@ -1622,7 +1539,7 @@ fn finalize_current_turn(
         is_ci: ci,
         ran_from_cargo: from_cargo,
     };
-    let _ = emit_turn_end_event(event, mode);
+    lifecycle::emit_turn_end_event(event, turn.total_tokens.is_some(), mode);
 }
 
 fn maybe_emit_session_start() {
@@ -1962,7 +1879,7 @@ fn begin_session_with_mode(
         output_tokens: 0,
         cache_read_input_tokens: 0,
         cache_creation_input_tokens: 0,
-        total_tokens: 0,
+        total_tokens: Some(0),
         feature_memory_used: false,
         feature_swarm_used: false,
         feature_web_used: false,
@@ -2257,45 +2174,6 @@ impl UsageSource {
     }
 }
 
-/// Provider-reported token usage for one completed provider response.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ProviderUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_input_tokens: Option<u64>,
-    pub cache_creation_input_tokens: Option<u64>,
-}
-
-impl ProviderUsage {
-    /// Convert provider-native counters to non-overlapping spend buckets.
-    /// OpenAI-compatible and Gemini inputs contain their cache subsets, while
-    /// Anthropic and Bedrock report uncached input separately. Key on transport,
-    /// not model name: OpenRouter can serve Anthropic with inclusive counters.
-    fn normalized(self, provider: &str) -> Self {
-        if matches!(
-            provider.trim().to_ascii_lowercase().as_str(),
-            "openai" | "openrouter" | "gemini" | "antigravity" | "copilot"
-        ) {
-            Self {
-                input_tokens: self
-                    .input_tokens
-                    .saturating_sub(self.cache_read_input_tokens.unwrap_or(0))
-                    .saturating_sub(self.cache_creation_input_tokens.unwrap_or(0)),
-                ..self
-            }
-        } else {
-            self
-        }
-    }
-
-    fn is_zero(&self) -> bool {
-        self.input_tokens == 0
-            && self.output_tokens == 0
-            && self.cache_read_input_tokens.unwrap_or(0) == 0
-            && self.cache_creation_input_tokens.unwrap_or(0) == 0
-    }
-}
-
 /// Emit a `usage_report` for one provider response, attributed to the calling
 /// session and supplied model label. This legacy API does not claim the label
 /// was resolved by the provider. Use the attribution API for observed IDs.
@@ -2325,11 +2203,46 @@ pub fn record_provider_usage_with_model_attribution(
     requested_model: &str,
     resolved_model: Option<&str>,
     source: UsageSource,
-    usage: ProviderUsage,
+    usage: impl Into<[Option<u64>; 4]>,
 ) {
-    if !is_enabled() || usage.is_zero() {
+    record_response_usage(
+        session_id,
+        provider,
+        requested_model,
+        resolved_model,
+        source,
+        usage,
+        None,
+    );
+}
+
+/// The request identity stays `worker` on reverse inference. Only the native
+/// layout travels with its counters, not the endpoint or billing credential.
+/// Pass partial counters as `[input, output, read, write]`. A `ProviderUsage`
+/// supplies measured input and output, including when either is zero.
+pub fn record_response_usage(
+    session_id: Option<&str>,
+    provider: &str,
+    requested_model: &str,
+    resolved_model: Option<&str>,
+    source: UsageSource,
+    usage: impl Into<[Option<u64>; 4]>,
+    includes_cache: Option<bool>,
+) {
+    if !is_enabled() || provider == "serverless" {
         return;
     }
+    let Some(usage) = ProviderUsage::normalized(usage.into(), provider, includes_cache) else {
+        return;
+    };
+    // Do not enqueue a report the Worker can never acknowledge. Match
+    // MAX_USAGE_TOKENS_PER_REPORT on the server.
+    let Some(total_tokens) = usage
+        .total_tokens()
+        .filter(|n| (1..=50_000_000).contains(n))
+    else {
+        return;
+    };
     let Some(id) = get_or_create_id() else {
         return;
     };
@@ -2343,7 +2256,6 @@ pub fn record_provider_usage_with_model_attribution(
                 .and_then(|guard| guard.as_ref().map(|state| state.session_id.clone()))
         })
         .unwrap_or_default();
-    let usage = usage.normalized(provider);
     let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
     let cache_creation = usage.cache_creation_input_tokens.unwrap_or(0);
     let requested_model = sanitize_telemetry_label(requested_model);
@@ -2374,11 +2286,7 @@ pub fn record_provider_usage_with_model_attribution(
         output_tokens: usage.output_tokens,
         cache_read_input_tokens: cache_read,
         cache_creation_input_tokens: cache_creation,
-        total_tokens: usage
-            .input_tokens
-            .saturating_add(usage.output_tokens)
-            .saturating_add(cache_read)
-            .saturating_add(cache_creation),
+        total_tokens,
         responses: 1,
         schema_version,
         build_channel,
@@ -2400,22 +2308,39 @@ pub fn record_simple_completion_usage(
     source: UsageSource,
     usage: jcode_provider_core::SimpleCompletionUsage,
 ) {
-    if usage.is_empty() {
-        return;
+    record_simple_completion_attempts(session_id, provider, model, source, &usage);
+    if source == UsageSource::Agent && usage.is_empty() {
+        ProviderUsage::record_observation(provider, usage.counters(), usage.input_includes_cache);
     }
-    record_provider_usage_with_model_attribution(
-        session_id,
-        provider,
-        usage.requested_model.as_deref().unwrap_or(model),
-        usage.resolved_model.as_deref(),
-        source,
-        ProviderUsage {
-            input_tokens: usage.input_tokens.unwrap_or(0),
-            output_tokens: usage.output_tokens.unwrap_or(0),
-            cache_read_input_tokens: usage.cache_read_input_tokens,
-            cache_creation_input_tokens: usage.cache_creation_input_tokens,
-        },
-    );
+}
+
+// Each response needs its own attribution and cache normalization. A rollback
+// only discards the draft, not measured usage, even if the retry reports none.
+fn record_simple_completion_attempts(
+    session_id: Option<&str>,
+    provider: &str,
+    model: &str,
+    source: UsageSource,
+    usage: &jcode_provider_core::SimpleCompletionUsage,
+) {
+    for attempt in usage.measured_attempts() {
+        let provider = attempt.request_provider.as_deref().unwrap_or(provider);
+        let counters = attempt.counters();
+        // The inline TUI owns its agent stream. Sidecar and compaction
+        // reports are independent and must not become foreground turns.
+        if source == UsageSource::Agent {
+            ProviderUsage::record_observation(provider, counters, attempt.input_includes_cache);
+        }
+        record_response_usage(
+            session_id,
+            provider,
+            attempt.requested_model.as_deref().unwrap_or(model),
+            attempt.resolved_model.as_deref(),
+            source,
+            counters,
+            attempt.input_includes_cache,
+        );
+    }
 }
 
 /// Record only usage actually observed before a simple completion failed.
@@ -2426,52 +2351,14 @@ pub fn record_simple_completion_failure_usage(
     error: &anyhow::Error,
 ) {
     if let Some(failure) = error.downcast_ref::<jcode_provider_core::SimpleCompletionError>() {
-        record_simple_completion_usage(
+        record_simple_completion_attempts(
             session_id,
             &failure.provider,
             &failure.model,
             source,
-            failure.usage.clone(),
+            &failure.usage,
         );
     }
-}
-
-pub fn record_token_usage(
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_input_tokens: Option<u64>,
-    cache_creation_input_tokens: Option<u64>,
-) {
-    if let Ok(mut guard) = SESSION_STATE.lock()
-        && let Some(ref mut state) = *guard
-    {
-        let cache_read = cache_read_input_tokens.unwrap_or(0);
-        let cache_creation = cache_creation_input_tokens.unwrap_or(0);
-        let total = input_tokens
-            .saturating_add(output_tokens)
-            .saturating_add(cache_read)
-            .saturating_add(cache_creation);
-
-        state.input_tokens = state.input_tokens.saturating_add(input_tokens);
-        state.output_tokens = state.output_tokens.saturating_add(output_tokens);
-        state.cache_read_input_tokens = state.cache_read_input_tokens.saturating_add(cache_read);
-        state.cache_creation_input_tokens = state
-            .cache_creation_input_tokens
-            .saturating_add(cache_creation);
-        state.total_tokens = state.total_tokens.saturating_add(total);
-
-        if let Some(turn) = state.current_turn.as_mut() {
-            turn.input_tokens = turn.input_tokens.saturating_add(input_tokens);
-            turn.output_tokens = turn.output_tokens.saturating_add(output_tokens);
-            turn.cache_read_input_tokens = turn.cache_read_input_tokens.saturating_add(cache_read);
-            turn.cache_creation_input_tokens = turn
-                .cache_creation_input_tokens
-                .saturating_add(cache_creation);
-            turn.total_tokens = turn.total_tokens.saturating_add(total);
-            update_turn_activity_timestamp(turn, Instant::now());
-        }
-    }
-    maybe_emit_session_start();
 }
 
 pub fn record_error(category: ErrorCategory) {

@@ -1,0 +1,14 @@
+{
+  "version": "1.11.7",
+  "date": "2026-12-19",
+  "highlights": [
+    "Separate incomplete legacy sessions from priced telemetry and require transport evidence",
+    "Preserve missing lifecycle counters as NULL in D1 without changing response rollups",
+    "Preserve private root-worker prices and invalidate hosted serving evidence on every call and retry",
+    "Keep last-response receipts distinct from turn and session coverage across IPC, history, SDKs and UI",
+    "Count mixed cache prompts once in the picker and mark incomplete productivity reports",
+    "Settle hosted responses from successful terminals or the current local coordinator only",
+    "Negotiate and atomically recover native last-response counters independently of turn totals",
+    "Keep hosted dashboard previews out of replayed measurements and cost coverage"
+  ]
+}

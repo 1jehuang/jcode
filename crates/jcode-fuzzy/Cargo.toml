@@ -7,3 +7,6 @@ publish = false
 [lib]
 name = "jcode_fuzzy"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

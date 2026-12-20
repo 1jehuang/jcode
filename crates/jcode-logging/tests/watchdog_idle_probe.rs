@@ -12,11 +12,9 @@ use std::time::Duration;
 fn idle_process_is_not_reported_as_stalled() {
     let dir = std::env::temp_dir().join(format!("jcode-wd-idle-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    unsafe {
-        std::env::set_var("HOME", &dir);
-        std::env::set_var("JCODE_WATCHDOG_STALL_SECS", "3");
-        std::env::set_var("JCODE_WATCHDOG_HEARTBEAT_SECS", "0");
-    }
+    jcode_env::set_var("HOME", &dir);
+    jcode_env::set_var("JCODE_WATCHDOG_STALL_SECS", "3");
+    jcode_env::set_var("JCODE_WATCHDOG_HEARTBEAT_SECS", "0");
 
     jcode_logging::init();
     jcode_logging::watchdog::beat("idle.probe");
