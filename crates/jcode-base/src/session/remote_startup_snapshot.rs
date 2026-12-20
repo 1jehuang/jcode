@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) id: String,
     #[serde(default)]
+    pub(super) created_from_phone: bool,
+    #[serde(default)]
     pub(super) parent_id: Option<String>,
     #[serde(default)]
     pub(super) title: Option<String>,
@@ -18,6 +20,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default, deserialize_with = "parallel_messages::deserialize")]
     pub(super) messages: Vec<StoredMessage>,
     #[serde(default)]
+    pub(super) omitted_response_after: BTreeSet<String>,
+    #[serde(default)]
     pub(super) compaction: Option<std::sync::Arc<StoredCompactionState>>,
     #[serde(default)]
     pub(super) provider_session_id: Option<String>,
@@ -27,6 +31,10 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) route_api_method: Option<String>,
+    #[serde(default)]
+    pub(super) allow_account_failover: bool,
+    #[serde(default)]
+    pub(super) allow_model_fallback: bool,
     #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
     #[serde(default)]

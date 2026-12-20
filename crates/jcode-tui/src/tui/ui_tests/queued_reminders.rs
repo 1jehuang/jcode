@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn auto_poke_reminders_stay_out_of_visible_prompt_queue() {
-    let reminder = "You have 4 incomplete todos. Continue working, or update the todo tool.\nActionable todos:\n- \"Finish work\"";
+    let reminder =
+        "You have 4 incomplete todos. Keep working on them.\nActionable todos:\n- \"Finish work\"";
     assert!(crate::todo::is_auto_poke_message(reminder));
     for user_prompt in [None, Some("my queued followup")] {
         let mut app = TestState {
@@ -43,7 +44,7 @@ fn auto_poke_reminders_stay_out_of_visible_prompt_queue() {
 }
 
 #[test]
-fn queued_preview_shares_the_input_row() {
+fn queued_preview_renders_directly_above_the_input_row() {
     let app = TestState {
         input: "draft".into(),
         queued_messages: vec!["next task".into(), "later".into()],
@@ -51,13 +52,22 @@ fn queued_preview_shares_the_input_row() {
     };
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
     terminal.draw(|frame| draw(frame, &app)).unwrap();
-    let rows = terminal.backend().buffer().content.chunks(100);
-    let row = rows
+    let rows: Vec<String> = terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(100)
         .map(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>())
-        .find(|row| row.contains("draft"))
+        .collect();
+    let idx = rows
+        .iter()
+        .position(|row| row.contains("draft"))
         .expect("draft input");
-    assert!(
-        row.split_once("draft").unwrap().1.contains("next task +1"),
-        "{row}"
-    );
+    assert!(!rows[idx].contains("next task"), "{}", rows[idx]);
+    for (row, number, text) in [(idx - 2, "1 ", "next task"), (idx - 1, "2 ", "later")] {
+        assert!(rows[row].trim_start().starts_with(number), "{}", rows[row]);
+        assert!(rows[row].contains(text), "{}", rows[row]);
+        assert!(!rows[row].contains("+1"));
+    }
+    assert!(rows[idx].trim_start().starts_with('3'), "{}", rows[idx]);
 }

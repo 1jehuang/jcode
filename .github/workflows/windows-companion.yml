@@ -1,27 +1,6 @@
 name: Windows Companion Compile
 
 on:
-  pull_request:
-    paths:
-      - 'crates/jcode-companion/**'
-      - 'crates/jcode-core/**'
-      - 'crates/jcode-base/**'
-      - 'crates/jcode-transport/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/windows-companion.yml'
-      - 'scripts/install_justrust_ci.sh'
-  push:
-    branches: [master]
-    paths:
-      - 'crates/jcode-companion/**'
-      - 'crates/jcode-core/**'
-      - 'crates/jcode-base/**'
-      - 'crates/jcode-transport/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/windows-companion.yml'
-      - 'scripts/install_justrust_ci.sh'
   workflow_dispatch:
 
 permissions:

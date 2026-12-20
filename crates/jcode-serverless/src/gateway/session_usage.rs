@@ -12,6 +12,9 @@ use std::{
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnUsage {
+    /// Final native response only. Never carry it into a handoff or turn totals.
+    #[serde(skip)]
+    pub response_usage: Option<super::ResponseUsage>,
     /// Executor-only metadata, never serialized in a tenant-facing turn.
     #[serde(skip)]
     pub execution_env: Option<String>,
@@ -119,7 +122,9 @@ fn preview(input: &str, max: usize) -> Option<String> {
             separator = !out.is_empty();
             continue;
         }
-        if out.len() + usize::from(separator) + c.len_utf8() > max {
+        // Look past the cutoff so clipping never exposes the first few bytes
+        // of a credential. Keep work bounded under the live metrics lock.
+        if out.len() + usize::from(separator) + c.len_utf8() > max + 32 {
             break;
         }
         if separator {
@@ -127,6 +132,11 @@ fn preview(input: &str, max: usize) -> Option<String> {
             separator = false;
         }
         out.push(c);
+    }
+    let mut out = jcode_provider_metadata::redact_key_tokens(&out).into_owned();
+    out.truncate(out.floor_char_boundary(max));
+    if out.ends_with(' ') {
+        out.pop();
     }
     (!out.is_empty()).then_some(out)
 }
@@ -142,13 +152,20 @@ impl UsageRecords {
                 {
                     continue;
                 }
-                let Some(record) = fs::File::open(entry.path())
+                let Some(mut record) = fs::File::open(entry.path())
                     .ok()
                     .and_then(|f| serde_json::from_reader::<_, Record>(f).ok())
                 else {
                     continue;
                 };
-                let row = &record.row;
+                let row = &mut record.row;
+                // Existing records bypass the normal write-side preview path.
+                row.last_prompt = row.last_prompt.as_deref().and_then(|s| preview(s, 160));
+                row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
+                if let Some(error) = &mut row.last_error {
+                    error.message =
+                        jcode_provider_metadata::redact_key_tokens(&error.message).into_owned();
+                }
                 if valid_session_id(&row.tenant_id)
                     && valid_session_id(&row.session_id)
                     && entry.file_name().to_str()
@@ -261,7 +278,18 @@ impl UsageRecords {
         };
         let usage = turn.usage.as_ref();
         let (execution_env, execution_env_local) = usage
-            .and_then(|u| Some((u.execution_env.clone()?, u.execution_env_local)))
+            .and_then(|u| {
+                let env = u.execution_env.clone()?;
+                // A turn submitted without a client identity cannot prove
+                // locality; keep what earlier turns on the same env proved.
+                let local = u.execution_env_local.or_else(|| {
+                    let row = &previous?.row;
+                    (row.execution_env.as_deref() == Some(env.as_str()))
+                        .then_some(row.execution_env_local)
+                        .flatten()
+                });
+                Some((env, local))
+            })
             .or_else(|| {
                 let row = &previous?.row;
                 Some((row.execution_env.clone()?, row.execution_env_local))
@@ -308,7 +336,7 @@ impl UsageRecords {
             Ok(())
         };
         if let Err(e) = persist() {
-            eprintln!("gateway session usage write failed: {e:#}");
+            crate::gateway::oplog::log(format!("gateway session usage write failed: {e:#}"));
         }
         self.rows.insert(key, record);
     }
@@ -317,6 +345,23 @@ impl UsageRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn key_previews_are_masked_before_clipping_and_on_legacy_load() {
+        let key = "hf_0123456789abcdefghijklmnop";
+        let cropped = preview(&format!("hello {key}"), 12).unwrap();
+        assert_eq!(cropped, "hello hf_[re");
+        let root = tempfile::tempdir().unwrap();
+        let mut records = UsageRecords::load(root.path());
+        records.submitted("a", "s", key, None, None, Some(key));
+        let file = records.dir.join(record_name("a", "s"));
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains(key));
+        fs::write(&file, saved.replace("hf_[redacted]", key)).unwrap();
+        let rows = UsageRecords::load(root.path()).snapshot(true);
+        assert_eq!(rows[0].last_prompt.as_deref(), Some("hf_[redacted]"));
+        assert_eq!(rows[0].plan_title.as_deref(), Some("hf_[redacted]"));
+    }
+
     #[test]
     fn previews_are_scoped_bounded_and_visible_before_completion() {
         let legacy: SessionUsageSnapshot =
@@ -394,6 +439,7 @@ mod tests {
             provider: "anthropic".into(),
             count,
             usage: Some(TurnUsage {
+                response_usage: None,
                 execution_env: (tenant == "a" && count == 1).then(|| "station".into()),
                 execution_env_local: Some(count == 1),
                 model: "model".into(),

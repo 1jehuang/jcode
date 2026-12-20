@@ -1,7 +1,5 @@
 /// Cap on tools listed in one late-MCP transcript announcement.
-pub(super) const MAX_ANNOUNCED_MCP_TOOLS: usize = 64;
-/// Per-tool description budget in the late MCP announcement.
-pub(super) const MAX_ANNOUNCED_DESCRIPTION_CHARS: usize = 120;
+pub(super) const MAX_ANNOUNCED_MCP_TOOLS: usize = 8;
 
 /// Split a registry key `mcp__<server>__<tool>` into (server, tool).
 /// Server names cannot contain `__`, so the first separator is the split.

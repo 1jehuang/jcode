@@ -3,9 +3,8 @@
 //! These exercise the real server reload fan-out and streaming-interrupt paths
 //! against a `MockProvider` with multiple clients attached, without execing a
 //! new binary (the server runs with `JCODE_TEST_SESSION=1`, so
-//! `await_reload_signal` performs all the in-process bookkeeping -- recovery
-//! intents, graceful shutdown, marker writes, and client fan-out -- but skips
-//! the final `exec`). This is the cheapest way to cover the multi-client +
+//! `await_reload_signal` performs admission, marker writes and client fan-out
+//! but skips actual shutdown and `exec`). This covers the multi-client +
 //! streaming behavior that the binary-level reload tests cannot reach without
 //! real credentials and a release build.
 
@@ -72,6 +71,89 @@ async fn subscribe_new_session(socket_path: &std::path::Path) -> Result<(server:
         other => anyhow::bail!("expected history, got {other:?}"),
     };
     Ok((client, session_id))
+}
+
+#[derive(Clone, Default)]
+struct HeldStream {
+    started: Arc<tokio::sync::Notify>,
+    finish: Arc<tokio::sync::Notify>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for HeldStream {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let held = self.clone();
+        Ok(Box::pin(async_stream::stream! {
+            held.started.notify_one();
+            held.finish.notified().await;
+            yield Ok(StreamEvent::TextDelta("original answer".into()));
+            yield Ok(StreamEvent::MessageEnd { stop_reason: Some("end_turn".into()) });
+        }))
+    }
+
+    fn name(&self) -> &str {
+        "mock"
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn hosted_peer_reload_waits_for_original_answer_before_fanout() -> Result<()> {
+    let _env = setup_test_env()?;
+    let _hosted = EnvVarGuard::set("JCODE_SERVERLESS_RUNTIME", "serverless");
+    let stream = HeldStream::default();
+    let (socket, debug, server) =
+        start_inprocess_server("hosted", Arc::new(stream.clone())).await?;
+    let result =
+        async {
+            let (mut owner, _) = subscribe_new_session(&socket).await?;
+            let (mut peer, _) = subscribe_new_session(&socket).await?;
+            let turn = owner.send_message("run once").await?;
+            timeout(Duration::from_secs(5), stream.started.notified()).await?;
+            let reload = peer.reload_with_force(true).await?;
+            let events = collect_until_done_unix(&mut peer, reload).await?;
+            assert!(events.iter().any(
+                |e| matches!(e, ServerEvent::ReloadProgress { step, .. } if step == "deferred")
+            ));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, ServerEvent::Reloading { .. }))
+            );
+            assert!(!server::reload_marker_exists());
+
+            stream.finish.notify_one();
+            let answer = collect_until_done_unix(&mut owner, turn).await?;
+            assert!(answer.iter().any(
+                |e| matches!(e, ServerEvent::TextDelta { text } if text == "original answer")
+            ));
+            assert!(
+                !answer.iter().any(|e| matches!(
+                    e,
+                    ServerEvent::Reloading { .. } | ServerEvent::Error { .. }
+                ))
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            assert!(read_until_reloading(&mut owner, deadline).await?.0);
+            assert!(read_until_reloading(&mut peer, deadline).await?.0);
+            assert!(server::reload_marker_exists());
+            assert_eq!(stream.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+    server::clear_reload_marker();
+    abort_server_and_cleanup(&server, &socket, &debug);
+    result
 }
 
 /// Clients attached to MULTIPLE independent sessions must each be notified when

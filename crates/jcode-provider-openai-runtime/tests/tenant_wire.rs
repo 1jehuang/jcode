@@ -52,6 +52,7 @@ async fn turn(token: &str, account: Option<&str>) -> (String, Value) {
     let (endpoint, wire) = fixture().await;
     let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
         model: "gpt-future-tenant".into(),
+        allow_model_fallback: false,
         access_token: token.into(),
         oauth: account.is_some(),
         account_id: account.map(str::to_owned),
