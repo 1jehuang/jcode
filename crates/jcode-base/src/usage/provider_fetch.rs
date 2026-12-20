@@ -125,7 +125,6 @@ pub(super) async fn fetch_all_openai_usage_reports() -> Vec<ProviderUsage> {
         let mut reports = Vec::with_capacity(accounts.len());
         for account in &accounts {
             let display_name = openai_provider_display_name(
-                &account.label,
                 account.email.as_deref(),
                 accounts.len(),
                 active_label.as_deref() == Some(&account.label),
@@ -158,12 +157,8 @@ pub(super) async fn fetch_all_openai_usage_reports() -> Vec<ProviderUsage> {
     }
 
     vec![
-        fetch_openai_usage_for_account(
-            openai_provider_display_name("default", None, 1, true),
-            creds,
-            None,
-        )
-        .await,
+        fetch_openai_usage_for_account(openai_provider_display_name(None, 1, true), creds, None)
+            .await,
     ]
 }
 
@@ -382,6 +377,7 @@ pub(super) async fn fetch_openai_usage_for_account(
         limits: parsed.limits,
         extra_info: parsed.extra_info,
         hard_limit_reached: parsed.hard_limit_reached,
+        openai_credits: parsed.credits,
         openai_reset_credits: parsed.available_reset_count.map(|available_count| {
             jcode_usage_types::OpenAiResetCredits {
                 available_count,
@@ -392,6 +388,7 @@ pub(super) async fn fetch_openai_usage_for_account(
         }),
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     };
     store_openai_usage_for_generation(
@@ -500,9 +497,11 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
         limits,
         extra_info,
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     })
 }
@@ -559,9 +558,11 @@ pub(super) async fn fetch_gemini_usage_report() -> Option<ProviderUsage> {
         limits: Vec::new(),
         extra_info: vec![("Key status".to_string(), status)],
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     })
 }
@@ -654,9 +655,11 @@ pub(super) fn cursor_plan_usage_report(json: &serde_json::Value) -> ProviderUsag
         limits,
         extra_info: Vec::new(),
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }
 }
@@ -727,9 +730,11 @@ async fn cursor_key_status_report() -> ProviderUsage {
         limits: Vec::new(),
         extra_info,
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }
 }
@@ -850,9 +855,11 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
         limits,
         extra_info,
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     })
 }

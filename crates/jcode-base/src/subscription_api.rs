@@ -48,6 +48,8 @@ pub struct SubscriptionCapabilities {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SubscriptionMe {
+    #[serde(default)]
+    pub account_created_at_unix_s: Option<u64>,
     /// Explicit serverless entitlement from the authenticated account service.
     /// Never derive runtime hours from an inference spending cap or local tier.
     #[serde(default)]

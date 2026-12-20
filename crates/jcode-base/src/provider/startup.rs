@@ -23,18 +23,11 @@ impl MultiProvider {
             return;
         };
 
-        self.post_auth_refreshes_pending
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let pending = Arc::clone(&self.post_auth_refreshes_pending);
-
+        // Own the reservation before spawning. Even a task dropped before
+        // its first poll must decrement the counter and release waiters.
+        let pending = catalog_scheduler::AuthRefreshGuard::start(&self.post_auth_refreshes_pending);
         handle.spawn(async move {
-            struct PendingGuard(Arc<std::sync::atomic::AtomicUsize>);
-            impl Drop for PendingGuard {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-                }
-            }
-            let _pending_guard = PendingGuard(pending);
+            let _pending_guard = pending;
             let refresh_started = std::time::Instant::now();
             crate::logging::auth_event("post_auth_model_refresh_started", provider_label, &[]);
             provider.invalidate_credentials().await;
@@ -492,7 +485,7 @@ impl MultiProvider {
         };
         let apply = |memo: FreshRouteMemo| match memo.spec {
             None => true,
-            Some(spec) => self.set_model(&spec).is_ok(),
+            Some(spec) => self.apply_fresh_pool_model(&spec).is_ok(),
         };
         if let Some(memo) = cached()
             && apply(memo)
@@ -515,6 +508,16 @@ impl MultiProvider {
                 spec,
             });
         }
+    }
+
+    fn apply_fresh_pool_model(&self, spec: &str) -> Result<()> {
+        if let Some(id) = spec.strip_prefix("copilot:") {
+            // The pool binds a login, not a model pin. Tier detection may
+            // still be in flight when a fresh worker sees offline routes.
+            let route = build_copilot_route(id, true, "");
+            return self.set_onboarding_route(&RouteSelection::from_model_route(&route));
+        }
+        self.set_model(spec)
     }
 
     /// Bind the first ready pool route and return its spec (None if nothing bound).
@@ -618,7 +621,7 @@ impl MultiProvider {
                     )
                 });
                 for (_, _, spec, _) in candidates {
-                    if self.set_model(spec).is_ok() {
+                    if self.apply_fresh_pool_model(spec).is_ok() {
                         return Some(spec.clone());
                     }
                 }
@@ -795,7 +798,12 @@ impl MultiProvider {
 
             let notice = format!(
                 "⚡ Auto-switched {} account: **{}** -> **{}** (previous account exhausted)",
-                provider_name, probe.current_label, alternative.label
+                provider_name,
+                crate::auth::account_store::provider_account_name(
+                    Self::provider_key(provider),
+                    &probe.current_label
+                ),
+                crate::auth::account_store::masked_account_name(alternative.email.as_deref())
             );
             self.startup_notices
                 .write()

@@ -228,6 +228,14 @@ pub fn clients_showing_session(session_id: &str) -> Vec<u32> {
     }
 }
 
+/// Snapshot all live TUI registrations, including clients of dedicated daemons.
+#[cfg(target_os = "linux")]
+pub(crate) fn registered_clients() -> Result<Vec<(u32, String)>> {
+    Ok(registered_clients_in(&client_sessions_dir()?, |pid, _| {
+        pid != std::process::id() && is_live_jcode_client(pid)
+    }))
+}
+
 fn clients_showing_session_in(
     dir: &std::path::Path,
     session_id: &str,
@@ -238,10 +246,24 @@ fn clients_showing_session_in(
     if session_id.is_empty() {
         return Vec::new();
     }
+    let mut pids: Vec<_> = registered_clients_in(dir, |pid, shown| {
+        pid != own_pid && shown == session_id && is_live(pid)
+    })
+    .into_iter()
+    .map(|(pid, _)| pid)
+    .collect();
+    pids.sort_unstable();
+    pids
+}
+
+fn registered_clients_in(
+    dir: &std::path::Path,
+    include: impl Fn(u32, &str) -> bool,
+) -> Vec<(u32, String)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut pids: Vec<u32> = entries
+    entries
         .flatten()
         .filter_map(|entry| {
             let pid = match entry.file_name().to_str()?.parse::<u32>() {
@@ -256,11 +278,40 @@ fn clients_showing_session_in(
                     return None;
                 }
             };
-            (pid != own_pid && shown.trim() == session_id && is_live(pid)).then_some(pid)
+            let shown = shown.trim();
+            (!shown.is_empty() && include(pid, shown)).then(|| (pid, shown.to_owned()))
         })
-        .collect();
-    pids.sort_unstable();
-    pids
+        .collect()
+}
+
+/// The process and its ancestors, nearest first. On Linux the nearest owner
+/// of a compositor window is usually the terminal hosting the client.
+pub fn process_ancestry(pid: u32) -> Vec<u32> {
+    let mut chain = Vec::new();
+    let mut pid = pid;
+    while pid > 1 && !chain.contains(&pid) {
+        chain.push(pid);
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            break;
+        };
+        // The command name may contain spaces and parentheses; the parent pid
+        // is the second field after the final ')'.
+        let Some(parent) = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            .and_then(|ppid| match ppid.parse::<u32>() {
+                Ok(parent) => Some(parent),
+                Err(error) => {
+                    crate::logging::debug(&format!("invalid parent pid for {pid}: {error}"));
+                    None
+                }
+            })
+        else {
+            break;
+        };
+        pid = parent;
+    }
+    chain
 }
 
 /// A marker PID can be reused after its client exits, so require the process
@@ -299,6 +350,13 @@ mod tests {
         let found = clients_showing_session_in(dir.path(), "a", 13, |pid| pid != 14);
         assert_eq!(found, vec![10, 11]);
         assert!(clients_showing_session_in(dir.path(), " ", 13, |_| true).is_empty());
+        std::fs::write(dir.path().join("16"), " \n").unwrap();
+        let mut clients = super::registered_clients_in(dir.path(), |pid, _| pid < 13);
+        clients.sort();
+        assert_eq!(
+            clients,
+            vec![(10, "a".into()), (11, "a".into()), (12, "b".into())]
+        );
     }
 
     #[test]
