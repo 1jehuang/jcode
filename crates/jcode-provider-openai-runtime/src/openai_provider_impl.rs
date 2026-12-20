@@ -67,6 +67,10 @@ impl Provider for OpenAIProvider {
             .clone()
     }
 
+    fn implicit_oauth_account_label(&self) -> Option<String> {
+        self.refresh_account_label()
+    }
+
     fn serving_oauth_account_label(&self) -> Option<String> {
         if let Some(label) = self.oauth_account_label() {
             return Some(label);

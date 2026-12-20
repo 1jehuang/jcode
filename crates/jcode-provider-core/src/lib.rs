@@ -283,6 +283,13 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Identify the saved credential an unbound subscription request would
+    /// use, without refreshing it. Unknown and external tokens are not pins.
+    /// This may read local credentials and must not be called for rendering.
+    fn implicit_oauth_account_label(&self) -> Option<String> {
+        None
+    }
+
     /// Saved OAuth account this runtime's cached credential actually belongs
     /// to, bound or not. For display and usage attribution only; an unbound
     /// session keeps the login it loaded even after the global account moves.
