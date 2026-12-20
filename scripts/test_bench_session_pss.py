@@ -6,9 +6,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 if __package__:
-    from . import bench_session_pss as bench
+    from . import bench_session_pss as bench, bench_workload_pss as workload
 else:
     import bench_session_pss as bench
+    import bench_workload_pss as workload
 
 
 class SessionPssTests(unittest.TestCase):
@@ -50,6 +51,34 @@ class SessionPssTests(unittest.TestCase):
         write.assert_called_once_with(7, bench.cli.PROBE.encode())
         self.assertNotIn(b"\r", write.call_args.args[1])
         self.assertNotIn(b"\n", write.call_args.args[1])
+
+    def test_scripted_requests_are_per_conversation_and_fail_closed(self):
+        one = [{"role": "user", "content": workload.TURNS[0]}]
+        two = [{"role": "user", "content": workload.TURNS[1]}]
+        self.assertEqual(workload.response(two)["name"], "read")
+        self.assertEqual(workload.response(one)["name"], "bash")
+        block = {"type": "tool_result", "content": "# PSS fixture"}
+        two.append({"role": "user", "content": [block]})
+        self.assertEqual(workload.response(two)["text"], workload.ANSWERS[1])
+        block["is_error"] = True
+        with self.assertRaises(AssertionError):
+            workload.response(two)
+        self.assertEqual(workload.response(one)["name"], "bash")
+
+    def test_history_requires_every_turn_and_valid_tool_results(self):
+        rows = [{"role": "user", "content": p} for p in workload.TURNS]
+        rows += [{"role": "assistant", "content": a} for a in workload.ANSWERS]
+        rows += [{"role": "tool", "tool_data": {"name": name}, "content": result}
+                 for name, _, result in workload.TOOLS]
+        workload.validate_history(rows)
+        rows[-3]["content"] = "2\n\n--- Command finished with exit code: 0 ---"
+        workload.validate_history(rows)
+        for invalid in [rows[1:], rows[:-1], rows[:5] + rows[6:]]:
+            with self.assertRaises(AssertionError):
+                workload.validate_history(invalid)
+        rows[-3]["content"] = "wrong\nexit code: 2"
+        with self.assertRaises(AssertionError):
+            workload.validate_history(rows)
 
     def test_counts_detached_processes_but_not_harness_or_gateway(self):
         roles = {2: "tui", 3: "daemon", 4: "companion", 5: "gateway"}

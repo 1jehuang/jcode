@@ -148,7 +148,7 @@ def measure(roles):
     return {"total_mib": total, "processes": processes}
 
 
-def run_arm(binary, arm):
+def prepare_client(binary):
     pool.isolate(binary)
     if not __debug__ or os.getpid() != 1:
         raise RuntimeError("requires assertions and a private PID namespace")
@@ -160,7 +160,11 @@ def run_arm(binary, arm):
     client = shutil.copy("/tmp/jcode", "/tmp/client/jcode")
     with open(client, "rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    api = ThreadingHTTPServer(("127.0.0.1", 0), Account)
+    return client, digest
+
+
+def start_fixture(handler):
+    api = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{api.server_port}"
     common = dict(PATH=os.defpath, LANG="C.UTF-8", TERM="xterm-256color", TMPDIR="/tmp/tasks",
@@ -168,6 +172,12 @@ def run_arm(binary, arm):
                   JCODE_MEMORY_ENABLED="0")
     env = dict(common, HOME="/tmp/home", JCODE_HOME=str(pool.HOME), JCODE_RUNTIME_DIR=str(pool.RUNTIME),
                JCODE_DEBUG_CONTROL="1", ANTHROPIC_API_KEY=pool.KEY)
+    return base, common, env
+
+
+def run_arm(binary, arm):
+    client, digest = prepare_client(binary)
+    base, common, env = start_fixture(Account)
     argv = [client, "--no-update", "--no-selfdev"]
     companion = start([*argv, "companion"], env)
     assert cli.wait_for_socket(str(pool.RUNTIME / "jcode-companion.sock"), 10), "no companion"
