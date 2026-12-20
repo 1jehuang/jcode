@@ -1,3 +1,6 @@
+#[path = "loading_opencode_sqlite_tests.rs"]
+mod opencode_sqlite;
+
 use super::*;
 
 #[test]
