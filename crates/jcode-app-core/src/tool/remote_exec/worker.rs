@@ -4,6 +4,12 @@
 use super::*;
 use tokio_util::sync::CancellationToken;
 
+#[path = "worker/share.rs"]
+mod share;
+#[cfg(test)]
+pub(crate) use share::serve_test_share;
+pub use share::share_mobile_device;
+
 /// Retirement is only for a turn rotation within one unchanged binding. The
 /// owner still cancels the whole connection by dropping its task on revocation.
 #[derive(Default)]
@@ -120,6 +126,20 @@ where
     if set_global_worker_mode {
         WORKER_MODE.store(true, Ordering::Relaxed);
     }
+    serve_worker(reader, writer, binding, lifecycle, None).await
+}
+
+async fn serve_worker<R, W>(
+    reader: R,
+    writer: W,
+    binding: Option<(String, Option<PathBuf>)>,
+    lifecycle: WorkerLifecycle,
+    device: Option<share::Access<'_>>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let registry = Registry::new(Arc::new(NoModel)).await;
     let (results, outgoing) = mpsc::unbounded_channel::<Frame>();
     let mut write_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
@@ -171,6 +191,11 @@ where
             }
         };
         let Some(frame) = frame else { break };
+        // Check the *original* frame before binding substitutions, callbacks,
+        // probes or task creation. New RPC kinds are denied by default.
+        if let Some(access) = &device {
+            access.admit(&frame)?;
+        }
         if let Some(id) = frame.request_id() {
             // Check at admission too: retirement can race a ready frame. Only
             // cancels and inference receipts for existing RPCs may still pass.
@@ -214,6 +239,7 @@ where
                     .cloned();
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
+                let shared = device.is_some();
                 let results = results.clone();
                 let registry = registry.clone();
                 let task = tasks.spawn(async move {
@@ -232,8 +258,13 @@ where
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
                         let call_id = images.as_ref().map(|_| ctx.tool_call_id.clone());
-                        let result =
-                            execute_backgroundable(&registry, name.clone(), input, ctx).await;
+                        let result = if shared {
+                            crate::tool::bash::SHARED_DEVICE_CALL
+                                .scope((), registry.execute_local(&name, input, ctx))
+                                .await
+                        } else {
+                            execute_backgroundable(&registry, name.clone(), input, ctx).await
+                        };
                         if let (Some(images), Some(id), Ok(output)) = (images, call_id, &result) {
                             images.remember(id, output);
                         }
