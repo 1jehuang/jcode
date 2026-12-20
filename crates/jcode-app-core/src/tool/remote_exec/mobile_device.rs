@@ -187,10 +187,6 @@ impl Pool {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.get_mut(workspace.session()).context(OFFLINE)?;
         let _permit = entry.sandbox_turn.upgrade().context(OFFLINE)?;
-        // Fail closed, even if the chosen machine has just disappeared. The
-        // sandbox can remain busy for an earlier call, but is NOT a fallback.
-        entry.active = None;
-        entry.shared = None;
         let connection = link.context(OFFLINE)?;
         let client = connection.online(workspace).context(OFFLINE)?.clone();
         let cwd = connection.device.directory().to_owned();
@@ -202,6 +198,21 @@ impl Pool {
         client.observe(workspace.session(), false);
         Ok(cwd)
     }
+}
+
+/// Clear only the current turn's route. The previous target may still be
+/// serving an earlier call, but cannot be used as an implicit fallback.
+pub(crate) fn begin_selection(workspace: &MobileWorkspace) -> Result<()> {
+    let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    anyhow::ensure!(
+        workspace.is_live() && workspace.mobile_id().is_some(),
+        "Cloud authorization expired"
+    );
+    let entry = envs.get_mut(workspace.session()).context(OFFLINE)?;
+    let _permit = entry.sandbox_turn.upgrade().context(OFFLINE)?;
+    entry.active = None;
+    entry.shared = None;
+    Ok(())
 }
 
 pub(super) struct Selection {

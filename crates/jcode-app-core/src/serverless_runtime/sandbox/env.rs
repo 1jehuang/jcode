@@ -151,7 +151,6 @@ impl CloudEnv {
         let name = input["name"].as_str().unwrap_or_default();
         match action {
             "switch" => {
-                let _change = self.change.lock().await;
                 let directory = self.pool.devices.select(workspace, name)?;
                 Ok(ToolOutput::new(format!(
                     "Switched to {name} for this turn. Workspace tools now run there as the local user, cwd {}. No files copied. Recheck paths before working.",
@@ -188,7 +187,7 @@ impl CloudEnv {
                     "timeout_seconds" => v.is_null(),
                     _ => false,
                 })),
-            "Only the managed account sandbox can be selected. No changes made."
+            "Only the managed account sandbox can be selected. Check env action=list before continuing."
         );
         let operation = match input.get("operation") {
             None | Some(Value::Null) => "connect",
@@ -197,7 +196,6 @@ impl CloudEnv {
         if operation == "status" {
             return Ok(self.status());
         }
-        let _change = self.change.lock().await;
         ensure!(
             workspace.is_live(),
             "Sandbox authorization expired. Start a new turn."
@@ -238,7 +236,9 @@ impl CloudEnv {
                     ))
                 }
             }
-            _ => bail!("Use sandbox operation connect, status, or release. No changes made."),
+            _ => bail!(
+                "Use sandbox operation connect, status, or release. Check env action=list before continuing."
+            ),
         }
     }
 }
@@ -278,6 +278,25 @@ impl Tool for CloudEnv {
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         ensure!(self.session == ctx.session_id, "Cloud session changed");
         let action = input["action"].as_str().unwrap_or_default();
+        let operation = input["operation"].as_str();
+        // Serialize route changes *before* validating arguments. A malformed
+        // switch or sandbox connect must not leave the prior Cloud route live.
+        // Status, list and wait are read-only and never wait on a startup.
+        let _change = match action {
+            "switch" => Some(self.change.lock().await),
+            "sandbox" if operation != Some("status") => Some(self.change.lock().await),
+            _ => None,
+        };
+        if self.selection.is_none()
+            && (action == "switch"
+                || (action == "sandbox" && !matches!(operation, Some("status" | "release"))))
+        {
+            remote_exec::mobile_device::begin_selection(
+                self.workspace
+                    .as_ref()
+                    .context("No Cloud authorization for this turn.")?,
+            )?;
+        }
         if action == "sandbox" {
             return self.sandbox(&input).await;
         }
@@ -289,7 +308,6 @@ impl Tool for CloudEnv {
             return self.mobile(action, &input).await;
         };
         if action == "switch" {
-            let _change = self.change.lock().await;
             let was_sandbox = worker::selected(&self.session);
             let result = EnvTool::new().execute(input, ctx).await?;
             if was_sandbox && let Err(error) = selection.save(false) {
