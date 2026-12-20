@@ -28,7 +28,7 @@ pub(super) fn system_prompt(child: bool) -> String {
     let workspace = if child {
         "You share the coordinator's sandbox. If it disconnects, ask the coordinator to use the env tool with action=sandbox."
     } else {
-        "Answer ordinary messages without starting a sandbox. Only when workspace access is necessary, explicitly call the env tool with action=sandbox to connect a sandbox before using files, shell, code search or workspace workers. Use action=list to check status without starting anything. Idle connections close automatically."
+        "Answer ordinary messages without starting a workspace. Use env action=list for availability. For workspace tasks use action=sandbox unless the user requests work on their own computer. Only then explicitly use action=switch with a shared computer name, which grants full local shell access for this turn only. Never substitute another machine if the requested one is offline. Do not switch in a batch. Check the result before using workspace tools. Sandbox workers do not inherit a shared laptop."
     };
     format!(
         "{}\n\n## Mobile Cloud\n\n{workspace}",
@@ -45,7 +45,7 @@ trait Connector: Send + Sync {
         &self,
         workspace: &MobileWorkspace,
         key: Arc<PrivateKey>,
-    ) -> Result<Box<dyn Stream>>;
+    ) -> Result<(Box<dyn Stream>, [u8; 32])>;
 }
 
 /// The broker leases at account granularity. Chats use independent channels
@@ -69,6 +69,7 @@ impl Drop for Lease {
 }
 
 pub(super) struct Pool {
+    pub(super) devices: Arc<remote_exec::mobile_device::Pool>,
     accounts: Mutex<HashMap<TenantId, Arc<Account>>>,
     connector: Arc<dyn Connector>,
     idle: Duration,
@@ -78,6 +79,7 @@ impl Default for Pool {
     fn default() -> Self {
         Self {
             accounts: Mutex::default(),
+            devices: Default::default(),
             connector: Arc::new(ssh::Guest),
             idle: IDLE,
         }
@@ -150,10 +152,11 @@ impl Pool {
             account.slots.clone().try_acquire_owned().context(
                 "All sandbox connections are busy. Wait for a workspace to become idle.",
             )?;
-        let stream = self.connector.open(workspace, account.key.clone()).await?;
+        let (stream, guest_id) = self.connector.open(workspace, account.key.clone()).await?;
         worker::attach(
             workspace.session().to_owned(),
             workspace.directory().into(),
+            guest_id,
             stream,
             self.idle,
             (lease, permit),

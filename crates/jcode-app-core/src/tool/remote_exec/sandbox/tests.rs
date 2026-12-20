@@ -30,7 +30,14 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
         Ok(peer)
     };
     let (_, peer) = tokio::try_join!(
-        attach(session.to_owned(), "/guest".into(), stream, grace, ()),
+        attach(
+            session.to_owned(),
+            "/guest".into(),
+            [1; 32],
+            stream,
+            grace,
+            ()
+        ),
         handshake
     )?;
     select(session);

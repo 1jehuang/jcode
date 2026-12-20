@@ -941,6 +941,7 @@ async fn start_gateway_with(
             })
         });
 
+    let mobile_device = sandboxes.devices.handler();
     let swarms = Arc::new(swarm::Hub::default());
     let turn_admission = swarms.admission();
     let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
@@ -1014,6 +1015,8 @@ async fn start_gateway_with(
             // A signed workspace capability is valid only for this live turn.
             // Registration and selection restoration never provision compute.
             let _sandbox_permit = sandboxes.install(&registry, &ctx, &session_id).await?;
+            let _activity =
+                jcode_serverless::gateway::EnvironmentActivity::begin(&ctx, &session_id);
             if mobile.is_none() && req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
                 registry
                     .register(
@@ -1199,7 +1202,7 @@ async fn start_gateway_with(
             turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
-            mobile_device: None,
+            mobile_device: Some(mobile_device),
             account_verifier: Some(account_verifier),
             reload_handler,
             admin_token,

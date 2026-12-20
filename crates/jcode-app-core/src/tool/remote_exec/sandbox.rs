@@ -1,12 +1,12 @@
-//! Explicitly started Cloud workers have one slot per tenant and chat. They are
-//! never looked up in the local command pool or in a reverse-connected device.
+//! A managed sandbox is always a private slot. A direct Cloud chat can also
+//! explicitly select an authorized share, never a native or local pool worker.
 use super::*;
 use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) const NO_ENV: &str = "No execution environment is attached. The tool was not run. If workspace access is needed, explicitly call the `env` tool with action=sandbox to connect a sandbox, then issue the unrun call. Ordinary chat needs no sandbox.";
+pub(crate) const NO_ENV: &str = "No execution environment is attached. The tool was not run. Use env action=list to check for a requested computer. For an isolated workspace, use action=sandbox and verify the result before issuing the unrun call. Ordinary chat needs no sandbox.";
 pub(crate) const NAME: &str = "sandbox";
 // Never allow a reverse worker to claim this slot. ':' cannot occur in a
 // sanitized device name. Only a privately probed broker stream can fill it.
@@ -16,8 +16,8 @@ pub(super) fn display_name(name: &str) -> &str {
     if name == SLOT { NAME } else { name }
 }
 
-/// Direct phone turns have no device route. Native serverless turns can
-/// select the managed slot without changing their submitting worker.
+/// Direct phone turns always stay on the private Cloud dispatch path, even
+/// when explicitly selecting a laptop. Native sessions can select this slot.
 pub(crate) fn selected(session: &str) -> bool {
     managed(session)
         || SESSION_ENVS
@@ -44,6 +44,10 @@ impl Drop for Turn {
             && entry.sandbox_turn.ptr_eq(&Arc::downgrade(&self.permit))
         {
             entry.sandbox_turn = Default::default();
+            entry.shared = None;
+            if managed(&self.session) {
+                entry.active = None;
+            }
             if entry.envs.is_empty() && entry.active.is_none() {
                 envs.remove(&self.session);
             }
@@ -60,7 +64,11 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool) -> Turn {
     } else {
         Default::default()
     };
-    if selected {
+    if managed(session) {
+        // A warm channel is reusable but not a selection on a new phone turn.
+        entry.shared = None;
+        entry.active = None;
+    } else if selected {
         entry.active = Some(SLOT.into());
     } else if entry.active.as_deref() == Some(SLOT) {
         entry.active = None;
@@ -73,7 +81,9 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool) -> Turn {
 
 pub(crate) fn select(session: &str) {
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    envs.entry(session.to_owned()).or_default().active = Some(SLOT.into());
+    let entry = envs.entry(session.to_owned()).or_default();
+    entry.shared = None;
+    entry.active = (!managed(session) || entry.envs.contains_key(SLOT)).then(|| SLOT.into());
     ENV_CHANGED.notify_waiters();
 }
 
@@ -88,12 +98,21 @@ pub(crate) fn release(session: &str) -> Result<bool> {
         return Ok(false);
     };
     client.release_if_idle()?;
-    entry.envs.remove(SLOT);
-    if managed(session) {
-        envs.remove(session);
+    remove_slot(&mut envs, session);
+    Ok(true)
+}
+
+fn remove_slot(envs: &mut HashMap<String, SessionEnvs>, session: &str) {
+    if let Some(entry) = envs.get_mut(session) {
+        entry.envs.remove(SLOT);
+        if managed(session) {
+            entry.active = None;
+            if entry.sandbox_turn.upgrade().is_none() {
+                envs.remove(session);
+            }
+        }
     }
     ENV_CHANGED.notify_waiters();
-    Ok(true)
 }
 
 pub(crate) fn managed(session: &str) -> bool {
@@ -123,7 +142,7 @@ pub(crate) fn check(session: &str, name: &str) -> Result<()> {
         return Ok(());
     }
     if managed(session) {
-        anyhow::ensure!(client(session).is_some(), NO_ENV);
+        mobile_device::current(session)?;
         return Ok(());
     }
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
@@ -162,6 +181,12 @@ pub(super) fn client(session: &str) -> Option<(Arc<Client>, Option<PathBuf>)> {
     Some((slot.client.clone()?, slot.config.working_dir.clone()))
 }
 
+pub(crate) fn record_visit(session: &str) {
+    if let Some((client, _)) = client(session) {
+        client.observe(session, false);
+    }
+}
+
 /// Only explicit starts refresh the grace period. Merely listing environments
 /// or observing execution status must never keep an unused guest alive.
 pub(crate) fn reuse(session: &str) -> bool {
@@ -173,6 +198,7 @@ pub(crate) fn reuse(session: &str) -> bool {
 pub(crate) async fn attach<S>(
     session: String,
     cwd: PathBuf,
+    guest_id: [u8; 32],
     stream: S,
     grace: Duration,
     lease: impl Send + 'static,
@@ -186,6 +212,7 @@ where
     );
     let (reader, writer) = tokio::io::split(stream);
     let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
+    let _ = client.guest.set(guest_id);
     let mut probe = client.submit(Frame::ProbeEnv {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: Some(cwd.clone()),
@@ -225,7 +252,12 @@ where
         );
     }
     ENV_CHANGED.notify_waiters();
+    let presence = managed(&session).then(|| {
+        use jcode_serverless::gateway::{EnvironmentActivity, ExecutionTarget};
+        EnvironmentActivity::connected(&session, ExecutionTarget::Sandbox(guest_id), &client.alive)
+    });
     tokio::spawn(async move {
+        let _presence = presence;
         let _lease = lease;
         tokio::select! {
             _ = disconnected => {},
@@ -239,12 +271,7 @@ where
             .and_then(|slot| slot.client.as_ref())
             .is_some_and(|c| Arc::ptr_eq(c, &client))
         {
-            if managed(&session) {
-                envs.remove(&session);
-            } else if let Some(entry) = envs.get_mut(&session) {
-                entry.envs.remove(SLOT);
-            }
-            ENV_CHANGED.notify_waiters();
+            remove_slot(&mut envs, &session);
         }
     });
     Ok(())
