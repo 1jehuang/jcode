@@ -13,7 +13,7 @@ pub fn user_opted_out(state: &MobileSyncState) -> bool {
 /// app works without the user discovering `jcode mobile enable`. Respects an
 /// explicit `jcode mobile disable`. Returns true when sync was enabled.
 pub async fn auto_enable_if_entitled(client: &reqwest::Client) -> bool {
-    let state = load_state();
+    let state = load_state_snapshot();
     if state.enabled || user_opted_out(&state) {
         return false;
     }
@@ -52,19 +52,6 @@ pub async fn auto_enable_if_entitled(client: &reqwest::Client) -> bool {
             crate::logging::warn(&format!("mobile sync auto-enable failed: {error:#}"));
             false
         }
-    }
-}
-
-/// Check entitlement at startup and every ten minutes while sync is off, so
-/// signing in on this computer is enough for the phone app to see sessions.
-pub(super) async fn auto_enable_loop() {
-    const RETRY: Duration = Duration::from_secs(10 * 60);
-    let client = daemon_http_client();
-    loop {
-        if auto_enable_if_entitled(&client).await {
-            PERSISTED.notify_one();
-        }
-        tokio::time::sleep(RETRY).await;
     }
 }
 
