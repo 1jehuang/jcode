@@ -38,7 +38,19 @@ pub(super) fn rank_fields(fields: [&str; 6], cloud: bool, tokens: &[String]) -> 
     if !complete {
         return (false, false, false);
     }
-    let exact_name = tokens.iter().any(|token| token == name.as_ref());
+    // Keep substring hits searchable, but only an explicit identifier
+    // should jump ahead of real prompts. A project path often contains
+    // common query terms unrelated to the request.
+    let exact_name = tokens
+        .iter()
+        .any(|token| token == name.as_ref() || token == id.as_ref() || token == server.as_ref())
+        || (!label.is_empty()
+            && label
+                .split_whitespace()
+                .eq(tokens.iter().map(String::as_str)))
+        || tokens
+            .iter()
+            .all(|token| token.contains('/') && directory.contains(token.as_str()));
     let cloud_location = cloud && tokens.iter().any(|token| token == "cloud");
     (true, exact_name, cloud_location)
 }

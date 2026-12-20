@@ -67,6 +67,14 @@ pub fn record_provider_unavailable_for_account_label(
 }
 
 pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
+    // The local request guard already consults quota on each attempt. Echoing
+    // its refusal as a runtime denial would outlive a reset or a fresh sample.
+    let reason = reason.trim();
+    if reason == "OAuth usage exhausted"
+        || reason.ends_with(" is unavailable: OAuth usage exhausted")
+    {
+        return;
+    }
     if key.trim().is_empty() {
         return;
     }
@@ -75,7 +83,7 @@ pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
         unavailable.insert(
             key,
             RuntimeProviderUnavailability {
-                reason: reason.trim().to_string(),
+                reason: reason.to_string(),
                 recorded_at: Instant::now(),
                 observed_at: SystemTime::now(),
             },
@@ -304,6 +312,22 @@ mod quota_recovery_tests {
             .write()
             .unwrap()
             .remove(&scope);
+    }
+
+    #[test]
+    fn cached_quota_guard_does_not_create_or_replace_a_runtime_denial() {
+        let label = Some("cached-quota-guard-test");
+        let guard = "Anthropic (m***@example.org) is unavailable: OAuth usage exhausted";
+        record_provider_unavailable_for_account_label("claude", label, guard);
+        assert!(provider_unavailability_detail_for_account_label("claude", label).is_none());
+        record_provider_unavailable_for_account_label("claude", label, "401 unauthorized");
+        record_provider_unavailable_for_account_label("claude", label, "OAuth usage exhausted");
+        assert!(
+            provider_unavailability_detail_for_account_label("claude", label)
+                .unwrap()
+                .contains("401 unauthorized")
+        );
+        clear_claude_provider_unavailability_for_account_label(label);
     }
 
     #[test]

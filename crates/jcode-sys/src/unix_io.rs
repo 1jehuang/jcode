@@ -172,7 +172,15 @@ pub fn process_cpu_time() -> io::Result<Duration> {
     Ok(d(usage.ru_utime) + d(usage.ru_stime))
 }
 
+// Android's libc has no portable getloadavg binding. This optional
+// diagnostic is unavailable there rather than a fabricated zero.
+#[cfg(target_os = "android")]
+pub fn loadavg_1m() -> Option<f64> {
+    None
+}
+
 /// One-minute load average.
+#[cfg(not(target_os = "android"))]
 pub fn loadavg_1m() -> Option<f64> {
     let mut load = [0.0 as libc::c_double; 1];
     // SAFETY: `load` has room for the one sample requested.

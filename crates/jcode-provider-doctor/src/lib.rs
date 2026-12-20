@@ -11,6 +11,7 @@
 //!   its provider matrices.
 #![deny(unsafe_code)]
 
+mod doctor_spend;
 pub mod live_provider_probes;
 pub mod provider_e2e;
 

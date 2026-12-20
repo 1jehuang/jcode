@@ -21,6 +21,10 @@ pub struct AccountUsageSnapshot {
     pub primary_label: Option<String>,
     pub five_hour_ratio: Option<f32>,
     pub secondary_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_resets_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_day_resets_at: Option<String>,
     pub seven_day_ratio: Option<f32>,
     pub resets_at: Option<String>,
     pub error: Option<String>,
@@ -58,9 +62,11 @@ mod account_usage_tests {
             exhausted: false,
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.35),
-            secondary_label: None,
-            seven_day_ratio: None,
-            resets_at: None,
+            secondary_label: Some("7d".into()),
+            five_hour_resets_at: Some("2099-01-01T01:00:00Z".into()),
+            seven_day_resets_at: Some("2099-01-04T02:00:00Z".into()),
+            seven_day_ratio: Some(0.8),
+            resets_at: Some("2099-01-01T01:00:00Z".into()),
             error: None,
             banked_resets: None,
             banked_expires_at: None,
@@ -277,10 +283,24 @@ pub enum ServerEvent {
     TokenUsage {
         input: u64,
         output: u64,
+        /// A remote loop supplied only its final response. Its counters and
+        /// price describe that response, never the entire turn or session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        response_only: bool,
+        /// Full prompt including cache reads and writes exactly once, resolved
+        /// while the request's transport (not just its display name) is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_creation_input: Option<u64>,
+        /// Breakdown of `cache_creation_input`, never added to that total.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write_ttls: Option<jcode_message_types::CacheWriteTtls>,
+        /// Per-response coverage, never an increment to add on each frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pricing: Option<UsagePricingStatus>,
         /// Authoritative session context budget after applying its override.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
@@ -331,7 +351,12 @@ pub enum ServerEvent {
 
     /// Active transport/connection type for the current stream
     #[serde(rename = "connection_type")]
-    ConnectionType { connection: String },
+    ConnectionType {
+        connection: String,
+        /// Per-request comparison, not a hash or a session-wide transport hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache: Option<jcode_message_types::cache::CacheEvidence>,
+    },
 
     /// Connection phase update (authenticating, connecting, waiting, etc.)
     #[serde(rename = "connection_phase")]
@@ -370,9 +395,17 @@ pub enum ServerEvent {
     #[serde(rename = "retry_rollback")]
     RetryRollback { attempt: u32, max: u32 },
 
-    /// Upstream provider info (e.g., which provider OpenRouter routed to)
+    /// Upstream provider info (e.g., which provider OpenRouter routed to).
+    /// A model-bearing observation describes the serving route, not a
+    /// ModelChanged acknowledgement or a request to change the saved model.
     #[serde(rename = "upstream_provider")]
-    UpstreamProvider { provider: String },
+    UpstreamProvider {
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_method: Option<jcode_provider_core::ServingAuth>,
+    },
 
     /// Swarm status update (subagent/session lifecycle info)
     #[serde(rename = "swarm_status")]

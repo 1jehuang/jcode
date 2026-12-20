@@ -23,6 +23,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 # libclang in the build VM. Codemode reports itself unavailable there instead.
 [target.'cfg(not(target_os = "freebsd"))'.dependencies]
 rquickjs = { version = "0.14", features = ["futures"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
