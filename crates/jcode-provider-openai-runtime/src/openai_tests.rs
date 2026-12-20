@@ -281,17 +281,17 @@ fn openai_credential_mode_runtime_provider_identity_round_trips() {
 #[tokio::test]
 async fn openai_available_efforts_follow_active_model_catalog_metadata() {
     let provider = OpenAIProvider::new_browser_only();
-    *provider.model.write().await = "gpt-5.6".to_string();
+    *provider.model.write().await = "future-ordering-model".to_string();
     provider
         .model_reasoning_efforts
         .write()
         .expect("reasoning effort catalog lock")
         .insert(
-            "gpt-5.6".to_string(),
+            "future-ordering-model".to_string(),
             vec![
+                "max".to_string(),
                 "minimal".to_string(),
                 "medium".to_string(),
-                "max".to_string(),
             ],
         );
 
@@ -299,13 +299,13 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
         provider.available_efforts(),
         vec!["minimal", "medium", "max", "swarm"]
     );
-    *provider.model.write().await = "gpt-5.6[1m]".to_string();
+    *provider.model.write().await = "future-ordering-model[1m]".to_string();
     assert_eq!(
         provider.available_efforts(),
         vec!["minimal", "medium", "max", "swarm"],
         "long-context aliases must use the canonical model's catalog metadata"
     );
-    *provider.model.write().await = "gpt-5.6".to_string();
+    *provider.model.write().await = "future-ordering-model".to_string();
     assert_eq!(
         provider
             .api_reasoning_effort_with_swarm_root(Some("swarm"), Some("max"))
@@ -318,7 +318,7 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
         .write()
         .expect("reasoning effort catalog lock")
         .insert(
-            "gpt-5.6".to_string(),
+            "future-ordering-model".to_string(),
             vec!["low".to_string(), "high".to_string(), "xhigh".to_string()],
         );
     assert_eq!(
