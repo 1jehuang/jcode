@@ -54,7 +54,6 @@ fn old(
 
 fn assert_same(a: &PreparedMessages, b: &PreparedMessages) {
     assert_eq!(a.wrapped_lines, b.wrapped_lines);
-    assert_eq!(a.wrapped_plain_lines, b.wrapped_plain_lines);
     assert_eq!(a.raw_plain_lines, b.raw_plain_lines);
     assert_eq!(a.wrapped_copy_offsets, b.wrapped_copy_offsets);
     let maps = |p: &PreparedMessages| {

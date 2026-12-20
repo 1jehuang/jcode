@@ -34,7 +34,7 @@ pub(super) fn copy_point_from_snapshot(
     Some(crate::tui::CopySelectionPoint {
         pane: snapshot.pane,
         abs_line,
-        column: clamp_display_col(text, rel_col).max(copy_start),
+        column: clamp_display_col(&text, rel_col).max(copy_start),
     })
 }
 
@@ -94,19 +94,19 @@ pub(super) fn copy_selection_text_from_wrapped_lines(
         let text = snapshot.wrapped_plain_line(abs_line)?;
         let copy_start = snapshot.wrapped_copy_offset(abs_line).unwrap_or(0);
         let start_col = if abs_line == start.abs_line {
-            clamp_display_col(text, start.column).max(copy_start)
+            clamp_display_col(&text, start.column).max(copy_start)
         } else {
             copy_start
         };
         let end_col = if abs_line == end.abs_line {
-            clamp_display_col(text, end.column).max(copy_start)
+            clamp_display_col(&text, end.column).max(copy_start)
         } else {
-            line_display_width(text)
+            line_display_width(&text)
         };
         if end_col < start_col {
             continue;
         }
-        out.push_str(&semantic_slice(text, start_col, end_col));
+        out.push_str(&semantic_slice(&text, start_col, end_col));
     }
     Some(out)
 }
@@ -327,7 +327,7 @@ fn math_target_copies_source(
         .map(|text| {
             let body = text.trim_start();
             let body = body.strip_prefix("│ ").unwrap_or(body).trim_start();
-            line_display_width(text) - line_display_width(body)
+            line_display_width(&text) - line_display_width(body)
         })
         .unwrap_or(0)
         .max(snapshot.wrapped_copy_offset(first).unwrap_or(0));
@@ -378,7 +378,7 @@ fn copy_selection_text_with_math_targets(
             let last_line = target.start_line - 1;
             let last_col = snapshot
                 .wrapped_plain_line(last_line)
-                .map(line_display_width)
+                .map(|text| line_display_width(&text))
                 .unwrap_or(0);
             let normal_end = crate::tui::CopySelectionPoint {
                 pane: cursor.pane,
@@ -487,7 +487,7 @@ fn raw_selection_point(
         .wrapped_copy_offset(point.abs_line)
         .unwrap_or(0)
         .min(wrapped_text.width());
-    let local_col = clamp_display_col(wrapped_text, point.column).max(display_copy_start);
+    let local_col = clamp_display_col(&wrapped_text, point.column).max(display_copy_start);
     let segment_width = map.end_col.saturating_sub(map.start_col);
     Some(RawSelectionPoint {
         raw_line: map.raw_line,
@@ -536,7 +536,6 @@ mod tests {
             .collect();
         let prepared = PreparedMessages {
             wrapped_lines,
-            wrapped_plain_lines: Arc::new(plain.clone()),
             wrapped_copy_offsets: Arc::new(vec![0; plain.len()]),
             raw_plain_lines: Arc::new(plain.clone()),
             wrapped_line_map: Arc::new(maps),

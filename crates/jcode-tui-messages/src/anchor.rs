@@ -124,7 +124,6 @@ mod tests {
             PreparedSectionKind::Body,
             Arc::new(PreparedMessages {
                 wrapped_lines: lines,
-                wrapped_plain_lines: Arc::new(Vec::new()),
                 wrapped_copy_offsets: Arc::new(Vec::new()),
                 raw_plain_lines: Arc::new(Vec::new()),
                 wrapped_line_map: Arc::new(Vec::new()),
@@ -342,7 +341,6 @@ mod section_pos_tests {
         let stride = (total / rows).max(1);
         Arc::new(PreparedMessages {
             wrapped_lines: vec![Line::from("x"); rows],
-            wrapped_plain_lines: Arc::new(Vec::new()),
             wrapped_copy_offsets: Arc::new(Vec::new()),
             raw_plain_lines: Arc::new(vec!["x".repeat(total)]),
             wrapped_line_map: Arc::new(

@@ -83,7 +83,6 @@ fn estimate_usize_vec_bytes(values: &Vec<usize>) -> usize {
 
 pub(super) fn estimate_prepared_messages_bytes(prepared: &PreparedMessages) -> usize {
     estimate_lines_bytes(&prepared.wrapped_lines)
-        + estimate_arc_string_vec_bytes(&prepared.wrapped_plain_lines)
         + estimate_arc_usize_vec_bytes(&prepared.wrapped_copy_offsets)
         + estimate_arc_string_vec_bytes(&prepared.raw_plain_lines)
         + estimate_arc_wrapped_line_map_bytes(&prepared.wrapped_line_map)
@@ -190,7 +189,7 @@ fn prepared_messages_breakdown(prepared: &PreparedMessages) -> serde_json::Value
                 .collect::<Vec<_>>()
         });
     serde_json::json!({
-        "accounting": "component capacities before Arc deduplication; not additive when plain-line vectors alias",
+        "accounting": "component capacities before Arc deduplication; wrapped plain text is derived on demand",
         "wrapped_lines_count": prepared.wrapped_lines.len(),
         "span_count": span_count,
         "span_capacity": span_capacity,
@@ -199,7 +198,7 @@ fn prepared_messages_breakdown(prepared: &PreparedMessages) -> serde_json::Value
         "line_headers_bytes": prepared.wrapped_lines.capacity() * std::mem::size_of::<Line<'static>>(),
         "span_structs_bytes": line_spans,
         "span_text_bytes": span_text,
-        "wrapped_plain_lines_bytes": estimate_arc_string_vec_bytes(&prepared.wrapped_plain_lines),
+        "wrapped_plain_lines_bytes": 0,
         "raw_plain_lines_bytes": estimate_arc_string_vec_bytes(&prepared.raw_plain_lines),
         "wrapped_copy_offsets_bytes": estimate_arc_usize_vec_bytes(&prepared.wrapped_copy_offsets),
         "wrapped_line_map_bytes": estimate_arc_wrapped_line_map_bytes(&prepared.wrapped_line_map),
@@ -266,7 +265,6 @@ impl DiagnosticAllocations {
                                 .sum::<usize>()
                     })
                     .sum::<usize>()
-                + seen.arc(&p.wrapped_plain_lines, |_, v| estimate_string_vec_bytes(v))
                 + seen.arc(&p.raw_plain_lines, |_, v| estimate_string_vec_bytes(v))
                 + seen.arc(&p.wrapped_copy_offsets, |_, v| estimate_usize_vec_bytes(v))
                 + seen.arc(&p.wrapped_line_map, |_, v| {
@@ -440,11 +438,9 @@ mod diagnostic_tests {
         ]));
         let mut strings = Vec::with_capacity(5);
         strings.push(String::with_capacity(4096));
-        let strings = Arc::new(strings);
         PreparedMessages {
             wrapped_lines: lines,
-            wrapped_plain_lines: strings.clone(),
-            raw_plain_lines: strings,
+            raw_plain_lines: Arc::new(strings),
             wrapped_copy_offsets: Arc::new(Vec::with_capacity(11)),
             wrapped_line_map: Arc::new(Vec::with_capacity(13)),
             wrapped_user_indices: Vec::new(),
@@ -462,6 +458,12 @@ mod diagnostic_tests {
     #[test]
     fn diagnostic_known_capacities_and_nested_arc_aliases() {
         let p = Arc::new(fixture());
+        let breakdown = prepared_messages_breakdown(&p);
+        assert_eq!(breakdown["wrapped_plain_lines_bytes"], 0);
+        assert_eq!(
+            breakdown["raw_plain_lines_bytes"],
+            estimate_arc_string_vec_bytes(&p.raw_plain_lines)
+        );
         let counters = 2 * size_of::<usize>();
         let expected = counters
             + size_of::<PreparedMessages>()

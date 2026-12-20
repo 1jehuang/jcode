@@ -1,6 +1,7 @@
 use crate::WrappedLineMap;
 use jcode_tui_markdown::CopyTargetKind;
 use ratatui::text::Line;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Pre-computed image region from line scanning.
@@ -75,8 +76,9 @@ pub struct MessageBoundary {
 #[derive(Clone)]
 pub struct PreparedMessages {
     pub wrapped_lines: Vec<Line<'static>>,
-    pub wrapped_plain_lines: Arc<Vec<String>>,
     pub wrapped_copy_offsets: Arc<Vec<usize>>,
+    /// Logical selection text may differ from the displayed spans (e.g. a
+    /// soft-wrapped prompt with a gutter), so it cannot be derived from them.
     pub raw_plain_lines: Arc<Vec<String>>,
     pub wrapped_line_map: Arc<Vec<WrappedLineMap>>,
     pub wrapped_user_indices: Vec<usize>,
@@ -293,13 +295,23 @@ impl PreparedChatFrame {
         })
     }
 
-    pub fn wrapped_plain_line(&self, abs_line: usize) -> Option<&str> {
+    /// Project just the displayed row requested by hit-testing or selection.
+    /// The styled spans are already retained, so no parallel transcript of
+    /// flattened strings is needed during preparation or ordinary scrolling.
+    pub fn wrapped_plain_line(&self, abs_line: usize) -> Option<Cow<'_, str>> {
         let (section, local) = self.line_section(abs_line)?;
-        section
-            .prepared
-            .wrapped_plain_lines
-            .get(local)
-            .map(String::as_str)
+        let line = &section.prepared.wrapped_lines[local];
+        Some(match line.spans.as_slice() {
+            [] => Cow::Borrowed(""),
+            [span] => Cow::Borrowed(span.content.as_ref()),
+            spans => {
+                let mut text = String::with_capacity(spans.iter().map(|s| s.content.len()).sum());
+                for span in spans {
+                    text.push_str(&span.content);
+                }
+                Cow::Owned(text)
+            }
+        })
     }
 
     pub fn wrapped_copy_offset(&self, abs_line: usize) -> Option<usize> {
