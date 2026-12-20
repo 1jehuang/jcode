@@ -1,9 +1,9 @@
 {
-  "total": 3797,
+  "total": 3824,
   "totals_by_pattern": {
-    "dot_ok": 1590,
-    "let_underscore": 1272,
-    "unwrap_or_default": 935
+    "dot_ok": 1609,
+    "let_underscore": 1274,
+    "unwrap_or_default": 941
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -425,6 +425,16 @@
       "dot_ok": 4,
       "let_underscore": 3,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/serverless_client/sandbox.rs": {
+      "dot_ok": 6,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
+    },
+    "crates/jcode-app-core/src/serverless_runtime/sandbox/env.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
     },
     "crates/jcode-app-core/src/serverless_runtime/turn_usage.rs": {
       "dot_ok": 0,
@@ -1352,7 +1362,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/usage/cache.rs": {
-      "dot_ok": 9,
+      "dot_ok": 12,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
@@ -1375,6 +1385,11 @@
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/usage/openai_quota.rs": {
+      "dot_ok": 4,
+      "let_underscore": 1,
+      "unwrap_or_default": 2
     },
     "crates/jcode-base/src/usage/openai_reset.rs": {
       "dot_ok": 2,
@@ -1592,7 +1607,7 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-provider-anthropic-runtime/src/lib.rs": {
-      "dot_ok": 9,
+      "dot_ok": 12,
       "let_underscore": 3,
       "unwrap_or_default": 0
     },
@@ -1757,13 +1772,18 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-provider-openai-runtime/src/openai_rate_limit_format.rs": {
-      "dot_ok": 3,
+      "dot_ok": 4,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
     "crates/jcode-provider-openai-runtime/src/openai_stream_diagnostics.rs": {
       "dot_ok": 2,
       "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-provider-openai-runtime/src/openai_stream_http.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
       "unwrap_or_default": 0
     },
     "crates/jcode-provider-openai-runtime/src/openai_stream_runtime.rs": {
@@ -2032,7 +2052,7 @@
       "unwrap_or_default": 3
     },
     "crates/jcode-serverless/src/gateway/turns.rs": {
-      "dot_ok": 0,
+      "dot_ok": 1,
       "let_underscore": 1,
       "unwrap_or_default": 0
     },
@@ -2332,7 +2352,7 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-tui-visual-debug/src/lib.rs": {
-      "dot_ok": 3,
+      "dot_ok": 4,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
@@ -2914,7 +2934,7 @@
     "crates/jcode-tui/src/tui/ui.rs": {
       "dot_ok": 5,
       "let_underscore": 0,
-      "unwrap_or_default": 2
+      "unwrap_or_default": 3
     },
     "crates/jcode-tui/src/tui/ui/url.rs": {
       "dot_ok": 2,
@@ -2924,6 +2944,11 @@
     "crates/jcode-tui/src/tui/ui_changelog.rs": {
       "dot_ok": 3,
       "let_underscore": 2,
+      "unwrap_or_default": 1
+    },
+    "crates/jcode-tui/src/tui/ui_copy_pane_drag.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
       "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/ui_diagram_pane.rs": {
