@@ -76,7 +76,7 @@ fn new_login_account_entries() -> Vec<crate::tui::PickerEntry> {
                 provider: provider_id.to_string(),
                 api_method: "new account".to_string(),
                 available: true,
-                detail: "Sign in with a new account label without replacing saved credentials"
+                detail: "Sign in with a new account without replacing saved credentials"
                     .to_string(),
                 estimated_reference_cost_micros: None,
             }],
@@ -148,9 +148,7 @@ fn saved_login_entry(
     PickerEntry {
         name: format!(
             "{provider_name} · {}",
-            email
-                .map(crate::auth::account_store::mask_email)
-                .unwrap_or_else(|| "email unknown".to_string())
+            crate::auth::account_store::masked_account_name(email)
         ),
         options: vec![PickerOption {
             provider: provider_id.to_string(),
@@ -220,8 +218,8 @@ impl App {
                 .to_string();
         }
 
-        let headers = ["Account", "Email", "Status", "ChatGPT Account ID", "Active"];
-        let mut rows: Vec<[String; 5]> = Vec::new();
+        let headers = ["Provider", "Email", "Status", "Active"];
+        let mut rows: Vec<_> = Vec::new();
         for account in &accounts {
             let is_active = active_label.as_deref() == Some(&account.label);
             let status = match account.expires_at {
@@ -229,18 +227,12 @@ impl App {
                 Some(_) => "expired",
                 None => "valid",
             };
-            let email = account
-                .email
-                .as_deref()
-                .map(mask_email)
-                .unwrap_or_else(|| "unknown".to_string());
-            let account_id = account.account_id.as_deref().unwrap_or("unknown");
+            let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let active_mark = if is_active { "active" } else { "" };
             rows.push([
-                account_display_name("OpenAI", &account.label, accounts.len()),
+                "OpenAI".into(),
                 email,
                 status.to_string(),
-                account_id.to_string(),
                 active_mark.to_string(),
             ]);
         }
@@ -253,9 +245,8 @@ impl App {
         for account in &accounts {
             lines.push(String::new());
             lines.push(format!(
-                "### {} (`{}`)",
-                account_display_name("OpenAI", &account.label, accounts.len()),
-                account.label
+                "### OpenAI · {}",
+                crate::auth::account_store::masked_account_name(account.email.as_deref())
             ));
             for (label, value) in
                 crate::provider_activity::openai_oauth_usage_summary(&account.label)
@@ -266,7 +257,7 @@ impl App {
 
         lines.push(String::new());
         lines.push(
-            "Commands: /account openai switch <label>, /account openai add, /account openai remove <label>"
+            "Commands: /account openai switch <masked-email>, /account openai add, /account openai remove <masked-email>"
                 .to_string(),
         );
 
@@ -284,8 +275,8 @@ impl App {
                 .to_string();
         }
 
-        let headers = ["Account", "Email", "Status", "Use", "Subscription"];
-        let mut rows: Vec<[String; 5]> = Vec::new();
+        let headers = ["Provider", "Email", "Status", "Use", "Subscription"];
+        let mut rows: Vec<_> = Vec::new();
         for account in &accounts {
             let is_active = active_label.as_deref() == Some(&account.label);
             let status = if account.expires > now_ms {
@@ -293,11 +284,7 @@ impl App {
             } else {
                 "expired"
             };
-            let email = account
-                .email
-                .as_deref()
-                .map(mask_email)
-                .unwrap_or_else(|| "unknown".to_string());
+            let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let sub = account.subscription_type.as_deref().unwrap_or("unknown");
             let account_use = anthropic_account_use(account.subscription_type.as_deref());
             let sub = if is_active {
@@ -306,7 +293,7 @@ impl App {
                 sub.to_string()
             };
             rows.push([
-                account_display_name("Claude", &account.label, accounts.len()),
+                "Claude".into(),
                 email,
                 status.to_string(),
                 account_use.to_string(),
@@ -318,7 +305,7 @@ impl App {
         lines.extend(format_account_table(&headers, &rows));
         lines.push(String::new());
         lines.push(
-            "Commands: /account claude switch <label>, /account claude add, /account claude remove <label>"
+            "Commands: /account claude switch <masked-email>, /account claude add, /account claude remove <masked-email>"
                 .to_string(),
         );
 
@@ -339,15 +326,11 @@ impl App {
             } else {
                 "expired"
             };
-            let email = account
-                .email
-                .as_deref()
-                .map(mask_email)
-                .unwrap_or_else(|| "unknown".to_string());
+            let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let plan = account.subscription_type.as_deref().unwrap_or("unknown");
             let account_use = anthropic_account_use(account.subscription_type.as_deref());
             let label = account.label.clone();
-            let display_name = account_display_name("Claude", &label, accounts.len());
+            let display_name = format!("Claude · {email}");
             let active_suffix = if active_label.as_deref() == Some(label.as_str()) {
                 " - active"
             } else {
@@ -357,7 +340,7 @@ impl App {
                 provider.id,
                 provider.display_name,
                 format!("Switch {display_name}"),
-                format!("{email} - {account_use} - {status} - plan {plan}{active_suffix}"),
+                format!("{account_use} - {status} - plan {plan}{active_suffix}"),
                 crate::tui::account_picker::AccountPickerCommand::SubmitInput(format!(
                     "/account {} switch {}",
                     provider.id, label
@@ -366,8 +349,8 @@ impl App {
             items.push(crate::tui::account_picker::AccountPickerItem::action(
                 provider.id,
                 provider.display_name,
-                format!("Re-login account `{label}`"),
-                format!("Refresh OAuth tokens for `{label}`"),
+                format!("Re-login account `{email}`"),
+                format!("Refresh OAuth tokens for `{email}`"),
                 crate::tui::account_picker::AccountPickerCommand::SubmitInput(format!(
                     "/account {} add {}",
                     provider.id, label
@@ -376,8 +359,8 @@ impl App {
             items.push(crate::tui::account_picker::AccountPickerItem::action(
                 provider.id,
                 provider.display_name,
-                format!("Remove account `{label}`"),
-                format!("Delete saved credentials for `{label}`"),
+                format!("Remove account `{email}`"),
+                format!("Delete saved credentials for `{email}`"),
                 crate::tui::account_picker::AccountPickerCommand::SubmitInput(format!(
                     "/account {} remove {}",
                     provider.id, label
@@ -400,14 +383,9 @@ impl App {
                 Some(_) => "expired",
                 None => "valid",
             };
-            let email = account
-                .email
-                .as_deref()
-                .map(mask_email)
-                .unwrap_or_else(|| "unknown".to_string());
-            let account_id = account.account_id.as_deref().unwrap_or("unknown");
+            let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let label = account.label.clone();
-            let display_name = account_display_name("OpenAI", &label, accounts.len());
+            let display_name = format!("OpenAI · {email}");
             let active_suffix = if active_label.as_deref() == Some(label.as_str()) {
                 " - active"
             } else {
@@ -418,7 +396,7 @@ impl App {
                     provider.id,
                     provider.display_name,
                     format!("Switch {display_name}"),
-                    format!("{email} - {status} - acct {account_id}{active_suffix}"),
+                    format!("{status}{active_suffix}"),
                     crate::tui::account_picker::AccountPickerCommand::SubmitInput(format!(
                         "/account {} switch {}",
                         provider.id, label
@@ -429,8 +407,8 @@ impl App {
             items.push(crate::tui::account_picker::AccountPickerItem::action(
                 provider.id,
                 provider.display_name,
-                format!("Re-login account `{label}`"),
-                format!("Refresh OpenAI OAuth tokens for `{label}`"),
+                format!("Re-login account `{email}`"),
+                format!("Refresh OpenAI OAuth tokens for `{email}`"),
                 crate::tui::account_picker::AccountPickerCommand::SubmitInput(format!(
                     "/account {} add {}",
                     provider.id, label
@@ -439,8 +417,8 @@ impl App {
             items.push(crate::tui::account_picker::AccountPickerItem::action(
                 provider.id,
                 provider.display_name,
-                format!("Remove account `{label}`"),
-                format!("Delete saved credentials for `{label}`"),
+                format!("Remove account `{email}`"),
+                format!("Delete saved credentials for `{email}`"),
                 crate::tui::account_picker::AccountPickerCommand::SubmitInput(format!(
                     "/account {} remove {}",
                     provider.id, label
@@ -460,33 +438,11 @@ fn openai_account_usage_details(label: &str) -> Vec<(String, String)> {
     details
 }
 
-/// A provider name is enough when there is only one login. Animal names are
-/// useful only when multiple logins of that provider need distinguishing.
-pub(super) fn account_display_name(provider: &str, label: &str, account_count: usize) -> String {
-    if account_count <= 1 {
-        return provider.to_string();
-    }
+pub(super) fn account_picker_display_name(provider: &str, email: Option<&str>) -> String {
     format!(
-        "{provider} {}",
-        crate::auth::account_store::account_display_name(label)
+        "{provider} · {}",
+        crate::auth::account_store::masked_account_name(email)
     )
-}
-
-/// Identify logins in the local picker by masked email so similar accounts can
-/// be distinguished without exposing the full address.
-pub(super) fn account_picker_display_name(
-    provider: &str,
-    _label: &str,
-    _account_count: usize,
-    email: Option<&str>,
-) -> String {
-    match email.map(str::trim).filter(|email| !email.is_empty()) {
-        Some(email) => format!(
-            "{provider} · {}",
-            crate::auth::account_store::mask_email(email)
-        ),
-        None => format!("{provider} · email unknown"),
-    }
 }
 
 /// Anthropic exposes the subscription kind but not an explicit work/personal
@@ -500,8 +456,8 @@ pub(super) fn anthropic_account_use(subscription_type: Option<&str>) -> &'static
     }
 }
 
-fn format_account_table(headers: &[&str; 5], rows: &[[String; 5]]) -> Vec<String> {
-    let mut widths = [0usize; 5];
+fn format_account_table<const N: usize>(headers: &[&str; N], rows: &[[String; N]]) -> Vec<String> {
+    let mut widths = [0usize; N];
     for (i, h) in headers.iter().enumerate() {
         widths[i] = unicode_width::UnicodeWidthStr::width(*h);
     }
@@ -511,8 +467,8 @@ fn format_account_table(headers: &[&str; 5], rows: &[[String; 5]]) -> Vec<String
         }
     }
 
-    let render_row = |cells: &[String; 5]| -> String {
-        let mut parts: Vec<String> = Vec::with_capacity(5);
+    let render_row = |cells: &[String; N]| -> String {
+        let mut parts: Vec<String> = Vec::with_capacity(N);
         for (i, cell) in cells.iter().enumerate() {
             let pad =
                 widths[i].saturating_sub(unicode_width::UnicodeWidthStr::width(cell.as_str()));
@@ -521,7 +477,7 @@ fn format_account_table(headers: &[&str; 5], rows: &[[String; 5]]) -> Vec<String
         format!("  {}", parts.join("  ").trim_end())
     };
 
-    let header_cells: [String; 5] = std::array::from_fn(|i| headers[i].to_string());
+    let header_cells: [String; N] = std::array::from_fn(|i| headers[i].to_string());
     let mut lines = vec![render_row(&header_cells)];
     for row in rows {
         lines.push(render_row(row));
@@ -623,7 +579,7 @@ mod account_display_tests {
         assert!(entry.options[0].available);
         assert!(entry.options[0].detail.contains("expired"));
         assert!(!entry.is_current);
-        assert!(entry.name.contains("email unknown"));
+        assert!(entry.name.contains("Email unavailable"));
         assert!(matches!(entry.action,
             crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Replace { provider_id, label })
             if provider_id == "claude" && label == "work"));
@@ -632,16 +588,15 @@ mod account_display_tests {
     #[test]
     fn picker_names_show_masked_email() {
         assert_eq!(
-            account_picker_display_name("Claude", "claude-1", 1, Some("personal@example.com")),
+            account_picker_display_name("Claude", Some("personal@example.com")),
             "Claude · p***l@example.com"
         );
         for email in [None, Some(""), Some("  ")] {
             assert_eq!(
-                account_picker_display_name("Claude", "claude-1", 2, email),
-                "Claude · email unknown"
+                account_picker_display_name("Claude", email),
+                "Claude · Email unavailable"
             );
         }
-        assert_eq!(account_display_name("Claude", "claude-1", 1), "Claude");
     }
 
     #[test]

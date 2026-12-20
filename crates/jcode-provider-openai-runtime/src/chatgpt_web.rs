@@ -664,6 +664,7 @@ fn build_web_prompt(
                         "is_error": is_error.unwrap_or(false)
                     }));
                 }
+                ContentBlock::Video { .. } => blocks.push(json!({"type": "omitted_video"})),
                 ContentBlock::Image { media_type, .. } => {
                     blocks.push(json!({
                         "type": "omitted_image",

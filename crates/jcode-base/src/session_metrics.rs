@@ -24,23 +24,41 @@ const SAMPLE_WINDOW: Duration = Duration::from_secs(60);
 /// provider response this comfortably covers the rolling window.
 const MAX_SAMPLES: usize = 256;
 
-#[derive(Clone, Copy)]
+/// A missing prompt prevents a total, but doesn't invalidate a reported output.
+#[derive(Clone, Copy, Default)]
+struct TokenCounts {
+    total: Option<u64>,
+    output: Option<u64>,
+}
+
+fn checked_sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    a?.checked_add(b?)
+}
+
+impl TokenCounts {
+    fn combine(self, next: Self) -> Self {
+        Self {
+            total: checked_sum(self.total, next.total),
+            output: checked_sum(self.output, next.output),
+        }
+    }
+}
+
 struct TokenSample {
     at: Instant,
-    /// Total tokens (input + output + cache) observed in this sample.
-    total: u64,
-    /// Output tokens only, the best proxy for "work produced".
-    output: u64,
+    counts: TokenCounts,
 }
 
 #[derive(Default)]
 struct SessionMetrics {
     samples: Vec<TokenSample>,
+    /// A window crossing an evicted sample cannot report a complete sum.
+    last_eviction: Option<Instant>,
     turns: u64,
-    cumulative_total_tokens: u64,
-    cumulative_output_tokens: u64,
-    /// Context size reported by the most recent provider response.
-    latest_context_tokens: u64,
+    /// `None` only before the first response. Missing counts stay missing.
+    cumulative: Option<TokenCounts>,
+    /// Checked, cache-inclusive prompt of the most recent provider response.
+    latest_context_tokens: Option<u64>,
     /// Last observed activity of any kind: token usage, turn start, tool
     /// events, or swarm task heartbeats/checkpoints. Used to answer "is this
     /// agent actually doing something right now" independently of lifecycle
@@ -50,15 +68,27 @@ struct SessionMetrics {
 
 impl SessionMetrics {
     fn prune(&mut self, now: Instant) {
-        let cutoff = now.checked_sub(SAMPLE_WINDOW);
-        self.samples.retain(|sample| match cutoff {
-            Some(cutoff) => sample.at >= cutoff,
-            None => true,
-        });
-        if self.samples.len() > MAX_SAMPLES {
-            let overflow = self.samples.len() - MAX_SAMPLES;
-            self.samples.drain(0..overflow);
+        let expired = self
+            .samples
+            .partition_point(|sample| now.duration_since(sample.at) > SAMPLE_WINDOW);
+        let remove = expired.max(self.samples.len().saturating_sub(MAX_SAMPLES));
+        if remove > 0 {
+            self.last_eviction = Some(self.samples[remove - 1].at);
+            self.samples.drain(..remove);
         }
+    }
+
+    fn recent(&self, now: Instant, lookback: Duration) -> TokenCounts {
+        let in_window = |at| now.duration_since(at) <= lookback;
+        if self.last_eviction.is_some_and(in_window) {
+            return TokenCounts::default();
+        }
+        self.samples
+            .iter()
+            .filter(|sample| in_window(sample.at))
+            .map(|sample| sample.counts)
+            .reduce(TokenCounts::combine)
+            .unwrap_or_default()
     }
 }
 
@@ -70,24 +100,28 @@ fn with_registry<R>(f: impl FnOnce(&mut HashMap<String, SessionMetrics>) -> R) -
     Some(f(map))
 }
 
-/// Record a token-usage sample for a session. Called from the streaming turn
-/// loop whenever the provider reports usage.
-pub fn record_token_usage(session_id: &str, total_tokens: u64, output_tokens: u64) {
-    if session_id.is_empty() || (total_tokens == 0 && output_tokens == 0) {
+/// Record every accepted response, including one without counters. A remote
+/// agent's last response can update context but cannot cover its entire loop.
+pub fn record_token_usage(
+    session_id: &str,
+    prompt_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    response_only: bool,
+) {
+    if session_id.is_empty() {
         return;
     }
-    let now = Instant::now();
+    let output = output_tokens.filter(|_| !response_only);
+    let counts = TokenCounts {
+        total: checked_sum(prompt_tokens, output),
+        output,
+    };
     with_registry(|map| {
+        let now = Instant::now();
         let entry = map.entry(session_id.to_string()).or_default();
-        entry.samples.push(TokenSample {
-            at: now,
-            total: total_tokens,
-            output: output_tokens,
-        });
-        entry.cumulative_total_tokens = entry.cumulative_total_tokens.saturating_add(total_tokens);
-        entry.cumulative_output_tokens =
-            entry.cumulative_output_tokens.saturating_add(output_tokens);
-        entry.latest_context_tokens = total_tokens;
+        entry.samples.push(TokenSample { at: now, counts });
+        entry.cumulative = Some(entry.cumulative.map_or(counts, |sum| sum.combine(counts)));
+        entry.latest_context_tokens = prompt_tokens;
         entry.last_activity = Some(now);
         entry.prune(now);
     });
@@ -130,27 +164,39 @@ pub fn last_activity_age_secs(session_id: &str) -> Option<u64> {
     .flatten()
 }
 
-/// Latest context size and cumulative output tokens for a session.
-pub fn token_totals(session_id: &str) -> Option<(u64, u64)> {
+/// Rewinding changes the active context, not the work the provider performed.
+pub fn invalidate_context(session_id: &str) {
     with_registry(|map| {
-        map.get(session_id)
-            .filter(|entry| entry.latest_context_tokens > 0 || entry.cumulative_output_tokens > 0)
-            .map(|entry| (entry.latest_context_tokens, entry.cumulative_output_tokens))
-    })
-    .flatten()
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.latest_context_tokens = None;
+        }
+    });
 }
 
-/// Snapshot of a session's recent activity.
+/// Latest context size and cumulative output tokens, independently known.
+pub fn token_totals(session_id: &str) -> (Option<u64>, Option<u64>) {
+    with_registry(|map| {
+        let entry = map.get(session_id)?;
+        Some((entry.latest_context_tokens, entry.cumulative?.output))
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// Snapshot of a session's recent activity. Counts require a nonempty window
+/// and complete coverage of every response in it. Reported zeros are valid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionMetricsSnapshot {
     /// Total tokens observed within the lookback window.
-    pub recent_total_tokens: u64,
+    pub recent_total_tokens: Option<u64>,
     /// Output tokens observed within the lookback window.
-    pub recent_output_tokens: u64,
+    pub recent_output_tokens: Option<u64>,
     /// Cumulative total tokens for the session lifetime.
-    pub cumulative_total_tokens: u64,
+    pub cumulative_total_tokens: Option<u64>,
     /// Cumulative output tokens for the session lifetime.
-    pub cumulative_output_tokens: u64,
+    pub cumulative_output_tokens: Option<u64>,
+    /// An accepted response is activity even when its counters are unknown.
+    pub has_responses: bool,
     /// Number of turns recorded for the session.
     pub turns: u64,
     /// Seconds since the last observed activity (tokens, turns, tool events,
@@ -160,7 +206,7 @@ pub struct SessionMetricsSnapshot {
 
 impl SessionMetricsSnapshot {
     pub fn has_activity(&self) -> bool {
-        self.recent_total_tokens > 0 || self.cumulative_total_tokens > 0 || self.turns > 0
+        self.has_responses || self.turns > 0
     }
 }
 
@@ -168,28 +214,18 @@ impl SessionMetricsSnapshot {
 /// given lookback window. Returns `None` if the session has no recorded
 /// metrics.
 pub fn snapshot(session_id: &str, lookback: Duration) -> Option<SessionMetricsSnapshot> {
-    let now = Instant::now();
     with_registry(|map| {
+        let now = Instant::now();
         let entry = map.get_mut(session_id)?;
         entry.prune(now);
-        let cutoff = now.checked_sub(lookback);
-        let mut recent_total = 0u64;
-        let mut recent_output = 0u64;
-        for sample in &entry.samples {
-            let in_window = match cutoff {
-                Some(cutoff) => sample.at >= cutoff,
-                None => true,
-            };
-            if in_window {
-                recent_total = recent_total.saturating_add(sample.total);
-                recent_output = recent_output.saturating_add(sample.output);
-            }
-        }
+        let recent = entry.recent(now, lookback);
+        let cumulative = entry.cumulative.unwrap_or_default();
         Some(SessionMetricsSnapshot {
-            recent_total_tokens: recent_total,
-            recent_output_tokens: recent_output,
-            cumulative_total_tokens: entry.cumulative_total_tokens,
-            cumulative_output_tokens: entry.cumulative_output_tokens,
+            recent_total_tokens: recent.total,
+            recent_output_tokens: recent.output,
+            cumulative_total_tokens: cumulative.total,
+            cumulative_output_tokens: cumulative.output,
+            has_responses: entry.cumulative.is_some(),
             turns: entry.turns,
             last_activity_age_secs: entry
                 .last_activity
@@ -215,13 +251,14 @@ mod tests {
     fn records_and_snapshots_token_usage() {
         let sid = "session_metrics_test_basic";
         forget(sid);
-        record_token_usage(sid, 100, 40);
-        record_token_usage(sid, 50, 20);
+        record_token_usage(sid, Some(60), Some(40), false);
+        record_token_usage(sid, Some(30), Some(20), false);
+        assert_eq!(token_totals(sid), (Some(30), Some(60)));
         let snap = snapshot(sid, Duration::from_secs(10)).expect("snapshot");
-        assert_eq!(snap.recent_total_tokens, 150);
-        assert_eq!(snap.recent_output_tokens, 60);
-        assert_eq!(snap.cumulative_total_tokens, 150);
-        assert_eq!(snap.cumulative_output_tokens, 60);
+        assert_eq!(snap.recent_total_tokens, Some(150));
+        assert_eq!(snap.recent_output_tokens, Some(60));
+        assert_eq!(snap.cumulative_total_tokens, Some(150));
+        assert_eq!(snap.cumulative_output_tokens, Some(60));
         forget(sid);
     }
 
@@ -234,16 +271,119 @@ mod tests {
         record_turn(sid);
         let snap = snapshot(sid, Duration::from_secs(10)).expect("snapshot");
         assert_eq!(snap.turns, 3);
+        assert_eq!(token_totals(sid), (None, None));
+        assert_eq!(snap.recent_total_tokens, None);
+        assert_eq!(snap.recent_output_tokens, None);
+        assert_eq!(snap.cumulative_total_tokens, None);
+        assert_eq!(snap.cumulative_output_tokens, None);
         forget(sid);
     }
 
     #[test]
-    fn ignores_empty_and_zero() {
+    fn ignores_empty_id_but_retains_explicit_zero() {
         let sid = "session_metrics_test_zero";
         forget(sid);
-        record_token_usage(sid, 0, 0);
-        record_token_usage("", 100, 40);
-        assert!(snapshot(sid, Duration::from_secs(10)).is_none());
+        record_token_usage("", Some(60), Some(40), false);
+        assert!(snapshot("", SAMPLE_WINDOW).is_none());
+        record_token_usage(sid, Some(0), Some(0), false);
+        assert_eq!(token_totals(sid), (Some(0), Some(0)));
+        let snap = snapshot(sid, SAMPLE_WINDOW).unwrap();
+        assert_eq!(snap.recent_total_tokens, Some(0));
+        assert_eq!(snap.recent_output_tokens, Some(0));
+        assert_eq!(snap.cumulative_total_tokens, Some(0));
+        assert_eq!(snap.cumulative_output_tokens, Some(0));
+        forget(sid);
+    }
+
+    #[test]
+    fn output_only_clears_stale_context_but_preserves_output_coverage() {
+        let sid = "session_metrics_test_output_only";
+        forget(sid);
+        record_token_usage(sid, Some(100), Some(40), false);
+        record_token_usage(sid, None, Some(2), false);
+        assert_eq!(token_totals(sid), (None, Some(42)));
+        let snap = snapshot(sid, SAMPLE_WINDOW).unwrap();
+        assert_eq!(snap.recent_total_tokens, None);
+        assert_eq!(snap.cumulative_total_tokens, None);
+        assert_eq!(snap.recent_output_tokens, Some(42));
+        assert_eq!(snap.cumulative_output_tokens, Some(42));
+        forget(sid);
+    }
+
+    #[test]
+    fn silent_missing_output_and_response_only_break_coverage_not_latest_prompt() {
+        let sid = "session_metrics_test_incomplete";
+        for (prompt, output, response_only) in [
+            (None, None, false),
+            (Some(42), None, false),
+            (Some(42), Some(7), true),
+            (None, Some(7), true),
+        ] {
+            forget(sid);
+            record_token_usage(sid, Some(100), Some(20), false);
+            record_token_usage(sid, prompt, output, response_only);
+            assert_eq!(token_totals(sid), (prompt, None));
+            record_token_usage(sid, Some(10), Some(5), false);
+            assert_eq!(token_totals(sid), (Some(10), None));
+            let snap = snapshot(sid, SAMPLE_WINDOW).unwrap();
+            assert!(snap.has_activity());
+            assert_eq!(snap.recent_total_tokens, None);
+            assert_eq!(snap.recent_output_tokens, None);
+            assert_eq!(snap.cumulative_total_tokens, None);
+            assert_eq!(snap.cumulative_output_tokens, None);
+        }
+        forget(sid);
+    }
+
+    #[test]
+    fn recent_window_recovers_after_an_incomplete_response_ages_out() {
+        let sid = "session_metrics_test_window";
+        forget(sid);
+        record_token_usage(sid, None, None, false);
+        with_registry(|map| {
+            map.get_mut(sid).unwrap().samples[0].at -= Duration::from_secs(20);
+        });
+        record_token_usage(sid, Some(10), Some(5), false);
+        let snap = snapshot(sid, Duration::from_secs(10)).unwrap();
+        assert_eq!(snap.recent_total_tokens, Some(15));
+        assert_eq!(snap.recent_output_tokens, Some(5));
+        assert_eq!(snap.cumulative_total_tokens, None);
+        assert_eq!(snap.cumulative_output_tokens, None);
+        forget(sid);
+    }
+
+    #[test]
+    fn truncated_window_does_not_publish_a_subtotal() {
+        let sid = "session_metrics_test_eviction";
+        forget(sid);
+        for _ in 0..=MAX_SAMPLES {
+            record_token_usage(sid, Some(1), Some(1), false);
+        }
+        let snap = snapshot(sid, SAMPLE_WINDOW).unwrap();
+        assert_eq!(snap.recent_total_tokens, None);
+        assert_eq!(snap.recent_output_tokens, None);
+        assert_eq!(
+            snap.cumulative_total_tokens,
+            Some(2 * (MAX_SAMPLES as u64 + 1))
+        );
+        assert_eq!(snap.cumulative_output_tokens, Some(MAX_SAMPLES as u64 + 1));
+        forget(sid);
+    }
+
+    #[test]
+    fn overflow_invalidates_only_the_affected_counts() {
+        let sid = "session_metrics_test_overflow";
+        forget(sid);
+        record_token_usage(sid, Some(u64::MAX), Some(1), false);
+        let snap = snapshot(sid, SAMPLE_WINDOW).unwrap();
+        assert_eq!(snap.recent_total_tokens, None);
+        assert_eq!(snap.cumulative_total_tokens, None);
+        assert_eq!(snap.cumulative_output_tokens, Some(1));
+        record_token_usage(sid, Some(0), Some(u64::MAX), false);
+        let snap = snapshot(sid, SAMPLE_WINDOW).unwrap();
+        assert_eq!(snap.recent_output_tokens, None);
+        assert_eq!(snap.cumulative_output_tokens, None);
+        assert_eq!(token_totals(sid), (Some(0), None));
         forget(sid);
     }
 
@@ -275,7 +415,7 @@ mod tests {
     fn token_usage_and_turns_mark_activity() {
         let sid = "session_metrics_test_activity_sources";
         forget(sid);
-        record_token_usage(sid, 10, 5);
+        record_token_usage(sid, Some(5), Some(5), false);
         assert!(last_activity_age_secs(sid).is_some());
         forget(sid);
         record_turn(sid);

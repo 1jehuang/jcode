@@ -73,6 +73,8 @@ pub fn save_context(
                         primary_label: usage.primary_label,
                         five_hour_ratio: usage.five_hour_ratio,
                         secondary_label: usage.secondary_label,
+                        five_hour_resets_at: usage.five_hour_resets_at,
+                        seven_day_resets_at: usage.seven_day_resets_at,
                         seven_day_ratio: usage.seven_day_ratio,
                         resets_at: usage.resets_at,
                         error: usage.error,
@@ -101,6 +103,19 @@ pub fn save_context(
     // Best-effort UI metadata must never fail a provider turn.
     if let Err(error) = crate::storage::write_json_fast(&path, &snapshot) {
         crate::logging::warn(&format!("Could not save session telemetry: {error:#}"));
+    }
+}
+
+/// The latest accepted response had no usable prompt. Invalidate only the
+/// derived resume preview, never the transcript or provider activity ledger.
+pub fn clear_context(session_id: &str) {
+    if let Some(path) = path(session_id)
+        && let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::warn(&format!(
+            "Could not clear obsolete session context: {error}"
+        ));
     }
 }
 
@@ -177,6 +192,11 @@ mod tests {
         session.route_api_method = Some("openai:account-b".into());
         assert!(load_context(&session).is_none());
         session.route_api_method = saved.route_api_method;
+        clear_context(&session.id);
+        assert!(load_context(&session).is_none());
+        clear_context(&session.id);
+        save_context(&session, 0, None, "openai", None, None);
+        assert_eq!(load_context(&session).unwrap().context_tokens, 0);
         std::fs::write(path(&session.id).unwrap(), b"{broken").unwrap();
         assert!(load_context(&session).is_none());
     }

@@ -96,6 +96,12 @@ impl App {
     }
 
     pub fn streaming_tokens(&self) -> (u64, u64) {
+        if let Some((input, output)) = self.streaming.response_output.replay_preview {
+            return (input.unwrap_or(0), output.unwrap_or(0));
+        }
+        if self.streaming.streaming_usage_call_reset_pending {
+            return (0, 0);
+        }
         (
             self.streaming.streaming_input_tokens,
             self.streaming.streaming_output_tokens,
@@ -103,22 +109,31 @@ impl App {
     }
 
     pub(super) fn build_turn_footer(&mut self, duration: Option<f32>) -> Option<String> {
+        let duration = duration.map(|secs| self.turn_duration_label(secs));
         if self.streaming.streaming_usage_call_reset_pending {
-            return duration
-                .map(|secs| Message::format_duration((secs.max(0.0) * 1000.0).round() as u64));
+            return duration;
         }
         let mut parts = Vec::new();
-        if let Some(secs) = duration {
-            let duration_ms = (secs.max(0.0) * 1000.0).round() as u64;
-            parts.push(Message::format_duration(duration_ms));
+        if let Some(label) = duration {
+            parts.push(label);
         }
         if let Some(tps) = self.compute_streaming_tps() {
             parts.push(format!("{:.1} tps", tps));
         }
-        if self.streaming.streaming_input_tokens > 0 || self.streaming.streaming_output_tokens > 0 {
+        let call = &self.cost.remote_call;
+        let prompt = self.stream_prompt_tokens();
+        if call.response_only {
+            parts.push("last response".into());
+        }
+        if call.partial() {
+            parts.push("partial usage".into());
+        } else if prompt > 0
+            || self.streaming.streaming_output_tokens > 0
+            || call.prompt_tokens.is_some()
+        {
             parts.push(format!(
                 "↑{} ↓{}",
-                format_tokens(self.streaming.streaming_input_tokens),
+                format_tokens(prompt),
                 format_tokens(self.streaming.streaming_output_tokens)
             ));
         }
@@ -129,13 +144,21 @@ impl App {
             parts.push(cache);
         }
 
-        if (self.streaming.streaming_input_tokens > 0
-            || self.streaming.streaming_output_tokens > 0
-            || self.streaming.streaming_cache_read_tokens.unwrap_or(0) > 0
-            || self.streaming.streaming_cache_creation_tokens.unwrap_or(0) > 0)
+        if call.pricing == Some(crate::protocol::UsagePricingStatus::Unpriced) {
+            parts.push("unpriced".into());
+        } else if (!call.partial() || call.receipt_usd().is_some())
+            && (prompt > 0
+                || self.streaming.streaming_output_tokens > 0
+                || call.receipt_usd().is_some())
             && let Some(cost) = self.response_api_value()
         {
-            parts.push(format!("≈${cost:.4} at API rates"));
+            parts.push(if cost == 0.0 {
+                "$0 at API rates".into()
+            } else if cost < 0.0001 {
+                "<$0.0001 at API rates".into()
+            } else {
+                format!("≈${cost:.4} at API rates")
+            });
         }
 
         if parts.is_empty() {
@@ -149,7 +172,8 @@ impl App {
         if self.streaming.streaming_usage_call_reset_pending {
             return false;
         }
-        self.streaming.streaming_input_tokens > 0
+        self.cost.remote_call.pricing.is_some()
+            || self.streaming.streaming_input_tokens > 0
             || self.streaming.streaming_output_tokens > 0
             || self.streaming.streaming_cache_read_tokens.is_some()
             || self.streaming.streaming_cache_creation_tokens.is_some()
@@ -160,23 +184,14 @@ impl App {
         self.log_cache_miss_if_unexpected();
         self.record_completed_stream_cache_usage();
 
-        if !self.streaming.streaming_usage_call_reset_pending {
-            self.last_api_completed = Some(Instant::now());
+        if !self.streaming.streaming_usage_call_reset_pending
+            && let Some(prompt) = self.current_stream_context_tokens().filter(|p| *p > 0)
+            && let Some(baseline) = &self.kv_cache.kv_cache_baseline
+        {
+            self.last_api_completed = Some(baseline.completed_at);
             self.last_api_completed_provider = Some(<Self as TuiState>::provider_name(self));
             self.last_api_completed_model = Some(<Self as TuiState>::provider_model(self));
-            self.last_turn_input_tokens = {
-                // Effective prompt size (input + cache read + creation): for
-                // split-accounting providers bare input is only the uncached
-                // remainder, and this figure feeds the cache countdown/cold
-                // indicators as "what gets resent".
-                let input = crate::tui::info_widget::effective_prompt_tokens(
-                    &self.kv_cache_provider_name(),
-                    self.streaming.streaming_input_tokens,
-                    self.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
-                if input > 0 { Some(input) } else { None }
-            };
+            self.last_turn_input_tokens = Some(prompt);
         }
 
         if let Some(footer) = self.build_turn_footer(duration) {
@@ -193,7 +208,9 @@ impl App {
 
     /// Log detailed info when an unexpected cache miss occurs (cache write on turn 3+)
     pub(super) fn log_cache_miss_if_unexpected(&self) {
-        if self.streaming.streaming_usage_call_reset_pending {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+        {
             return;
         }
         let user_turn_count = self
@@ -334,14 +351,10 @@ impl App {
         if let Some(d) = self.replay_elapsed_override {
             return Some(d);
         }
-        if self.is_processing() {
-            let elapsed = self
-                .visible_turn_started
-                .or(self.processing_started)
-                .map(|t| t.elapsed());
-            if elapsed.is_some() {
-                return elapsed;
-            }
+        if self.is_processing()
+            && let Some(elapsed) = self.visible_turn_elapsed()
+        {
+            return Some(elapsed);
         }
         self.split_launch_in_flight()
             .then(|| self.pending_split_started_at.map(|t| t.elapsed()))
@@ -349,14 +362,14 @@ impl App {
     }
 
     pub(super) fn display_turn_duration_secs(&self) -> Option<f32> {
-        self.visible_turn_started
-            .or(self.processing_started)
-            .map(|started| started.elapsed().as_secs_f32())
+        self.visible_turn_elapsed()
+            .map(|elapsed| elapsed.as_secs_f32())
     }
 
     pub(super) fn clear_visible_turn_started(&mut self) {
         self.remember_terminal_title_work();
         self.visible_turn_started = None;
+        self.poke_timing = Default::default();
     }
 
     pub fn provider_name(&self) -> &str {
@@ -487,20 +500,17 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
-        if let Some((stashed, stashed_cursor)) = self.stashed_input.take() {
-            let current_input = std::mem::replace(&mut self.input, stashed);
-            let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed_cursor);
-            if current_input.is_empty() {
-                self.set_status_notice("📋 Input restored from stash");
-            } else {
-                self.stashed_input = Some((current_input, current_cursor));
-                self.set_status_notice("📋 Swapped input with stash");
-            }
-        } else if !self.input.is_empty() {
-            let input = std::mem::take(&mut self.input);
-            let cursor = std::mem::replace(&mut self.cursor_pos, 0);
-            self.stashed_input = Some((input, cursor));
-            self.set_status_notice("📋 Input stashed");
-        }
+        let stash = !self.input.is_empty();
+        let (mut draft, notice) = match (self.stashed_input.take(), stash) {
+            (None, false) => return,
+            (Some(draft), false) => (draft, "📋 Input restored from stash"),
+            (Some(draft), true) => (draft, "📋 Swapped input with stash"),
+            (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
+        };
+        draft.swap(self);
+        self.stashed_input = stash.then_some(draft);
+        self.reset_tab_completion();
+        self.sync_model_picker_preview_from_input();
+        self.set_status_notice(notice);
     }
 }

@@ -6,6 +6,7 @@
 //! session comes from the `client_sessions` registry, so no server round trip
 //! is needed. Linux only: the registry lookup and process walk read `/proc`.
 
+use crate::client_focus::process_ancestry;
 use crate::config::ResumeOpenElsewhere;
 
 /// What happened to the other windows showing a session being resumed.
@@ -95,35 +96,6 @@ fn niri_action(args: &[String]) -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
-}
-
-/// The process and its ancestors, nearest first.
-fn process_ancestry(pid: u32) -> Vec<u32> {
-    let mut chain = Vec::new();
-    let mut pid = pid;
-    while pid > 1 && !chain.contains(&pid) {
-        chain.push(pid);
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            break;
-        };
-        // The command name may contain spaces and parentheses; the parent pid
-        // is the second field after the final ')'.
-        let Some(parent) = stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-            .and_then(|ppid| match ppid.parse::<u32>() {
-                Ok(parent) => Some(parent),
-                Err(error) => {
-                    crate::logging::debug(&format!("invalid parent pid for {pid}: {error}"));
-                    None
-                }
-            })
-        else {
-            break;
-        };
-        pid = parent;
-    }
-    chain
 }
 
 /// A move the compositor should perform, derived from its JSON state.
