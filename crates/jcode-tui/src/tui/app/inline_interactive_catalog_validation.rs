@@ -10,9 +10,12 @@ pub(super) fn remote_catalog_text_is_safe(
         && !value.chars().any(char::is_control)
 }
 
-pub(super) fn remote_catalog_api_method_is_safe(api_method: &str) -> bool {
+/// `provider` is the route's emitting provider label: Antigravity's official
+/// ACP transport reports the generic `acp`, which is only a known method in
+/// that provider's context.
+pub(super) fn remote_catalog_api_method_is_safe(api_method: &str, provider: &str) -> bool {
     use crate::provider::ModelRouteApiMethod as Method;
-    match Method::parse(api_method) {
+    match Method::parse_for_provider(api_method, provider) {
         Method::Other(_) | Method::Current => false,
         Method::OpenAiCompatible {
             profile_id: Some(profile_id),
@@ -63,8 +66,6 @@ pub(super) fn remote_model_catalog_snapshot_is_safe(
                 REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES,
                 true,
             )
-            && (remote_catalog_api_method_is_safe(&route.api_method)
-                || (route.api_method == "acp"
-                    && route.provider.eq_ignore_ascii_case("antigravity")))
+            && remote_catalog_api_method_is_safe(&route.api_method, &route.provider)
     })
 }

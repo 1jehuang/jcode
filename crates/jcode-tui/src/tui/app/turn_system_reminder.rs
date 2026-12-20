@@ -29,7 +29,13 @@ pub(in crate::tui::app) fn late_mcp_announcement_summary(body: &str) -> Option<S
             count += 1;
             let server = entry
                 .split_once("server: ")
-                .and_then(|(_, rest)| rest.split_whitespace().next());
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .or_else(|| {
+                    entry
+                        .strip_prefix("mcp__")
+                        .and_then(|rest| rest.split_once("__"))
+                        .map(|(server, _)| server)
+                });
             if let Some(server) = server
                 && !servers.contains(&server)
             {

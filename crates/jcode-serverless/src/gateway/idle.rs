@@ -177,7 +177,7 @@ async fn check_idle_handshake(headers: String, expected: Option<&'static str>) {
     let ctx = TenantContext::remote(tenant, root.path(), endpoint, grant.clone()).unwrap();
     let path = "sessions/test.json";
     let history = br#"{"turns":[{"prompt":"already saved"}]}"#;
-    ctx.store.write_scoped(path, history).unwrap();
+    ctx.store().write_scoped(path, history).unwrap();
     let mut metrics = GatewayMetrics::new(endpoint.into(), root.path().into());
     metrics.idle.timeout = Some(Duration::from_millis(30));
     let metrics = Arc::new(StdMutex::new(metrics));
@@ -216,7 +216,7 @@ async fn check_idle_handshake(headers: String, expected: Option<&'static str>) {
         .unwrap();
     assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
     server.await.unwrap();
-    assert_eq!(ctx.store.read_scoped(path).unwrap(), history);
+    assert_eq!(ctx.store().read_scoped(path).unwrap(), history);
     let closed: Vec<ClosedSessionSnapshot> =
         serde_json::from_slice(&std::fs::read(root.path().join("closed_sessions.json")).unwrap())
             .unwrap();

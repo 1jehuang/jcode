@@ -1,6 +1,4 @@
-use super::handle_get_history;
-use super::handle_get_model_catalog;
-use super::session_activity_snapshot;
+use super::{handle_get_history, handle_get_model_catalog, session_activity_snapshot};
 use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
 use crate::provider::{EventStream, Provider};
@@ -976,6 +974,9 @@ async fn assert_history_service_tier_and_pdf_capability(
 
 #[path = "client_state_tests/model_catalog.rs"]
 mod model_catalog;
+
+#[path = "client_state_tests/hosted_identity.rs"]
+mod hosted_identity;
 
 struct ReloadHistoryEnvGuard {
     prev_home: Option<std::ffi::OsString>,
