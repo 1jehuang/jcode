@@ -3,6 +3,18 @@
 use super::*;
 
 impl RemoteConnection {
+    /// Split the current session - ask server to clone conversation into a new session
+    pub async fn split(&mut self, feedback_role: Option<&str>) -> Result<u64> {
+        let id = self.next_request_id;
+        let request = Request::Split {
+            id,
+            feedback_role: feedback_role.map(str::to_owned),
+        };
+        self.next_request_id += 1;
+        self.send_request(request).await?;
+        Ok(id)
+    }
+
     /// A runtime directory can contain many daemons. A reload marker only
     /// applies to this connection when it belongs to the actual socket peer.
     pub(crate) fn local_peer_pid(&self) -> Option<u32> {

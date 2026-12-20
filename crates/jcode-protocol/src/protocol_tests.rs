@@ -288,3 +288,4 @@ fn client_focus_report_roundtrip() {
         }
     ));
 }
+include!("protocol_tests/split_feedback.rs");

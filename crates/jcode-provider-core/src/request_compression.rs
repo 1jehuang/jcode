@@ -96,7 +96,15 @@ fn record_upload(bytes: usize, elapsed: Duration) -> Option<f64> {
         return None;
     }
     let bps = (bytes as f64 * 8.0 / elapsed.as_secs_f64()).clamp(1e3, 2e9);
-    let mut guard = UPLINK.lock().ok()?;
+    let mut guard = match UPLINK.lock() {
+        Ok(guard) => guard,
+        Err(error) => {
+            jcode_logging::warn(&format!(
+                "request_compression: skipping upload sample after poisoned uplink lock: {error}"
+            ));
+            return None;
+        }
+    };
     let estimate = match *guard {
         Some(prev) if prev.measured.elapsed() < ESTIMATE_LIFETIME && prev.bps < bps => {
             1.0 / ((1.0 - EWMA_ALPHA) / prev.bps + EWMA_ALPHA / bps)

@@ -83,7 +83,7 @@ fn ssh_fork_hotkey_forks_on_the_host_and_stages_the_prompt() {
             .await
             .unwrap();
         let id = match read_request(&mut reader).await {
-            Request::Split { id } => id,
+            Request::Split { id, .. } => id,
             other => panic!("{other:?}"),
         };
         assert!(app.input.is_empty());
@@ -169,7 +169,7 @@ fn ssh_session_wire_controls_and_navigation() {
         assert!(app.ssh_sessions.back.is_empty());
 
         handle_command(&mut app, &mut remote, "/btw a remote side question").await.unwrap();
-        let split_id = match read_request(&mut reader).await { Request::Split { id } => id, other => panic!("{other:?}") };
+        let split_id = match read_request(&mut reader).await { Request::Split { id, .. } => id, other => panic!("{other:?}") };
         let response = ServerEvent::SplitResponse { id: split_id, new_session_id: "remote-fork".into(), new_session_name: "fork".into() };
         assert!(handle_event(&mut app, &mut remote, &response).await.unwrap());
         assert!(matches!(read_request(&mut reader).await, Request::ResumeSession { session_id, .. } if session_id == "remote-fork"));
