@@ -173,6 +173,21 @@ impl EnvironmentActivity {
             .upgrade()
     }
 
+    /// Serialize receipt capture with publish. Late work still updates the
+    /// chat's history, but cannot change this turn's last progress frame.
+    pub(super) fn capture_receipt(scope: &str, progress: &LiveProgress) -> Option<Vec<Row>> {
+        let activity = Self::lookup(scope);
+        let mut history = activity
+            .as_ref()
+            .map(|a| a.history.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(history) = &mut history
+            && std::ptr::eq(history.report.as_ptr(), progress)
+        {
+            history.report = Weak::new();
+        }
+        progress.snapshot().execution_environments.clone()
+    }
+
     /// Hold with the connection, not the turn. Availability alone is never a visit.
     pub fn connected(
         scope: &str,

@@ -736,8 +736,9 @@ pub(super) async fn handle_live_turn(
             .usage
             .as_ref()
             .map(|usage| (usage.model.clone(), usage.tokens));
-        if ctx.mobile_workspace(session_id).is_some() {
-            final_environments = active.progress.snapshot().execution_environments.clone();
+        if let Some(workspace) = ctx.mobile_workspace(session_id) {
+            final_environments =
+                EnvironmentActivity::capture_receipt(workspace.session(), &active.progress);
             transcript
                 .last_execution_environments
                 .clone_from(&final_environments);
