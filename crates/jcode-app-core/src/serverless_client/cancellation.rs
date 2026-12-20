@@ -2,6 +2,22 @@
 use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio_util::sync::CancellationToken;
+
+pub(super) struct Registration {
+    _guard: crate::turn_cancel_registry::remote::RemoteCancelGuard,
+    stop: CancellationToken,
+}
+
+impl Registration {
+    pub(super) fn cancelled(&self) -> bool {
+        self.stop.is_cancelled()
+    }
+
+    pub(super) async fn stopped(&self) {
+        self.stop.cancelled().await;
+    }
+}
 
 pub(super) fn register(
     client: &reqwest::Client,
@@ -9,7 +25,7 @@ pub(super) fn register(
     session_id: &str,
     grant: &str,
     turn_id: &str,
-) -> crate::turn_cancel_registry::remote::RemoteCancelGuard {
+) -> Registration {
     let url = format!(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
         gateway_url.trim_end_matches('/')
@@ -17,12 +33,15 @@ pub(super) fn register(
     let client = client.clone();
     let grant = grant.to_string();
     let fired = AtomicBool::new(false);
-    crate::turn_cancel_registry::remote::register(
+    let stop = CancellationToken::new();
+    let signal = stop.clone();
+    let guard = crate::turn_cancel_registry::remote::register(
         session_id,
         Arc::new(move || {
             if fired.swap(true, Ordering::AcqRel) {
                 return;
             }
+            signal.cancel();
             let client = client.clone();
             let grant = grant.clone();
             let url = url.clone();
@@ -49,7 +68,11 @@ pub(super) fn register(
                 });
             }
         }),
-    )
+    );
+    Registration {
+        _guard: guard,
+        stop,
+    }
 }
 
 #[cfg(test)]
@@ -142,9 +165,17 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    jarvis: None,
+                    worker_owns_loop: false,
+                    worker_handles_tools: false,
+                    inference_binding: None,
+                    feedback_enabled: false,
+                    supports_inline_html: false,
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,
+                    allow_model_fallback: None,
+                    retry_recoverable_rate_limits: false,
                     reasoning_effort: None,
                     history: Vec::new(),
                     system: None,
@@ -169,22 +200,18 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), dropped.notified())
             .await
             .unwrap();
-        let ctx = jcode_serverless::TenantContext::remote(
-            tenant,
-            root.path(),
-            "http://127.0.0.1:1",
-            grant,
-        )
-        .unwrap();
+        let store = jcode_serverless::TenantStore::for_tenant(root.path(), tenant).unwrap();
         let checkpoint: serde_json::Value = serde_json::from_slice(
-            &ctx.store
+            &store
                 .read_scoped("sessions/cancel-session.checkpoint.json")
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(
-            checkpoint["in_flight"], false,
+            checkpoint["unfinished"], false,
             "stopped turns must not resume on runtime restart"
         );
+        assert!(checkpoint.get("pending_dispatch").is_none());
+        assert!(checkpoint.get("in_flight").is_none());
     }
 }

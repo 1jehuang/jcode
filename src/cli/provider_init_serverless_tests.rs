@@ -9,6 +9,14 @@ impl ServerlessTestEnv {
             crate::serverless_client::SERVERLESS_GRANT_ENV,
             crate::serverless_client::SERVERLESS_URL_ENV,
             crate::serverless_client::SERVERLESS_PROVIDER_ENV,
+            crate::serverless_client::SERVERLESS_TENANT_ENV,
+            crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV,
+            "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+            "JCODE_NON_INTERACTIVE",
+            "COPILOT_GITHUB_TOKEN",
+            "JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
         ];
         let saved = keys
             .into_iter()
@@ -17,6 +25,10 @@ impl ServerlessTestEnv {
         for key in keys {
             crate::env::remove_var(key);
         }
+        crate::env::set_var(
+            crate::serverless_client::SERVERLESS_TENANT_ENV,
+            "test-tenant",
+        );
         Self(saved)
     }
 }
@@ -30,6 +42,7 @@ impl Drop for ServerlessTestEnv {
                 crate::env::remove_var(key);
             }
         }
+        crate::config::invalidate_config_cache();
     }
 }
 
@@ -60,10 +73,133 @@ async fn serverless_run_and_serve_use_gateway_without_local_initialization() {
         for provider in [run, serve] {
             assert_eq!(provider.name(), "serverless");
             assert!(provider.owns_agent_loop());
-            assert!(provider.set_model("openai:gpt-future").is_err());
+            provider.set_model("openai:gpt-future").unwrap();
+            assert_eq!(provider.model(), "gpt-future");
             assert_eq!(provider.name(), "serverless");
         }
     }
+}
+
+#[tokio::test]
+async fn serverless_explicit_default_is_a_model_pin_even_on_the_same_route() {
+    use crate::serverless_client::*;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _env = ServerlessTestEnv::new();
+    crate::env::set_var(SERVERLESS_GRANT_ENV, "synthetic-test-grant");
+    crate::env::set_var(SERVERLESS_URL_ENV, "http://127.0.0.1:1");
+    crate::env::set_var(SERVERLESS_PROVIDER_ENV, "openai");
+    crate::env::set_var(SERVERLESS_VAULT_KEYS_ENV, "openai:work,openai-api");
+    for model in [None, Some(jcode_provider_core::DEFAULT_OPENAI_MODEL)] {
+        let run = init_provider_for_run(&ProviderChoice::Auto, model, false)
+            .await
+            .unwrap();
+        let serve = init_provider_for_serve(&ProviderChoice::Auto, model)
+            .await
+            .unwrap();
+        for provider in [run, serve] {
+            assert_eq!(provider.model(), jcode_provider_core::DEFAULT_OPENAI_MODEL);
+            assert_eq!(provider.oauth_account_label().as_deref(), Some("work"));
+            assert_eq!(provider.automatic_model_fallback(), model.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn serverless_worker_defers_login_but_not_missing_runtime_turns() -> Result<()> {
+    use crate::serverless_client::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::time::{Duration, timeout};
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _env = ServerlessTestEnv::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    crate::env::set_var(
+        SERVERLESS_URL_ENV,
+        format!("http://{}", listener.local_addr()?),
+    );
+    crate::env::set_var(
+        SERVERLESS_GRANT_ENV,
+        "test-tenant:worker:9999999999.synthetic",
+    );
+    crate::env::set_var(SERVERLESS_PROVIDER_ENV, "worker");
+    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    crate::env::set_var("JCODE_DEFERRED_AUTH_BOOTSTRAP", "1");
+
+    // A saved vault pin must not displace the worker transport, even after /model.
+    let mut config = crate::config::Config::default();
+    config.provider.default_model = Some("openai-oauth@work:gpt-future".into());
+    config.save()?;
+    assert!(ServerlessGatewayProvider::from_env().is_err());
+    let daemon = init_provider_for_serve(&ProviderChoice::Auto, None).await?;
+    let session = daemon.fork();
+    session.set_session_id("worker-onboarding");
+    let messages = [crate::message::Message::user("first turn")];
+    let Err(error) = session.complete(&messages, &[], "", None).await else {
+        panic!("a missing provider must fail locally, before starting a turn stream");
+    };
+    let detail = error.to_string();
+    assert!(
+        detail.contains("/login") && detail.contains("/model"),
+        "{detail}"
+    );
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+
+    // Enable a keyless local profile and retry on this same daemon session.
+    crate::env::set_var("JCODE_OPENAI_COMPAT_LOCAL_ENABLED", "1");
+    session.on_auth_changed();
+    session.set_model("ollama:llama3.2")?;
+    assert_eq!(session.model(), "llama3.2");
+    let _stream = session.complete(&messages, &[], "", None).await?;
+    let mut request = String::new();
+    timeout(Duration::from_secs(5), async {
+        let (connection, _) = listener.accept().await?;
+        BufReader::new(connection).read_line(&mut request).await
+    })
+    .await??;
+    assert!(request.contains("/worker HTTP"), "{request}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn serverless_worker_wraps_auto_gemini_and_explicit_local_inference() {
+    use crate::serverless_client::*;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _env = ServerlessTestEnv::new();
+    crate::env::set_var(SERVERLESS_RUNTIME_ENV, "serverless");
+    crate::env::set_var(SERVERLESS_GRANT_ENV, "synthetic-test-grant");
+    crate::env::set_var(SERVERLESS_URL_ENV, "http://127.0.0.1:1");
+    crate::env::set_var(SERVERLESS_PROVIDER_ENV, "worker");
+    crate::env::set_var("GEMINI_API_KEY", "synthetic-gemini-key");
+
+    let run = init_provider_for_run(&ProviderChoice::Auto, None, false)
+        .await
+        .unwrap();
+    assert!(run.model().starts_with("gemini-"), "{}", run.model());
+    let serve = init_provider_for_serve(&ProviderChoice::Ollama, Some("llama3.2"))
+        .await
+        .unwrap();
+    let quiet = init_provider_quiet(&ProviderChoice::Gemini, Some("gemini-2.5-flash"))
+        .await
+        .unwrap();
+    assert_eq!(serve.model(), "llama3.2");
+    assert_eq!(quiet.model(), "gemini-2.5-flash");
+    for provider in [run, serve, quiet] {
+        assert_eq!(provider.name(), "serverless");
+        assert!(provider.owns_agent_loop());
+    }
+    assert_eq!(
+        jcode_env::var(SERVERLESS_RUNTIME_ENV).unwrap(),
+        "serverless"
+    );
+    assert_eq!(jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap(), "worker");
+    assert_eq!(
+        jcode_env::var(SERVERLESS_GRANT_ENV).unwrap(),
+        "synthetic-test-grant"
+    );
 }
 
 #[tokio::test]
@@ -74,6 +210,7 @@ async fn serverless_run_and_serve_fail_closed_without_grant() {
         crate::serverless_client::SERVERLESS_RUNTIME_ENV,
         "serverless",
     );
+    crate::env::set_var(crate::serverless_client::SERVERLESS_PROVIDER_ENV, "worker");
     for grant in [None, Some(""), Some("  ")] {
         if let Some(grant) = grant {
             crate::env::set_var(crate::serverless_client::SERVERLESS_GRANT_ENV, grant);
@@ -111,11 +248,7 @@ async fn serverless_run_and_serve_reject_model_overrides_instead_of_changing_def
         crate::serverless_client::SERVERLESS_URL_ENV,
         "http://127.0.0.1:1",
     );
-    for model in [
-        "openai:gpt-future",
-        "openai-oauth@work:gpt-future",
-        "claude-opus-future",
-    ] {
+    for model in ["unknown:gpt-future", "openai:", "claude:bad\nmodel"] {
         let run = init_provider_for_run(&ProviderChoice::Auto, Some(model), false).await;
         let serve = init_provider_for_serve(&ProviderChoice::Auto, Some(model)).await;
         for result in [run, serve] {
@@ -125,12 +258,12 @@ async fn serverless_run_and_serve_reject_model_overrides_instead_of_changing_def
             assert!(
                 error
                     .to_string()
-                    .contains("cannot preserve requested model")
+                    .contains("could not select requested model")
             );
             assert!(
                 error
                     .to_string()
-                    .contains("No local provider was initialized")
+                    .contains("no local provider was initialized")
             );
         }
     }

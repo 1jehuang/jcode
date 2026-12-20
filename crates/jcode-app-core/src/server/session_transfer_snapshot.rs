@@ -2,11 +2,17 @@
 
 use super::*;
 
+enum CopyKind {
+    Split,
+    Fork,
+    MobileFork,
+}
+
 pub(super) fn clone_split_session(
     parent_session_id: &str,
     live_parent: Option<&Session>,
 ) -> anyhow::Result<(String, String)> {
-    clone_split_session_with_working_dir(parent_session_id, live_parent, None, false)
+    clone_split_session_with_working_dir(parent_session_id, live_parent, None, CopyKind::Split)
 }
 
 /// Fork a saved conversation for another client surface. The working directory comes from the
@@ -18,14 +24,14 @@ pub fn fork_session(
 ) -> anyhow::Result<(String, String)> {
     // A client surface takes over the conversation, so the copy also carries the
     // model routing, review toggles and plan the user configured for it.
-    clone_split_session_with_working_dir(parent_session_id, None, working_dir, true)
+    clone_split_session_with_working_dir(parent_session_id, None, working_dir, CopyKind::Fork)
 }
 
 fn clone_split_session_with_working_dir(
     parent_session_id: &str,
     live_parent: Option<&Session>,
     working_dir: Option<&str>,
-    copy_runtime_state: bool,
+    kind: CopyKind,
 ) -> anyhow::Result<(String, String)> {
     let working_dir = working_dir.map(str::trim).filter(|dir| !dir.is_empty());
     if let Some(dir) = working_dir
@@ -47,9 +53,31 @@ fn clone_split_session_with_working_dir(
         }
     })?;
 
-    let mut child = Session::create(Some(parent_session_id.to_string()), None);
-    child.replace_messages(parent.messages.clone());
-    child.compaction = parent.compaction.clone();
+    anyhow::ensure!(
+        parent.id == parent_session_id,
+        "fork source identity mismatch"
+    );
+    let child = copy_snapshot(&parent, working_dir, kind)?;
+    let name = child.display_name().to_string();
+    Ok((child.id, name))
+}
+
+/// The daemon already loaded and verified the source snapshot and local cwd.
+pub(in crate::server) fn fork_mobile_session(
+    parent: &Session,
+    cwd: &str,
+) -> anyhow::Result<Session> {
+    copy_snapshot(parent, Some(cwd), CopyKind::MobileFork)
+}
+
+fn copy_snapshot(
+    parent: &Session,
+    working_dir: Option<&str>,
+    kind: CopyKind,
+) -> anyhow::Result<Session> {
+    let mut child = Session::create(Some(parent.id.clone()), None);
+    child.created_from_phone = matches!(kind, CopyKind::MobileFork);
+    child.inherit_history(parent);
     child.system_prompt = parent.system_prompt.clone();
     child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = working_dir
@@ -59,9 +87,8 @@ fn clone_split_session_with_working_dir(
     // Keep the same provider account. Replayed provider-native blocks (Anthropic
     // web search `encrypted_content`) are bound to the account that produced
     // them, and another account rejects the whole request with a 400.
-    child.provider_key = parent.provider_key.clone();
-    child.route_api_method = parent.route_api_method.clone();
-    if copy_runtime_state {
+    child.inherit_provider_route(parent);
+    if !matches!(kind, CopyKind::Split) {
         child.reasoning_effort = parent.reasoning_effort.clone();
         child.context_cap = parent.context_cap;
         child.subagent_model = parent.subagent_model.clone();
@@ -73,42 +100,9 @@ fn clone_split_session_with_working_dir(
         child.testing_build = parent.testing_build.clone();
     }
     child.status = crate::session::SessionStatus::Closed;
-    // The parent agent keeps ownership of any in-flight request; tell the
-    // forked agent so it treats the next prompt as fresh work instead of
-    // continuing (and duplicating) the parent's current turn.
-    child.append_fork_notice(parent_session_id, parent.display_name());
-    child.save()?;
-    if copy_runtime_state {
-        copy_fork_todo_state(parent_session_id, &child.id)?;
-    }
-
-    crate::session_env::inherit_session_env(parent_session_id, &child.id);
-    let name = child.display_name().to_string();
-    Ok((child.id.clone(), name))
-}
-
-/// Move the todo view with the conversation, but not the parent's live links.
-/// Background waits and worker assignments point at process-owned tasks and
-/// session ids that the fork cannot resume.
-fn copy_fork_todo_state(parent_session_id: &str, child_session_id: &str) -> anyhow::Result<()> {
-    let mut todos = crate::todo::load_todos(parent_session_id)?;
-    for todo in &mut todos {
-        todo.waiting_on.clear();
-        todo.waiting_reason = None;
-        todo.assigned_to = None;
-    }
-    crate::todo::save_todos(child_session_id, &todos)?;
-    // Plan and goals live in separate files, so copying only the todo list
-    // would drop the title, intent and feedback-loop assessments.
-    let plan = crate::todo::load_plan(parent_session_id)?;
-    if plan != crate::todo::TodoPlan::default() {
-        crate::todo::save_plan(child_session_id, &plan)?;
-    }
-    let goals = crate::todo::load_goals(parent_session_id)?;
-    if !goals.is_empty() {
-        crate::todo::save_goals(child_session_id, &goals)?;
-    }
-    Ok(())
+    child.save_fork(&parent.id, parent.display_name())?;
+    crate::session_env::inherit_session_env(&parent.id, &child.id);
+    Ok(child)
 }
 
 pub(super) fn transfer_active_messages(session: &Session) -> Vec<crate::message::Message> {
@@ -128,13 +122,6 @@ pub(super) fn create_transfer_child_session(
     parent: &Session,
     compaction: Option<Arc<crate::session::StoredCompactionState>>,
 ) -> anyhow::Result<(String, String)> {
-    let mut todos = crate::todo::load_todos(parent_session_id)?;
-    // Background tasks belong to the source session. A fresh session must
-    // reassess those results, not inherit foreign task IDs or their wakes.
-    for todo in &mut todos {
-        todo.waiting_on.clear();
-        todo.waiting_reason = None;
-    }
     let mut child = Session::create(Some(parent_session_id.to_string()), None);
     child.messages.clear();
     child.compaction = compaction;
@@ -142,8 +129,7 @@ pub(super) fn create_transfer_child_session(
     child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
-    child.provider_key = parent.provider_key.clone();
-    child.route_api_method = parent.route_api_method.clone();
+    child.inherit_provider_route(parent);
     child.subagent_model = parent.subagent_model.clone();
     child.improve_mode = parent.improve_mode;
     child.autoreview_enabled = parent.autoreview_enabled;
@@ -153,7 +139,7 @@ pub(super) fn create_transfer_child_session(
     child.provider_session_id = None;
     child.status = crate::session::SessionStatus::Closed;
     child.save()?;
-    crate::todo::save_todos(&child.id, &todos)?;
+    crate::todo::copy_fork_todo_state(parent_session_id, &child.id)?;
     crate::session_env::inherit_session_env(parent_session_id, &child.id);
     Ok((child.id.clone(), child.display_name().to_string()))
 }

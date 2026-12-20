@@ -5,12 +5,12 @@ use super::*;
 impl Agent {
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
-    pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
+    pub(in crate::agent) fn native_agent_messages(&mut self) -> Vec<Message> {
         if self.provider.name() == "serverless" {
-            // Unlike ACP, the stateless HTTP relay must send the full native
-            // transcript. The gateway reconciles this view with its own tool
-            // rounds, which the relay did not receive in the text reply.
-            let messages = self.session.messages_for_provider_uncached();
+            self.preflight_relay_context();
+            // Send the active native history, including any restored summary.
+            // The gateway reconciles this prefix with its own tool rounds.
+            let (messages, _) = self.messages_for_provider();
             return if messages
                 .last()
                 .is_some_and(|message| message.role == Role::User)
@@ -86,6 +86,27 @@ impl Agent {
         vec![task]
     }
 
+    /// The remote loop builds its own tools. Do not send the local registry,
+    /// but let the serverless provider see the policy-checked renderer marker
+    /// it needs to opt this request into an interactive response.
+    pub(in crate::agent) fn native_agent_request(
+        &mut self,
+    ) -> (
+        Vec<ToolDefinition>,
+        crate::prompt::SplitSystemPrompt,
+        Vec<Message>,
+    ) {
+        let mut tools = Vec::new();
+        if self.provider.name() == "serverless" {
+            self.add_inline_html(&mut tools);
+        }
+        (
+            tools,
+            self.native_agent_system_prompt(),
+            self.native_agent_messages(),
+        )
+    }
+
     pub(in crate::agent) fn native_agent_system_prompt(&self) -> crate::prompt::SplitSystemPrompt {
         crate::prompt::SplitSystemPrompt {
             // The gateway builds its own default tool/runtime instructions.
@@ -121,11 +142,7 @@ impl Agent {
     ) {
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
-            return (
-                Vec::new(),
-                self.native_agent_system_prompt(),
-                self.native_agent_messages(),
-            );
+            return self.native_agent_request();
         }
         // Start provider transport setup before deriving and potentially
         // compacting the request history. This is the first point where the
