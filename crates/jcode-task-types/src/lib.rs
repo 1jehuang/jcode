@@ -559,6 +559,40 @@ pub fn parse_stage_value(value: &serde_json::Value) -> Option<u32> {
     u32::try_from(stage).ok().filter(|stage| *stage > 0)
 }
 
+/// Relevance to the original request, not to the most recent subtask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntentRelevance {
+    Requested,
+    Necessary,
+    Related,
+    Optional,
+}
+
+impl IntentRelevance {
+    pub fn actionable(self) -> bool {
+        matches!(self, Self::Requested | Self::Necessary | Self::Related)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Necessary => "necessary",
+            Self::Related => "related",
+            Self::Optional => "optional",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FutureDirection {
+    pub name: String,
+    pub relevance: IntentRelevance,
+    /// Tool-assigned expansion round. Absent for suggestions kept as notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_in: Option<u8>,
+}
+
 /// Plan-level understanding of what the user actually wants, covering the
 /// whole todo list rather than one group.
 ///
@@ -567,6 +601,9 @@ pub fn parse_stage_value(value: &serde_json::Value) -> Option<u32> {
 /// faithfully the plan and its feedback loops represent that.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoPlan {
+    /// Review history for this completion cycle, maintained by the todo tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub future_work: Vec<FutureDirection>,
     /// Short session name (a few words) chosen by the agent. Used as the
     /// session title in pickers ahead of lane names and generated titles.
     #[serde(default, skip_serializing_if = "Option::is_none")]

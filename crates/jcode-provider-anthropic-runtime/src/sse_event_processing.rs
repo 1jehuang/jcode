@@ -186,7 +186,9 @@ pub(super) fn process_sse_event(
         "error" => {
             jcode_base::logging::error("Anthropic stream error (upstream body omitted)");
             events.push(StreamEvent::Error {
-                message: event.data.clone(),
+                message: jcode_provider_core::recovery::error_body_stop(&event.data)
+                    .map(|stop| stop.marker().to_owned())
+                    .unwrap_or_else(|| event.data.clone()),
                 retry_after_secs: None,
             });
         }

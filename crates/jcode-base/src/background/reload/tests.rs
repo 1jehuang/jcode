@@ -135,7 +135,11 @@ fn reload_preserves_completion_queued_before_owner_cancellation() -> Result<()> 
                 assert_eq!(pending[0].status, terminal);
                 assert_eq!(pending[0].exit_code, final_status.exit_code);
                 assert_eq!(pending[0].duration_secs, 1.25);
-                assert_eq!(pending[0].output_preview, "real completion output");
+                // A failed preview leads with its cause (see preview.rs).
+                assert_eq!(
+                    pending[0].output_preview,
+                    final_status.completion_preview("real completion output".into())
+                );
                 assert!(pending[0].notify && pending[0].wake);
                 assert!(manager.take_reload_pending_completions("queued-completion").await.is_empty());
                 while let Ok(event) = events.try_recv() {

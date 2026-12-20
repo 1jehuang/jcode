@@ -442,12 +442,9 @@ pub(super) async fn complete_scriptable_claude_login(
         eprintln!("Successfully logged in to Claude!");
         eprintln!(
             "Account '{}' stored at {}",
-            account_label,
+            auth::account_store::masked_account_name(profile_email.as_deref()),
             auth::claude::jcode_path()?.display()
         );
-        if let Some(email) = profile_email {
-            eprintln!("Profile email: {}", email);
-        }
     }
     Ok(LoginFlowOutcome::Completed)
 }
@@ -482,7 +479,10 @@ pub(super) async fn complete_scriptable_openai_device_login(
         },
     )?;
     if !options.json {
-        eprintln!("Successfully logged in to OpenAI (account '{account_label}').");
+        eprintln!(
+            "Successfully logged in to OpenAI (account '{}').",
+            auth::account_store::provider_account_name("openai", &account_label)
+        );
     }
     Ok(LoginFlowOutcome::Completed)
 }
@@ -535,7 +535,7 @@ pub(super) async fn complete_scriptable_openai_login(
     if !options.json {
         eprintln!(
             "Successfully logged in to OpenAI! Account '{}' saved to {}",
-            account_label,
+            auth::account_store::provider_account_name("openai", &account_label),
             credentials_path.display()
         );
     }

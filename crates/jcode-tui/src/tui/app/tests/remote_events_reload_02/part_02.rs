@@ -469,6 +469,97 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
 }
 
 #[test]
+fn failed_tool_done_keeps_server_receipt_instead_of_local_edit_diff() {
+    use crate::protocol::ServerEvent;
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("edit.txt");
+    std::fs::write(&file, "original\n").unwrap();
+    for event in [
+        ServerEvent::ToolStart {
+            id: "e".into(),
+            name: "edit".into(),
+        },
+        ServerEvent::ToolInput {
+            id: Some("e".into()),
+            delta: serde_json::json!({"file_path": file}).to_string(),
+        },
+        ServerEvent::ToolExec {
+            id: "e".into(),
+            name: "edit".into(),
+        },
+    ] {
+        app.handle_server_event(event, &mut remote);
+    }
+    std::fs::write(&file, "unrelated local change\n").unwrap();
+    let receipt = "Error: old text not found\nExpected: original";
+    app.handle_server_event(
+        ServerEvent::ToolDone {
+            id: "e".into(),
+            name: "edit".into(),
+            output: receipt.into(),
+            error: Some("edit failed".into()),
+        },
+        &mut remote,
+    );
+    let row = app.display_messages().last().unwrap();
+    assert_eq!(row.content, receipt);
+    assert!(row.duration_secs.is_some());
+    assert!(app.streaming_tool_calls().is_empty());
+    // The failed call consumed its snapshot, even though it did not render it.
+    assert_eq!(remote.handle_tool_done("e", "edit", "done"), "[edit] done");
+}
+
+#[test]
+fn failed_tool_done_replay_uses_error_only_when_output_is_blank() {
+    use crate::protocol::ServerEvent;
+    use crate::replay::ReplayEvent;
+    let mut app = create_test_app();
+    let mut remote = crate::tui::backend::ReplayRemoteState::default();
+    let mut turn = 0;
+    let partial = "Error: outcome unknown\n\n--- [1] read ---\nfirst result\n\n--- [2] edit ---\nError: interrupted";
+    let timed = "[tool timing: duration=2.4s]\nFailed: access denied";
+    let header = "[tool timing: duration=1.5s]\n";
+    let wrapped = "[grep] [Error] search failed";
+    let missing = "Error: No diagnostic captured";
+    for (name, output, error, expected, duration) in [
+        ("read", " \n\t", "file missing", "Error: file missing", None),
+        ("agentgrep", "error: denied", "", "Error: denied", None),
+        ("bash", "", "Error: exited", "Error: exited", None),
+        ("grep", wrapped, "", wrapped, None),
+        ("batch", partial, "Error: outcome unknown", partial, None),
+        ("edit", timed, timed, timed, Some(2.4)),
+        ("write", header, "disk full", "Error: disk full", Some(1.5)),
+        ("glob", header, "", missing, Some(1.5)),
+    ] {
+        crate::tui::app::replay::apply_replay_event(
+            &mut app,
+            &mut remote,
+            &ReplayEvent::Server(ServerEvent::ToolDone {
+                id: name.into(),
+                name: name.into(),
+                output: output.into(),
+                error: Some(error.into()),
+            }),
+            &mut turn,
+            None,
+        );
+        let row = app.display_messages().last().unwrap();
+        assert_eq!(row.content, expected);
+        assert_eq!(row.duration_secs, duration);
+        if name != "batch" {
+            let tool = row.tool_data.as_ref().unwrap();
+            let reason =
+                jcode_tui_tool_display::failure_reason_for_call(name, &tool.input, &row.content);
+            assert!(reason.is_some(), "unmarked {name} failure: {}", row.content);
+        }
+    }
+}
+
+#[test]
 fn test_keyed_tool_inputs_interleave_in_remote_events() {
     use crate::protocol::ServerEvent;
     let mut app = create_test_app();

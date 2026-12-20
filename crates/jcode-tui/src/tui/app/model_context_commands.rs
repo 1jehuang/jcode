@@ -56,6 +56,16 @@ pub(in crate::tui::app) fn handle_model_command(app: &mut App, trimmed: &str) ->
     if let Some(model_name) = trimmed.strip_prefix("/model ") {
         app.record_keybinding_slow(crate::tui::app::shortcut_hints::LearnableAction::ModelSwitch);
         let model_name = model_name.trim();
+        if model_name == "auto-account" {
+            let message = match app.session.enable_account_failover(app.provider.as_ref()) {
+                Ok(()) => DisplayMessage::system(
+                    "Automatic account failover enabled for this session.".to_string(),
+                ),
+                Err(error) => DisplayMessage::error(error.to_string()),
+            };
+            app.push_display_message(message);
+            return true;
+        }
         match app.provider.set_model(model_name) {
             Ok(()) => {
                 let active_model = app.finalize_model_switch(model_name);

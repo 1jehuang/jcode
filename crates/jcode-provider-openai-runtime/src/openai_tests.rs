@@ -346,9 +346,14 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
     *provider.model.write().await = "gpt-5.5".to_string();
     provider.revalidate_reasoning_effort();
     assert_eq!(
-        provider.reasoning_effort(),
+        *provider.reasoning_effort.read().unwrap(),
         None,
-        "an effort unsupported by the newly selected model must not remain active"
+        "an unsupported explicit effort must be cleared on a model switch"
+    );
+    assert_eq!(
+        provider.reasoning_effort().as_deref(),
+        Some("low"),
+        "the fallback model should report its own effective catalog default"
     );
     assert!(provider.set_reasoning_effort("typo").is_err());
 }
