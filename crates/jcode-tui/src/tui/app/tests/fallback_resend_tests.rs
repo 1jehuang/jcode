@@ -62,6 +62,116 @@ fn serverless_quota_error(id: u64, retry_after_secs: Option<u64>) -> crate::prot
     }
 }
 
+fn pinned_quota_error(id: u64) -> crate::protocol::ServerEvent {
+    let mut event = serverless_quota_error(id, Some(60));
+    if let crate::protocol::ServerEvent::Error { message, .. } = &mut event {
+        *message = crate::provider::ProviderFailoverPrompt {
+            from_provider: "serverless".into(),
+            from_label: "openai-oauth@openai-source".into(),
+            to_provider: "serverless".into(),
+            to_label: "another login".into(),
+            target_route: None,
+            reason: message.clone(),
+            estimated_input_chars: 19,
+            estimated_input_tokens: 5,
+        }
+        .to_error_message();
+    }
+    event
+}
+
+#[test]
+fn pinned_quota_offers_only_an_approved_login_and_requires_explicit_acceptance() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for backup in [true, false] {
+        with_temp_jcode_home(|| {
+            let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI");
+            // Another inference can have expired all serving account metadata.
+            app.hosted_failover_source = None;
+            app.session.route_api_method = None;
+            app.auto_poke_incomplete_todos = true;
+            let mut source = openai_oauth_route(ASTRA);
+            source.api_method = "openai-oauth@openai-source".into();
+            app.remote_model_options.insert(0, source);
+            if !backup {
+                app.remote_model_options.last_mut().unwrap().model = "gpt-5.5".into();
+                app.remote_model_options
+                    .push(claude_oauth_route("claude-sonnet-4"));
+                let mut metered = openai_oauth_route(ASTRA);
+                metered.api_method = "openai-api".into();
+                app.remote_model_options.push(metered);
+            }
+            let before = connection.next_request_id_for_test();
+            let id = app.current_message_id.unwrap();
+            app.handle_server_event(pinned_quota_error(id), &mut connection);
+            rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+            assert_eq!(connection.next_request_id_for_test(), before);
+            assert!(app.pending_provider_failover.is_none());
+            assert!(app.pending_automatic_failover_route.is_none());
+            assert!(app.pending_fallback_resend.is_none());
+            assert!(app.rate_limit_pending_message.is_none() && app.rate_limit_reset.is_none());
+            assert!(!app.auto_poke_incomplete_todos);
+            assert_eq!(app.input, "check @file");
+            assert!(app.confirmed_serverless_account_key().is_none());
+            assert!(
+                app.display_messages()
+                    .iter()
+                    .any(|m| m.content.contains("/model auto-account"))
+            );
+            assert!(
+                !app.display_messages()
+                    .iter()
+                    .any(|m| m.content.contains("turn failed")
+                        || m.content.contains("[jcode-provider-failover]"))
+            );
+            assert_eq!(app.apply_pending_fallback_offer(), backup);
+            if !backup {
+                return;
+            }
+            assert!(!app.apply_pending_fallback_offer());
+            let selection = app.pending_route_selection.take().unwrap();
+            assert_eq!(selection.api_method, "openai-oauth@openai-2");
+            assert_eq!(selection.model, ASTRA);
+            app.pending_automatic_failover_route = Some(selection);
+            app.pending_automatic_failover_request_id = Some(42);
+            app.remote_model_switch_in_flight = true;
+            rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+            assert_eq!(connection.next_request_id_for_test(), before);
+            app.handle_server_event(
+                crate::protocol::ServerEvent::ModelChanged {
+                    id: 42,
+                    model: ASTRA.into(),
+                    provider_name: Some("serverless".into()),
+                    provider_oauth_account_label: Some("openai-2".into()),
+                    resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
+                    provider_oauth_email: None,
+                    reasoning_effort: None,
+                    context_window: None,
+                    error: None,
+                },
+                &mut connection,
+            );
+            for _ in 0..2 {
+                rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+            }
+            assert_eq!(connection.next_request_id_for_test(), before + 1);
+            assert_eq!(
+                app.rate_limit_pending_message.as_ref().unwrap().content,
+                "check expanded file"
+            );
+            assert_eq!(
+                app.display_messages()
+                    .iter()
+                    .filter(|m| m.role == "user")
+                    .count(),
+                1
+            );
+            assert!(app.input.is_empty());
+        });
+    }
+}
+
 #[test]
 fn serverless_quota_failover_resends_once_only_on_exact_relay_confirmation() {
     use crate::protocol::ServerEvent;
@@ -417,6 +527,16 @@ fn serverless_quota_after_tool_never_switches_or_replays() {
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
         assert_eq!(app.input, "check @file");
+        assert_eq!(
+            app.display_messages()
+                .iter()
+                .filter(|m| m.content.contains("Check completed tools"))
+                .count(),
+            1
+        );
+        assert!(!app.display_messages().iter().any(
+            |m| m.content.contains("turn failed") || m.content.contains("/model auto-account")
+        ));
     });
 }
 

@@ -201,14 +201,6 @@ impl App {
         }
     }
 
-    pub(super) fn committed_hosted_quota_error(error: &str) -> bool {
-        error
-            == concat!(
-                "turn failed (409 Conflict): turn execution or persistence failed: ",
-                "hosted turn not replayable: selected serverless account has exhausted its usage quota"
-            )
-    }
-
     pub(super) fn replace_display_messages(&mut self, mut messages: Vec<DisplayMessage>) {
         messages.retain_mut(|message| {
             message.normalize_jarvis_role();
@@ -226,7 +218,7 @@ impl App {
             } else if message.role == "error" {
                 // History is display-only. A saved rejection never authorizes a resend.
                 let error = message.content.as_str();
-                if Self::committed_hosted_quota_error(error) {
+                if crate::network_retry::committed_hosted_quota_error(error) {
                     message.content = Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
                 } else if error.starts_with("turn failed (429 Too Many Requests): ")
                     && error == error.trim_end()

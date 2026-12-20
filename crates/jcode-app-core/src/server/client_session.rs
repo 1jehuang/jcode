@@ -39,23 +39,23 @@ pub(super) fn failed_user_tail(session: &crate::session::Session) -> bool {
     let Some(message) = session.messages.last() else {
         return false;
     };
-    if message.role != crate::message::Role::User
-        || message.has_context_display_role()
-        || message
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-    {
+    if message.role != crate::message::Role::User || message.has_context_display_role() {
         return false;
     }
     let Some(sent) = message.timestamp else {
         return false;
     };
+    // Tool results also have the user role. A plain tool tail can need a
+    // continuation, but not when the gateway explicitly stopped after work.
+    let tool_tail = message
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
     session.replay_events.iter().rev().any(|event| {
         event.timestamp >= sent
             && matches!(&event.kind,
-                crate::session::StoredReplayEventKind::DisplayMessage { role, title: None, .. }
-                    if role == "error")
+                crate::session::StoredReplayEventKind::DisplayMessage { role, title: None, content }
+                    if role == "error" && (!tool_tail || crate::network_retry::committed_hosted_quota_error(content)))
     })
 }
 

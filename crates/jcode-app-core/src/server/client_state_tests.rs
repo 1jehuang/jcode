@@ -1070,6 +1070,50 @@ fn history_reload_does_not_resubmit_a_quota_rejected_prompt() -> Result<()> {
 }
 
 #[test]
+fn history_reload_respects_committed_quota_stop_after_tool_results() -> Result<()> {
+    use crate::message::{ContentBlock, Message, Role};
+    use crate::session::{Session, SessionStatus};
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _guard = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let id = "session_quota_after_tool";
+    write_pending_user_session(id, SessionStatus::Active)?;
+    crate::server::write_reload_state(
+        "reload-after-tool",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        Some(id.into()),
+    );
+    let mut session = Session::load(id)?;
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "clock".into(),
+            content: "08:14".into(),
+            is_error: None,
+        }],
+    );
+    session.record_replay_display_message("error", None, "unrelated diagnostic");
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    session.record_replay_display_message(
+        "error",
+        None,
+        concat!(
+            "turn failed (409 Conflict): turn execution or persistence failed: ",
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota"
+        ),
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.add_message(Role::User, Message::user("Keep going.").content);
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    Ok(())
+}
+
+#[test]
 fn history_reload_recovery_infers_pending_active_user_turn_during_reload() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new()?;

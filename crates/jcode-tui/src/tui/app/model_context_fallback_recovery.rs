@@ -38,6 +38,10 @@ impl App {
         "Jcode received your message, but this account is out of quota. ",
         "Check /account for the reset or use /model to choose a different account, not just a different model."
     );
+    pub(in super::super) const HOSTED_COMMITTED_QUOTA_NOTICE: &str = concat!(
+        "This account ran out of quota after the turn made progress. ",
+        "Check completed tools before continuing. Jcode did not resend the prompt."
+    );
     const ACCOUNT_RETRY_TITLE: &str = "Account failover";
 
     fn failover_notice_index(&self, matches: impl Fn(&DisplayMessage) -> bool) -> Option<usize> {
@@ -158,6 +162,9 @@ impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if crate::network_retry::committed_hosted_quota_error(reason) {
+            return Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
+        }
         if hosted_result_unconfirmed(reason) {
             return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
         }
@@ -205,6 +212,10 @@ impl App {
             crate::tui::app::commands::disable_auto_poke(self);
         }
         let notice = match stop {
+            // The compact quota notice already explains the completed work.
+            Some(CommittedWork) if crate::network_retry::committed_hosted_quota_error(cause) => {
+                return;
+            }
             Some(CommittedWork) => {
                 "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
             }
@@ -221,6 +232,81 @@ impl App {
             Some(Cancelled) | None => return,
         };
         self.push_display_message(DisplayMessage::system(notice.to_string()));
+    }
+
+    /// The relay names the rejected selection, not a serving credential. Never
+    /// promote it to the header or infer permission to leave it from the pool.
+    pub(in super::super) fn offer_pinned_quota_retry(
+        &mut self,
+        source: &str,
+        cause: &str,
+        payload: Option<super::super::FallbackResendPayload>,
+    ) {
+        self.stop_turn_resend();
+        crate::tui::app::commands::disable_auto_poke(self);
+        let pool = crate::auth::account_pool::AccountPool::load();
+        let pooled = jcode_provider_core::route_pool_key(source)
+            .is_some_and(|key| pool.is_member(&key, true));
+        let hint = if pooled
+            && crate::config::Config::load()
+                .provider
+                .same_provider_account_failover
+        {
+            "Use /model auto-account to allow approved logins for this chat, or choose one with /model."
+        } else {
+            "Choose a different login with /model or check /account for reset times."
+        };
+        self.push_turn_notice(
+            DisplayMessage::error(format!(
+                "The login pinned to this chat is out of quota. {hint}"
+            )),
+            cause,
+        );
+
+        // An observer, old catalog, or system wake has no user request to retry.
+        let Some(payload) = payload.filter(|p| !p.is_system) else {
+            return;
+        };
+        let Some(model) = self.remote_provider_model.as_deref() else {
+            return;
+        };
+        let routes = &self.remote_model_options;
+        let ranked = jcode_provider_core::rank_fallback_routes(
+            routes,
+            model,
+            "serverless",
+            source,
+            crate::provider::FallbackPickOptions {
+                credential_failure: true,
+            },
+            &pool.ordered_members(),
+        );
+        let Some(selection) = ranked
+            .into_iter()
+            .map(|i| &routes[i])
+            .filter(|route| {
+                route.model == model
+                    && route.api_method != source
+                    && route.api_method.split_once('@').map(|p| p.0)
+                        == source.split_once('@').map(|p| p.0)
+                    && !self.exhausted_during_turn(&route.api_method)
+            })
+            .map(crate::provider::RouteSelection::from_model_route)
+            .find(|selection| {
+                selection.account_label().is_some()
+                    && crate::provider::MultiProvider::is_failover_route_pool_approved(
+                        &selection.routed_model_spec(),
+                    )
+            })
+        else {
+            return;
+        };
+        let target_label = format!(
+            "{} on {}",
+            selection.model,
+            selection.account_label().unwrap()
+        );
+        self.offer_manual_fallback(selection, target_label, source.into(), Some(payload));
     }
 
     /// [`Self::offer_fallback_after_error`] with an explicitly captured resend
@@ -414,6 +500,22 @@ impl App {
 
         let remote_resend = if self.is_remote { remote_resend } else { None };
 
+        self.offer_manual_fallback(
+            crate::provider::RouteSelection::from_model_route(&route),
+            target_label,
+            from_label,
+            remote_resend,
+        );
+        true
+    }
+
+    fn offer_manual_fallback(
+        &mut self,
+        selection: crate::provider::RouteSelection,
+        target_label: String,
+        from_label: String,
+        remote_resend: Option<super::super::FallbackResendPayload>,
+    ) {
         // The raw error was already shown by the caller just above this offer,
         // so only name the failed route here instead of echoing the error text
         // a second time.
@@ -422,14 +524,16 @@ impl App {
             "↪ Press {} to switch to {} and resend.",
             key_label, target_label,
         )));
-        self.set_status_notice(format!("Press {} to switch to {}", key_label, route.model));
+        self.set_status_notice(format!(
+            "Press {} to switch to {}",
+            key_label, selection.model
+        ));
         self.pending_fallback_offer = Some(super::super::PendingFallbackOffer {
-            selection: crate::provider::RouteSelection::from_model_route(&route),
+            selection,
             target_label,
             from_label,
             remote_resend,
         });
-        true
     }
 }
 

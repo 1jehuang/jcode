@@ -193,6 +193,84 @@ mod delivered_replay_tests {
     }
 }
 
+/// The client sees the serving account, which can be absent on a preflight
+/// rejection. Only the owning daemon knows whether the requested login was
+/// pinned. A targetless offer requires explicit approval, even on older TUIs.
+fn pinned_quota_prompt(agent: &Agent, cause: &str, input: &str) -> Option<String> {
+    let session = agent.session_for_history();
+    if !crate::mobile_sync::is_account_quota_rejection(cause) || session.allow_account_failover {
+        return None;
+    }
+    // A manual SetRoute can persist the provider's OAuth runtime key rather
+    // than the transport. Check the live relay and exact saved binding.
+    let provider = agent.provider_handle();
+    let method = session.route_api_method.as_ref()?;
+    jcode_provider_core::oauth_account_label(method)?;
+    if provider.name() != "serverless"
+        || provider.automatic_account_failover()
+        || session.model.as_ref() != Some(&provider.model())
+        || provider.active_route_api_method().as_ref() != Some(method)
+    {
+        return None;
+    }
+    let chars = input.chars().count();
+    Some(
+        crate::provider::ProviderFailoverPrompt {
+            from_provider: "serverless".into(),
+            from_label: method.clone(),
+            to_provider: "serverless".into(),
+            to_label: "another login".into(),
+            target_route: None,
+            reason: cause.into(),
+            estimated_input_chars: chars,
+            estimated_input_tokens: chars.div_ceil(4),
+        }
+        .to_error_message(),
+    )
+}
+
+#[tokio::test]
+async fn pinned_quota_prompt_is_manual_and_only_for_the_rejected_pin() -> Result<()> {
+    use crate::serverless_client::{
+        SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
+        SERVERLESS_VAULT_KEYS_ENV, ServerlessGatewayProvider,
+    };
+    use jcode_env::EnvVarGuard;
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _env = [
+        EnvVarGuard::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
+        EnvVarGuard::set(SERVERLESS_TENANT_ENV, "test-retry"),
+        EnvVarGuard::set(SERVERLESS_GRANT_ENV, "test-grant"),
+        EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "openai"),
+        EnvVarGuard::set(SERVERLESS_VAULT_KEYS_ENV, "openai:primary,openai:backup"),
+        EnvVarGuard::set("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "true"),
+    ];
+    let mut agent = Agent::new(
+        Arc::new(ServerlessGatewayProvider::from_env()?),
+        crate::tool::Registry::empty(),
+    );
+    agent.set_model("openai-oauth@primary:gpt-6.3-astra")?;
+    agent.append_user_context_message("private input", vec![])?;
+    let quota = "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota";
+    let error = pinned_quota_prompt(&agent, quota, "private input").unwrap();
+    assert!(!error.contains("private input"));
+    let offer = crate::provider::parse_failover_prompt_message(&error).unwrap();
+    assert_eq!(offer.from_label, "openai-oauth@primary");
+    assert!(offer.target_route.is_none());
+    assert_eq!(offer.reason, quota);
+    for other in [
+        "429 Too Many Requests",
+        &format!("hosted turn not replayable: {quota}"),
+        &format!("hosted turn outcome unknown: {quota}"),
+    ] {
+        assert!(pinned_quota_prompt(&agent, other, "private input").is_none());
+    }
+    agent.enable_account_failover()?;
+    assert!(pinned_quota_prompt(&agent, quota, "private input").is_none());
+    Ok(())
+}
+
 /// Return true when an already echoed input was reused on a new route.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_processing_message(
@@ -450,8 +528,9 @@ pub(super) async fn start_processing_message(
             .filter(|_| !server_reload_starting())
             .and_then(|error| FailureCategory::classify(stop_reason, error));
         let mut retry_ready = false;
+        let mut quota_prompt = None;
         let (completion_report, push_body, push_title, push_dir, push_prompt) = {
-            let agent = report_agent.lock().await;
+            let mut agent = report_agent.lock().await;
             // EOF can discard the actor's completion queue. Capture the final
             // result here, before publishing the terminal, while this producer
             // still owns both the lease and the exact transcript tail.
@@ -462,11 +541,19 @@ pub(super) async fn start_processing_message(
                 sessions.record_turn_failure(&push_session_id, &agent, &turn_lease, category);
             }
             if let (Some(attempt), Err(error)) = (attempt, &result) {
-                retry_ready = attempt.failed(
-                    &agent,
-                    start_message_index,
-                    &crate::util::format_error_chain(error),
-                );
+                let cause = crate::util::format_error_chain(error);
+                retry_ready = attempt.failed(&agent, start_message_index, &cause);
+                if retry_ready {
+                    quota_prompt = pinned_quota_prompt(&agent, &cause, &content);
+                }
+                // An idle reload must not infer a continuation from the user
+                // or tool-result row. Never journal the consent payload.
+                if (quota_prompt.is_some()
+                    || crate::network_retry::committed_hosted_quota_error(&cause))
+                    && let Err(error) = agent.persist_turn_error(&cause)
+                {
+                    crate::logging::warn(&format!("Could not save quota stop: {error}"));
+                }
             }
             let session = agent.session_for_split();
             let plan = crate::agents_status::plan_title(&push_session_id);
@@ -562,7 +649,7 @@ pub(super) async fn start_processing_message(
             Ok(()) => ServerEvent::Done { id },
             Err(error) => ServerEvent::Error {
                 id,
-                message: crate::util::format_error_chain(error),
+                message: quota_prompt.unwrap_or_else(|| crate::util::format_error_chain(error)),
                 retry_after_secs: error
                     .downcast_ref::<StreamError>()
                     .and_then(|stream_error| stream_error.retry_after_secs),

@@ -964,8 +964,8 @@ fn handle_server_event_inner(
             // Account rotation already ran on the server. A structured offer
             // to switch providers must not become another retry of the spent
             // account just because its reason includes quota/reset timing.
-            let is_failover_prompt =
-                crate::provider::parse_failover_prompt_message(&message).is_some();
+            let failover_prompt = crate::provider::parse_failover_prompt_message(&message);
+            let is_failover_prompt = failover_prompt.is_some();
             let is_permanent_refresh_rejection =
                 crate::auth::refresh_state::error_is_permanent_rejection(&message);
             let is_definitive_exhaustion =
@@ -1118,7 +1118,21 @@ fn handle_server_event_inner(
                 );
                 return false;
             }
-            if crate::provider::parse_failover_prompt_message(&message).is_some() {
+            if let Some(prompt) = failover_prompt {
+                if app.is_serverless_session()
+                    && prompt.from_provider == "serverless"
+                    && prompt.to_provider == "serverless"
+                    && prompt.target_route.is_none()
+                    && crate::mobile_sync::is_account_quota_rejection(&prompt.reason)
+                    && jcode_provider_core::oauth_account_label(&prompt.from_label).is_some()
+                {
+                    app.offer_pinned_quota_retry(
+                        &prompt.from_label,
+                        &prompt.reason,
+                        failed_fallback_payload,
+                    );
+                    return true;
+                }
                 // The server already exhausted the same-provider account pool.
                 // Decode the control payload instead of printing its JSON, and
                 // leave any cross-provider resend behind explicit user consent.
