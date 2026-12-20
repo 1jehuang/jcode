@@ -4598,6 +4598,7 @@ dependencies = [
  "jcode-env",
  "jcode-logging",
  "jcode-message-types",
+ "jcode-provider-core",
  "jcode-schema-dialect",
  "jcode-tool-types",
  "reqwest 0.12.28",
