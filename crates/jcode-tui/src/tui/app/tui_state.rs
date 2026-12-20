@@ -1677,11 +1677,13 @@ impl crate::tui::TuiState for App {
                     .checked_add(self.token_accounting.total_cache_read_tokens)?,
                 creation_tokens: history_write
                     .checked_add(self.token_accounting.total_cache_creation_tokens)?,
-                optimal_input_tokens: if history_read == 0 && history_prompt.is_some() {
-                    self.token_accounting.total_cache_optimal_input_tokens
-                } else {
+                // Yield is live-scope only: live optimal reads over live optimal input.
+                optimal_input_tokens: if self.token_accounting.cache_prompt_incomplete {
                     0
+                } else {
+                    self.token_accounting.total_cache_optimal_input_tokens
                 },
+                optimal_read_tokens: Some(self.token_accounting.total_cache_optimal_read_tokens),
                 last_reported_input_tokens: self.token_accounting.last_cache_reported_input_tokens,
                 last_read_tokens: self.token_accounting.last_cache_read_tokens,
                 last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
