@@ -1,6 +1,7 @@
 //! Runtime-local ownership protects acceptance, execution and publication.
+use super::InterruptSignal;
 use crate::protocol::TurnIdentity;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[derive(Default)]
@@ -91,6 +92,13 @@ pub(crate) struct RuntimeMutationLease {
 /// Non-cloneable execution capability for exactly one runtime and turn.
 pub(crate) struct TurnLease {
     reservation: Arc<Reservation>,
+    interrupt_baseline: OnceLock<InterruptBaseline>,
+    pub(crate) swarm_nudge: super::interrupts::SwarmNudge,
+}
+
+struct InterruptBaseline {
+    epoch: u64,
+    pending: bool,
 }
 
 /// A queue may outlive an aborted producer, but must drain before handoff.
@@ -109,6 +117,17 @@ impl std::fmt::Debug for TurnPublicationPin {
 impl TurnLease {
     pub(crate) fn identity(&self) -> &TurnIdentity {
         &self.reservation.identity
+    }
+
+    /// The first stream establishes the baseline for retries and follow-ups.
+    /// ActiveTurnGuard clears the flag on exit, but not the fire epoch. A stop
+    /// already pending on entry also belongs to this lease, not the next one.
+    pub(crate) fn was_interrupted(&self, signal: &InterruptSignal) -> bool {
+        let start = self.interrupt_baseline.get_or_init(|| InterruptBaseline {
+            epoch: signal.epoch(),
+            pending: signal.is_set(),
+        });
+        start.pending || signal.is_set() || signal.epoch() != start.epoch
     }
 
     pub(crate) fn publication_pin(&self) -> TurnPublicationPin {
@@ -150,6 +169,8 @@ impl TurnOwnership {
         };
         state.active = Some(identity.clone());
         Ok(TurnLease {
+            interrupt_baseline: OnceLock::new(),
+            swarm_nudge: Default::default(),
             reservation: Arc::new(Reservation {
                 _guard: guard,
                 observer: self.observer.clone(),
@@ -197,6 +218,19 @@ mod tests {
         assert_eq!(observer.latest_turn_id(), next.identity().turn_id);
         assert!(other.claim().is_err());
         drop(independent);
+    }
+
+    #[test]
+    fn stop_pending_at_stream_start_stays_with_that_lease() {
+        let runtime = TurnOwnership::default();
+        let signal = InterruptSignal::new();
+        let lease = runtime.claim().unwrap();
+        signal.fire();
+        assert!(lease.was_interrupted(&signal));
+        signal.reset();
+        assert!(lease.was_interrupted(&signal));
+        drop(lease);
+        assert!(!runtime.claim().unwrap().was_interrupted(&signal));
     }
 
     #[test]

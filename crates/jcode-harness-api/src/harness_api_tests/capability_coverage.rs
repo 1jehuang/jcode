@@ -50,6 +50,10 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("CancelSoftInterrupts", Covered),
     ("Clear", Covered),
     ("ClientDebugResponse", ClientInternal),
+    (
+        "ClientFocus",
+        Gap("clients cannot report a hidden window to reduce background stream updates"),
+    ),
     ("Compact", Covered),
     ("ConfigureTools", Covered),
     ("CycleModel", ClientInternal),
@@ -77,6 +81,10 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("RunSubagent", ClientInternal),
     // The same typed runtime-command gateway is exposed by ApiRequest.
     ("RuntimeCommand", Covered),
+    (
+        "ScreenContext",
+        Gap("clients cannot opt into the daemon's session-scoped screen context feed"),
+    ),
     ("SetAgentModel", Covered),
     ("SetCompactionMode", ClientInternal),
     ("SetFeature", ClientInternal),

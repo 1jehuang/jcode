@@ -31,7 +31,7 @@ fn run_delivery_defers_to_open_work_and_bounds_changing_messages() {
         budget.follow_up(&[open], || panic!("open work takes precedence"), false),
         None
     );
-    for i in 0..crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS {
+    for i in 0..todo_followup::MAX_DELIVERY_ATTEMPTS {
         assert!(matches!(
             budget.follow_up(&[], || vec![run_delivery_goal(&i.to_string())], false),
             Some(Ok(_))

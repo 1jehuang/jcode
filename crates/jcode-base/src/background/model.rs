@@ -97,6 +97,18 @@ pub struct TaskStatusFile {
     pub stall_wake_seconds: Option<u64>,
 }
 
+impl TaskStatusFile {
+    /// Only the persisted error of a failed task is authoritative. Never
+    /// classify arbitrary tool stdout, which may quote a previous error.
+    pub fn outcome_unknown(&self) -> bool {
+        self.status == BackgroundTaskStatus::Failed
+            && self.error.as_deref().is_some_and(|error| {
+                error.starts_with(jcode_tool_types::UnknownToolOutcome::MARKER)
+                    || error.starts_with("hosted turn outcome unknown:")
+            })
+    }
+}
+
 fn default_true() -> bool {
     true
 }

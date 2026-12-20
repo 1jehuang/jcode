@@ -208,11 +208,7 @@ impl BackgroundTaskManager {
                     String::new()
                 }
             };
-            let output_preview = if output.len() > 500 {
-                format!("{}...", crate::util::truncate_str(&output, 500))
-            } else {
-                output
-            };
+            let output_preview = status.completion_preview(output);
             completions.push(BackgroundTaskCompleted {
                 task_id,
                 tool_name,

@@ -1031,7 +1031,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     };
     let message = err.to_string();
     assert!(
-        message.contains("No credentials configured"),
+        message.contains("No credentials configured") && message.contains("jcode login"),
         "unexpected error: {message}"
     );
     assert!(
@@ -1048,12 +1048,34 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         Ok(_) => panic!("model work must not succeed without credentials"),
         Err(err) => err.to_string(),
     };
-    assert!(request_error.contains("not configured"), "{request_error}");
-    assert!(request_error.contains("/login"), "{request_error}");
+    assert!(
+        request_error.contains("No model provider configured"),
+        "{request_error}"
+    );
+    assert!(
+        request_error.contains("/login") && request_error.contains("/model"),
+        "{request_error}"
+    );
 
     // Serve opts in locally, rather than leaking a process-wide exemption.
     assert!(jcode_env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_none());
     assert!(init_provider(&ProviderChoice::Auto, None).await.is_err());
+
+    // A serverless `run` worker doesn't open an interactive login prompt.
+    // Without the daemon's deferred-auth flag it must still explain how to start.
+    crate::env::remove_var("JCODE_NON_INTERACTIVE");
+    let Err(error) =
+        init_provider_with_model_policy(&ProviderChoice::Auto, None, false, false, false, true)
+            .await
+    else {
+        panic!("headless worker must not import an untrusted login");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("jcode login") && message.contains("/login"),
+        "{message}"
+    );
+    assert!(!message.contains("validation"));
 
     for (key, value) in saved {
         if let Some(value) = value {

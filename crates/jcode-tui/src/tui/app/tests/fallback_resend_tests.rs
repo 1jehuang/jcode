@@ -1,5 +1,425 @@
 use super::*;
 
+const ASTRA: &str = "gpt-6.3-astra";
+const EXHAUSTED: &str = "selected serverless account has exhausted its usage quota";
+
+fn submitted_serverless_turn(
+    rt: &tokio::runtime::Runtime,
+    target_provider: &str,
+) -> (App, crate::tui::backend::RemoteConnection) {
+    write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
+    seed_failover_openai_accounts();
+    for label in ["openai-1", "openai-2"] {
+        crate::provider::populate_account_models_for_scope(label, vec![ASTRA.into()]);
+    }
+    crate::auth::account_pool::AccountPool {
+        excluded: vec!["openai:openai-1".into()],
+        ..Default::default()
+    }
+    .save()
+    .unwrap();
+
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("serverless".into());
+    app.remote_provider_model = Some(ASTRA.into());
+    app.remote_provider_oauth_account_label = Some("openai-source".into());
+    app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+    app.session.route_api_method = Some("openai-oauth".into());
+    let mut excluded = openai_oauth_route(ASTRA);
+    excluded.api_method = "openai-oauth@openai-1".into();
+    let mut target = openai_oauth_route(ASTRA);
+    target.api_method = "openai-oauth@openai-2".into();
+    target.provider = target_provider.into();
+    app.remote_model_options = vec![openai_oauth_route(ASTRA), excluded, target];
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    rt.block_on(remote::submit_prepared_remote_input(
+        &mut app,
+        &mut connection,
+        input::PreparedInput {
+            raw_input: "check @file".into(),
+            expanded: "check expanded file".into(),
+            images: vec![],
+        },
+    ))
+    .unwrap();
+    // Failover must still know the requested source without promoting it
+    // to billing or cache identity before the gateway serves this request.
+    assert!(app.startup_oauth_account_label().is_none());
+    assert!(app.remote_resolved_credential.is_none());
+    assert!(app.confirmed_serverless_account_key().is_none());
+    (app, connection)
+}
+
+fn serverless_quota_error(id: u64, retry_after_secs: Option<u64>) -> crate::protocol::ServerEvent {
+    crate::protocol::ServerEvent::Error {
+        id,
+        message: format!(
+            "turn failed (429 Too Many Requests): turn execution or persistence failed: {EXHAUSTED}"
+        ),
+        retry_after_secs,
+    }
+}
+
+#[test]
+fn serverless_quota_failover_resends_once_only_on_exact_relay_confirmation() {
+    use crate::protocol::ServerEvent;
+    use jcode_provider_core::ResolvedCredential::{ApiKey, Oauth};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let named = "OpenAI (openai-2)";
+    for (catalog_label, provider, model, account, auth, should_retry) in [
+        ("OpenAI", "serverless", ASTRA, "openai-2", Oauth, true),
+        (named, "serverless", ASTRA, "openai-2", Oauth, true),
+        (named, "Anthropic", ASTRA, "openai-2", Oauth, false),
+        (named, "serverless", ASTRA, "openai-1", Oauth, false),
+        (named, "serverless", ASTRA, "openai-2", ApiKey, false),
+        (named, "serverless", "gpt-5.4", "openai-2", Oauth, false),
+    ] {
+        with_temp_jcode_home(|| {
+            let (mut app, mut connection) = submitted_serverless_turn(&rt, catalog_label);
+            app.input = "next draft".into();
+            app.cursor_pos = 3;
+            let start = app.display_messages().len();
+            app.handle_server_event(
+                serverless_quota_error(
+                    app.current_message_id.unwrap(),
+                    (catalog_label == "OpenAI").then_some(60),
+                ),
+                &mut connection,
+            );
+            assert!(app.rate_limit_reset.is_none());
+            assert!(app.pending_fallback_offer.is_none());
+            assert_eq!(
+                app.pending_automatic_failover_route
+                    .as_ref()
+                    .unwrap()
+                    .routed_model_spec(),
+                format!("openai-oauth@openai-2:{ASTRA}")
+            );
+            rt.block_on(remote::handle_tick(&mut app, &mut connection));
+            let request = app.pending_automatic_failover_request_id.unwrap();
+            let before = connection.next_request_id_for_test();
+            let ack = |id| ServerEvent::ModelChanged {
+                id,
+                model: model.into(),
+                provider_name: Some(provider.into()),
+                provider_oauth_account_label: Some(account.into()),
+                resolved_credential: Some(auth),
+                provider_oauth_email: None,
+                reasoning_effort: None,
+                context_window: None,
+                error: None,
+            };
+            // An unsolicited identity update cannot release a held resend.
+            app.handle_server_event(ack(0), &mut connection);
+            rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+            assert_eq!(app.pending_automatic_failover_request_id, Some(request));
+            assert_eq!(connection.next_request_id_for_test(), before);
+            let pending = &app.display_messages()[start..];
+            assert!(pending.iter().any(|m| m.content.contains("out of quota")));
+            assert!(
+                pending
+                    .iter()
+                    .any(|m| m.content.starts_with("↪ Switching to "))
+            );
+            let interleaved = should_retry && catalog_label == named;
+            if interleaved {
+                app.push_display_message(DisplayMessage::error("Unrelated tool error"));
+            }
+            app.handle_server_event(ack(request), &mut connection);
+            if interleaved {
+                app.push_display_message(DisplayMessage::system("Catalog refreshed"));
+            }
+            for _ in 0..2 {
+                rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+            }
+            assert_eq!(
+                connection.next_request_id_for_test(),
+                before + u64::from(should_retry),
+                "{catalog_label}: {provider} {model} {account} {auth:?}"
+            );
+            assert!(app.pending_fallback_resend.is_none());
+            assert_eq!(app.input, "next draft");
+            assert_eq!(app.cursor_pos, 3);
+            assert_eq!(
+                app.display_messages()
+                    .iter()
+                    .filter(|m| m.role == "user")
+                    .count(),
+                1
+            );
+            let notices: Vec<_> = app.display_messages()[start..]
+                .iter()
+                .map(|m| (m.role.as_str(), m.content.as_str()))
+                .collect();
+            if should_retry {
+                let confirmed = (
+                    "system",
+                    "✓ Usage limit reached. Switched to account openai-2. Retrying.",
+                );
+                if interleaved {
+                    assert_eq!(
+                        notices,
+                        [
+                            ("error", "Unrelated tool error"),
+                            confirmed,
+                            ("system", "Catalog refreshed"),
+                        ]
+                    );
+                } else {
+                    assert_eq!(notices, [confirmed]);
+                }
+                let retry = app.rate_limit_pending_message.as_ref().unwrap();
+                assert_eq!(retry.content, "check expanded file");
+                assert_eq!(retry.retry_attempts, 1);
+                assert_eq!(
+                    app.session.route_api_method.as_deref(),
+                    Some("openai-oauth@openai-2")
+                );
+            } else {
+                assert!(
+                    notices
+                        .iter()
+                        .any(|(_, text)| text.contains("out of quota"))
+                );
+                assert!(
+                    !notices.iter().any(|(_, text)| text.contains("Switching")
+                        || text.contains("Switched")
+                        || text.contains("Retrying")),
+                    "{notices:?}"
+                );
+                assert!(app.rate_limit_pending_message.is_none());
+                assert_eq!(
+                    app.session.route_api_method.as_deref(),
+                    Some("openai-oauth")
+                );
+                assert!(
+                    app.display_messages()
+                        .iter()
+                        .any(|m| m.content.contains("check @file") && m.role == "system")
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn serverless_quota_never_cycles_back_to_the_first_login() {
+    use crate::protocol::ServerEvent;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for third in [false, true] {
+        with_temp_jcode_home(|| {
+            let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI");
+            let source = crate::auth::codex::upsert_account_from_tokens(
+                "openai-source",
+                "fake-source",
+                "fixture-source-refresh",
+                None,
+                None,
+            )
+            .unwrap();
+            app.remote_provider_oauth_account_label = Some(source.clone());
+            crate::provider::populate_account_models_for_scope(
+                &source,
+                vec![ASTRA.into(), "gpt-5.4".into()],
+            );
+            let labels = [source.as_str(), "openai-2", "openai-1"];
+            let labels = &labels[..if third { 3 } else { 2 }];
+            crate::auth::account_pool::AccountPool {
+                members: labels
+                    .iter()
+                    .map(|label| format!("openai:{label}"))
+                    .collect(),
+                ..Default::default()
+            }
+            .save()
+            .unwrap();
+            let mut routes: Vec<_> = labels
+                .iter()
+                .map(|label| {
+                    let mut route = openai_oauth_route(ASTRA);
+                    route.api_method = format!("openai-oauth@{label}");
+                    route
+                })
+                .collect();
+            let mut sibling_model = routes[0].clone();
+            sibling_model.model = "gpt-5.4".into();
+            routes.push(sibling_model);
+            // A fast first failure can arrive before GetModelCatalog completes.
+            app.remote_model_options.clear();
+            app.handle_server_event(
+                ServerEvent::AvailableModelsUpdated {
+                    provider_name: Some("serverless".into()),
+                    provider_model: Some(ASTRA.into()),
+                    available_models: vec![ASTRA.into(), "gpt-5.4".into()],
+                    available_model_routes: routes,
+                },
+                &mut connection,
+            );
+            app.handle_server_event(
+                serverless_quota_error(app.current_message_id.unwrap(), None),
+                &mut connection,
+            );
+            rt.block_on(remote::handle_tick(&mut app, &mut connection));
+            assert_eq!(
+                app.automatic_failover_targets[0].exhausted_account,
+                Some(format!("openai:{source}"))
+            );
+            let id = app.pending_automatic_failover_request_id.unwrap();
+            app.handle_server_event(
+                ServerEvent::ModelChanged {
+                    id,
+                    model: ASTRA.into(),
+                    provider_name: Some("serverless".into()),
+                    provider_oauth_account_label: Some("openai-2".into()),
+                    resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
+                    provider_oauth_email: None,
+                    reasoning_effort: None,
+                    context_window: None,
+                    error: None,
+                },
+                &mut connection,
+            );
+            rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+            app.handle_server_event(
+                serverless_quota_error(app.current_message_id.unwrap(), None),
+                &mut connection,
+            );
+            assert!(app.pending_automatic_failover_route.is_none());
+            assert!(app.pending_fallback_offer.is_none());
+            if third {
+                let next = app.pending_provider_failover.as_ref().unwrap();
+                assert_eq!(
+                    next.prompt.target_route.as_deref(),
+                    Some("openai-oauth@openai-1:gpt-6.3-astra")
+                );
+            } else {
+                assert!(app.pending_provider_failover.is_none());
+                assert!(app.rate_limit_pending_message.is_none());
+                assert_eq!(app.input, "check @file");
+            }
+        });
+    }
+}
+
+#[test]
+fn serverless_quota_route_error_keeps_the_cause_but_not_the_switch_promise() {
+    use crate::protocol::ServerEvent;
+
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI (openai-2)");
+        app.handle_server_event(
+            serverless_quota_error(app.current_message_id.unwrap(), None),
+            &mut connection,
+        );
+        rt.block_on(remote::handle_tick(&mut app, &mut connection));
+        app.handle_server_event(
+            ServerEvent::Error {
+                id: app.pending_automatic_failover_request_id.unwrap(),
+                message: "Route denied".into(),
+                retry_after_secs: None,
+            },
+            &mut connection,
+        );
+        rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+        assert_eq!(app.input, "check @file");
+        let messages = app.display_messages();
+        assert!(messages.iter().any(|m| m.content.contains("out of quota")));
+        assert!(messages.iter().any(|m| m.content.contains("Route denied")));
+        assert!(!messages.iter().any(|m| m.content.contains("Switching")));
+    });
+}
+
+#[test]
+fn serverless_quota_manual_offer_keeps_its_normal_resend_notice() {
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI (openai-2)");
+        write_test_config("[provider]\ncross_provider_failover = \"manual\"\n");
+        app.handle_server_event(
+            serverless_quota_error(app.current_message_id.unwrap(), None),
+            &mut connection,
+        );
+        assert!(app.apply_pending_fallback_offer());
+        // The manual SetRoute dispatcher uses the same confirmation fence.
+        let selection = app.pending_route_selection.take().unwrap();
+        let account = selection.account_label().unwrap().to_owned();
+        app.pending_automatic_failover_route = Some(selection);
+        app.pending_automatic_failover_request_id = Some(42);
+        app.remote_model_switch_in_flight = true;
+        app.handle_server_event(
+            crate::protocol::ServerEvent::ModelChanged {
+                id: 42,
+                model: ASTRA.into(),
+                provider_name: Some("serverless".into()),
+                provider_oauth_account_label: Some(account),
+                resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
+                provider_oauth_email: None,
+                reasoning_effort: None,
+                context_window: None,
+                error: None,
+            },
+            &mut connection,
+        );
+        rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+        let messages = app.display_messages();
+        assert!(messages.iter().any(|m| {
+            m.content
+                .contains("Retrying your message after switching routes")
+        }));
+        assert!(
+            !messages
+                .iter()
+                .any(|m| m.content.contains("Switched to account"))
+        );
+    });
+}
+
+#[test]
+fn serverless_quota_after_tool_never_switches_or_replays() {
+    use crate::protocol::ServerEvent;
+
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI (openai-2)");
+        let before = connection.next_request_id_for_test();
+        app.handle_server_event(
+            ServerEvent::ToolDone {
+                id: "tool-1".into(),
+                name: "edit".into(),
+                output: "done".into(),
+                error: None,
+            },
+            &mut connection,
+        );
+        app.handle_server_event(
+            ServerEvent::Error {
+                id: app.current_message_id.unwrap(),
+                message: format!("turn failed (409 Conflict): turn execution or persistence failed: {} {EXHAUSTED}", crate::network_retry::HOSTED_NO_REPLAY),
+                retry_after_secs: Some(1),
+            },
+            &mut connection,
+        );
+        rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+        assert_eq!(connection.next_request_id_for_test(), before);
+        assert!(app.pending_provider_failover.is_none());
+        assert!(app.pending_automatic_failover_route.is_none());
+        assert!(app.pending_fallback_resend.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert_eq!(app.input, "check @file");
+    });
+}
+
 #[test]
 fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
     let mut app = create_test_app();
@@ -73,6 +493,15 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
     rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
     assert!(app.pending_fallback_resend.is_none());
     assert!(app.is_processing, "resend should start a new turn");
+    assert_eq!(
+        app.display_messages()
+            .iter()
+            .filter(|m| m
+                .content
+                .contains("Retrying your message after switching routes"))
+            .count(),
+        1
+    );
     assert!(matches!(app.status, ProcessingStatus::Sending));
     let pending = app
         .rate_limit_pending_message
