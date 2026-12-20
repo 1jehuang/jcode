@@ -137,6 +137,72 @@ async fn no_upload(client: &reqwest::Client, listener: &TcpListener) {
     }
 }
 
+#[tokio::test]
+async fn user_assistant_and_tool_videos_upload_on_save_not_dormant_reconciliation() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let id = "video-roles";
+    let mut session = fixture(id, 0);
+    let clips = [
+        ("video/mp4", "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy"),
+        ("video/quicktime", "AAAAGGZ0eXBxdCAgAAAAAHF0ICBxdCAg"),
+        ("video/webm", "GkXfow=="),
+    ];
+    let video = |i: usize| ContentBlock::Video {
+        media_type: clips[i].0.into(),
+        data: clips[i].1.into(),
+    };
+    session.add_message(Role::User, vec![video(0)]);
+    session.save().unwrap();
+
+    // A previous client synced only [Video]. Do not backfill on upgrade.
+    let mut old = wire_messages(&session, 0);
+    old[0].images.clear();
+    let mut state = load_state();
+    state.sessions.insert(
+        id.into(),
+        SessionProgress {
+            revision: Some(session_revision(&crate::session::session_path(id).unwrap())),
+            wire_version: WIRE_VERSION,
+            uploaded: 1,
+            fingerprint: Some(wire_fingerprint(&old, 1)),
+            ..Default::default()
+        },
+    );
+    save_state(&state).unwrap();
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    no_upload(&client, &listener).await;
+
+    session.add_message(Role::Assistant, vec![video(1)]);
+    session.add_message(
+        Role::User,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "read-video".into(),
+                content: "Loaded clip".into(),
+                is_error: None,
+            },
+            video(2),
+        ],
+    );
+    session.save().unwrap();
+    let body = checked_upload(&client, &listener, id, true).await;
+    let rows = body["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["tool_results"][0]["tool_use_id"], "read-video");
+    for (i, (mime, data)) in clips.into_iter().enumerate() {
+        assert_eq!(rows[i]["seq"], i);
+        assert_eq!(rows[i]["role"], ["user", "assistant", "tool"][i]);
+        assert!(rows[i]["text"].as_str().unwrap().ends_with("[Video]"));
+        assert_eq!(rows[i]["images"][0]["media_type"], mime);
+        assert_eq!(rows[i]["images"][0]["data"], data);
+    }
+    no_upload(&client, &listener).await;
+}
+
 const QUOTA: &str = "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota";
 
 #[tokio::test]

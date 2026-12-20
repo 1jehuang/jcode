@@ -50,10 +50,17 @@ fn generated_images_are_bounded_private_thumbnails() {
     assert!(generated_images(&format!("[not an image]({})", image_path.display())).is_empty());
     let mut session = Session::create_with_id("generated-test".into(), None, None);
     session.add_message(Role::User, vec![text_block(markdown.clone())]);
-    session.add_message(Role::Assistant, vec![text_block(markdown)]);
+    session.add_message(Role::Assistant, vec![text_block(markdown.clone())]);
+    session.add_message(
+        Role::Assistant,
+        vec![text_block(markdown), mp4(1024 * 1024), mp4(32)],
+    );
     let messages = wire_messages(&session, 0);
     assert!(messages[0].images.is_empty());
     assert_eq!(messages[1].images.len(), 1);
+    assert_eq!(messages[2].images.len(), 2);
+    assert_eq!(messages[2].images[0].media_type, "video/mp4");
+    assert_eq!(messages[2].images[1], messages[1].images[0]);
 }
 
 fn attachment_block() -> ContentBlock {
@@ -66,6 +73,102 @@ fn attachment_block() -> ContentBlock {
         media_type: "image/png".into(),
         data: base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),
     }
+}
+
+fn video(media_type: &str, bytes: &[u8]) -> ContentBlock {
+    use base64::Engine;
+    ContentBlock::Video {
+        media_type: media_type.into(),
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    }
+}
+
+fn mp4(len: usize) -> ContentBlock {
+    let mut bytes = vec![0; len];
+    bytes[4..8].copy_from_slice(b"ftyp");
+    video("video/mp4", &bytes)
+}
+
+#[test]
+fn videos_respect_visibility_validation_and_photo_slots() {
+    let mut session = Session::create_with_id("video-visibility".into(), None, None);
+    session.add_message(
+        Role::User,
+        vec![mp4(32), text_block(" <system-reminder>hidden".into())],
+    );
+    session.add_message(Role::User, vec![mp4(32)]);
+    session.messages[1].display_role = Some(crate::session::StoredDisplayRole::System);
+    session.add_message(
+        Role::User,
+        vec![
+            video("video/webm", b"\0\0\0\x08ftyp"),
+            video("video/3gpp", b"\0\0\0\x08ftyp"),
+            ContentBlock::Video {
+                media_type: "video/mp4".into(),
+                data: "not base64".into(),
+            },
+            mp4(1024 * 1024 + 1),
+        ],
+    );
+    session.add_message(
+        Role::User,
+        vec![
+            mp4(1024 * 1024),
+            mp4(24),
+            attachment_block(),
+            video("video/mov", b"\0\0\0\x08moov"),
+            mp4(33),
+            mp4(42),
+        ],
+    );
+    let messages = wire_messages(&session, 0);
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].seq, 1);
+    assert!(messages[0].images.is_empty());
+    assert!(messages[1].images.is_empty());
+    assert_eq!(messages[1].text.matches("[Video]").count(), 4);
+    assert_eq!(
+        messages[2]
+            .images
+            .iter()
+            .map(|i| i.media_type.as_str())
+            .collect::<Vec<_>>(),
+        ["video/mp4", "image/jpeg", "video/quicktime", "video/mp4"]
+    );
+}
+
+#[test]
+fn video_limit_counts_padding_combined_bytes_and_escaped_tool_prose() {
+    let mut session = Session::create_with_id("video-budgets".into(), None, None);
+    let limit = 1024 * 1024;
+    session.add_message(Role::User, vec![mp4(limit)]);
+    // All three lengths have the same encoded size. Count padding exactly.
+    session.add_message(Role::User, vec![mp4(limit - 10), mp4(12), mp4(11), mp4(10)]);
+    session.add_message(
+        Role::Assistant,
+        vec![
+            text_block("\0".repeat(50_000)),
+            ContentBlock::ToolUse {
+                id: "test".into(),
+                name: "read".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            },
+            mp4(limit),
+            mp4(64),
+        ],
+    );
+    let messages = wire_messages(&session, 0);
+    assert_eq!(messages[0].images.len(), 1);
+    assert_eq!(messages[1].images.len(), 2);
+    assert!(messages[1].images[1].data.ends_with("=="));
+    assert_eq!(messages[2].images.len(), 1);
+    assert_eq!(messages[2].images[0].data.len(), 88);
+    assert!(
+        messages
+            .iter()
+            .all(|m| serialized_byte_len(m).unwrap() < 1800 * 1024)
+    );
 }
 
 #[test]

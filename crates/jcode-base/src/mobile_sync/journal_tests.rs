@@ -191,8 +191,15 @@ fn journal_append_tracks_metadata_hidden_offsets_and_visible_fingerprints() {
         session.save_label = Some("label".into());
         session.save().unwrap();
         if pass != 0 {
-            session.add_message(Role::User, vec![text("<system-reminder>hidden")]);
-            session.add_message(Role::Assistant, vec![text("visible tail")]);
+            let video = ContentBlock::Video {
+                media_type: "video/webm".into(),
+                data: "GkXfow==".into(),
+            };
+            session.add_message(
+                Role::User,
+                vec![text("<system-reminder>hidden"), video.clone()],
+            );
+            session.add_message(Role::Assistant, vec![text("visible tail"), video]);
             session.save().unwrap();
         }
         let next = cursor
@@ -209,6 +216,10 @@ fn journal_append_tracks_metadata_hidden_offsets_and_visible_fingerprints() {
         assert_eq!(next.session.save_label, canonical.save_label);
         assert_eq!(next.uploaded, canonical.messages.len());
         assert_eq!(next.messages, wire_messages(&canonical, progress.uploaded));
+        if pass != 0 {
+            assert_eq!(next.messages.len(), 1);
+            assert_eq!(next.messages[0].images[0].media_type, "video/webm");
+        }
         assert_eq!(
             next.fingerprint,
             wire_fingerprint(&wire_messages(&canonical, 0), next.uploaded)

@@ -153,7 +153,14 @@ impl SourceHasher {
                         content.as_bytes()[..end].hash(self);
                         is_error.hash(self);
                     }
-                    ContentBlock::Video { .. } => 5u8.hash(self),
+                    ContentBlock::Video { media_type, data } => {
+                        5u8.hash(self);
+                        media_type.hash(self);
+                        // Larger clips can only contribute the [Video] marker.
+                        (data.len() <= wire_payload::MAX_VIDEO_BASE64)
+                            .then_some(data)
+                            .hash(self);
+                    }
                     ContentBlock::Image { media_type, data } => {
                         4u8.hash(self);
                         media_type.hash(self);

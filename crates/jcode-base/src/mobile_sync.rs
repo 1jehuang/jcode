@@ -11,7 +11,8 @@
 //! Only user-visible text is uploaded: user/assistant text, tool calls as a
 //! one-line summary, and tool results truncated. Assistant markdown images in
 //! the generated-image store and visible image attachments become bounded
-//! thumbnails. Hidden reasoning, arbitrary local files and provider-native
+//! thumbnails. Small validated MP4, MOV and WebM attachments can share that
+//! budget intact. Hidden reasoning, arbitrary local files and provider-native
 //! blobs are never sent. A local turn that stopped can also show a fixed
 //! system notice. The original replay error never goes on the wire.
 
@@ -78,6 +79,8 @@ const MAX_TOOL_ID_BYTES: usize = 256;
 const MAX_STRUCTURED_BYTES: usize = 240 * 1024;
 // Bump when existing cloud rows need replaying, even if snapshot bytes and
 // visible-message fingerprints are unchanged. Missing versions deserialize as 0.
+// Inline videos use the existing images field. Let the fingerprint reconcile
+// them on the next save instead of forcing a backfill of dormant sessions.
 const WIRE_VERSION: u32 = 2;
 /// Only sessions touched within this window are synced on enable.
 const BACKFILL_WINDOW: Duration = Duration::from_secs(14 * 24 * 3600);
