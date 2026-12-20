@@ -40,6 +40,27 @@ async fn attachment_was_replaced(
     }
 }
 
+/// Every session spawned by `root`, directly or through its sub-agents.
+fn session_descendants(members: &HashMap<String, SwarmMember>, root: &str) -> Vec<String> {
+    members
+        .keys()
+        .filter(|id| id.as_str() != root && super::swarm_is_self_or_ancestor(members, root, id))
+        .cloned()
+        .collect()
+}
+
+/// Running background tasks owned by any of `owners`.
+fn running_task_ids(tasks: &[crate::background::TaskStatusFile], owners: &HashSet<&str>) -> Vec<String> {
+    tasks
+        .iter()
+        .filter(|task| {
+            owners.contains(task.session_id.as_str())
+                && matches!(task.status, crate::bus::BackgroundTaskStatus::Running)
+        })
+        .map(|task| task.task_id.clone())
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DisconnectDisposition {
     Closed,
@@ -257,6 +278,78 @@ pub(super) async fn cleanup_client_connection(
         return Ok(None);
     }
 
+    // Quitting the client (cleanly or not) ends the work this session started:
+    // its background tasks and the sub-agents it spawned, recursively. A server
+    // reload is not a quit. Who to stop is decided under the lock; the slow
+    // stopping runs on its own task so new clients can attach meanwhile.
+    // shortcut: a client that restarts itself (not the server) also counts as a quit; add a client-reload marker if that bites.
+    if !crate::server::reload_marker_active(RELOAD_DISCONNECT_MARKER_MAX_AGE) {
+        let sub_agents = session_descendants(&*swarm_members.read().await, client_session_id);
+        let (sessions, swarm_members, swarms_by_id, swarm_coordinators, swarm_plans) = (
+            Arc::clone(sessions),
+            Arc::clone(swarm_members),
+            Arc::clone(swarms_by_id),
+            Arc::clone(swarm_coordinators),
+            Arc::clone(swarm_plans),
+        );
+        let (channel_subscriptions, channel_subscriptions_by_session) = (
+            Arc::clone(channel_subscriptions),
+            Arc::clone(channel_subscriptions_by_session),
+        );
+        let (event_history, event_counter, swarm_event_tx, soft_interrupt_queues) = (
+            Arc::clone(event_history),
+            Arc::clone(event_counter),
+            swarm_event_tx.clone(),
+            Arc::clone(soft_interrupt_queues),
+        );
+        let owner = client_session_id.to_string();
+        tokio::spawn(async move {
+            // Aborting the connection's task does not end a turn the agent is
+            // still running (its foreground command kept going); cancel it.
+            super::swarm::cancel_active_turns(&owner);
+            for sub_agent in &sub_agents {
+                super::comm_session::stop_session(
+                    sub_agent,
+                    &sessions,
+                    &swarm_members,
+                    &swarms_by_id,
+                    &swarm_coordinators,
+                    &swarm_plans,
+                    &channel_subscriptions,
+                    &channel_subscriptions_by_session,
+                    &event_history,
+                    &event_counter,
+                    &swarm_event_tx,
+                    &soft_interrupt_queues,
+                )
+                .await;
+            }
+            // A cancelled turn hands its still-running foreground command over to
+            // a background task as it unwinds; wait for that before collecting tasks.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while sub_agents
+                .iter()
+                .chain(std::iter::once(&owner))
+                .any(|id| !crate::turn_cancel_registry::active_turn_signals(id).is_empty())
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let mut owners: HashSet<&str> = sub_agents.iter().map(String::as_str).collect();
+            owners.insert(owner.as_str());
+            let manager = crate::background::global();
+            let task_ids = running_task_ids(&manager.list().await, &owners);
+            for task_id in &task_ids {
+                let _ = manager.cancel_with_grace(task_id, Duration::from_millis(400)).await;
+            }
+            crate::logging::info(&format!(
+                "Quit cleanup for {owner}: stopped {} sub-agent(s), {} background task(s)",
+                sub_agents.len(),
+                task_ids.len()
+            ));
+        });
+    }
+
     // A live processing task owns the agent mutex. Abort it before trying to
     // persist the disconnect disposition; otherwise cleanup waits two seconds,
     // times out, and leaves the durable session `Active` precisely when an
@@ -451,6 +544,67 @@ mod grace_tests;
 #[cfg(test)]
 mod tests {
     use super::{DisconnectDisposition, disconnect_disposition, disconnected_while_processing};
+
+    #[test]
+    fn quit_cleanup_selects_the_whole_spawn_tree_and_its_running_tasks() {
+        use super::{SwarmMember, running_task_ids, session_descendants};
+        use std::collections::{HashMap, HashSet};
+        let member = |id: &str, parent: Option<&str>| {
+            let (event_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            SwarmMember {
+                session_id: id.to_string(),
+                event_tx,
+                event_txs: HashMap::new(),
+                working_dir: None,
+                swarm_id: Some("swarm".to_string()),
+                swarm_enabled: true,
+                status: "running".to_string(),
+                detail: None,
+                task_label: None,
+                friendly_name: None,
+                report_back_to_session_id: parent.map(str::to_string),
+                latest_completion_report: None,
+                role: "agent".to_string(),
+                joined_at: std::time::Instant::now(),
+                last_status_change: std::time::Instant::now(),
+                is_headless: parent.is_some(),
+                output_tail: None,
+                todo_progress: None,
+                todo_items: Vec::new(),
+                runtime: crate::protocol::SwarmMemberRuntime::default(),
+            }
+        };
+        let members: HashMap<String, SwarmMember> = [
+            member("root", None),
+            member("child", Some("root")),
+            member("grandchild", Some("child")),
+            member("other", None),
+            member("other_child", Some("other")),
+        ]
+        .into_iter()
+        .map(|m| (m.session_id.clone(), m))
+        .collect();
+        let mut tree = session_descendants(&members, "root");
+        tree.sort();
+        assert_eq!(tree, ["child", "grandchild"]);
+        assert!(session_descendants(&members, "grandchild").is_empty());
+
+        let task = |id: &str, session: &str, status: &str| -> crate::background::TaskStatusFile {
+            serde_json::from_value(serde_json::json!({
+                "task_id": id, "tool_name": "bash", "session_id": session,
+                "status": status, "started_at": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let tasks = [
+            task("t1", "root", "running"),
+            task("t2", "grandchild", "running"),
+            task("t3", "root", "completed"),
+            task("t4", "other", "running"),
+        ];
+        let owners: HashSet<&str> = ["root", "child", "grandchild"].into_iter().collect();
+        assert_eq!(running_task_ids(&tasks, &owners), ["t1", "t2"]);
+    }
 
     #[test]
     fn idle_disconnect_is_closed() {
