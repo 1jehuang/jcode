@@ -25,6 +25,7 @@ pub use jcode_base::*;
 pub use jcode_serverless as serverless;
 pub mod serverless_client;
 pub mod serverless_runtime;
+mod serverless_todos;
 
 // Upper layer (server / tool / agent and supporting leaves).
 pub mod agent;
@@ -36,6 +37,7 @@ pub mod catchup;
 pub mod channel;
 pub use jcode_base::external_auth;
 pub mod agents_status;
+pub mod jarvis_voice;
 pub mod mission;
 pub mod mobile_push;
 pub mod network_retry;

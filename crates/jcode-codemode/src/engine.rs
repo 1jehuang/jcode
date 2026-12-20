@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio_util::task::{AbortOnDropHandle, TaskTracker};
 
 const PRELUDE: &str = r#"
 (() => {
@@ -57,6 +58,7 @@ const PRELUDE: &str = r#"
 struct Shared {
     host: Arc<dyn Host>,
     outer: tokio::runtime::Handle,
+    host_tasks: TaskTracker,
     tools: Vec<ToolInfo>,
     store: Mutex<Map<String, Value>>,
     logs: Mutex<(Vec<String>, usize, bool)>,
@@ -106,6 +108,7 @@ pub(crate) async fn run(
     let shared = Arc::new(Shared {
         host,
         outer: tokio::runtime::Handle::current(),
+        host_tasks: TaskTracker::new(),
         tools,
         store: Mutex::new(store),
         logs: Mutex::new((Vec::new(), 0, false)),
@@ -217,9 +220,18 @@ async fn run_on_thread(
         }
     });
 
+    // Promise.all rejects on the first error. Tearing down QuickJS then
+    // would abort its siblings mid-dispatch and lose their receipts. Wait
+    // only for host tasks, not JS continuations that could issue more calls.
+    let settled = async {
+        let result = script.await;
+        shared.host_tasks.close();
+        shared.host_tasks.wait().await;
+        result
+    };
     let result = tokio::select! {
-        result = script => result,
-        _ = tokio::time::sleep(timeout) => Err(format!("timed out after {}s", timeout.as_secs())),
+        result = settled => result,
+        _ = tokio::time::sleep_until(deadline.into()) => Err(format!("timed out after {}s", timeout.as_secs())),
         _ = cancelled => Err("cancelled".to_string()),
     };
     let result = match result {
@@ -389,16 +401,9 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
         Err(err) => return envelope(Err(format!("arguments are not JSON: {err}"))),
     };
     let fut = shared.host.call_tool(name, args);
-    // Abort the host call if the script is torn down (timeout or cancel)
-    // while this call is still in flight.
-    struct AbortOnDrop(tokio::task::JoinHandle<Result<Value, String>>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let mut handle = AbortOnDrop(shared.outer.spawn(fut));
-    match (&mut handle.0).await {
+    // Timeout and cancellation still tear down any outstanding work.
+    let handle = AbortOnDropHandle::new(shared.host_tasks.spawn_on(fut, &shared.outer));
+    match handle.await {
         Ok(result) => envelope(result),
         Err(err) => envelope(Err(format!("tool task failed: {err}"))),
     }

@@ -77,6 +77,13 @@ pub(super) async fn send_request_with_timeout(
     request: Request,
     timeout: Option<std::time::Duration>,
 ) -> Result<ServerEvent> {
+    if let Ok(endpoint) = crate::serverless_runtime::swarm::HOSTED.try_with(Clone::clone) {
+        return endpoint.dispatch(request).await;
+    }
+    anyhow::ensure!(
+        !crate::serverless_runtime::is_agent_gateway_process(),
+        "unbound hosted swarm session"
+    );
     let path = crate::server::socket_path();
     let stream = connect_swarm_socket(&path).await?;
     let (reader, mut writer) = stream.into_split();

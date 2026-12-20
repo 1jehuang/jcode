@@ -190,3 +190,186 @@ async fn relay_upstream_identity_wins_over_generic_name_and_stale_session_route(
         assert_eq!(saved.route_api_method.as_deref(), Some(method));
     }
 }
+
+fn hosted_openai_session() -> Session {
+    let mut session = Session::create(None, None);
+    session.runtime = Some("serverless".into());
+    session.provider_key = Some("serverless".into());
+    session.route_api_method = Some("openai-oauth@work".into());
+    session.model = Some("gpt-6.3-astra".into());
+    session
+}
+
+#[derive(Clone, Default)]
+struct LocalOpenAi(Arc<std::sync::atomic::AtomicBool>);
+
+#[async_trait]
+impl Provider for LocalOpenAi {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        unreachable!("resume must not send inference")
+    }
+    fn name(&self) -> &str {
+        "OpenAI"
+    }
+    fn model(&self) -> String {
+        if self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            "gpt-6.3-astra".into()
+        } else {
+            "gpt-5.5".into()
+        }
+    }
+    fn oauth_account_label(&self) -> Option<String> {
+        Some(if self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            "work".into()
+        } else {
+            "personal".into()
+        })
+    }
+    fn set_model(&self, request: &str) -> Result<()> {
+        anyhow::ensure!(request == "openai-oauth@work:gpt-6.3-astra", "unavailable");
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn local_resume_replaces_the_hosted_wrapper_and_persists_the_named_route() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut session = hosted_openai_session();
+    session.save_prepared().unwrap();
+    let mut agent = Agent::new(Arc::new(LocalOpenAi::default()), Registry::empty());
+    agent
+        .restore_session_deferring_save(&session.id, None)
+        .unwrap();
+    assert_eq!(agent.provider_name(), "OpenAI");
+    assert_eq!(agent.provider_model(), "gpt-6.3-astra");
+    assert_eq!(
+        agent
+            .provider_handle()
+            .serving_oauth_account_label()
+            .as_deref(),
+        Some("work")
+    );
+    assert_eq!(agent.session_provider_key(), session.route_api_method);
+    assert_eq!(agent.session_route_api_method(), session.route_api_method);
+    assert_eq!(agent.session.runtime, None);
+    agent.ensure_session_lease().unwrap();
+    agent.persist_restored_session();
+    let saved = Session::load(&session.id).unwrap();
+    assert_eq!(saved.runtime, None);
+    assert_eq!(saved.provider_key, session.route_api_method);
+    assert_eq!(saved.route_api_method, session.route_api_method);
+    assert_eq!(saved.model, session.model);
+    assert!(!saved.allow_account_failover && !saved.allow_model_fallback);
+}
+
+#[tokio::test]
+async fn local_resume_refuses_to_run_on_a_different_account_or_model() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for method in ["openai-oauth@work", "openai-oauth@personal"] {
+        let mut session = hosted_openai_session();
+        session.route_api_method = Some(method.into());
+        session.model = Some("unavailable".into());
+        let mut agent = Agent::new_with_session(
+            Arc::new(LocalOpenAi::default()),
+            Registry::empty(),
+            session,
+            None,
+        );
+        assert!(agent.ensure_session_lease().is_err());
+        assert_eq!(agent.session.runtime, None);
+        assert_eq!(agent.session.provider_key.as_deref(), Some("serverless"));
+        assert_eq!(agent.session.route_api_method.as_deref(), Some(method));
+        assert_eq!(agent.session.model.as_deref(), Some("unavailable"));
+        agent.set_model("openai-oauth@work:gpt-6.3-astra").unwrap();
+        agent.ensure_session_lease().unwrap();
+        assert_eq!(
+            agent.session.provider_key.as_deref(),
+            Some("openai-oauth@work")
+        );
+    }
+}
+
+#[tokio::test]
+async fn local_resume_cannot_heal_a_hosted_billing_pin_onto_another_credential() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut session = hosted_openai_session();
+    session.runtime = Some("serverless · region".into());
+    session.provider_key = Some("anthropic-api".into());
+    session.route_api_method = None;
+    session.model = Some("claude-sonnet-5".into());
+    session.save_prepared().unwrap();
+    let provider = Arc::new(OAuthOnlyClaudeProvider::default());
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    agent.restore_session(&session.id).unwrap();
+    let saved = Session::load(&session.id).unwrap();
+    assert_eq!(saved.runtime, None);
+    assert_eq!(saved.provider_key.as_deref(), Some("serverless"));
+    assert_eq!(saved.route_api_method.as_deref(), Some("anthropic-api-key"));
+    assert_eq!(saved.model, session.model);
+    assert_eq!(
+        provider.set_model_requests.lock().unwrap().as_slice(),
+        ["claude-api:claude-sonnet-5", "claude-api:claude-sonnet-5"]
+    );
+    assert!(agent.ensure_session_lease().is_err());
+    agent.set_model("claude-oauth:claude-sonnet-5").unwrap();
+    agent.ensure_session_lease().unwrap();
+    assert_eq!(agent.session.provider_key.as_deref(), Some("claude-oauth"));
+    assert_eq!(agent.session.route_api_method, None);
+}
+
+#[tokio::test]
+async fn local_resume_preserves_a_hosted_account_key_when_the_login_is_missing() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut session = hosted_openai_session();
+    session.provider_key = Some("openai-oauth@missing".into());
+    session.route_api_method = None;
+    let agent = Agent::new_with_session(
+        Arc::new(LocalOpenAi::default()),
+        Registry::empty(),
+        session,
+        None,
+    );
+    assert!(
+        agent
+            .ensure_session_lease()
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    assert_eq!(agent.session.runtime, None);
+    assert_eq!(agent.session.provider_key.as_deref(), Some("serverless"));
+    assert_eq!(
+        agent.session.route_api_method.as_deref(),
+        Some("openai-oauth@missing")
+    );
+}
+
+#[tokio::test]
+async fn hosted_resume_keeps_the_hosted_wrapper_and_named_route() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut session = hosted_openai_session();
+    session.model = Some("gpt-future-2099".into());
+    let agent = Agent::new_with_session(
+        Arc::new(ExplicitRelayRouteProvider("openai-oauth@work")),
+        Registry::empty(),
+        session,
+        None,
+    );
+    assert_eq!(agent.session.runtime.as_deref(), Some("serverless"));
+    assert_eq!(agent.session.provider_key.as_deref(), Some("serverless"));
+    assert_eq!(
+        agent.session.route_api_method.as_deref(),
+        Some("openai-oauth@work")
+    );
+    agent.ensure_session_lease().unwrap();
+}

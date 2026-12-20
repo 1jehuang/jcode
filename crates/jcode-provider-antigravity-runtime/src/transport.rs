@@ -3,6 +3,15 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 pub(super) const MAX_PROMPT_BYTES: usize = 24 * 1024 * 1024;
 const MAX_OUTGOING_MESSAGE: usize = MAX_PROMPT_BYTES + 64 * 1024;
 
+#[derive(Debug)]
+pub(super) struct ServiceUnavailable;
+impl std::fmt::Display for ServiceUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Antigravity upstream service unavailable (HTTP 503). The request was not automatically replayed. Check tool progress before resending.")
+    }
+}
+impl std::error::Error for ServiceUnavailable {}
+
 pub(super) struct Agent {
     // kill_on_drop applies even when cancellation interrupts a read or handshake.
     _child: Child,
@@ -215,6 +224,21 @@ impl Agent {
         let stop = result["stopReason"]
             .as_str()
             .context("ACP prompt omitted stopReason")?;
+        // Some ACP agents report optional per-turn counters. Never derive them
+        // from usage_update, which measures occupied context instead.
+        let usage = &result["usage"];
+        let input_tokens = usage["inputTokens"].as_u64();
+        let output_tokens = usage["outputTokens"].as_u64();
+        if input_tokens.is_some() || output_tokens.is_some() {
+            tx.send(Ok(StreamEvent::TokenUsage {
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens: usage["cachedReadTokens"].as_u64(),
+                cache_creation_input_tokens: usage["cachedWriteTokens"].as_u64(),
+            }))
+            .await
+            .context("ACP stream closed")?;
+        }
         tx.send(Ok(StreamEvent::MessageEnd {
             stop_reason: Some(stop.into()),
         }))
@@ -359,6 +383,7 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
     ) -> Result<Value> {
         self.next += 1;
         let id = self.next;
+        let mut titles = std::collections::HashMap::<String, String>::new();
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             .await?;
         loop {
@@ -398,9 +423,14 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                         Some("tool_call" | "tool_call_update")
                     ) && let Some(tx) = tx
                     {
-                        let title = update["title"]
-                            .as_str()
-                            .or_else(|| update["toolCallId"].as_str())
+                        let id = update["toolCallId"].as_str();
+                        let title = update["title"].as_str();
+                        if let (Some(id), Some(title)) = (id, title) {
+                            titles.insert(id.into(), title.into());
+                        }
+                        let title = title
+                            .or_else(|| id.and_then(|id| titles.get(id).map(String::as_str)))
+                            .or(id)
                             .unwrap_or("native tool");
                         let status = update["status"].as_str().unwrap_or("updated");
                         tx.send(Ok(StreamEvent::StatusDetail {
@@ -433,6 +463,15 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                     .filter(|c| !c.is_control())
                     .take(200)
                     .collect();
+                if code == Some(503)
+                    || error["data"]["status"].as_u64() == Some(503)
+                    || error["data"]["code"].as_u64() == Some(503)
+                    || detail
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|word| word == "503")
+                {
+                    return Err(ServiceUnavailable.into());
+                }
                 if detail
                     .to_ascii_lowercase()
                     .contains("authentication required")
