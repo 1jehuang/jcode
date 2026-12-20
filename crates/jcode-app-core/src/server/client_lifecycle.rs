@@ -2315,13 +2315,15 @@ pub(super) async fn handle_client(
 
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
+                    // Stop/status control remains available while a turn owns the Agent mutex.
                     let loop_busy = super::runtime_ssh_loops::handles(&command)
                         && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id));
                     if let Some(result) = super::runtime_ssh_loops::control_for_turn(&client_session_id, &command, &args, loop_busy)? {
                         return Ok(result);
                     }
-                    // Supplemental SSH/cloud commands intentionally precede the shared
-                    // enum parser so new host workflows do not require a wire-enum release.
+                    // Background cancellation also cannot wait for the Agent mutex.
+                    if command == "background_cancel" { return super::runtime_commands::background_cancel(&client_session_id, &args).await; }
+                    // Supplemental SSH/cloud commands precede the shared enum parser.
                     if super::runtime_ssh_sessions::handles(&command)
                         || super::runtime_ssh_loops::handles(&command)
                         || super::runtime_ssh_accounts::handles(&command)
@@ -2417,7 +2419,7 @@ pub(super) async fn handle_client(
                                 .and_then(|value| value.as_str().map(str::to_owned))
                         } else { None };
                         if next_prompt.is_some() { data["started"] = serde_json::json!(true); }
-                        let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message });
+                        if let Err(error) = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message }) { crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}")); }
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:
