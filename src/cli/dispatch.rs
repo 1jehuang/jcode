@@ -59,6 +59,35 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         )?;
     }
     arm_debug_client_parent_death_signal();
+    // Sharing has its own direct, read-only login exchange. Never bootstrap a
+    // provider, upload a vault, start a daemon or route it through SSH.
+    if let Some(Command::Server {
+        action:
+            ServerCommand::Share {
+                name,
+                workdir,
+                session,
+                all_chats,
+            },
+    }) = args.command
+    {
+        anyhow::ensure!(
+            args.ssh.is_none()
+                && args.socket.is_none()
+                && args.remote_working_dir.is_none()
+                && args.serverless_host.is_none()
+                && args
+                    .serverless_url
+                    .as_deref()
+                    .is_none_or(|url| url == crate::serverless_client::DEFAULT_SERVERLESS_URL),
+            "`jcode server share` connects this computer directly to https://runtime.jcode.sh only"
+        );
+        crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+        return Box::pin(crate::tool::remote_exec::share_mobile_device(
+            name, workdir, session, all_chats,
+        ))
+        .await;
+    }
     if args.ssh.is_some() {
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
@@ -503,6 +532,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     println!("Jcode server is running.");
                 }
             }
+            ServerCommand::Share { .. } => unreachable!("share is handled before bootstrap"),
             ServerCommand::ExecWorker {
                 connect,
                 session,

@@ -133,9 +133,11 @@ pub(super) fn request(
                 "Unsupported Cloud session options"
             );
             check_dir(working_dir.as_deref())?;
-            return plain(ApiEvent::Attached {
+            let mut created = plain(ApiEvent::Attached {
                 session: Settings::new(provider, working_dir.clone()).create(ctx, None)?,
-            });
+            })?;
+            created["execution_environments"] = serde_json::json!([]);
+            return Ok(created);
         }
         A::ListSessions { limit, .. } => {
             return plain(ApiEvent::Sessions {
@@ -177,6 +179,11 @@ pub(super) fn request(
     let active_id = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
         .then(|| active.active_turn_id(ctx.tenant_id().as_key(), &id))
         .flatten();
+    let environment_id = matches!(
+        input,
+        A::AttachSession { .. } | A::GetHistory { .. } | A::Clear { .. }
+    )
+    .then(|| id.clone());
     let event = match input {
         A::AttachSession { .. } => ApiEvent::Attached {
             session: settings.info(ctx, &id, active_id.is_some())?,
@@ -270,7 +277,12 @@ pub(super) fn request(
         },
         _ => bail!("Unsupported Cloud request"),
     };
-    reply(&settings.provider, event, active_id)
+    let mut output = reply(&settings.provider, event, active_id)?;
+    if let Some(id) = environment_id {
+        output["execution_environments"] =
+            serde_json::json!(super::environments::mobile_snapshot(ctx, &id));
+    }
+    Ok(output)
 }
 
 // Match the mobile photo/video envelope, including standard (not URL) base64.

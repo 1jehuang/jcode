@@ -4,6 +4,7 @@ pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;
 pub mod catalog_refresh;
+mod execution_environment;
 pub mod failover;
 pub mod fallback_pick;
 pub mod fingerprint;
@@ -42,6 +43,11 @@ pub use auth_mode::{
     runtime_env_pinned_mode,
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
+pub use execution_environment::{
+    ExecutionEnvironment, ExecutionEnvironmentKind, ExecutionEnvironmentState,
+    MAX_EXECUTION_ENVIRONMENTS, deserialize_execution_environments,
+    sanitize_execution_environments,
+};
 pub use failover::{
     AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
     classify_failover_error_message, is_definitive_usage_exhaustion, parse_failover_prompt_message,
@@ -222,6 +228,12 @@ pub trait Provider: Send + Sync {
     /// Display name of the workspace executor selected by a relay, when
     /// confirmed by this session's active worker. Never a routing authority.
     fn execution_machine(&self) -> Option<String> {
+        None
+    }
+
+    /// Display-only workspaces in gateway order. Return None for a stale
+    /// session binding or legacy gateway, and an empty list for none used.
+    fn execution_environments(&self, _session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
         None
     }
 

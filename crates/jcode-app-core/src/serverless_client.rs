@@ -10,6 +10,7 @@
 //! 4. Send turns to `POST /v1/sessions/<id>/turn` authenticated with that grant.
 
 use anyhow::{Context, Result};
+use jcode_provider_core::ExecutionEnvironment;
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -410,6 +411,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     /// A login added or replaced a local account: push the new snapshot to the
     /// cloud vault now so the next turn does not hit a stale vault.
     fn on_auth_changed(&self) {
+        self.execution.clear_display();
         if mobile_relay::read_only() {
             return;
         }
@@ -483,7 +485,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
-        let (sid, generation) = execution.session_binding();
+        let (sid, generation, observation) = execution.observe_turn();
         // The gateway builds its own definitions. Forward only the capability
         // from the issuing task, after the local tool policy has filtered it.
         context.supports_inline_html = crate::tool::inline_html::enabled(&sid)
@@ -512,11 +514,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let forward_tx = tx.clone();
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
-            let execution_fwd = std::sync::Arc::clone(&execution);
             let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
-                    execution_fwd.observe_execution(generation, &p);
+                    observation.progress(&p);
                     if matches!(p, Progress::Handoff)
                         && forward_tx.send(RelayItem::Reset).await.is_err()
                     {
@@ -703,6 +704,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn execution_machine(&self) -> Option<String> {
         self.execution.machine()
+    }
+
+    fn execution_environments(&self, session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
+        self.execution.environments(session_id)
     }
 
     fn model(&self) -> String {
@@ -1417,6 +1422,11 @@ async fn read_turn_events(
             served_account: Option<String>,
             served_model: Option<String>,
             execution_machine: Option<String>,
+            #[serde(
+                default,
+                deserialize_with = "jcode_provider_core::deserialize_execution_environments"
+            )]
+            execution_environments: Option<Vec<ExecutionEnvironment>>,
             #[serde(default)]
             seq: u64,
             #[serde(default)]
@@ -1485,6 +1495,7 @@ async fn read_turn_events(
                 served_account,
                 served_model,
                 execution_machine,
+                execution_environments,
                 seq,
                 vault_sync_requested,
                 silent_video_preview,
@@ -1500,6 +1511,7 @@ async fn read_turn_events(
                     served_account,
                     served_model,
                     execution_machine,
+                    execution_environments,
                     seq,
                     committed,
                     silent_video_preview,

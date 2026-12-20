@@ -5,9 +5,9 @@ use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER};
 use std::collections::VecDeque;
 
 #[derive(Default)]
-struct Driver {
-    steps: Mutex<VecDeque<(&'static str, Value)>>,
-    observed: Mutex<Vec<String>>,
+pub(super) struct Driver {
+    pub(super) steps: Mutex<VecDeque<(&'static str, Value)>>,
+    pub(super) observed: Mutex<Vec<String>>,
     offered: Mutex<Vec<bool>>,
     serial: AtomicUsize,
 }

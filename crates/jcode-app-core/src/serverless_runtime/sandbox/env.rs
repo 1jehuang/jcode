@@ -42,7 +42,7 @@ impl Pool {
                     registry.unregister(&name).await;
                 }
             }
-            (None, None)
+            (None, Some(worker::enter(&session, false, true)))
         } else {
             let selection = Selection {
                 store: ctx.store().clone(),
@@ -75,8 +75,8 @@ struct CloudEnv {
     pool: Arc<Pool>,
     workspace: Option<MobileWorkspace>,
     session: String,
-    // Only ordinary sessions can select devices. A client without a fresh
-    // capability may switch back to a device, never inherit a guest.
+    // Only native sessions persist a choice. Cloud laptop access requires an
+    // explicit switch on a fresh authenticated turn and never survives it.
     selection: Option<Selection>,
     change: tokio::sync::Mutex<()>,
 }
@@ -103,6 +103,77 @@ impl CloudEnv {
         }
     }
 
+    async fn mobile(&self, action: &str, input: &Value) -> Result<ToolOutput> {
+        let workspace = self
+            .workspace
+            .as_ref()
+            .context("No Cloud authorization for this turn.")?;
+        let id = workspace.mobile_id().context("Not a Cloud chat")?;
+        ensure!(
+            workspace.is_live(),
+            "Cloud authorization expired. Start a new turn."
+        );
+        ensure!(
+            input
+                .as_object()
+                .is_some_and(
+                    |fields| fields.iter().all(|(key, value)| match key.as_str() {
+                        "action" | "intent" => true,
+                        "name" => value.is_null() || action != "list",
+                        "timeout_seconds" => value.is_null() || action == "wait" && value.is_u64(),
+                        "operation" => value.is_null(),
+                        _ => false,
+                    })
+                ),
+            "Unexpected Cloud environment arguments."
+        );
+        if action == "list" {
+            let (devices, warning) = self.pool.devices.list(workspace);
+            let sandbox = if remote_exec::list_envs(&self.session)
+                .iter()
+                .any(|e| e.online)
+            {
+                self.status().output
+            } else if devices.is_empty() {
+                worker::NO_ENV.to_owned()
+            } else {
+                "Sandbox not attached. Use action=sandbox for isolation.".to_owned()
+            };
+            let devices = if devices.is_empty() {
+                format!(
+                    "No computers shared. To allow this chat full shell and file access as the local user, the owner can run `jcode server share --session {id}` on the laptop. Stop it there to revoke."
+                )
+            } else {
+                format!("Shared computers (switch explicitly for this turn):{devices}")
+            };
+            return Ok(ToolOutput::new(format!("{sandbox}\n{devices}{warning}")));
+        }
+        let name = input["name"].as_str().unwrap_or_default();
+        match action {
+            "switch" => {
+                let directory = self.pool.devices.select(workspace, name)?;
+                Ok(ToolOutput::new(format!(
+                    "Switched to {name} for this turn. Workspace tools now run there as the local user, cwd {}. No files copied. Recheck paths before working.",
+                    directory.display()
+                )))
+            }
+            "wait" => {
+                ensure!(
+                    jcode_serverless::gateway::valid_device_name(name),
+                    "Use a shared computer name from env action=list."
+                );
+                let seconds = input["timeout_seconds"].as_u64().unwrap_or(600);
+                let ready = self.pool.devices.wait(workspace, name, seconds).await;
+                Ok(ToolOutput::new(if ready {
+                    format!("{name} is online. Use env action=switch name={name} to select it.")
+                } else {
+                    format!("{name} is unavailable. No changes made.")
+                }))
+            }
+            _ => bail!("Use env action=list, switch, wait, or sandbox."),
+        }
+    }
+
     async fn sandbox(&self, input: &Value) -> Result<ToolOutput> {
         let workspace = self.workspace.as_ref().context(
             "No sandbox authority for this turn. Reconnect or switch to a connected device.",
@@ -116,7 +187,7 @@ impl CloudEnv {
                     "timeout_seconds" => v.is_null(),
                     _ => false,
                 })),
-            "Only the managed account sandbox can be selected. No changes made."
+            "Only the managed account sandbox can be selected. Check env action=list before continuing."
         );
         let operation = match input.get("operation") {
             None | Some(Value::Null) => "connect",
@@ -125,7 +196,6 @@ impl CloudEnv {
         if operation == "status" {
             return Ok(self.status());
         }
-        let _change = self.change.lock().await;
         ensure!(
             workspace.is_live(),
             "Sandbox authorization expired. Start a new turn."
@@ -135,10 +205,12 @@ impl CloudEnv {
                 // Pin the user's isolation choice before the first await. A
                 // failed or cancelled admission must not leave the next tool
                 // pointed at the laptop, even after a gateway restart.
-                if let Some(selection) = &self.selection
-                    && !worker::selected(&self.session)
-                {
-                    selection.save(true)?;
+                if let Some(selection) = &self.selection {
+                    if !worker::selected(&self.session) {
+                        selection.save(true)?;
+                        worker::select(&self.session);
+                    }
+                } else {
                     worker::select(&self.session);
                 }
                 timeout(START_LIMIT, self.pool.start(workspace))
@@ -150,6 +222,7 @@ impl CloudEnv {
                     workspace.is_live(),
                     "Sandbox authorization expired. Start a new turn."
                 );
+                worker::record_visit(&self.session);
                 Ok(self.status())
             }
             "release" => {
@@ -163,7 +236,9 @@ impl CloudEnv {
                     ))
                 }
             }
-            _ => bail!("Use sandbox operation connect, status, or release. No changes made."),
+            _ => bail!(
+                "Use sandbox operation connect, status, or release. Check env action=list before continuing."
+            ),
         }
     }
 }
@@ -179,7 +254,7 @@ impl Tool for CloudEnv {
             return "List, switch or wait for connected environments. Sandbox access needs a signed-in, supported client. Select a connected device explicitly to leave the sandbox.";
         }
         if self.selection.is_none() {
-            return "Serverless chat needs no sandbox. action=list checks this chat without starting anything. Only when workspace access is needed, use action=sandbox alone to connect or reuse the account sandbox before running workspace tools. Idle connections close automatically.";
+            return "Use action=list to check shared computers and sandbox without starting anything. Only when the user requests their computer, use action=switch with its name for this turn (full local shell). action=wait requires a name and does not switch. Otherwise use action=sandbox for workspace access. No files are copied. Verify the result before issuing tools.";
         }
         "List, switch or wait for execution devices. Serverless chat needs no workspace. Use action=list to check. Keep the current selection. Use a connected device unless isolation is requested. Do not switch back automatically. If workspace access is needed and no suitable device is available, call action=sandbox alone to connect or reuse the managed sandbox. No checkout is copied. Use action=switch with a device name to switch back."
     }
@@ -189,11 +264,10 @@ impl Tool for CloudEnv {
         if self.workspace.is_none() {
             return schema;
         }
+        schema["properties"]["action"]["enum"] = json!(["list", "switch", "wait", "sandbox"]);
         if self.selection.is_none() {
-            schema["properties"] = json!({"action":{"type":"string","enum":["list","sandbox"]},
-                "intent":crate::tool::intent_schema_property()});
-        } else {
-            schema["properties"]["action"]["enum"] = json!(["list", "switch", "wait", "sandbox"]);
+            schema["properties"]["name"]["description"] =
+                json!("Shared computer from list. Required for switch and wait.");
         }
         schema["additionalProperties"] = false.into();
         schema["properties"]["operation"] = json!({"type":"string", "enum":["connect","status","release"],
@@ -204,6 +278,25 @@ impl Tool for CloudEnv {
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         ensure!(self.session == ctx.session_id, "Cloud session changed");
         let action = input["action"].as_str().unwrap_or_default();
+        let operation = input["operation"].as_str();
+        // Serialize route changes *before* validating arguments. A malformed
+        // switch or sandbox connect must not leave the prior Cloud route live.
+        // Status, list and wait are read-only and never wait on a startup.
+        let _change = match action {
+            "switch" => Some(self.change.lock().await),
+            "sandbox" if operation != Some("status") => Some(self.change.lock().await),
+            _ => None,
+        };
+        if self.selection.is_none()
+            && (action == "switch"
+                || (action == "sandbox" && !matches!(operation, Some("status" | "release"))))
+        {
+            remote_exec::mobile_device::begin_selection(
+                self.workspace
+                    .as_ref()
+                    .context("No Cloud authorization for this turn.")?,
+            )?;
+        }
         if action == "sandbox" {
             return self.sandbox(&input).await;
         }
@@ -212,18 +305,9 @@ impl Tool for CloudEnv {
             "operation requires action=sandbox"
         );
         let Some(selection) = &self.selection else {
-            ensure!(action == "list", "Use env action=list or action=sandbox.");
-            return if remote_exec::list_envs(&self.session)
-                .iter()
-                .any(|e| e.online)
-            {
-                Ok(self.status())
-            } else {
-                Ok(ToolOutput::new(worker::NO_ENV))
-            };
+            return self.mobile(action, &input).await;
         };
         if action == "switch" {
-            let _change = self.change.lock().await;
             let was_sandbox = worker::selected(&self.session);
             let result = EnvTool::new().execute(input, ctx).await?;
             if was_sandbox && let Err(error) = selection.save(false) {

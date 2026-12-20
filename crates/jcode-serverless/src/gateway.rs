@@ -22,6 +22,8 @@ mod cancellation;
 mod client_identity;
 pub mod client_view;
 mod disk;
+mod environments;
+pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
 pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
@@ -29,7 +31,12 @@ mod idle;
 mod inventory;
 mod metrics;
 mod mobile;
+mod mobile_device;
 mod mobile_http;
+pub use mobile_device::{
+    MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
+    MobileDeviceHandler, valid_device_name, valid_mobile_id,
+};
 pub use mobile_http::MobileWorkspace;
 mod onboarding;
 pub mod oplog;
@@ -203,10 +210,10 @@ mod capabilities;
 pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1,
     CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1,
-    CAP_MOBILE_CLOUD_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
-    CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1,
-    CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1,
-    CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
+    CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1,
+    CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
+    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
+    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
     SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
@@ -316,6 +323,8 @@ pub struct GatewayHandlers {
     pub turn_admission: Option<TurnAdmission>,
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,
+    /// Deliberate laptop shares, never regular session workers.
+    pub mobile_device: Option<MobileDeviceHandler>,
     /// Verifies a Jcode account token for grant exchange and live sandbox access.
     pub account_verifier: Option<AccountVerifier>,
     /// Triggered by authenticated `POST /v1/admin/reload` (e.g. from a GitHub Release webhook).
@@ -549,6 +558,7 @@ async fn handle_request(
 
     let mut grant_token: Option<String> = None;
     let mut turn_account = None;
+    let mut device_headers = mobile_device::Headers::default();
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
     let mut workdir_header: Option<String> = None;
@@ -598,9 +608,19 @@ async fn handle_request(
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
+            if path == MOBILE_DEVICE_PATH && !device_headers.record(&key, val) {
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid device headers",
+                )
+                .await;
+            }
             if key == "authorization" {
                 if method != "POST"
-                    || !(path == "/v1/mobile/turn"
+                    || !(path == MOBILE_DEVICE_PATH
+                        || path == "/v1/mobile/turn"
                         || (path.starts_with("/v1/sessions/") && path.ends_with("/turn")))
                 {
                     return respond(
@@ -681,6 +701,8 @@ async fn handle_request(
                 stream_turn = val == "1";
             } else if key == SERVING_MODEL_HEADER {
                 receipts.serving_model = val == "1";
+            } else if key == "x-jcode-execution-environments" {
+                receipts.set_execution_environments(val);
             } else if key == RESPONSE_USAGE_HEADER {
                 receipts.set_response_usage(val);
             } else if key == "content-length" {
@@ -731,6 +753,9 @@ async fn handle_request(
             .iter()
             .filter(|&&cap| match cap {
                 CAP_ENV_SANDBOX_V1 => sandbox,
+                CAP_MOBILE_DEVICE_V1 => {
+                    sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
+                }
                 CAP_MOBILE_CLOUD_V1 => sandbox && handlers.mobile_models.is_some(),
                 _ => true,
             })
@@ -1258,6 +1283,28 @@ async fn handle_request(
         .unwrap_or_else(|e| e.into_inner())
         .tenants_seen
         .insert(tenant_id.as_key().to_string());
+    if path == MOBILE_DEVICE_PATH {
+        if method != "POST" || grant_provider != "worker" {
+            return respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"device grant required",
+            )
+            .await;
+        }
+        drop(token);
+        return device_headers
+            .upgrade(
+                stream,
+                tenant_id,
+                turn_account,
+                grant_expires,
+                handlers,
+                metrics,
+            )
+            .await;
+    }
     // The client grant only proves who is calling. Turns can outlive it (the
     // client renews only when under a minute remains), so mid-turn Auth Proxy
     // calls used to fail with 403. Mint a gateway-internal grant that covers
