@@ -1,5 +1,4 @@
 use crate::agent::Agent;
-use crate::protocol::ServerEvent;
 use crate::provider::Provider;
 use crate::server::{
     SessionInterruptQueues, SwarmMember, VersionedPlan, broadcast_swarm_status,
@@ -283,13 +282,6 @@ pub(super) async fn register_headless_session(
         .map(|s| s.to_string())
         .unwrap_or_else(|| client_session_id[..8.min(client_session_id.len())].to_string());
 
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<ServerEvent>();
-    tokio::spawn(async move {
-        while event_rx.recv().await.is_some() {
-            // Drain events to keep channel alive
-        }
-    });
-
     {
         let now = Instant::now();
         let mut members = swarm_members.write().await;
@@ -297,7 +289,7 @@ pub(super) async fn register_headless_session(
             client_session_id.clone(),
             SwarmMember {
                 session_id: client_session_id.clone(),
-                event_tx: event_tx.clone(),
+                event_tx: sessions.headless_event_sink(),
                 event_txs: HashMap::new(),
                 working_dir,
                 swarm_id: swarm_id.clone(),

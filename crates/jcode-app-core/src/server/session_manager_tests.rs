@@ -31,6 +31,24 @@ impl Drop for TestHome {
     }
 }
 
+#[tokio::test]
+async fn headless_sink_is_live_only_while_members_hold_it_and_is_scoped_to_one_manager() {
+    let manager = SessionManager::new();
+    let a = manager.headless_event_sink();
+    let b = manager.headless_event_sink();
+    assert!(a.same_channel(&b));
+    assert!(!a.same_channel(&SessionManager::new().headless_event_sink()));
+    let weak = a.downgrade();
+    drop(a);
+    b.send(crate::protocol::ServerEvent::Done { id: 1 })
+        .unwrap();
+    tokio::task::yield_now().await;
+    assert!(!b.is_closed());
+    drop(b);
+    assert!(weak.upgrade().is_none());
+    assert!(!manager.headless_event_sink().is_closed());
+}
+
 struct NoRequests;
 
 #[async_trait]
