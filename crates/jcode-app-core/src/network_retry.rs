@@ -17,6 +17,16 @@ pub const WAITING_FOR_NETWORK_PHASE_PREFIX: &str = "waiting for network";
 /// this budget and reset it once connectivity returns.
 pub const MAX_ONLINE_NETWORK_RETRIES: u32 = 3;
 
+/// A gateway quota stop *after* progress is not a preflight rejection. Keep
+/// this exact so other tool failures and ambiguous outcomes retain their rules.
+pub fn committed_hosted_quota_error(error: &str) -> bool {
+    error
+        == concat!(
+            "turn failed (409 Conflict): turn execution or persistence failed: ",
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota"
+        )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkWaitPlan {
     pub reason: String,

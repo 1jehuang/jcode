@@ -1,5 +1,5 @@
-//! The phone is a client of the tenant runtime, not a workspace relay. No
-//! catalog, history, attach, or turn operation here contacts the sandbox broker.
+//! The phone is a client of the tenant runtime, not a workspace relay. Only
+//! explicit sandbox use during a live turn contacts the sandbox broker.
 use super::*;
 use crate::CredentialTransport;
 use jcode_harness_api::{ApiEvent, ApiRequest, ErrorCode};
@@ -45,12 +45,37 @@ pub struct MobileWorkspace {
     tenant: TenantId,
     session_id: String,
     scoped_session: String,
-    directory: Option<String>,
+    origin: WorkspaceOrigin,
+}
+
+#[derive(Debug, Clone)]
+enum WorkspaceOrigin {
+    Native,
+    Mobile { directory: Option<String> },
 }
 
 impl MobileWorkspace {
+    pub(super) fn native(ctx: &TenantContext, session: &str, account: &Arc<SecretString>) -> Self {
+        Self {
+            account: Arc::downgrade(account),
+            tenant: ctx.tenant_id().clone(),
+            session_id: session.to_owned(),
+            scoped_session: ctx.execution_scope(session),
+            origin: WorkspaceOrigin::Native,
+        }
+    }
+
     pub(crate) fn owns(&self, tenant: &TenantId, session: &str) -> bool {
         &self.tenant == tenant && self.session_id == session
+    }
+
+    pub(crate) fn is_mobile(&self) -> bool {
+        matches!(self.origin, WorkspaceOrigin::Mobile { .. })
+    }
+
+    /// A retained tool or context cannot authorize work after the HTTP turn.
+    pub fn is_live(&self) -> bool {
+        self.account.strong_count() != 0
     }
 
     pub fn tenant(&self) -> &TenantId {
@@ -62,10 +87,13 @@ impl MobileWorkspace {
     }
 
     pub fn directory(&self) -> &str {
-        self.directory.as_deref().unwrap_or("/home/jcode")
+        match &self.origin {
+            WorkspaceOrigin::Native => "/home/jcode",
+            WorkspaceOrigin::Mobile { directory } => directory.as_deref().unwrap_or("/home/jcode"),
+        }
     }
 
-    /// Only the server-side `env start` implementation calls this. The broker
+    /// Only the server-side sandbox connector calls this. The broker
     /// enforces enrollment, ownership, launch budgets and one active task per
     /// account. No caller-supplied URL, role, task options or forwarded grants.
     pub async fn admit(&self, public_key: &str) -> Result<Option<serde_json::Value>> {
@@ -80,13 +108,13 @@ impl MobileWorkspace {
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|_| unavailable())?;
-        let response = client
+        let request = client
             .post("https://api.jcode.sh/v1/cloud/execution/connect")
             .bearer_auth(account.expose())
-            .json(&serde_json::json!({"public_key": public_key}))
-            .send()
-            .await
-            .map_err(|_| unavailable())?;
+            .json(&serde_json::json!({"public_key": public_key}));
+        // An in-flight broker call must not extend the lifetime of other tools.
+        drop(account);
+        let response = request.send().await.map_err(|_| unavailable())?;
         let status = response.status().as_u16();
         match status {
             200 | 202 => (),
@@ -306,14 +334,14 @@ pub(super) async fn handle(
     }
     let owner = Arc::new(account);
     let mut ctx = ctx.clone();
-    ctx.mobile = Some(MobileWorkspace {
+    ctx.sandbox = Some(MobileWorkspace {
         account: Arc::downgrade(&owner),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),
         // External IDs cannot contain ':'. In particular, no reverse-attached
         // device (including an older mobile relay) can fill this worker slot.
         scoped_session: ctx.tenant_id().session_key(&format!("mobile::{id}")),
-        directory,
+        origin: WorkspaceOrigin::Mobile { directory },
     });
     // Use the same durable checkpoint, quota, turn lease, cancellation and SSE
     // implementation as the CLI. The capability cannot survive a restart.
@@ -332,6 +360,7 @@ pub(super) async fn handle(
         true,
         false,
         handoff::Headers::default(),
+        None,
         metrics,
     )
     .await

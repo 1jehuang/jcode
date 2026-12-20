@@ -215,6 +215,21 @@ impl App {
         for message in &mut messages {
             if message.role == "tool" && message.duration_secs.is_none() {
                 message.duration_secs = DisplayMessage::tool_duration_from_output(&message.content);
+            } else if message.role == "error" {
+                // History is display-only. A saved rejection never authorizes a resend.
+                let error = message.content.as_str();
+                if crate::network_retry::committed_hosted_quota_error(error) {
+                    message.content = Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
+                } else if error.starts_with("turn failed (429 Too Many Requests): ")
+                    && error == error.trim_end()
+                    && crate::mobile_sync::is_account_quota_rejection(error)
+                {
+                    message.content = concat!(
+                        "Account out of quota. Choose a login with /model or check /account for reset times. ",
+                        "If this chat is pinned, /model auto-account allows switching among approved accounts."
+                    )
+                    .into();
+                }
             }
         }
         compact_display_messages_for_storage(&mut messages);

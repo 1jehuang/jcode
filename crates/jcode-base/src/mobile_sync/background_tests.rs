@@ -71,8 +71,13 @@ fn enable_fixture(home: &Path, listener: &TcpListener) -> [EnvVarGuard; 3] {
 }
 
 fn fixture(id: &str, count: usize) -> Session {
+    fixture_with_origin(id, count, false)
+}
+
+fn fixture_with_origin(id: &str, count: usize, phone: bool) -> Session {
     let mut session = Session::create_with_id(id.into(), None, Some(id.into()));
     session.is_debug = false;
+    session.created_from_phone = phone;
     for index in 0..count {
         session.add_message(
             Role::User,
@@ -86,7 +91,7 @@ fn fixture(id: &str, count: usize) -> Session {
     session
 }
 
-async fn metadata_upload(
+async fn checked_upload(
     client: &reqwest::Client,
     listener: &TcpListener,
     id: &str,
@@ -95,7 +100,7 @@ async fn metadata_upload(
     let pass = sync_once(client);
     tokio::pin!(pass);
     let (socket, body) = tokio::select! {
-        result = &mut pass => panic!("sidecar refresh skipped: {result:?}"),
+        result = &mut pass => panic!("upload skipped: {result:?}"),
         request = upload_fixture(listener, id) => request,
     };
     respond(
@@ -108,10 +113,24 @@ async fn metadata_upload(
         pass.await.unwrap(),
         SyncReport {
             sessions_uploaded: usize::from(succeed),
-            messages_uploaded: 0,
+            messages_uploaded: if succeed {
+                body["messages"].as_array().unwrap().len()
+            } else {
+                0
+            },
             errors: usize::from(!succeed),
         }
     );
+    body
+}
+
+async fn metadata_upload(
+    client: &reqwest::Client,
+    listener: &TcpListener,
+    id: &str,
+    succeed: bool,
+) -> serde_json::Value {
+    let body = checked_upload(client, listener, id, succeed).await;
     assert_eq!(body["messages"], serde_json::json!([]));
     body
 }
@@ -121,6 +140,275 @@ async fn no_upload(client: &reqwest::Client, listener: &TcpListener) {
         result = sync_once(client) => assert_eq!(result.unwrap(), SyncReport::default()),
         _ = listener.accept() => panic!("unexpected upload"),
     }
+}
+
+#[tokio::test]
+async fn user_assistant_and_tool_videos_upload_on_save_not_dormant_reconciliation() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let id = "video-roles";
+    let mut session = fixture(id, 0);
+    let clips = [
+        ("video/mp4", "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy"),
+        ("video/quicktime", "AAAAGGZ0eXBxdCAgAAAAAHF0ICBxdCAg"),
+        ("video/webm", "GkXfow=="),
+    ];
+    let video = |i: usize| ContentBlock::Video {
+        media_type: clips[i].0.into(),
+        data: clips[i].1.into(),
+    };
+    session.add_message(Role::User, vec![video(0)]);
+    session.save().unwrap();
+
+    // A previous client synced only [Video]. Do not backfill on upgrade.
+    let mut old = wire_messages(&session, 0);
+    old[0].images.clear();
+    let mut state = load_state();
+    state.sessions.insert(
+        id.into(),
+        SessionProgress {
+            revision: Some(session_revision(&crate::session::session_path(id).unwrap())),
+            wire_version: WIRE_VERSION,
+            uploaded: 1,
+            fingerprint: Some(wire_fingerprint(&old, 1)),
+            ..Default::default()
+        },
+    );
+    save_state(&state).unwrap();
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    no_upload(&client, &listener).await;
+
+    session.add_message(Role::Assistant, vec![video(1)]);
+    session.add_message(
+        Role::User,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "read-video".into(),
+                content: "Loaded clip".into(),
+                is_error: None,
+            },
+            video(2),
+        ],
+    );
+    session.save().unwrap();
+    let body = checked_upload(&client, &listener, id, true).await;
+    let rows = body["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["tool_results"][0]["tool_use_id"], "read-video");
+    for (i, (mime, data)) in clips.into_iter().enumerate() {
+        assert_eq!(rows[i]["seq"], i);
+        assert_eq!(rows[i]["role"], ["user", "assistant", "tool"][i]);
+        assert!(rows[i]["text"].as_str().unwrap().ends_with("[Video]"));
+        assert_eq!(rows[i]["images"][0]["media_type"], mime);
+        assert_eq!(rows[i]["images"][0]["data"], data);
+    }
+    no_upload(&client, &listener).await;
+}
+
+const QUOTA: &str = "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota";
+
+#[tokio::test]
+async fn resume_after_legacy_ack_publishes_only_the_missing_failure() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let id = "legacy-ack";
+    let mut session = fixture(id, 2);
+    session.runtime = Some("serverless".into());
+    session.model = Some("model".into());
+    session.route_api_method = Some("openai-oauth@PRIVATE-LOGIN".into());
+    session.messages[1].timestamp = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+    session.record_replay_display_message("error", None, QUOTA);
+    session.save().unwrap();
+    // The old daemon ACKed the snapshot and journal but never sent errors.
+    let path = crate::session::session_path(id).unwrap();
+    let before = SessionProgress {
+        revision: Some(session_revision(&path)),
+        wire_version: WIRE_VERSION,
+        uploaded: 2,
+        fingerprint: Some(wire_fingerprint(&wire_messages(&session, 0), 2)),
+        ..Default::default()
+    };
+    let mut state = load_state();
+    state.sessions.insert(id.into(), before.clone());
+    save_state(&state).unwrap();
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    no_upload(&client, &listener).await;
+
+    // Normal restore persists metadata. No new prompt, consent or wire epoch.
+    let mut resumed = Session::load_for_resume(id).unwrap();
+    resumed.mark_active_unregistered();
+    resumed.save().unwrap();
+    let body = checked_upload(&client, &listener, id, true).await;
+    let rows = body["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["seq"], 2);
+    assert_eq!(rows[0]["role"], "system");
+    assert!(
+        rows[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("/model auto-account")
+    );
+    assert!(!body.to_string().contains("PRIVATE-LOGIN"));
+    let after = &load_state().sessions[id];
+    assert_eq!(after.uploaded, before.uploaded);
+    assert_eq!(after.fingerprint, before.fingerprint);
+    assert!(!resumed.allow_account_failover);
+    assert_eq!(resumed.messages.len(), 2);
+    no_upload(&client, &listener).await;
+}
+
+#[tokio::test]
+async fn replay_only_failure_reaches_mobile_without_advancing_the_transcript() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let id = "failed-turn";
+    let upload = async |ok| checked_upload(&client, &listener, id, ok).await;
+    let mut session = Session::create_with_id(id.into(), None, Some(id.into()));
+    session.is_debug = false;
+    let text = |s: &str| ContentBlock::Text {
+        text: s.into(),
+        cache_control: None,
+    };
+    session.add_message(Role::User, vec![text("prompt")]);
+    session.messages[0].timestamp = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+    session.save().unwrap();
+    assert_eq!(upload(true).await["messages"][0]["text"], "prompt");
+    let before = load_state().sessions[id].clone();
+
+    session.record_replay_display_message("error", None, QUOTA);
+    session.save().unwrap();
+    let path = crate::session::session_path(id).unwrap();
+    let revision = session_revision(&path);
+    assert_eq!(revision[..2], before.revision.unwrap()[..2]);
+    assert!(revision[3] > 0, "failure is only in the journal");
+    let failed = upload(false).await;
+    assert_eq!(load_state().sessions[id], before);
+    no_upload(&client, &listener).await;
+    mark_dirty(id);
+    let body = upload(true).await;
+    assert_eq!(failed["messages"], body["messages"]);
+    assert_eq!(
+        body["messages"],
+        serde_json::json!([{
+            "seq": 1, "role": "system", "created_at": session.replay_events[0].timestamp.to_rfc3339(),
+            "text": "Account quota exhausted.\nChoose a login with /model on the computer, or wait for quota to reset."
+        }])
+    );
+    assert!(!body.to_string().contains("serverless"));
+    let after = &load_state().sessions[id];
+    assert_eq!(after.revision, Some(revision));
+    assert_eq!(after.uploaded, 1);
+    assert_eq!(after.fingerprint, before.fingerprint);
+    assert_eq!(after.turn_notice.unwrap().0, 1);
+    let mut persisted = Session::load_from_path(&path).unwrap();
+    assert_eq!(persisted.provider_messages().len(), 1);
+    assert_eq!(persisted.rewind_target_count(), 1);
+    assert_eq!(wire_messages(&persisted, 0).len(), 1);
+    no_upload(&client, &listener).await;
+
+    session.add_message(Role::User, vec![text("retry")]);
+    session.save().unwrap();
+    let retry = upload(true).await;
+    assert_eq!(retry["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(retry["messages"][0]["seq"], 1);
+    assert_eq!(retry["messages"][0]["text"], "retry");
+    assert_eq!(load_state().sessions[id].uploaded, 2);
+    assert_eq!(load_state().sessions[id].turn_notice, None);
+}
+
+#[tokio::test]
+async fn pinned_quota_and_explicit_confirmation_share_one_slot_across_hidden_appends() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let id = "pinned-failure";
+    let upload = async || checked_upload(&client, &listener, id, true).await;
+    let text = |s: &str| ContentBlock::Text {
+        text: s.into(),
+        cache_control: None,
+    };
+    let mut session = Session::create_with_id(id.into(), None, Some(id.into()));
+    session.is_debug = false;
+    session.model = Some("model".into());
+    session.runtime = Some("serverless".into());
+    session.route_api_method = Some("openai-oauth@PRIVATE-LOGIN".into());
+    session.add_message(Role::User, vec![text("prompt")]);
+    session.messages[0].timestamp = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+    session.record_replay_display_message("error", None, QUOTA);
+    session.add_message(Role::User, vec![text("<system-reminder>PRIVATE-1")]);
+    session.save().unwrap();
+    let first = upload().await;
+    assert!(!first.to_string().contains("PRIVATE"));
+    assert_eq!(first["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(first["messages"][1]["seq"], 2);
+    assert_eq!(
+        first["messages"][1]["text"],
+        "Account quota exhausted.\nFor a pinned login, send /model auto-account to allow switching among approved accounts for this chat, or choose a login with /model on the computer."
+    );
+
+    // No extra wire rows for hidden saves, near misses or arbitrary system text.
+    session.add_message(Role::User, vec![text("<system-reminder>PRIVATE-2")]);
+    session.record_replay_display_message("system", Some("PRIVATE".into()), AUTO_ACCOUNT_ENABLED);
+    session.record_replay_display_message(
+        "system",
+        None,
+        format!("{AUTO_ACCOUNT_ENABLED} PRIVATE"),
+    );
+    session.save().unwrap();
+    metadata_upload(&client, &listener, id, true).await;
+    assert_eq!(load_state().sessions[id].turn_notice.unwrap().0, 2);
+
+    session.allow_account_failover = true;
+    session.record_replay_display_message("system", None, AUTO_ACCOUNT_ENABLED);
+    session.record_replay_display_message("system", None, "PRIVATE");
+    session.save().unwrap();
+    let confirmed = upload().await;
+    assert_eq!(confirmed["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(confirmed["messages"][0]["seq"], 2);
+    assert_eq!(confirmed["messages"][0]["text"], AUTO_ACCOUNT_ENABLED);
+    assert!(!confirmed.to_string().contains("PRIVATE"));
+    assert!(
+        !serde_json::to_string(&load_state())
+            .unwrap()
+            .contains("PRIVATE")
+    );
+
+    // A fresh process still knows that the gap belongs to a provisional row.
+    *SYNC_MEMORY.lock().unwrap() = None;
+    session.add_message(Role::Assistant, vec![text("reply")]);
+    session.save().unwrap();
+    let reply = upload().await;
+    assert_eq!(reply["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        reply["messages"][0],
+        serde_json::json!({"seq": 2, "role": "system", "text": ""})
+    );
+    assert_eq!(reply["messages"][1]["seq"], 3);
+    assert_eq!(reply["messages"][1]["text"], "reply");
+    let progress = &load_state().sessions[id];
+    assert_eq!(progress.uploaded, 4);
+    assert_eq!(progress.turn_notice, None);
+    assert_eq!(
+        progress.fingerprint,
+        Some(wire_fingerprint(&wire_messages(&session, 0), 4))
+    );
+
+    let _cloud = EnvVarGuard::set("JCODE_CLOUD_MACHINE", "1");
+    session.record_replay_display_message("error", None, "PRIVATE");
+    session.save().unwrap();
+    metadata_upload(&client, &listener, id, true).await;
 }
 
 #[tokio::test]
@@ -166,6 +454,7 @@ async fn periodic_owner_reuses_large_snapshot_across_peer_saves_and_plan_refresh
             mtime_ms: session_mtime_ms(&path),
             uploaded: count,
             fingerprint: Some(wire_fingerprint(&wire_messages(&session, 0), count)),
+            turn_notice: None,
         };
         commit_progress(
             load_state().generation,
@@ -298,6 +587,7 @@ async fn sidecar_refresh_after_legacy_transcript_ack() {
             } else {
                 !fingerprint
             }),
+            turn_notice: None,
         };
         commit_progress(
             load_state().generation,
@@ -315,21 +605,21 @@ async fn sidecar_refresh_after_legacy_transcript_ack() {
     }
 }
 
+fn take_phone_upload_hint() -> bool {
+    use futures::FutureExt;
+    LOCAL_PHONE_SESSION_UPLOADED
+        .notified()
+        .now_or_never()
+        .is_some()
+}
+
 #[tokio::test]
 async fn only_first_successful_local_phone_upload_hints_presence() {
-    use futures::FutureExt;
-
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let _env = enable_fixture(home.path(), &listener);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let hinted = || {
-        LOCAL_PHONE_SESSION_UPLOADED
-            .notified()
-            .now_or_never()
-            .is_some()
-    };
     let mut child = Session::create_with_id("phone-child".into(), None, None);
     child.is_debug = false;
     child.created_from_phone = true;
@@ -340,9 +630,12 @@ async fn only_first_successful_local_phone_upload_hints_presence() {
     ] {
         child.custom_title = Some(title.into());
         child.save_prepared().unwrap();
-        assert!(!hinted(), "save alone must not wake the runner");
+        assert!(
+            !take_phone_upload_hint(),
+            "save alone must not wake the runner"
+        );
         metadata_upload(&client, &listener, &child.id, success).await;
-        assert_eq!(hinted(), expected, "{title}");
+        assert_eq!(take_phone_upload_hint(), expected, "{title}");
     }
     assert_eq!(load_state().sessions[&child.id].uploaded, 0);
 
@@ -355,7 +648,7 @@ async fn only_first_successful_local_phone_upload_hints_presence() {
     };
     respond(socket, "200 OK", "{}").await;
     assert_eq!(pass.await.unwrap().sessions_uploaded, 1);
-    assert!(!hinted());
+    assert!(!take_phone_upload_hint());
 
     let _cloud = EnvVarGuard::set("JCODE_CLOUD_MACHINE", "1");
     let mut cloud = Session::create_with_id("cloud".into(), None, None);
@@ -363,8 +656,11 @@ async fn only_first_successful_local_phone_upload_hints_presence() {
     cloud.created_from_phone = true;
     cloud.save_prepared().unwrap();
     metadata_upload(&client, &listener, &cloud.id, true).await;
-    assert!(!hinted());
+    assert!(!take_phone_upload_hint());
 }
+
+#[path = "first_phone_upload_tests.rs"]
+mod first_phone_upload_tests;
 
 #[tokio::test]
 async fn hidden_history_waits_for_first_wire_message_then_syncs_metadata() {
@@ -512,26 +808,33 @@ async fn retry_skips_only_verified_acknowledged_chunks_and_never_commits_partial
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let _env = enable_fixture(home.path(), &listener);
     let client = reqwest::Client::new();
-    for (id, rewrite) in [("append", false), ("rewrite", true)] {
-        let mut session = fixture(id, MAX_MESSAGES_PER_UPLOAD + 1);
+    for (id, rewrite, phone) in [
+        ("append", false, false),
+        ("rewrite", true, false),
+        ("phone-append", false, true),
+        ("phone-rewrite", true, true),
+    ] {
+        let limit = if phone { 500 } else { 200 };
+        let mut session = fixture_with_origin(id, limit + 1, phone);
         timeout(Duration::from_secs(5), async {
             let (first, ()) = tokio::join!(sync_pass(&client, false), async {
                 let (chunk, body) = upload_fixture(&listener, id).await;
                 assert_eq!(body["messages"][0]["seq"], 0);
                 respond(chunk, "200 OK", "{}").await;
                 let (tail, body) = upload_fixture(&listener, id).await;
-                assert_eq!(body["messages"][0]["seq"], MAX_MESSAGES_PER_UPLOAD);
+                assert_eq!(body["messages"][0]["seq"], limit);
                 respond(tail, "503 Unavailable", "{}").await;
             });
             assert_eq!(
                 first.unwrap(),
                 SyncReport {
                     sessions_uploaded: 0,
-                    messages_uploaded: MAX_MESSAGES_PER_UPLOAD,
+                    messages_uploaded: limit,
                     errors: 1
                 }
             );
             assert!(!load_state().sessions.contains_key(id));
+            assert!(!take_phone_upload_hint());
             if rewrite {
                 let mut messages = session.messages.clone();
                 messages[0].content = vec![ContentBlock::Text {
@@ -557,20 +860,17 @@ async fn retry_skips_only_verified_acknowledged_chunks_and_never_commits_partial
                     respond(chunk, "200 OK", "{}").await;
                 }
                 let (tail, body) = upload_fixture(&listener, id).await;
-                assert_eq!(body["messages"][0]["seq"], MAX_MESSAGES_PER_UPLOAD);
+                assert_eq!(body["messages"][0]["seq"], limit);
                 assert_eq!(body["messages"][1]["text"], "latest");
                 respond(tail, "200 OK", "{}").await;
             });
             assert_eq!(
                 retry.unwrap().messages_uploaded,
-                if rewrite {
-                    MAX_MESSAGES_PER_UPLOAD + 2
-                } else {
-                    2
-                }
+                if rewrite { limit + 2 } else { 2 }
             );
+            assert_eq!(take_phone_upload_hint(), phone);
             let progress = load_state().sessions[id].clone();
-            assert_eq!(progress.uploaded, MAX_MESSAGES_PER_UPLOAD + 2);
+            assert_eq!(progress.uploaded, limit + 2);
             assert_eq!(
                 progress.fingerprint,
                 Some(wire_fingerprint(

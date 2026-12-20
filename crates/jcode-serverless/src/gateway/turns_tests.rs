@@ -378,6 +378,7 @@ async fn admitted_turn(
             true,
             false,
             Default::default(),
+            None,
             task_metrics,
         )
         .await

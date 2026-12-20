@@ -118,10 +118,10 @@ fn prepared_tool_rows_and_copy_targets_agree_on_printed_and_real_errors() {
         ..Default::default()
     };
     let body = prepare::prepare_body(&state, 110, false);
-    let rows = &body.wrapped_plain_lines;
+    let rows = wrapped_row_texts(&body);
     assert_eq!(body.copy_targets.len(), 1, "{rows:?}");
     let target = &body.copy_targets[0];
-    assert_eq!(target.content, raw);
+    assert_eq!(target.content.as_ref(), raw);
     assert!(
         rows[target.badge_line].contains("⚠ batch 1/2 succeeded"),
         "{rows:?}"
@@ -148,14 +148,14 @@ fn restored_failure_without_call_metadata_stays_visible_and_copyable() {
         ..Default::default()
     };
     let body = prepare::prepare_body(&state, 90, false);
-    let rows = &body.wrapped_plain_lines;
+    let rows = wrapped_row_texts(&body);
     assert!(rows.iter().any(|r| r.contains('✗')), "{rows:?}");
     assert!(
         rows.iter().any(|r| r.contains("╰─permission denied")),
         "{rows:?}"
     );
     assert_eq!(body.copy_targets.len(), 1);
-    assert_eq!(body.copy_targets[0].content, raw);
+    assert_eq!(body.copy_targets[0].content.as_ref(), raw);
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn restored_batch_without_input_recovers_child_causes_and_copy_badge() {
         ..Default::default()
     };
     let body = prepare::prepare_body(&state, 90, false);
-    let rows = &body.wrapped_plain_lines;
+    let rows = wrapped_row_texts(&body);
     assert!(
         rows.iter().any(|r| r.contains("⚠ batch 1/2 succeeded")),
         "{rows:?}"
@@ -186,7 +186,7 @@ fn restored_batch_without_input_recovers_child_causes_and_copy_badge() {
     );
     assert!(rows.iter().any(|r| r.contains("✓ bash")), "{rows:?}");
     assert_eq!(body.copy_targets.len(), 1);
-    assert_eq!(body.copy_targets[0].content, raw);
+    assert_eq!(body.copy_targets[0].content.as_ref(), raw);
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn restored_batch_placeholder_does_not_turn_clipped_shell_output_green() {
         ..Default::default()
     };
     let body = prepare::prepare_body(&state, 90, false);
-    let rows = body.wrapped_plain_lines.join("\n");
+    let rows = wrapped_row_texts(&body).join("\n");
     assert!(
         rows.contains("⚠ batch") && rows.contains("? bash"),
         "{rows}"
@@ -213,7 +213,7 @@ fn restored_batch_placeholder_does_not_turn_clipped_shell_output_green() {
         rows.contains("✗ read") && rows.contains("╰─file not found"),
         "{rows}"
     );
-    assert_eq!(body.copy_targets[0].content, raw);
+    assert_eq!(body.copy_targets[0].content.as_ref(), raw);
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn partial_batch_shows_the_outer_error_and_known_sibling_receipts() {
         ..Default::default()
     };
     let body = prepare::prepare_body(&state, 110, false);
-    let rows = body.wrapped_plain_lines.join("\n");
+    let rows = wrapped_row_texts(&body).join("\n");
     assert!(rows.contains("Do not repeat the batch"), "{rows}");
     assert!(rows.contains("✓ read") && rows.contains("✗ edit"), "{rows}");
     assert!(
@@ -240,5 +240,5 @@ fn partial_batch_shows_the_outer_error_and_known_sibling_receipts() {
         "{rows}"
     );
     assert_eq!(body.copy_targets.len(), 1);
-    assert_eq!(body.copy_targets[0].content, raw);
+    assert_eq!(body.copy_targets[0].content.as_ref(), raw);
 }

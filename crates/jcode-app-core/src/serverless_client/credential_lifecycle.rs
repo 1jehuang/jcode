@@ -4,6 +4,9 @@ use super::*;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+#[path = "sandbox.rs"]
+pub(super) mod sandbox;
+
 /// Exchange a Jcode account token (+ optional BYOK credentials) for a signed
 /// `X-Jcode-Tenant-Grant` from `POST /v1/auth/exchange`.
 pub async fn exchange_grant(
@@ -130,6 +133,7 @@ pub(super) struct GrantLifecycle {
     gateway_url: String,
     tenant_id: String,
     grants: Arc<std::sync::Mutex<ProviderGrants>>,
+    enrollment: Arc<Mutex<Option<sandbox::Enrollment>>>,
 }
 
 #[derive(Default)]
@@ -188,6 +192,7 @@ impl GrantLifecycle {
         Self {
             gateway_url,
             tenant_id,
+            enrollment: Default::default(),
             grants: Arc::new(std::sync::Mutex::new(HashMap::from([(
                 provider,
                 Arc::new(Mutex::new(initial)),

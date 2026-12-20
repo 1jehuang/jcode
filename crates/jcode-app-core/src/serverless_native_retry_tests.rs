@@ -2,6 +2,61 @@
 use super::*;
 
 #[tokio::test]
+async fn first_hop_dated_quota_skips_the_primary_credential_lookup_entirely() {
+    let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
+    let primary = &mut snapshot["routing"]["routes"][0];
+    primary["priority"] = 0.into();
+    primary["known_exhausted"] = true.into();
+    primary["unavailable_until_unix_ms"] = 1.into(); // A shorter cooldown has already expired.
+    primary["quota_reset_unix_ms"] = (routing::now_unix_ms() + 3_600_000).into();
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, snapshot.to_string()),
+        (
+            "x-jcode-provider: openai#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (ALTERNATE_SECRET, 200, responses_sse("done")),
+    ])
+    .await;
+    drop(provider.complete(&[], &[], "", None).await.unwrap());
+    server.await.unwrap();
+    assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
+}
+
+#[tokio::test]
+async fn first_hop_after_quota_failure_skips_spent_priority_login_until_provider_reset() {
+    let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
+    snapshot["routing"]["routes"][0]["priority"] = 0.into();
+    let manifest = serde_json::from_value(snapshot["routing"].clone()).unwrap();
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, snapshot.to_string()),
+        ("x-jcode-provider: openai\r\n", 200, serde_json::json!({
+            "secret":PRIMARY_SECRET, "routing_revision":1, "expires_at_unix_ms":9999999999999_i64,
+        }).to_string()),
+        (PRIMARY_SECRET, 429, serde_json::json!({"error":{
+            "type":"usage_limit_reached", "message":"Usage limit reached",
+            "resets_in_seconds":3600, "retry_after_seconds":30
+        }}).to_string()),
+        ("x-jcode-provider: openai#2\r\n", 200, credential(ALTERNATE_SECRET)),
+        (ALTERNATE_SECRET, 200, responses_sse("done")),
+    ])
+    .await;
+    drop(provider.complete(&[], &[], "", None).await.unwrap());
+    server.await.unwrap();
+    assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
+    let now = routing::now_unix_ms();
+    let state = provider.routing_state.lock().unwrap();
+    let first = |delay| {
+        state.candidates(&manifest, "openai", now + delay).unwrap()[0]
+            .account_key
+            .as_str()
+    };
+    assert_eq!(first(600_000), "openai:b");
+    assert_eq!(first(3_601_000), "openai:a");
+}
+
+#[tokio::test]
 async fn byok_openai_retries_pre_header_503_on_same_account() {
     use futures::StreamExt;
     let (provider, server) = openai_mock(vec![

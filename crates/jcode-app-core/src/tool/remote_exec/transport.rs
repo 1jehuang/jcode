@@ -112,6 +112,7 @@ pub(super) struct Client {
     pub(super) frames: mpsc::UnboundedSender<Frame>,
     pub(super) alive: AtomicBool,
     pending: StdMutex<Pending>,
+    released: CancellationToken,
 }
 
 pub(super) struct Request {
@@ -128,6 +129,18 @@ impl Client {
         let mut pending = self.lock();
         pending.idle_since = Some(tokio::time::Instant::now());
         self.alive.load(Ordering::Acquire) && !self.frames.is_closed()
+    }
+
+    /// A release cannot race a new submit or abort a tool that still owns a reply.
+    pub(super) fn release_if_idle(&self) -> Result<()> {
+        let pending = self.lock();
+        anyhow::ensure!(
+            pending.active.is_empty(),
+            "Sandbox is busy. Wait for running tools before releasing it."
+        );
+        self.alive.store(false, Ordering::Release);
+        self.released.cancel();
+        Ok(())
     }
 
     /// Serialize retirement with submit. A foreground, adopted background or
@@ -150,7 +163,10 @@ impl Client {
                     return;
                 }
             };
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                _ = self.released.cancelled() => return,
+                _ = tokio::time::sleep(delay) => {},
+            }
         }
     }
 
@@ -295,6 +311,7 @@ where
         frames,
         alive: AtomicBool::new(true),
         pending: StdMutex::default(),
+        released: CancellationToken::new(),
     });
     let weak = Arc::downgrade(&client);
     let (eof, disconnected) = oneshot::channel();

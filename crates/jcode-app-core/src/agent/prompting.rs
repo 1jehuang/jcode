@@ -48,7 +48,7 @@ impl Agent {
     pub async fn debug_context(&self) -> serde_json::Value {
         let prompt = self.build_system_prompt_split(None);
         let current_tools = self.tool_definitions_for_debug().await;
-        let effective_tools = self.locked_tools.as_ref().unwrap_or(&current_tools);
+        let effective_tools = self.locked_tools.as_deref().unwrap_or(&current_tools);
         let locked_tool_names = self.locked_tools.as_ref().map(|tools| {
             tools
                 .iter()

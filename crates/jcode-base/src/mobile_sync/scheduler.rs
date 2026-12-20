@@ -113,6 +113,7 @@ impl Job {
         let journal::Prepared {
             session,
             mut messages,
+            tail,
             loaded_snapshot,
             uploaded,
             fingerprint,
@@ -127,6 +128,7 @@ impl Job {
             messages = Vec::new();
         } else if target.source == "local" && session.id == self.id {
             commits::observe(&session, uploaded);
+            next.turn_notice = tail.project(&mut messages, uploaded, &self.progress);
         }
         next.uploaded = uploaded;
         next.fingerprint = Some(fingerprint);
@@ -182,7 +184,12 @@ impl Job {
             .accepted
             .as_ref()
             .map_or(0, |a| a.offset(&self.progress, &messages));
-        let mut chunks = message_chunks(&messages[offset..]);
+        let row_limit = if first_local_phone_upload {
+            MAX_INITIAL_PHONE_MESSAGES_PER_UPLOAD
+        } else {
+            MAX_MESSAGES_PER_UPLOAD
+        };
+        let mut chunks = message_chunks(&messages[offset..], row_limit);
         // Preserve title, todos (including []), updated_at and other metadata
         // even when there are no new visible messages.
         if chunks.is_empty() {

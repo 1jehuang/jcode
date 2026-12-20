@@ -243,6 +243,10 @@ impl Tool for BatchTool {
             })
             .collect();
 
+        // Validate the entire group before a sibling can run on the old worker.
+        for (_, name, input) in &subcalls {
+            super::env::check_subcall(&ctx.session_id, name, input)?;
+        }
         let mut running: HashMap<usize, ToolCall> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {

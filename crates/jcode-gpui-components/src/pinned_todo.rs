@@ -164,7 +164,7 @@ impl Progress {
     }
 }
 
-/// Optional desktop hooks. Text selection and hover tips belong to the
+/// Optional host hooks. Text selection and hover tips belong to the
 /// host, not to the layout or to a second copy of the card.
 pub trait Decorations {
     fn text(&self, _key: String, text: &str) -> AnyElement {
@@ -172,6 +172,11 @@ pub trait Decorations {
     }
     fn marker(&self, _index: usize, mark: Div) -> AnyElement {
         mark.into_any_element()
+    }
+    /// Match host chrome using validated whole-plan counts, not the visible
+    /// window or an individual phase. Leave task status markers independent.
+    fn progress_color(&self, _done: usize, _total: usize) -> Option<Hsla> {
+        None
     }
 }
 impl Decorations for () {}
@@ -280,20 +285,23 @@ impl PinnedTodo<'_> {
 
     // Keep the overview one line even with hundreds of tasks. Each segment
     // shows a phase's completion, falling back to the overall ratio for long plans.
-    fn rail(&self, phases: &[Phase<'_>], progress: &Progress) -> Div {
+    fn rail(&self, phases: &[Phase<'_>], progress: &Progress, ink: Option<Hsla>) -> Div {
+        // The tinted track is visible even at zero, without inventing a fill.
+        let track = ink.map_or_else(|| self.meta().opacity(0.24), |c| c.opacity(0.32));
+        let fill = ink.unwrap_or_else(|| self.done());
         let segment = |p: &Progress| {
             div()
                 .flex_1()
                 .min_w_0()
                 .h(px(4.))
                 .rounded_full()
-                .bg(self.meta().opacity(0.24))
+                .bg(track)
                 .when(p.done > 0, |d| {
                     d.child(
                         div()
                             .h_full()
                             .rounded_full()
-                            .bg(self.done())
+                            .bg(fill)
                             .w(gpui::relative(p.done as f32 / p.total as f32)),
                     )
                 })
@@ -393,7 +401,16 @@ impl PinnedTodo<'_> {
     /// Height-constrained hosts can keep both the request and the authoritative
     /// count visible when a keyboard leaves no space for the full summary.
     pub fn render_inline(&self, totals: Option<(usize, usize)>) -> Div {
+        self.render_inline_with(&(), totals)
+    }
+
+    pub fn render_inline_with(
+        &self,
+        decorations: &impl Decorations,
+        totals: Option<(usize, usize)>,
+    ) -> Div {
         let (progress, _) = Progress::count(self.tasks.iter()).with_totals(totals);
+        let ink = decorations.progress_color(progress.done, progress.total);
         let text = self
             .intention_text()
             .or_else(|| focus(self.tasks).map(|i| self.tasks[i].text))
@@ -413,7 +430,7 @@ impl PinnedTodo<'_> {
                     .child(compact_text(text).into_owned()),
             )
             .child(
-                self.label(11., self.meta())
+                self.label(11., ink.unwrap_or_else(|| self.meta()))
                     .debug_selector(|| "pinned-todo-count".into())
                     .flex_none()
                     .child(progress.label()),
@@ -441,6 +458,7 @@ impl PinnedTodo<'_> {
         totals: Option<(usize, usize)>,
     ) -> Div {
         let (progress, windowed) = Progress::count(self.tasks.iter()).with_totals(totals);
+        let ink = decorations.progress_color(progress.done, progress.total);
         // Full SDK lists may have thousands of lanes. Collapsed cards only
         // need the first open phase, the overall rail and a single focus row.
         let large = self.tasks.len() > 200;
@@ -487,22 +505,28 @@ impl PinnedTodo<'_> {
                     format!("Phase {number}")
                 };
                 d.child(
-                    self.label(12., self.active())
+                    self.label(12., ink.unwrap_or_else(|| self.active()))
                         .debug_selector(|| "pinned-todo-current".into())
                         .min_w_0()
                         .truncate()
                         .child(label),
                 )
             })
-            .child(self.rail(if windowed || large { &[] } else { &phases }, &progress))
+            .child(self.rail(
+                if windowed || large { &[] } else { &phases },
+                &progress,
+                ink,
+            ))
             .child(
                 self.label(
                     12.,
-                    if progress.done == progress.total && progress.total > 0 {
-                        self.done()
-                    } else {
-                        self.meta()
-                    },
+                    ink.unwrap_or_else(|| {
+                        if progress.done == progress.total && progress.total > 0 {
+                            self.done()
+                        } else {
+                            self.meta()
+                        }
+                    }),
                 )
                 .debug_selector(|| "pinned-todo-count".into())
                 .flex_none()
@@ -630,6 +654,55 @@ impl PinnedTodo<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_decoration_uses_whole_plan_not_individual_phase_or_window() {
+        #[derive(Default)]
+        struct Probe(std::cell::Cell<Option<(usize, usize)>>);
+        impl Decorations for Probe {
+            fn progress_color(&self, done: usize, total: usize) -> Option<Hsla> {
+                assert!(self.0.replace(Some((done, total))).is_none());
+                Some(rgb(0xe3b96f).into())
+            }
+        }
+        let probe = Probe::default();
+        let tasks = [
+            Task {
+                phase: Some(1),
+                status: "completed",
+                ..Task::default()
+            },
+            Task {
+                phase: Some(2),
+                status: "in_progress",
+                ..Task::default()
+            },
+            Task {
+                phase: Some(3),
+                status: "cancelled",
+                ..Task::default()
+            },
+        ];
+        let mut card = PinnedTodo {
+            title: None,
+            intention: None,
+            understanding: None,
+            tasks: &tasks,
+            expanded: false,
+            dark: true,
+            font_size: px,
+        };
+        assert_eq!(().progress_color(1, 2), None);
+        for (totals, expected) in [(None, (1, 2)), (Some((80, 90)), (80, 90))] {
+            for expanded in [false, true] {
+                card.expanded = expanded;
+                let _ = card.render_with_progress(&probe, totals);
+                assert_eq!(probe.0.take(), Some(expected));
+            }
+            let _ = card.render_inline_with(&probe, totals);
+            assert_eq!(probe.0.take(), Some(expected));
+        }
+    }
 
     #[test]
     fn projected_window_and_full_sdk_plan_share_the_same_progress() {

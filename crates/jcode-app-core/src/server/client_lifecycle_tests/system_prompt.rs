@@ -68,7 +68,6 @@ async fn system_prompt_socket_creation_attach_resume_fork_and_no_leaking() {
     let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
     let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (swarm_event_tx, _) = broadcast::channel(8);
-    let (_global_event_tx, _) = broadcast::channel(8);
     let global_is_processing = Arc::new(RwLock::new(false));
     let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
     let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
@@ -79,7 +78,6 @@ async fn system_prompt_socket_creation_attach_resume_fork_and_no_leaking() {
         let server_task = tokio::spawn(handle_client(
             server_stream,
             Arc::clone(&sessions),
-            _global_event_tx.clone(),
             provider_template.clone(),
             global_is_processing.clone(),
             global_session_id.clone(),

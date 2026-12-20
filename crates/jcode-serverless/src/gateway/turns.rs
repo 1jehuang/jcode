@@ -394,6 +394,13 @@ impl TurnErrorSink<'_> {
     }
 }
 
+/// Header-only authority for a new native submission, never part of a TurnRequest.
+pub(super) struct SandboxAuth<'a> {
+    pub(super) account: &'a Arc<SecretString>,
+    pub(super) verify: AccountVerifier,
+    pub(super) grant_provider: &'a str,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_live_turn(
     stream: &mut TcpStream,
@@ -410,6 +417,7 @@ pub(super) async fn handle_live_turn(
     recovery_events: bool,
     include_response_usage: bool,
     migration: handoff::Headers,
+    sandbox: Option<SandboxAuth<'_>>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let errors = TurnErrorSink {
@@ -433,6 +441,41 @@ pub(super) async fn handle_live_turn(
             .plain(stream, "400 Bad Request", "invalid turn id")
             .await;
     }
+    // Authenticate after local validation but before superseding any active
+    // turn, acquiring a lease, committing SSE, or writing a checkpoint.
+    let mut authorized;
+    let ctx = if let Some(auth) = sandbox {
+        if !turn_id.is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()) {
+            return errors
+                .plain(stream, "400 Bad Request", "invalid turn id")
+                .await;
+        }
+        if !matches!(auth.grant_provider, "openai" | "anthropic")
+            || req.provider != auth.grant_provider
+            || req.context.as_ref().is_some_and(|c| {
+                c.inference_binding.is_some() || c.worker_owns_loop || c.worker_handles_tools
+            })
+        {
+            return errors
+                .plain(stream, "403 Forbidden", "hosted provider required")
+                .await;
+        }
+        if (auth.verify)(auth.account.expose().to_owned())
+            .await
+            .ok()
+            .as_ref()
+            != Some(ctx.tenant_id())
+        {
+            return errors
+                .plain(stream, "403 Forbidden", "cloud account mismatch")
+                .await;
+        }
+        authorized = ctx.clone();
+        authorized.sandbox = Some(MobileWorkspace::native(ctx, session_id, auth.account));
+        &authorized
+    } else {
+        ctx
+    };
     let _idle_turn = metrics
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -585,9 +628,9 @@ pub(super) async fn handle_live_turn(
         pending_turn_id: turn_id.map(str::to_owned),
         pending_dispatch: (migration.resume.is_none()
             && req.provider != "worker"
-            // Replaying a phone request without its live, account-bound
-            // workspace would incorrectly route into the CLI namespace.
-            && ctx.mobile_workspace(session_id).is_none()
+            // Boot cannot restore a live, account-bound workspace, and must
+            // not replay a sandbox-capable turn against a device instead.
+            && ctx.sandbox_workspace(session_id).is_none()
             && admission.is_some())
         .then(|| uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),

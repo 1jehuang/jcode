@@ -227,6 +227,14 @@ fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(5 * 60))
 }
 
+fn byok_failure_deadline(error: &anyhow::Error, observed_at: u64) -> u64 {
+    // The bounded retry hint controls transport backoff. It must not replace
+    // a plan reset that can legitimately be hours or days away.
+    jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error).unwrap_or_else(|| {
+        observed_at.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
+    })
+}
+
 fn require_supported_byok_provider(provider: &str) -> Result<()> {
     anyhow::ensure!(
         matches!(provider, "anthropic" | "openai"),
@@ -496,10 +504,8 @@ impl ByokTenantProvider {
                     return Err(byok_request::legacy_plan_offer(&route, messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    let delay = byok_failure_cooldown(&error);
                     let observed_at = routing::now_unix_ms();
-                    let until = observed_at
-                        .saturating_add(delay.as_millis().min(u128::from(u64::MAX)) as u64);
+                    let until = byok_failure_deadline(&error, observed_at);
                     let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
                     state.mark_unavailable(&route, until, observed_at);
                     state.persist()?;
@@ -1005,9 +1011,10 @@ async fn start_gateway_with(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            if let Some(workspace) = mobile {
-                sandboxes.install(&registry, workspace).await;
-            } else if req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
+            // A signed workspace capability is valid only for this live turn.
+            // Registration and selection restoration never provision compute.
+            let _sandbox_permit = sandboxes.install(&registry, &ctx, &session_id).await?;
+            if mobile.is_none() && req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
                 registry
                     .register(
                         "maintainer_feedback".into(),

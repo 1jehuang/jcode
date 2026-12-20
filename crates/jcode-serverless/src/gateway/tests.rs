@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "sandbox_tests.rs"]
+mod sandbox;
+
 #[test]
 fn legacy_turn_context_never_grants_automatic_account_rotation() {
     let context: TurnContext = serde_json::from_value(serde_json::json!({
@@ -74,14 +77,26 @@ async fn http_call_with_client_headers(
     version: Option<&str>,
     os: Option<&str>,
 ) -> String {
-    let mut sock = TcpStream::connect(addr).await.unwrap();
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+    let mut headers = String::new();
     if let Some(os) = os {
-        req.push_str(&format!("X-Jcode-Client-OS: {os}\r\n"));
+        headers.push_str(&format!("X-Jcode-Client-OS: {os}\r\n"));
     }
     if let Some(v) = version {
-        req.push_str(&format!("X-Jcode-Client-Version: {v}\r\n"));
+        headers.push_str(&format!("X-Jcode-Client-Version: {v}\r\n"));
     }
+    http_call_with_headers(addr, method, path, grant, body, &headers).await
+}
+
+async fn http_call_with_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    grant: Option<&str>,
+    body: &str,
+    headers: &str,
+) -> String {
+    let mut sock = TcpStream::connect(addr).await.unwrap();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}");
     if let Some(g) = grant {
         req.push_str(&format!("{GRANT_HEADER}: {g}\r\n"));
     }

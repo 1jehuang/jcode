@@ -22,7 +22,8 @@ use super::client_session::{
     handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
 };
 use super::client_state::{
-    handle_get_compacted_history, handle_get_history, handle_get_model_catalog, handle_get_state,
+    HistoryPayloadMode, handle_get_compacted_history, handle_get_history, handle_get_model_catalog,
+    handle_get_state,
 };
 use super::client_writer::write_direct_event;
 use super::comm_await::{CommAwaitMembersContext, handle_comm_await_members};
@@ -133,7 +134,6 @@ use client_event_control::*;
 pub(super) async fn handle_client(
     stream: Stream,
     sessions: SessionAgents,
-    _global_event_tx: broadcast::Sender<ServerEvent>,
     provider_template: Arc<dyn Provider>,
     _global_is_processing: Arc<RwLock<bool>>,
     global_session_id: Arc<RwLock<String>>,
@@ -252,6 +252,12 @@ pub(super) async fn handle_client(
             supports_turn_identity: true,
             ..
         }
+    );
+    let supports_video_attachments = matches!(
+        &initial_request,
+        Request::Subscribe { client_name: Some(name), .. }
+            | Request::ResumeSession { client_name: Some(name), .. }
+            if transport_events::video_attachments_advertised(name)
     );
     let mut initialization_activity = Some(crate::runtime_activity::global().try_enter()?);
     let initial_working_dir =
@@ -456,19 +462,20 @@ pub(super) async fn handle_client(
                     update.apply(&mut info.is_processing, &mut info.current_tool_name);
                 }
             }
-            let Some(event) = event_for_transport(event, supports_turn_identity) else {
+            let Some(event) =
+                event_for_transport(event, supports_turn_identity, supports_video_attachments)
+            else {
                 continue;
             };
             encode_event_into(&event, &mut event_buffer);
             let mut w = writer_clone.lock().await;
             if let Err(error) = w.write_all(&event_buffer).await {
-                // A broken pipe here is routine (client reload/disconnect mid
-                // broadcast), so keep the line short: a full Debug dump of e.g.
-                // a SwarmStatus event prints every member and floods the log.
-                let event_desc = crate::logging::truncate_for_log(&format!("{:?}", event), 200);
+                // Even a truncated debug dump can include attachment bytes.
                 crate::logging::warn(&format!(
-                    "event_forwarder write failed for connection {} while sending {}: {}",
-                    client_connection_id_for_events, event_desc, error
+                    "event_forwarder write failed for connection {} while sending {} bytes: {}",
+                    client_connection_id_for_events,
+                    event_buffer.len(),
+                    error
                 ));
                 break;
             }
@@ -1067,7 +1074,6 @@ pub(super) async fn handle_client(
             });
             continue;
         }
-        let sdk_session_before_request = client_session_id.clone();
         if let Request::Subscribe { client_name: Some(name), .. }
         | Request::ResumeSession { client_name: Some(name), .. } = &request
         {
@@ -1387,6 +1393,7 @@ pub(super) async fn handle_client(
                             &server_name,
                             &server_icon,
                             None,
+                            HistoryPayloadMode::Full,
                             supports_pdf_panels,
                             supports_turn_identity,
                             None,
@@ -1450,6 +1457,7 @@ pub(super) async fn handle_client(
                             &server_name,
                             &server_icon,
                             None,
+                            HistoryPayloadMode::Full,
                             supports_pdf_panels,
                             supports_turn_identity,
                             None,
@@ -1773,6 +1781,8 @@ pub(super) async fn handle_client(
             }
 
             Request::GetHistory { id } => {
+                // The API bridge discards bootstrap/rewind transcript data. Only
+                // its explicit history request should incur the extra payload.
                 if handle_get_history(
                     id,
                     &client_session_id,
@@ -1786,6 +1796,11 @@ pub(super) async fn handle_client(
                     &server_name,
                     &server_icon,
                     None,
+                    if supports_video_attachments {
+                        HistoryPayloadMode::FullWithVideos
+                    } else {
+                        HistoryPayloadMode::Full
+                    },
                     supports_pdf_panels,
                     supports_turn_identity,
                     recent_history_messages.map(crate::protocol::HistoryBase::recent),
@@ -1987,8 +2002,8 @@ pub(super) async fn handle_client(
                 handle_set_model(id, model, &agent, &client_event_tx).await;
             }
 
-            Request::SetRoute { id, selection, automatic_failover } => {
-                account_retry.select(&selection, automatic_failover);
+            Request::SetRoute { id, selection, automatic_failover, retry_failed_input } => {
+                account_retry.select(&selection, automatic_failover || retry_failed_input);
                 handle_set_route(id, selection, automatic_failover, &agent, &client_event_tx).await;
             }
 
@@ -3256,9 +3271,6 @@ pub(super) async fn handle_client(
         }
         if let Some(name) = connection_client_name.as_deref() {
             crate::mobile_push::note_client_attached(&client_session_id, name);
-        }
-        if sdk_session_before_request != client_session_id {
-            drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
         }
         if request_lifecycle_logged {
             log_request_lifecycle_handled(

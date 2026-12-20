@@ -15,7 +15,7 @@ use crate::mobile_runner::{
     LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionActions, LocalSessionHost,
 };
 use crate::protocol::ServerEvent;
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use jcode_agent_runtime::SoftInterruptSource;
 use std::collections::HashMap;
 use std::future::Future;
@@ -51,6 +51,31 @@ impl DaemonSessions {
         drivable.then(|| member.status == "running")
     }
 
+    fn enable_account_failover(&self, session_id: &str) -> Result<()> {
+        let _activity = crate::runtime_activity::global().try_enter_session(session_id)?;
+        // Unlike a prompt, consent must never wait behind a turn or revive a
+        // session. Pin the published owner and member through the single save.
+        let sessions = self.sessions.try_read()?;
+        let owner = sessions.get(session_id).context("session closed")?;
+        let mut agent = owner.try_lock()?;
+        let _mutation = agent.claim_runtime_mutation()?;
+        let members = self.swarm.members.try_read()?;
+        let member = members.get(session_id).context("session detached")?;
+        let drivable = member.is_headless
+            || !member.event_tx.is_closed()
+            || member.event_txs.values().any(|tx| !tx.is_closed());
+        ensure!(
+            agent.session_id() == session_id
+                && member.session_id == session_id
+                && drivable
+                && matches!(member.status.as_str(), "ready" | "idle" | "failed")
+                && crate::mobile_runner::local_commands_enabled()
+                && !super::session_manager::another_daemon_owns_session(session_id),
+            "session not available for account switching"
+        );
+        agent.enable_account_failover_from_phone()
+    }
+
     async fn live(&self) -> Vec<LiveSession> {
         let agents: Vec<_> = self
             .sessions
@@ -84,6 +109,19 @@ impl DaemonSessions {
         images: Vec<(String, String)>,
         inline_html: bool,
     ) -> Result<()> {
+        if text.trim() == "/model auto-account" {
+            ensure!(images.is_empty(), "send this command without attachments");
+            // Neither the command nor an underlying provider/storage error
+            // belongs in the transcript or the phone's delivery receipt.
+            return super::run_blocking_io(|| self.enable_account_failover(session_id)).map_err(
+                |error| {
+                    crate::logging::warn(&format!("Phone account switching refused: {error:#}"));
+                    anyhow::anyhow!(
+                        "Could not enable account switching. Wait for the session to be idle or check /model on the computer."
+                    )
+                },
+            );
+        }
         if !self.sessions.read().await.contains_key(session_id) {
             anyhow::bail!("that session is no longer running on this computer");
         }

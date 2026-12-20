@@ -383,7 +383,7 @@ pub fn dump_to_file() -> std::io::Result<PathBuf> {
 
 /// Return the most recent frame capture.
 pub fn latest_frame() -> Option<FrameCapture> {
-    let buffer = get_frame_buffer().lock().ok()?;
+    let buffer = FRAME_BUFFER.get()?.lock().ok()?;
     buffer.frames.back().cloned()
 }
 
@@ -408,7 +408,9 @@ fn estimate_json_bytes<T: Serialize>(value: &T) -> usize {
 }
 
 pub fn debug_memory_profile() -> VisualDebugMemoryProfile {
-    let Ok(buffer) = get_frame_buffer().lock() else {
+    // Reading diagnostics must not allocate the capture ring when visual
+    // debugging has never collected a frame.
+    let Some(buffer) = FRAME_BUFFER.get().and_then(|buffer| buffer.lock().ok()) else {
         return VisualDebugMemoryProfile {
             enabled: is_enabled(),
             overlay_enabled: overlay_enabled(),

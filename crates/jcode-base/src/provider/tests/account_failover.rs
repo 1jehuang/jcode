@@ -57,35 +57,13 @@ impl Provider for AccountRoutingStreamProvider {
 
 struct AccountRoutingFixtureCleanup;
 
-struct RemoteQuotaCleanup;
-
-impl Drop for RemoteQuotaCleanup {
-    fn drop(&mut self) {
-        crate::usage::clear_remote_account_usage();
-    }
-}
-
-fn exhausted_account_snapshot(label: &str) -> jcode_protocol::AccountUsageSnapshot {
-    serde_json::from_value(serde_json::json!({
-        "label": label,
-        "exhausted": true,
-        "five_hour_ratio": 1.0,
-        "resets_at": "2999-01-01T00:00:00Z"
-    }))
-    .unwrap()
-}
-
 #[test]
 fn account_router_skips_known_exhausted_alternates_without_runtime_errors() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _guard = runtime.enter();
         let (provider, _, _cleanup) = account_routing_fixture(&[]);
-        let _quota_cleanup = RemoteQuotaCleanup;
-        crate::usage::set_remote_account_usage(
-            vec![],
-            vec![exhausted_account_snapshot("openai-fox")],
-        );
+        let _quota = exhausted_login("openai-fox");
         assert_eq!(
             MultiProvider::same_provider_account_candidates(ActiveProvider::OpenAI),
             vec!["openai-panda".to_string()]
@@ -101,11 +79,7 @@ fn bound_account_router_checks_known_quota_before_sending_in_both_modes() {
             for split in [false, true] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
                 bind_fixture_account(&provider, &attempts, "openai-otter", &[]);
-                let _quota_cleanup = RemoteQuotaCleanup;
-                crate::usage::set_remote_account_usage(
-                    vec![],
-                    vec![exhausted_account_snapshot("openai-otter")],
-                );
+                let _quota = exhausted_login("openai-otter");
                 let result = if split {
                     provider
                         .complete_split(&[], &[], "static", "dynamic", None)
@@ -445,6 +419,7 @@ fn account_router_api_key_limit_does_not_rotate_or_poison_oauth_accounts() {
 }
 
 struct BoundAccountRoutingProvider {
+    model: &'static str,
     attempts: Arc<Mutex<Vec<String>>>,
     failures: HashMap<String, String>,
     label: Mutex<String>,
@@ -465,7 +440,10 @@ impl Provider for BoundAccountRoutingProvider {
             CredentialMode::OAuth,
             "Auto would spend API credits after OAuth failure"
         );
-        let label = self.label.lock().unwrap().clone();
+        let label = self
+            .oauth_account_label()
+            .or_else(|| self.implicit_oauth_account_label())
+            .unwrap();
         self.attempts.lock().unwrap().push(label.clone());
         let event = match self.failures.get(&label) {
             Some(error) => Err(anyhow!("{error}")),
@@ -479,19 +457,27 @@ impl Provider for BoundAccountRoutingProvider {
         "OpenAI"
     }
     fn model(&self) -> String {
-        "gpt-5.4".into()
+        self.model.into()
     }
     fn credential_mode(&self) -> CredentialMode {
         *self.mode.lock().unwrap()
     }
     fn oauth_account_label(&self) -> Option<String> {
-        Some(self.label.lock().unwrap().clone())
+        let label = self.label.lock().unwrap();
+        (!label.is_empty()).then(|| label.clone())
+    }
+    fn implicit_oauth_account_label(&self) -> Option<String> {
+        if self.model.starts_with("claude") {
+            auth::claude::active_account_label()
+        } else {
+            auth::codex::active_account_label()
+        }
     }
     fn context_window(&self) -> usize {
         1024
     }
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
-        *self.label.lock().unwrap() = label.unwrap().to_owned();
+        *self.label.lock().unwrap() = label.unwrap_or_default().to_owned();
         Ok(())
     }
     fn set_credential_mode(&self, mode: CredentialMode) -> Result<()> {
@@ -503,6 +489,7 @@ impl Provider for BoundAccountRoutingProvider {
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
+            model: self.model,
             attempts: self.attempts.clone(),
             failures: self.failures.clone(),
             label: Mutex::new(self.label.lock().unwrap().clone()),
@@ -518,6 +505,7 @@ fn bind_fixture_account(
     failures: &[(&str, &str)],
 ) {
     *provider.openai.write().unwrap() = Some(Arc::new(BoundAccountRoutingProvider {
+        model: "gpt-5.4",
         attempts: attempts.clone(),
         failures: failures
             .iter()
@@ -614,6 +602,7 @@ fn auto_subscription_failure_is_pinned_before_any_api_spending() {
             pool.excluded.push("openai-api".into());
             pool.save().unwrap();
             let original = Arc::new(BoundAccountRoutingProvider {
+                model: "gpt-5.4",
                 attempts: attempts.clone(),
                 failures: [("openai-otter".into(), "401 OAuth refresh rejected".into())].into(),
                 label: Mutex::new("unbound".into()),
@@ -647,6 +636,8 @@ fn auto_subscription_failure_is_pinned_before_any_api_spending() {
     });
 }
 
+include!("first_hop.rs");
+
 #[test]
 fn auto_initial_account_skips_known_quota_before_sending_in_both_modes() {
     with_clean_provider_test_env(|| {
@@ -655,11 +646,7 @@ fn auto_initial_account_skips_known_quota_before_sending_in_both_modes() {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
                 bind_fixture_account(&provider, &attempts, "unbound", &[]);
                 provider.openai_provider().unwrap().set_credential_mode(CredentialMode::Auto).unwrap();
-                let _quota_cleanup = RemoteQuotaCleanup;
-                crate::usage::set_remote_account_usage(vec![], vec![
-                    exhausted_account_snapshot("openai-otter"),
-                    exhausted_account_snapshot("openai-fox"),
-                ]);
+                let _quota = [exhausted_login("openai-otter"), exhausted_login("openai-fox")];
                 assert!(models::provider_unavailability_detail_for_account_label(
                     "openai", Some("openai-otter")
                 ).is_none(), "quota is known without a prior request failure");
@@ -707,22 +694,25 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         };
         pool.save().unwrap();
         let original = Arc::new(BoundAccountRoutingProvider {
+            model: "claude-sonnet-4-6",
             attempts,
             failures: HashMap::new(),
             label: Mutex::new("unbound".into()),
             mode: Mutex::new(CredentialMode::Auto),
         });
         *provider.anthropic.write().unwrap() = Some(original.clone());
-        let _quota_cleanup = RemoteQuotaCleanup;
-        crate::usage::set_remote_account_usage(
-            vec![serde_json::from_value(serde_json::json!({
-                "label": "claude-1", "exhausted": false,
-                "five_hour_ratio": 0.1, "seven_day_ratio": 1.0,
-                "resets_at": "2999-01-01T00:00:00Z"
-            }))
-            .unwrap()],
-            vec![],
-        );
+        let _quota = LoginQuota("claude-1");
+        let reset = (chrono::Utc::now().timestamp() + 7200).to_string();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in [
+            ("anthropic-ratelimit-unified-5h-utilization", "0.1"),
+            ("anthropic-ratelimit-unified-7d-utilization", "1"),
+            ("anthropic-ratelimit-unified-5h-reset", reset.as_str()),
+            ("anthropic-ratelimit-unified-7d-reset", reset.as_str()),
+        ] {
+            headers.insert(name, value.parse().unwrap());
+        }
+        crate::usage::record_anthropic_response_limits("access", Some("claude-1"), &headers);
         provider
             .bind_auto_account_for_request(ActiveProvider::Claude)
             .unwrap();
@@ -737,6 +727,19 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             Some("claude-1")
         );
         assert_eq!(original.credential_mode(), CredentialMode::Auto);
+        original.set_credential_mode(CredentialMode::OAuth).unwrap();
+        original.set_oauth_account(None).unwrap();
+        *provider.anthropic.write().unwrap() = Some(original.clone());
+        provider
+            .bind_auto_account_for_request(ActiveProvider::Claude)
+            .unwrap();
+        assert_eq!(
+            provider
+                .selected_account_for_provider(ActiveProvider::Claude)
+                .as_deref(),
+            Some("claude-2")
+        );
+        assert_eq!(original.oauth_account_label(), None);
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
     });
 }
@@ -746,7 +749,14 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _guard = runtime.enter();
-        for case in ["pinned", "api", "disabled", "no-ready", "excluded-targets"] {
+        for case in [
+            "pinned",
+            "api",
+            "disabled",
+            "no-ready",
+            "excluded-targets",
+            "excluded-source",
+        ] {
             crate::env::set_var(
                 "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
                 if case == "disabled" { "false" } else { "true" },
@@ -761,22 +771,21 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
                     _ => CredentialMode::Auto,
                 })
                 .unwrap();
-            let _quota_cleanup = RemoteQuotaCleanup;
-            let mut snapshots = vec![exhausted_account_snapshot("openai-otter")];
+            let mut _quota = vec![exhausted_login("openai-otter")];
             if case == "no-ready" {
-                snapshots.extend([
-                    exhausted_account_snapshot("openai-fox"),
-                    exhausted_account_snapshot("openai-panda"),
-                ]);
+                _quota.extend([exhausted_login("openai-fox"), exhausted_login("openai-panda")]);
             }
-            crate::usage::set_remote_account_usage(vec![], snapshots);
             let mut pool = crate::auth::account_pool::AccountPool::load();
             pool.excluded.push("openai-api".into());
+            if case == "excluded-source" {
+                pool.excluded.push("openai:openai-otter".into());
+            }
             if case == "excluded-targets" {
                 pool.members.retain(|member| {
                     !matches!(member.as_str(), "openai:openai-fox" | "openai:openai-panda")
                 });
-                pool.excluded.extend(["openai:openai-fox".into(), "openai:openai-panda".into()]);
+                pool.excluded
+                    .extend(["openai:openai-fox".into(), "openai:openai-panda".into()]);
             }
             pool.save().unwrap();
             provider
@@ -881,6 +890,9 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
             use futures::StreamExt;
+            // A recovered earlier pool member is eligible too. Give the intended
+            // alternative actual headroom rather than assuming cyclic slot order.
+            let _quota = reported_usage("openai-panda", 0.2, 0.3);
             for split in [false, true] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
                 bind_fixture_account(

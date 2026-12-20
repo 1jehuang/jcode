@@ -218,6 +218,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
     // not be shadowed by the legacy `set_model` compatibility path.
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 7,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -235,6 +236,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
         id,
         selection,
         automatic_failover,
+        retry_failed_input,
     } = decoded
     else {
         return Err(anyhow!(
@@ -242,6 +244,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
         ));
     };
     assert!(!automatic_failover);
+    assert!(!retry_failed_input);
     assert_eq!(id, 7);
     assert_eq!(selection.model, "gpt-5.5");
     Ok(())
@@ -251,6 +254,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
 fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 8,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -270,6 +274,7 @@ fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
         id,
         selection,
         automatic_failover,
+        ..
     } = decoded
     else {
         return Err(anyhow!("expected Jcode SetRoute, got {decoded:?}"));
@@ -286,7 +291,7 @@ fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
 }
 
 #[test]
-fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
+fn test_set_route_retry_markers_and_legacy_defaults() -> Result<()> {
     let selection = jcode_provider_core::RouteSelection {
         model: "gpt-6.1-sol".to_string(),
         runtime_key: jcode_provider_core::RuntimeKey::OpenAIOAuth,
@@ -298,9 +303,11 @@ fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
         id: 19,
         selection,
         automatic_failover: true,
+        retry_failed_input: false,
     };
     let mut wire = serde_json::to_value(&request)?;
     assert_eq!(wire["automatic_failover"], true);
+    assert!(wire.get("retry_failed_input").is_none());
     let Request::SetRoute {
         automatic_failover,
         selection,
@@ -312,13 +319,23 @@ fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
     assert!(automatic_failover);
     assert_eq!(selection.account_label(), Some("work"));
     wire.as_object_mut().unwrap().remove("automatic_failover");
-    let Request::SetRoute {
-        automatic_failover, ..
-    } = decode_request(&wire.to_string())?
-    else {
-        panic!("expected legacy SetRoute");
-    };
-    assert!(!automatic_failover);
+    assert!(matches!(
+        decode_request(&wire.to_string())?,
+        Request::SetRoute {
+            automatic_failover: false,
+            retry_failed_input: false,
+            ..
+        }
+    ));
+    wire["retry_failed_input"] = true.into();
+    assert!(matches!(
+        decode_request(&wire.to_string())?,
+        Request::SetRoute {
+            automatic_failover: false,
+            retry_failed_input: true,
+            ..
+        }
+    ));
     Ok(())
 }
 
@@ -326,6 +343,7 @@ fn test_automatic_failover_set_route_marker_and_legacy_default() -> Result<()> {
 fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 9,
         selection: jcode_provider_core::RouteSelection {
             model: "grok-build:grok-4.6".to_string(),
@@ -345,6 +363,7 @@ fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
         id,
         selection,
         automatic_failover,
+        ..
     } = decoded
     else {
         return Err(anyhow!("expected Grok Build SetRoute, got {decoded:?}"));
@@ -364,6 +383,7 @@ fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
 fn test_unknown_runtime_key_other_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
+        retry_failed_input: false,
         id: 10,
         selection: jcode_provider_core::RouteSelection {
             model: "custom-model".to_string(),

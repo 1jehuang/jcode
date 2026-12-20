@@ -1,4 +1,6 @@
 use super::*;
+
+mod native;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
 use jcode_serverless::SecretString;
@@ -33,6 +35,7 @@ async fn account_identity_outlives_cancelled_start_but_never_crosses_tenants() -
 #[derive(Default)]
 struct Fixture {
     opens: AtomicUsize,
+    reject: std::sync::atomic::AtomicBool,
     calls: AtomicUsize,
     messages: Mutex<Vec<String>>,
     docker: bool,
@@ -45,6 +48,10 @@ impl Connector for Fixture {
         workspace: &MobileWorkspace,
         _key: Arc<PrivateKey>,
     ) -> Result<Box<dyn Stream>> {
+        ensure!(
+            !self.reject.load(Ordering::SeqCst),
+            "fixture declined admission"
+        );
         self.opens.fetch_add(1, Ordering::SeqCst);
         ensure!(workspace.directory() == "/home/jcode");
         if self.docker {
@@ -100,9 +107,9 @@ impl Provider for Fixture {
             .unwrap()
             .push(serde_json::to_string(messages)?);
         ensure!(
-            tools
-                .iter()
-                .any(|t| t.name == "env" && t.description.contains("action=start")),
+            tools.iter().any(|t| t.name == "env"
+                && t.description.contains("action=sandbox")
+                && t.input_schema["properties"]["action"]["enum"] == json!(["list", "sandbox"])),
             "missing mobile env tool"
         );
         ensure!(
@@ -121,7 +128,7 @@ impl Provider for Fixture {
                 ]}),
             )),
             3 => Some(("env", json!({"action":"list"}))),
-            4 | 5 => Some(("env", json!({"action":"start"}))),
+            4 | 5 => Some(("env", json!({"action":"sandbox"}))),
             6 => Some((
                 "bash",
                 json!({"command": "sleep 1 && printf '%s:%s' \"$(id -u)\" \"$PWD\""}),
@@ -281,8 +288,12 @@ async fn exercise(docker: bool) -> Result<()> {
     let seen = fixture.messages.lock().unwrap().clone();
     assert_eq!(seen.len(), 8);
     assert!(seen[1].contains("cold answer"));
-    assert!(seen[2].contains("action=start"));
-    assert!(seen[3].matches("action=start").count() >= 3, "{}", seen[3]);
+    assert!(seen[2].contains("action=sandbox"));
+    assert!(
+        seen[3].matches("action=sandbox").count() >= 3,
+        "{}",
+        seen[3]
+    );
     assert!(!seen[3].contains("started in background"));
     assert!(seen[4].contains("No execution environment"));
     assert!(seen[5].contains("Sandbox online"));
@@ -298,7 +309,7 @@ async fn exercise(docker: bool) -> Result<()> {
         worker::check(&scoped, "bash")
             .unwrap_err()
             .to_string()
-            .contains("action=start")
+            .contains("action=sandbox")
     );
     let history = post("cloud", json!({"req":"get_history","session_id":id}))
         .send()
@@ -315,12 +326,13 @@ async fn exercise(docker: bool) -> Result<()> {
 }
 
 #[tokio::test]
-async fn cold_chat_blocked_nested_tools_explicit_start_reuse_and_cleanup() -> Result<()> {
+async fn cold_chat_blocked_nested_tools_explicit_sandbox_reuse_and_cleanup() -> Result<()> {
     exercise(false).await
 }
 
 #[tokio::test]
 #[ignore = "requires the isolated execution guest Docker fixture"]
 async fn pinned_execution_guest_end_to_end() -> Result<()> {
-    exercise(true).await
+    exercise(true).await?;
+    native::exercise_mixed(true).await
 }

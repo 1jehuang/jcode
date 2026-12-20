@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HistoryPayloadMode {
     Full,
+    FullWithVideos,
 }
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock};
@@ -139,6 +140,7 @@ pub(super) async fn handle_get_history(
     server_name: &str,
     server_icon: &str,
     was_interrupted: Option<bool>,
+    payload_mode: HistoryPayloadMode,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -169,6 +171,7 @@ pub(super) async fn handle_get_history(
             server_icon,
             was_interrupted,
             activity,
+            payload_mode,
             supports_pdf_panels,
             supports_turn_identity,
             history_base,
@@ -196,7 +199,7 @@ pub(super) async fn handle_get_history(
         server_icon,
         was_interrupted,
         activity,
-        HistoryPayloadMode::Full,
+        payload_mode,
         true,
         supports_pdf_panels,
         supports_turn_identity,
@@ -711,6 +714,9 @@ fn infer_persisted_session_interrupted_by_reload(session_id: &str) -> bool {
 }
 
 fn session_interrupted_by_reload(session: &Session) -> bool {
+    if super::client_session::failed_user_tail(session) {
+        return false;
+    }
     let session_id = session.id.as_str();
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
     let pending_turn =
@@ -747,6 +753,7 @@ async fn send_history_from_persisted_session(
     server_icon: &str,
     was_interrupted: Option<bool>,
     activity: Option<SessionActivitySnapshot>,
+    payload_mode: HistoryPayloadMode,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -779,7 +786,10 @@ async fn send_history_from_persisted_session(
     };
     timing.stage("render");
     let token_usage_totals = session.token_usage_totals();
-    let (rendered_messages, images) = crate::session::render_messages_and_images(&session);
+    let (rendered_messages, images) = crate::session::render_messages_and_media(
+        &session,
+        payload_mode == HistoryPayloadMode::FullWithVideos,
+    );
     // Extract the small metadata fields we need, then drop the full Session
     // (including its message transcript) before building and serializing the
     // large History event, so we do not hold Session + rendered payload +
@@ -980,7 +990,14 @@ async fn send_history_with_guard(
         let provider = agent_guard.provider_handle();
 
         let history_snapshot_start = Instant::now();
-        let (messages, images) = agent_guard.get_history_and_rendered_images();
+        let (messages, images) = crate::session::render_messages_and_media(
+            agent_guard.session_for_history(),
+            payload_mode == HistoryPayloadMode::FullWithVideos,
+        );
+        let messages: Vec<_> = messages
+            .into_iter()
+            .map(rendered_to_history_message)
+            .collect();
         let history_snapshot_ms = history_snapshot_start.elapsed().as_millis();
         let image_render_ms = 0;
 

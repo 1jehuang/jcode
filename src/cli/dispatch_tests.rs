@@ -214,6 +214,22 @@ fn per_run_replacement_keeps_ownership_after_local_fallback() {
     }
 }
 
+#[test]
+fn serverless_pool_replacements_are_never_owned_by_one_client() {
+    let path = std::path::Path::new("/tmp/jcode-sl-abcdef0123456789abcdef0123456789.sock");
+    for caller in [ServerLifetime::Shared, ServerLifetime::OwnedBy(42)] {
+        assert_eq!(caller.on_socket(path), ServerLifetime::ServerlessPool);
+        assert_eq!(
+            serve_subcommand_args(caller.on_socket(path)),
+            ["serve", "--temporary-server"]
+        );
+    }
+    assert!(daemon_pool::launch_provider(path).is_err());
+    assert!(!daemon_pool::is_pool_path(std::path::Path::new(
+        "jcode-sl-custom.sock"
+    )));
+}
+
 /// The shared daemon must keep its plain `serve` argv; an owned server must
 /// ask for the temporary lifecycle and name its owner, or the ephemeral server
 /// a headless `run` starts would outlive the run (#1748).

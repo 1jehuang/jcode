@@ -41,6 +41,9 @@ pub(super) async fn complete(
         };
         let hint = retry_after_from_error(&error);
         let transient = retryable_preflight(&error);
+        if jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(&error).is_some() {
+            return Err(error);
+        }
         if !transient
             && !should_retry_recoverable_rate_limit(&error.to_string(), hint, retry_rate_limits)
         {
@@ -197,7 +200,9 @@ pub(super) fn sanitized_error(
     let message = redact(&format!("{error:#}"));
     let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)
         .map(jcode_provider_core::retry_after::RetryAfter::from_duration);
-    let error = jcode_provider_core::retry_after::error_with_retry_after(message.clone(), retry);
+    let quota = jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(&error);
+    let error =
+        jcode_provider_core::retry_after::error_with_provider_timing(message.clone(), retry, quota);
     if transport {
         error.context(NativeTransportFailure(message))
     } else {

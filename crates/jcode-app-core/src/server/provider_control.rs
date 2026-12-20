@@ -244,7 +244,25 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
     let Some(route) = AuthRoute::parse_explicit_credential_prefix(base) else {
         return false;
     };
-    if provider.active_resolved_credential() != Some(route.resolved_credential()) {
+    let bound = provider.oauth_account_label();
+    // A quota rejection can arrive before the gateway identifies any serving
+    // account. In that case the selected subscription is still the source of
+    // the request, but is NOT evidence of who served it. Keep this fallback
+    // local to the consent check and never infer a login from the local CLI.
+    let credential = provider.active_resolved_credential().or_else(|| {
+        if route.mode.is_subscription()
+            && (label.is_none() || provider.automatic_account_failover())
+            && label == bound.as_deref()
+            && provider.active_route_api_method().as_deref() == Some(method)
+            && provider.serving_account_key().is_none()
+            && provider.serving_auth_method().is_none()
+        {
+            provider.active_explicit_credential()
+        } else {
+            None
+        }
+    });
+    if credential != Some(route.resolved_credential()) {
         return false;
     }
     let pool = AccountPool::load();
@@ -253,7 +271,6 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
             .is_some_and(|key| pool.is_member(&key, false));
     }
     let family = route.provider.bare_model_prefix();
-    let bound = provider.oauth_account_label();
     if label.zip(bound.as_deref()).is_some_and(|(a, b)| a != b) {
         return false;
     }

@@ -19,6 +19,7 @@ mod cancellation;
 pub mod client_view;
 pub mod conversation;
 mod credential_lifecycle;
+pub mod daemon_pool;
 use credential_lifecycle::reupload_local_vault;
 pub use credential_lifecycle::{exchange_grant, exchange_grant_with_routing};
 mod exact_route;
@@ -92,6 +93,8 @@ fn runtime_arg_for(runtime: Option<&str>) -> &'static str {
 /// spawn, must not pick up serverless state from whatever launched them.
 pub const SERVERLESS_SESSION_ENV: &[&str] = &[
     SERVERLESS_RUNTIME_ENV,
+    daemon_pool::SOCKET_ENV,
+    daemon_pool::PROVIDER_ENV,
     SERVERLESS_GRANT_ENV,
     SERVERLESS_PROVIDER_ENV,
     SERVERLESS_TENANT_ENV,
@@ -523,17 +526,19 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .progress(p, &local_session);
-                    for event in events {
+                    for mut event in events {
                         if let (
                             Some(fwd),
                             StreamEvent::SoftInterruptRelayed {
                                 content,
                                 display_role,
                                 client_ids,
+                                local_attachments,
                             },
-                        ) = (&interleaves_fwd, &event)
+                        ) = (&interleaves_fwd, &mut event)
                         {
-                            fwd.confirm(content, display_role.as_deref(), client_ids);
+                            local_attachments.0 =
+                                fwd.confirm(content, display_role.as_deref(), client_ids);
                         }
                         if forward_tx.send(RelayItem::Event(Ok(event))).await.is_err() {
                             return;
@@ -943,12 +948,39 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        self.fork_relay(false)
+    }
+
+    fn fork_for_new_session(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        self.fork_relay(daemon_pool::selected(&crate::server::socket_path()))
+    }
+}
+
+impl ServerlessGatewayProvider {
+    fn fork_relay(&self, fresh: bool) -> std::sync::Arc<Self> {
+        // A long-lived relay outlives changes to account availability and
+        // configured defaults. Only a new session should reselect. Resumes,
+        // active turns and helper forks must keep their exact account pin.
+        let selection = if fresh
+            && self.inference.is_none()
+            && let Some(provider) = optional_serverless_env(SERVERLESS_PROVIDER_ENV)
+        {
+            routing_catalog::initial_selection(&provider, &Self::vault_provider_keys())
+        } else {
+            self.lock_selection().clone()
+        };
         std::sync::Arc::new(Self {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
-            inference: self.inference.as_ref().map(|p| p.fork()),
+            inference: self.inference.as_ref().map(|p| {
+                if fresh {
+                    p.fork_for_new_session()
+                } else {
+                    p.fork()
+                }
+            }),
             grant_lifecycle: self.grant_lifecycle.clone(),
-            selection: std::sync::Mutex::new(self.lock_selection().clone()),
+            selection: std::sync::Mutex::new(selection),
             serving: Default::default(),
             interrupts: Default::default(),
             execution: self.execution.fork(),
@@ -1619,39 +1651,56 @@ impl InterleaveForwarder {
         queue.extend(rest);
     }
 
-    /// Mark a forwarded message as injected by the remote loop.
-    fn confirm(&self, content: &str, display_role: Option<&str>, client_ids: &[String]) {
-        use jcode_agent_runtime::SoftInterruptSource as S;
+    /// Move originals from the confirmed input to its local history event.
+    /// Gateway progress carries only the receipt, never the media bytes.
+    fn confirm(
+        &self,
+        content: &str,
+        display_role: Option<&str>,
+        client_ids: &[String],
+    ) -> Vec<(String, String)> {
+        use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptSource as S};
         let source =
             match crate::agent::Agent::relayed_display_role(content, display_role, client_ids) {
                 None => S::User,
                 Some(crate::session::StoredDisplayRole::JarvisUser) => S::JarvisUser,
-                Some(_) => return,
+                Some(_) => return Vec::new(),
             };
         let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
-        // The remote agent can merge adjacent messages with a blank line.
-        // Consume each part only once, including id-less and image-only input.
-        let mut remaining = Some(content);
-        sent.retain(|m| {
-            if display_role.is_some() && m.source != source {
-                return true;
-            }
-            let identified = m.client_id.as_ref().map(|id| client_ids.contains(id));
-            if identified == Some(false) && (display_role.is_some() || !client_ids.is_empty()) {
-                return true;
-            }
-            if let Some(suffix) = remaining.and_then(|s| s.strip_prefix(&m.content)) {
+        let same_source = |m: &SoftInterruptMessage| display_role.is_none() || m.source == source;
+        let legacy = display_role.is_none() && client_ids.is_empty();
+        // The remote loop joins adjacent captions with a blank line. Match the
+        // entire group before draining: a prefix (even an empty caption) could
+        // belong to another queued photo with no id of its own.
+        let group = (0..sent.len()).find_map(|start| {
+            let mut remaining = content;
+            let mut ids = client_ids;
+            for (index, m) in sent.iter().enumerate().skip(start) {
+                if !same_source(m) {
+                    return None;
+                }
+                if !legacy && let Some(id) = &m.client_id {
+                    ids = ids.strip_prefix(std::slice::from_ref(id))?;
+                }
+                let suffix = remaining.strip_prefix(&m.content)?;
                 if suffix.is_empty() {
-                    remaining = None;
-                    return false;
+                    return ids.is_empty().then_some(start..index + 1);
                 }
-                if let Some(rest) = suffix.strip_prefix("\n\n") {
-                    remaining = Some(rest);
-                    return false;
-                }
+                remaining = suffix.strip_prefix("\n\n")?;
             }
-            identified != Some(true)
+            None
         });
+        if let Some(group) = group {
+            return sent.drain(group).flat_map(|m| m.images).collect();
+        }
+        // If the gateway also injected input from elsewhere, only explicit
+        // caller ids can safely identify our contribution to the receipt.
+        let mut ids: std::collections::HashSet<_> = client_ids.iter().collect();
+        sent.extract_if(.., |m| {
+            same_source(m) && m.client_id.as_ref().is_some_and(|id| ids.remove(id))
+        })
+        .flat_map(|m| m.images)
+        .collect()
     }
 
     fn restore_unconfirmed(&self) {

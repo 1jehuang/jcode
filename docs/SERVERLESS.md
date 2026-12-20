@@ -6,7 +6,44 @@ workers on demand on a single trusted Docker host. It is not a production pool o
 a migration of existing customers. The November measurements and AWS microVM
 design below give historical context and the direction for the managed service.
 
-## Direct mobile Cloud chats
+## Choosing an execution environment
+
+The agent runs on the serverless gateway, with or without a workspace. Opening
+a chat, reading history, listing environments, or attempting a workspace tool
+**never provisions a sandbox**. Keep using the connected laptop unless the
+user asks for isolation. If a task needs a workspace and no suitable device
+is available, the agent can choose a sandbox in the same authorized chat.
+
+| `env` tool arguments | Effect |
+| --- | --- |
+| `action=list` | Show available environments and the current selection. |
+| `action=sandbox operation=status` | Check this chat's sandbox without starting it or extending its idle timer. |
+| `action=sandbox` | Connect or reuse the account sandbox and select it. `operation=connect` is the default. |
+| `action=sandbox operation=release` | Disconnect this chat's idle channel. Refuse while work is pending. Other chats keep their channels. |
+| `action=switch name=laptop` | Return to a connected device by its listed name. Device sessions also support `action=wait`. |
+
+Call `env` separately to change environments, then check the result before
+running workspace tools. No files or checkout are copied. A selected sandbox
+stays selected across turns and reconnects, even if admission fails, access
+expires, or the channel closes. Workspace tools then fail without running on
+the laptop or gateway. Explicitly reconnect or switch to a device. Retry only
+calls known not to have run, never a command with an unknown outcome.
+
+### Native serverless chats
+
+On a streaming gateway advertising `env.sandbox.v1`, an eligible signed-in
+native client checks enrollment with a read-only request. The initial hosted
+OpenAI or Anthropic turn opts in with the capability, a turn UUID, a tenant
+grant and a matching account bearer. The gateway verifies the account before
+running the turn. The bearer is not part of history, tool arguments, worker
+frames, checkpoints or handoff resumes. Only the workspace choice persists.
+Older clients, custom gateways and worker-provided inference do not opt in.
+The submitting device still handles its own callbacks when the sandbox is
+selected for workspace tools. A transient failure of the reverse device
+connection does not block an enrolled text chat if the gateway and account
+are reachable. Voice, video and worker inference still require their device.
+
+### Direct mobile Cloud chats
 
 For enrolled accounts, a gateway advertising `mobile.cloud.v1` serves the
 phone directly. `POST /v1/mobile/cloud` handles session operations under a
@@ -15,35 +52,36 @@ and a new turn UUID. The gateway restores committed history under the session
 lease and streams the native turn. The bearer is not saved in the transcript,
 forwarded to an execution guest, or reused for another turn.
 
-Unlike the Docker canary, **a workspace call does not start compute**.
-`env action=list` checks the current chat's connection. Cold workspace tools
-return instructions to call `env action=start` explicitly and then retry.
-This also applies to nested batches and background Bash. There is no fallback
-to the gateway filesystem, a local command pool, or a reverse-attached device.
+Direct Cloud offers `list` and `sandbox` only. Cold workspace calls, including
+nested batches and background Bash, report that no environment is attached.
+There is no fallback to a local command pool or a reverse-attached device.
 
-An explicit start can reuse a live channel or use the execution broker to
-obtain the account's sandbox. The runtime pins the guest's SSH host key and
-probes `jcode-sandbox-worker-v1` before exposing it. Each chat has a separate
-channel and working directory. The gateway drops an idle channel 60 seconds
-after the last outstanding call completes. The guest's own idle grace is 180
-seconds after disconnect, with a four-hour hard lifetime. An offline channel
-requires another explicit start. Never replay a command with an unknown result.
+### Sandbox lifetime and acceptance test
+
+Only `env action=sandbox` with the connect operation can contact the execution
+broker. The runtime pins the guest's SSH host key and probes
+`jcode-sandbox-worker-v1` before exposing it. Chats have separate channels
+but can share the account's guest and filesystem. The gateway drops an idle
+channel 60 seconds after the last outstanding call completes. The guest's
+own idle grace is 180 seconds after disconnect, with a four-hour hard lifetime.
 
 The gateway, execution image and mobile client are separate releases. Verify
 the worker-capable guest and guarded gateway before distributing the phone
 build. Keep the existing SSH relay for older clients and persistent VMs.
 To run the isolated acceptance test, use a reviewed local execution image,
-the matching backend fixture and the app-core test executable printed by Cargo:
+the matching backend fixture and the app-core test executable returned by the
+hosted build:
 
 ```sh
-cargo test --locked -p jcode-app-core --lib --no-run
+JUSTRUST_REMOTE=force justrust test --locked -p jcode-app-core --lib --no-run
 python3 -B scripts/serverless/test_sandbox.py \
   --guest ../solosystems-backend/infra/jcode-cloud/execution \
   --image "$LOCAL_GUEST_IMAGE" --binary "$APP_CORE_TEST_BINARY" --production-idle
 ```
 
-This uses a scripted provider, synthetic tenant and internal Docker bridge.
-It requires no production account, sandbox admission or model request.
+This exercises both direct Cloud and laptop-connected routing using a scripted
+provider, synthetic tenants and an internal Docker bridge. It requires no
+production account, sandbox admission or model request.
 
 ## Goal
 
@@ -306,6 +344,8 @@ root session, not a workstation daemon. A worker requires a live attached device
 and stays pinned to that named environment across reconnects. It inherits the
 provider route, runs with a restricted tool set, and consumes the same tenant's
 session-hour allowance. At most eight workers per tenant per gateway run at once.
+Completed, failed and stopped workers remain available for status and reports.
+They do not count against capacity, and there is no lifetime worker count limit.
 Only the coordinator can spawn, stop and wait. List, status and direct messages
 are room-local. Cross-room targeting, model overrides and nested spawn are not
 supported. A hosted spawn also inherits the attached workspace. Omit `model`
@@ -351,9 +391,11 @@ external side effects.
 
 ### Reconnecting before the first submission
 
-If a native client's worker attachment, health check, or read-only grant
-renewal hits a transient connection failure, the client keeps the original
-turn locally for up to five minutes. A link or route change (`ip monitor` on
+If a native client's required worker attachment, health check, or read-only
+grant renewal hits a transient connection failure, the client keeps the original
+turn locally for up to five minutes. For enrolled text chat the device is optional:
+if only the reverse channel is down, the verified turn can proceed without a
+workspace. A link or route change (`ip monitor` on
 Linux, `route -n monitor` on macOS) wakes the client to check the configured
 gateway's `/health` and required capabilities immediately. An event is a
 hint, not proof of recovery. Bursts are coalesced, and the next fallback

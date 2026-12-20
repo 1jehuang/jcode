@@ -567,6 +567,7 @@ impl LiveRelay {
                         content,
                         display_role,
                         client_ids,
+                        local_attachments: Default::default(),
                     });
                 }
             }

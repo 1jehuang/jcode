@@ -32,6 +32,33 @@ use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
+/// A failed live turn ends with a display-only error, not a provider message.
+/// An idle reload must not treat that user row as permission to try again,
+/// including after a later system notice acknowledging an account change.
+pub(super) fn failed_user_tail(session: &crate::session::Session) -> bool {
+    let Some(message) = session.messages.last() else {
+        return false;
+    };
+    if message.role != crate::message::Role::User || message.has_context_display_role() {
+        return false;
+    }
+    let Some(sent) = message.timestamp else {
+        return false;
+    };
+    // Tool results also have the user role. A plain tool tail can need a
+    // continuation, but not when the gateway explicitly stopped after work.
+    let tool_tail = message
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
+    session.replay_events.iter().rev().any(|event| {
+        event.timestamp >= sent
+            && matches!(&event.kind,
+                crate::session::StoredReplayEventKind::DisplayMessage { role, title: None, content }
+                    if role == "error" && (!tool_tail || crate::network_retry::committed_hosted_quota_error(content)))
+    })
+}
+
 pub(super) fn pending_at_reload(id: &str, last: Option<&crate::session::StoredMessage>) -> bool {
     let Some(m) = last else { return false };
     match m.role {
@@ -73,6 +100,9 @@ pub(super) fn restored_session_was_interrupted(
     previous_status: &crate::session::SessionStatus,
     agent: &Agent,
 ) -> bool {
+    if failed_user_tail(agent.session_for_history()) {
+        return false;
+    }
     let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
     let pending_turn = pending_at_reload(session_id, agent.messages().last());
     let closed_pending_turn_during_reload =
@@ -120,6 +150,16 @@ pub(super) fn persist_new_execution_session(agent: &mut Agent) -> Result<()> {
         super::run_blocking_io(|| agent.persist_session_now())?;
     }
     Ok(())
+}
+
+// Retire the old SDK owner before publishing the new session to this client.
+// Once History or Done is visible, a peer can immediately start a turn on
+// the old session. It must not enqueue callbacks to the switched connection.
+fn switch_client_session(current: &mut String, connection: &str, target: &str) {
+    if current != target {
+        drop(crate::tool::sdk::ConnectionGuard(connection.to_owned()));
+        target.clone_into(current);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -344,7 +384,7 @@ pub(super) async fn handle_clear_session(
     )
     .await;
 
-    *client_session_id = new_id.clone();
+    switch_client_session(client_session_id, client_connection_id, &new_id);
     {
         let mut connections = client_connections.write().await;
         if let Some(info) = connections.get_mut(client_connection_id) {
@@ -1478,7 +1518,7 @@ pub(super) async fn handle_resume_session(
             registry.register_selfdev_tools().await;
         }
 
-        *client_session_id = session_id.clone();
+        switch_client_session(client_session_id, client_connection_id, &session_id);
 
         send_resume_todos(&session_id, writer).await?;
         handle_get_history(
@@ -1494,6 +1534,7 @@ pub(super) async fn handle_resume_session(
             server_name,
             server_icon,
             None,
+            super::client_state::HistoryPayloadMode::Full,
             supports_pdf_panels,
             supports_turn_identity,
             history_base,
@@ -1740,7 +1781,7 @@ pub(super) async fn handle_resume_session(
                 )
             };
             let old_session_id = client_session_id.clone();
-            *client_session_id = session_id.clone();
+            switch_client_session(client_session_id, client_connection_id, &session_id);
             let attach_start = Instant::now();
             let mut attach_laps: Vec<(&'static str, u128)> = Vec::new();
             let mut attach_lap = Instant::now();
@@ -1957,6 +1998,7 @@ pub(super) async fn handle_resume_session(
                     server_name,
                     server_icon,
                     Some(was_interrupted),
+                    super::client_state::HistoryPayloadMode::Full,
                     supports_pdf_panels,
                     supports_turn_identity,
                     history_base,

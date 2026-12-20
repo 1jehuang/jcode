@@ -70,6 +70,8 @@ impl Host for RegistryHost {
                 Value::Object(map) => Value::Object(map),
                 other => return Err(format!("arguments must be an object, got {other}")),
             };
+            super::env::check_subcall(&ctx.session_id, &name, &args)
+                .map_err(|error| error.to_string())?;
             let n = {
                 let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
                 if state.stopped {

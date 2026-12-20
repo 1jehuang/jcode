@@ -13,7 +13,7 @@
 
 <p>
   <strong>High-performance coding agents.</strong><br>
-  Run dozens of agents in parallel without melting your machine. More agents, less RAM, no lag.
+  Run agents in parallel with one shared background process.
 </p>
 
 [![Last Commit](https://img.shields.io/github/last-commit/1jehuang/jcode/master?style=flat-square&logo=github)](https://github.com/1jehuang/jcode/commits/master)
@@ -76,7 +76,29 @@ Already on a recent build? You can also run `jcode update --prerelease` (or `/up
 
 </div>
 
-### RAM per additional session (headless)
+### RAM per additional session
+
+Ten headless sessions used **62.02 MiB total** in our five-turn scripted test on December 20, 2026. The median cost per additional session fell from 1.41 MiB to **0.67 MiB**.
+
+| Workload | Total, 1 session | Total, 10 sessions | Extra, before | Extra, after |
+|:--|--:|--:|--:|--:|
+| Headless, five turns | 56.09 MiB | 62.02 MiB | 1.41 MiB | **0.67 MiB** |
+| Local terminal, five turns | 94.25 MiB | 159.09 MiB | 8.89 MiB | **7.21 MiB** |
+| Fresh local terminal | 86.12 MiB | 145.01 MiB | 7.49 MiB | **6.55 MiB** |
+| Fresh serverless terminal | 84.00 MiB | 148.90 MiB | 8.01 MiB | **7.19 MiB** |
+
+Both totals are for the optimized build and include its shared daemon. Each value is the median of five runs on Linux. “Extra” is **(PSS for 10 − PSS for 1) ÷ 9** per run, where PSS is proportional set size.
+
+Five-turn sessions used scripted model replies and real tools. Fresh terminals accepted input but ran no turns. Serverless counts client-side memory only.
+
+[Method and reproduction steps](docs/benchmarks/session-pss-2026-12-20.md) · [Raw measurements (KiB)](docs/benchmarks/session-pss-2026-12-20.csv) · [Chart](https://jcode.sh/#benchmarks)
+
+<details>
+<summary>October 21, 2026 snapshot: comparison with other tools</summary>
+
+The earlier headless comparison used live models. The scripted December test compared two jcode builds only.
+
+#### Headless RAM
 
 | Tool | First session | Each additional session | Comparison (additional) |
 |---|---|---|---|
@@ -86,9 +108,9 @@ Already on a recent build? You can also run `jcode update --prerelease` (or `/up
 | **Claude Code** | 272.9 MB | ~169.3 MB | **51.3× more RAM** |
 | **Codex CLI** | 398.6 MB | ~194.1 MB | **58.8× more RAM** |
 
-[Reproduce](scripts/bench_headless_memory.py).
+[Original headless benchmark](https://github.com/1jehuang/jcode/blob/e168c36cd92d9eadee3cd5386392920a1f393e49/scripts/bench_headless_memory.py).
 
-### Time to first input
+#### Time to first input
 
 Time until typed text appears on screen, across 10 interactive launches.
 
@@ -100,7 +122,7 @@ Time until typed text appears on screen, across 10 interactive launches.
 | **OpenCode** | 1047.9 ms | **54.9× slower** |
 | **Claude Code** | 3512.8 ms | **183.9× slower** |
 
-Full numbers on [jcode.sh](https://jcode.sh).
+</details>
 
 <div align="center">
 

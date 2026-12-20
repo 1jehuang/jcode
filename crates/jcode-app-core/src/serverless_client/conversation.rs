@@ -10,13 +10,19 @@ pub(super) enum ProgressMode {
     LegacyPoll,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TurnSupport {
+    pub progress: ProgressMode,
+    pub sandbox: bool,
+}
+
 /// Old gateways accept unknown JSON fields and would silently drop history.
 /// Check on every native turn, including after a runtime downgrade/reconnect.
 pub(super) async fn require_context_support(
     gateway_url: &str,
     context: Option<&TurnContext>,
     worker_inference: bool,
-) -> Result<ProgressMode> {
+) -> Result<TurnSupport> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
     let response = super::build_http_client(gateway_url)?
         .get(&url)
@@ -24,25 +30,26 @@ pub(super) async fn require_context_support(
         .send()
         .await?
         .error_for_status()?;
+    let direct = response.status() == reqwest::StatusCode::OK && response.url().as_str() == url;
     let health: serde_json::Value = response.json().await?;
-    check_context_support(&health, context, worker_inference)?;
-    Ok(
-        if health["capabilities"].as_array().is_some_and(|caps| {
-            caps.iter()
-                .any(|cap| cap == jcode_serverless::gateway::CAP_TURN_STREAM_V1)
-        }) {
-            ProgressMode::Stream
-        } else {
-            ProgressMode::LegacyPoll
-        },
-    )
+    let mut support = check_context_support(&health, context, worker_inference)?;
+    support.sandbox &= direct;
+    Ok(support)
+}
+
+pub(super) fn has_video(c: &TurnContext) -> bool {
+    c.current_message.iter().chain(&c.history).any(|message| {
+        message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
+    })
 }
 
 fn check_context_support(
     health: &serde_json::Value,
     context: Option<&TurnContext>,
     worker_inference: bool,
-) -> Result<()> {
+) -> Result<TurnSupport> {
     let mut required = vec![
         jcode_serverless::gateway::CAP_TURN_CONTEXT_V1,
         jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
@@ -62,28 +69,32 @@ fn check_context_support(
     if context.is_some_and(|c| c.allow_account_failover || c.reasoning_effort.is_some()) {
         required.push(jcode_serverless::gateway::CAP_TURN_CONTROLS_V1);
     }
-    if let Some(c) = context
-        && c.current_message.iter().chain(&c.history).any(|message| {
-            message["content"]
-                .as_array()
-                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
-        })
-    {
+    if context.is_some_and(has_video) {
         required.push(jcode_serverless::gateway::CAP_VIDEO_INPUT_V1);
     }
+    let capabilities = health["capabilities"].as_array();
+    let offers = |name: &str| {
+        capabilities.is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(name)))
+    };
     for required in required {
         ensure!(
-            health["capabilities"]
-                .as_array()
-                .is_some_and(|capabilities| {
-                    capabilities
-                        .iter()
-                        .any(|capability| capability.as_str() == Some(required))
-                }),
+            offers(required),
             "Serverless gateway does not support required capability ({required}). Upgrade the runtime before retrying. No inference request was sent."
         );
     }
-    Ok(())
+    let streaming = offers(jcode_serverless::gateway::CAP_TURN_STREAM_V1);
+    Ok(TurnSupport {
+        progress: if streaming {
+            ProgressMode::Stream
+        } else {
+            ProgressMode::LegacyPoll
+        },
+        // Optional only. A downgrade must still be able to run ordinary chat.
+        sandbox: streaming
+            && !worker_inference
+            && capabilities.is_some_and(|caps| caps.iter().all(serde_json::Value::is_string))
+            && offers(jcode_serverless::gateway::CAP_ENV_SANDBOX_V1),
+    })
 }
 
 pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnContext)> {
@@ -135,6 +146,40 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_is_optional_and_requires_an_exact_streaming_gateway_capability() {
+        use serde_json::json;
+        let mut health =
+            json!({"capabilities":["turn_context.v1", "turns.cancel.v1", "turns.stream.v1"]});
+        let ordinary = check_context_support(&health, None, false).unwrap();
+        assert_eq!(ordinary.progress, ProgressMode::Stream);
+        assert!(!ordinary.sandbox);
+        health["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(null));
+        for cap in [
+            json!("env.sandbox.v10"),
+            json!("ENV.SANDBOX.V1"),
+            json!(["env.sandbox.v1"]),
+            json!(null),
+        ] {
+            health["capabilities"][3] = cap;
+            assert!(!check_context_support(&health, None, false).unwrap().sandbox);
+        }
+        health["capabilities"][3] = json!("env.sandbox.v1");
+        assert!(check_context_support(&health, None, false).unwrap().sandbox);
+        health["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("worker_inference.v1"));
+        assert!(!check_context_support(&health, None, true).unwrap().sandbox);
+        health["capabilities"][2] = json!("turns.progress.v1");
+        let legacy = check_context_support(&health, None, false).unwrap();
+        assert_eq!(legacy.progress, ProgressMode::LegacyPoll);
+        assert!(!legacy.sandbox);
+    }
 
     #[test]
     fn structured_roles_tools_and_attachments_are_not_flattened() {

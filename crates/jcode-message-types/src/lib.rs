@@ -44,6 +44,22 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    /// Match the exact provider-visible definition, including nested schema
+    /// order and signed zero, without serializing the schema a second time.
+    pub fn same_definition(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            description,
+            input_schema,
+            defer_loading,
+        } = self;
+        name == &other.name
+            && description == &other.description
+            && *defer_loading == other.defer_loading
+            && input_schema == &other.input_schema
+            && shared_content::same_json_representation(input_schema, &other.input_schema)
+    }
+
     /// Construct an eagerly loaded definition.
     pub fn new(
         name: impl Into<String>,
@@ -822,6 +838,18 @@ pub enum ServingAuth {
     Unknown,
 }
 
+/// Originals held by the submitting relay, never part of a gateway receipt.
+#[derive(Clone, Default)]
+pub struct RelayedAttachments(pub Vec<(String, String)>);
+
+impl std::fmt::Debug for RelayedAttachments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RelayedAttachments")
+            .field(&self.0.len())
+            .finish()
+    }
+}
+
 /// Streaming event from provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
@@ -834,6 +862,8 @@ pub enum StreamEvent {
         display_role: Option<String>,
         #[serde(default)]
         client_ids: Vec<String>,
+        #[serde(skip)]
+        local_attachments: RelayedAttachments,
     },
     /// Correct a completed message using late provider metadata. Only replace
     /// an exact trailing match, preserving earlier messages in the response.

@@ -8,6 +8,9 @@ use crate::mobile_runner::{LiveSession, LocalSessionHost};
 #[path = "mobile_actions_tests.rs"]
 mod actions;
 
+#[path = "mobile_quota_tests.rs"]
+mod quota;
+
 struct Fixture<P = StreamingMockProvider> {
     host: DaemonSessions,
     agent: Arc<Mutex<Agent>>,

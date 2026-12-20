@@ -301,6 +301,24 @@ where
         &mut self.buffers[self.current]
     }
 
+    /// ratatui-jcode: read the diff baseline. After a successful [`Self::draw`]
+    /// this is the completed frame, including subsequent [`Self::draw_retained_cell`]
+    /// patches. Clearing, resizing or swapping buffers changes the baseline.
+    pub const fn previous_buffer(&self) -> &Buffer {
+        &self.buffers[1 - self.current]
+    }
+
+    /// ratatui-jcode: borrow the working buffer and read-only diff baseline
+    /// together so partial renders can seed the former without a third buffer.
+    pub fn current_and_previous_buffers(&mut self) -> (&mut Buffer, &Buffer) {
+        let [first, second] = &mut self.buffers;
+        if self.current == 0 {
+            (first, second)
+        } else {
+            (second, first)
+        }
+    }
+
     /// Gets the backend
     pub const fn backend(&self) -> &B {
         &self.backend

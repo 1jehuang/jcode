@@ -1,7 +1,7 @@
-//! A TUI account switch is two requests: SetRoute, then the original Message.
+//! A TUI account retry is two requests: SetRoute, then the original Message.
 //! The daemon already saved the input before it learned the account was spent.
-//! Only reuse it across this connection's automatic switch, never deduplicate
-//! ordinary repeated prompts by text or by the client's recyclable request ID.
+//! Only reuse it for this connection's automatic retry or accepted fallback
+//! offer, never for ordinary repeated prompts or recycled request IDs.
 use super::{Agent, ProcessingMessage};
 use crate::provider::RouteSelection;
 use sha2::{Digest, Sha256};
@@ -46,8 +46,8 @@ fn fingerprint(message: &ProcessingMessage) -> [u8; 32] {
 }
 
 impl AccountRetry {
-    pub(super) fn select(&mut self, selection: &RouteSelection, automatic: bool) {
-        if automatic && self.target.is_none() {
+    pub(super) fn select(&mut self, selection: &RouteSelection, retry_failed_input: bool) {
+        if retry_failed_input && self.target.is_none() {
             self.target = Some(selection.clone());
         } else {
             *self = Self::default();
@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_an_automatic_account_retry_can_reuse_the_failed_input() -> anyhow::Result<()> {
+    async fn failed_input_reuse_requires_automatic_or_explicit_retry() -> anyhow::Result<()> {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
         let _env = [
             EnvVarGuard::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
@@ -197,6 +197,7 @@ mod tests {
         for case in [
             "automatic",
             "manual",
+            "manual_retry",
             "unrelated",
             "stale",
             "partial",
@@ -225,7 +226,10 @@ mod tests {
                 !matches!(case, "committed" | "partial")
             );
             state.select(&route, case != "manual");
-            if case != "denied" {
+            if matches!(case, "manual" | "manual_retry") {
+                agent.set_route_selection(&route)?;
+                assert!(!agent.session_for_split().allow_account_failover);
+            } else if case != "denied" {
                 agent.set_inherited_model(&route.routed_model_spec(), Some(&route.api_method))?;
             }
             if case == "stale" {
@@ -239,7 +243,11 @@ mod tests {
             if matches!(case, "stale" | "denied") {
                 assert!(retry.is_err());
             } else {
-                assert_eq!(retry?.unwrap().reuse, case == "automatic", "{case}");
+                assert_eq!(
+                    retry?.unwrap().reuse,
+                    matches!(case, "automatic" | "manual_retry"),
+                    "{case}"
+                );
             }
             assert!(!state.begin(&agent, &msg)?.unwrap().reuse);
         }

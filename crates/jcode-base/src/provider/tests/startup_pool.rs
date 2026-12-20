@@ -1,6 +1,104 @@
 use super::*;
 
 #[test]
+fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
+    use crate::usage::{
+        self, MultiAccountProviderKind::OpenAI, OpenAIUsageData, OpenAIUsageWindow,
+    };
+    const ROLE: &str = "JCODE_TEST_OPENAI_COLD_QUOTA_ROLE";
+    let run = |role: &str| {
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args(["--exact", "provider::tests::startup_pool::startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery", "--nocapture"])
+            .env(ROLE, role)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{role}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    match jcode_env::var(ROLE).as_deref() {
+        Ok(role @ ("spent" | "healthy")) => {
+            let spent = role == "spent";
+            usage::store_openai_usage(
+                "label:openai-1".into(),
+                OpenAIUsageData {
+                    five_hour: Some(OpenAIUsageWindow {
+                        name: "5-hour window".into(),
+                        usage_ratio: if spent { 1.0 } else { 0.35 },
+                        resets_at: Some("2099-01-02T03:04:05Z".into()),
+                    }),
+                    hard_limit_reached: spent,
+                    fetched_at: Some(
+                        std::time::Instant::now()
+                            - std::time::Duration::from_secs(if spent { 3600 } else { 0 }),
+                    ),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok("launch") => {
+            register_test_external_runtimes();
+            let runtime = enter_test_runtime();
+            let _guard = runtime.enter();
+            let pool = crate::auth::account_pool::AccountPool::load();
+            assert!(!usage::account_known_exhausted(OpenAI, "openai-1"));
+            let before = usage::routing_usage_generation();
+            let router = MultiProvider::new_fast();
+            assert_eq!(router.oauth_account_label().as_deref(), Some("openai-2"));
+            assert!(usage::account_known_exhausted(OpenAI, "openai-1"));
+            assert!(!usage::account_known_exhausted(OpenAI, "openai-2"));
+            assert!(usage::cached_account_usage_snapshot(OpenAI, "openai-1").is_none());
+            let hydrated = usage::routing_usage_generation();
+            assert_ne!(before, hydrated);
+            usage::hydrate_persisted_account_usage();
+            assert_eq!(hydrated, usage::routing_usage_generation());
+            assert!(usage::request_account_exhausted(OpenAI, "openai-1"));
+            run("healthy");
+            assert!(usage::account_known_exhausted(OpenAI, "openai-1"));
+            assert!(!usage::request_account_exhausted(OpenAI, "openai-1"));
+            assert_ne!(hydrated, usage::routing_usage_generation());
+            assert_eq!(
+                router
+                    .fork_for_new_session()
+                    .oauth_account_label()
+                    .as_deref(),
+                Some("openai-1")
+            );
+            assert_eq!(
+                auth::codex::active_account_label().as_deref(),
+                Some("openai-1")
+            );
+            assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
+        }
+        _ => with_clean_provider_test_env(|| {
+            for label in ["openai-1", "openai-2"] {
+                auth::codex::upsert_account_from_tokens(
+                    label,
+                    "fixture-access",
+                    "fixture-refresh",
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            auth::codex::set_active_account("openai-1").unwrap();
+            crate::config::Config::set_default_model(None, None).unwrap();
+            crate::auth::account_pool::AccountPool {
+                members: vec!["openai:openai-1".into(), "openai:openai-2".into()],
+                ..Default::default()
+            }
+            .save()
+            .unwrap();
+            run("spent");
+            run("launch");
+        }),
+    }
+}
+
+#[test]
 fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() {
     const WORKER: &str = "JCODE_TEST_COLD_QUOTA_ROUTING";
     if jcode_env::var_os(WORKER).is_none() {

@@ -31,7 +31,7 @@ impl App {
         &mut self,
         terminal: &mut DefaultTerminal,
         event_stream: &mut EventStream,
-        bus_receiver: &mut tokio::sync::broadcast::Receiver<crate::bus::BusEvent>,
+        bus_receiver: &mut crate::bus::BusReceiver,
     ) {
         local::process_turn_with_input(self, terminal, event_stream, bus_receiver).await;
     }
