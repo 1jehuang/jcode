@@ -1,0 +1,292 @@
+//! Exercise the actual HTTP header, grant, admission and checkpoint paths with a
+//! local account verifier and executor. No workspace admission or external auth.
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const TURN: &str = "/v1/sessions/room/turn";
+const BODY: &str = r#"{"prompt":"hello","provider":"openai"}"#;
+const CAPS: &str = "X-Jcode-Capabilities: turns.v1, env.sandbox.v1, turns.stream.v1\r\n";
+const ID: &str = "X-Jcode-Turn-Id: 0d360dbe-10c3-4cdd-9904-38a3852a935c\r\n";
+const AUTH: &str = "Authorization: Bearer account-canary\r\n";
+
+struct Fixture {
+    root: tempfile::TempDir,
+    gateway: ServerlessGateway,
+    signer: TenantGrantSigner,
+    checks: Arc<AtomicUsize>,
+    executed: tokio::sync::mpsc::UnboundedReceiver<(TenantContext, TurnRequest)>,
+}
+
+impl Fixture {
+    async fn start(configure: impl FnOnce(&mut GatewayHandlers)) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("sandbox-test"));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let verified = checks.clone();
+        let storage = root.path().to_owned();
+        let (tx, executed) = tokio::sync::mpsc::unbounded_channel();
+        let mut handlers = GatewayHandlers {
+            account_verifier: Some(Arc::new(move |token| {
+                verified.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    match token.as_str() {
+                        "account-canary" => TenantId::remote("alice"),
+                        "other-canary" => TenantId::remote("bob"),
+                        _ => anyhow::bail!("private verifier failure: {token}"),
+                    }
+                })
+            })),
+            turn_admission: Some(Arc::new(move |ctx, session| {
+                // Inspect the unclaimed record, not the sealed one after dispatch.
+                let bytes = ctx
+                    .store()
+                    .read_scoped(format!("sessions/{session}.checkpoint.json"))
+                    .unwrap();
+                assert!(!String::from_utf8_lossy(&bytes).contains("canary"));
+                let checkpoint: TurnCheckpoint = serde_json::from_slice(&bytes).unwrap();
+                let workspace = ctx.sandbox_workspace(&session);
+                assert!(workspace.is_none_or(MobileWorkspace::is_live));
+                assert_eq!(checkpoint.pending_dispatch.is_none(), workspace.is_some());
+                assert_eq!(
+                    scan_inflight_checkpoints(&storage).is_empty(),
+                    workspace.is_some()
+                );
+                Box::pin(async { Ok(Arc::new(()) as Arc<dyn Send + Sync>) })
+            })),
+            turn_executor: Some(Arc::new(move |ctx, session, req| {
+                assert!(
+                    ctx.sandbox_workspace(&session)
+                        .is_none_or(MobileWorkspace::is_live)
+                );
+                assert!(!format!("{ctx:?} {req:?}").contains("canary"));
+                tx.send((ctx, req)).unwrap();
+                Box::pin(async {
+                    Ok(TurnResult {
+                        response: "done".into(),
+                        context: None,
+                        usage: None,
+                        served_account: None,
+                    })
+                })
+            })),
+            ..Default::default()
+        };
+        configure(&mut handlers);
+        let gateway = ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            root.path().to_owned(),
+            "unused".into(),
+            signer.clone(),
+            handlers,
+        )
+        .await
+        .unwrap();
+        Self {
+            root,
+            gateway,
+            signer,
+            checks,
+            executed,
+        }
+    }
+
+    async fn post(&self, path: &str, provider: &str, headers: &str, body: &str) -> String {
+        let grant = self
+            .signer
+            .issue(&TenantId::remote("alice").unwrap(), provider, 60);
+        let response = http_call_with_headers(
+            self.gateway.addr(),
+            "POST",
+            path,
+            Some(grant.expose()),
+            body,
+            headers,
+        )
+        .await;
+        assert!(!response.contains("canary") && !response.contains("private verifier"));
+        response
+    }
+}
+
+#[tokio::test]
+async fn health_requires_verifier_and_executor_but_not_mobile_models() {
+    for (verify, execute) in [(false, false), (true, false), (false, true), (true, true)] {
+        let f = Fixture::start(|handlers| {
+            if !verify {
+                handlers.account_verifier = None;
+            }
+            if !execute {
+                handlers.turn_executor = None;
+            }
+        })
+        .await;
+        let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
+        assert_eq!(health.contains(CAP_ENV_SANDBOX_V1), verify && execute);
+        assert!(!health.contains(CAP_MOBILE_CLOUD_V1));
+        if !verify || !execute {
+            let reply = f
+                .post(TURN, "openai", &format!("{CAPS}{AUTH}{ID}"), BODY)
+                .await;
+            assert!(reply.starts_with("HTTP/1.1 501"), "{reply}");
+            assert_eq!(f.checks.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_authority_expires_without_replay_or_changing_device_history() {
+    let mut f = Fixture::start(|_| {}).await;
+    let headers = format!(
+        "{CAPS}{AUTH}{ID}X-Jcode-Workdir: /device\r\nX-Jcode-Handoff: v1\r\nX-Jcode-Stream-Turn: 1\r\n"
+    );
+    let body = r#"{"prompt":"hello","provider":"openai","context":{"history":[{"role":"user","content":"device history"}],"system":"device prompt"}}"#;
+    let response = f.post(TURN, "openai", &headers, body).await;
+    assert!(
+        response.contains("text/event-stream") && response.contains("done"),
+        "{response}"
+    );
+    let (ctx, request) = f.executed.try_recv().unwrap();
+    let context = request.context.unwrap();
+    assert_eq!(context.history[0]["content"], "device history");
+    assert_eq!(context.system.as_deref(), Some("device prompt"));
+    assert!(ctx.mobile_workspace("room").is_none());
+    assert!(ctx.sandbox_workspace("other").is_none());
+    let workspace = ctx.sandbox_workspace("room").unwrap();
+    assert!(!workspace.owns(&TenantId::remote("bob").unwrap(), "room"));
+    assert_eq!(workspace.tenant(), ctx.tenant_id());
+    assert_eq!(workspace.session(), "alice::room");
+    assert_eq!(workspace.session(), ctx.execution_scope("room"));
+    assert_eq!(workspace.directory(), "/home/jcode");
+    assert!(!workspace.is_live());
+    let transcript = ctx.store().read_scoped("sessions/room.json").unwrap();
+    assert!(!String::from_utf8_lossy(&transcript).contains("canary"));
+
+    // No credentials or workspace carry over to the same session. Body fields
+    // cannot substitute for an explicit header, even with a near-match token.
+    for headers in ["", "X-Jcode-Capabilities: turns.v1,env.sandbox.v10\r\n"] {
+        let response = f.post(TURN, "openai", headers, r#"{"prompt":"legacy","context":{"account_token":"account-canary","sandbox":true}}"#).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let (legacy, _) = f.executed.try_recv().unwrap();
+        assert!(legacy.sandbox_workspace("room").is_none());
+        assert_eq!(legacy.execution_scope("room"), workspace.session());
+    }
+    assert_eq!(f.checks.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn mobile_keeps_its_private_scope_and_directory() {
+    let mut f = Fixture::start(|handlers| handlers.mobile_models = Some(|_| vec![])).await;
+    let create = f
+        .post(
+            "/v1/mobile/cloud",
+            "anthropic",
+            "",
+            r#"{"req":"create_session","working_dir":"/home/jcode/project"}"#,
+        )
+        .await;
+    let created: serde_json::Value =
+        serde_json::from_str(create.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let id = created["event"]["session"]["session_id"].as_str().unwrap();
+    let body = serde_json::json!({"req":"send_message","session_id":id,"content":"hello"});
+    let turn = f
+        .post(
+            "/v1/mobile/turn",
+            "anthropic",
+            &format!("{ID}{AUTH}"),
+            &body.to_string(),
+        )
+        .await;
+    assert!(turn.starts_with("HTTP/1.1 200"), "{turn}");
+    let (ctx, _) = f.executed.try_recv().unwrap();
+    let workspace = ctx.sandbox_workspace(id).unwrap();
+    assert!(std::ptr::eq(workspace, ctx.mobile_workspace(id).unwrap()));
+    assert_eq!(workspace.session(), format!("alice::mobile::{id}"));
+    assert_eq!(workspace.session(), ctx.execution_scope(id));
+    assert_eq!(workspace.directory(), "/home/jcode/project");
+    assert!(!workspace.is_live());
+}
+
+#[tokio::test]
+async fn reject_ambiguous_or_invalid_authority_before_account_verification() {
+    let mut f = Fixture::start(|_| {}).await;
+    let full = format!("{CAPS}{ID}{AUTH}");
+    for (headers, status) in [
+        (format!("{ID}{AUTH}"), 400),
+        (
+            format!("{ID}{AUTH}X-Jcode-Capabilities: turns.v1,not_env.sandbox.v1\r\n"),
+            400,
+        ),
+        (
+            format!("{ID}{AUTH}X-Jcode-Capabilities: env.sandbox.v1\r\n"),
+            426,
+        ),
+        (format!("{CAPS}{ID}"), 401),
+        (format!("{CAPS}{AUTH}"), 400),
+        (format!("{CAPS}{AUTH}X-Jcode-Turn-Id: not-a-uuid\r\n"), 400),
+        (format!("{full}authorization: Bearer other-canary\r\n"), 400),
+        (
+            format!("{CAPS}{ID}Authorization: Basic account-canary\r\n"),
+            400,
+        ),
+        (format!("{CAPS}{ID}Authorization: Bearer x y\r\n"), 400),
+        (
+            format!("{CAPS}{ID}Authorization: Bearer {}\r\n", "x".repeat(4097)),
+            400,
+        ),
+    ] {
+        let reply = f.post(TURN, "openai", &headers, BODY).await;
+        assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{reply}");
+    }
+    for (path, provider, body, status) in [
+        ("/v1/sessions/room/resume", "openai", BODY, 400),
+        ("/v1/sessions/room/worker", "openai", BODY, 400),
+        ("/v1/sessions/../turn", "openai", BODY, 400),
+        (TURN, "worker", BODY, 403),
+        (TURN, "anthropic", BODY, 403),
+        (TURN, "openai", "{}", 400),
+        (
+            TURN,
+            "openai",
+            r#"{"provider":"worker","prompt":"hi"}"#,
+            403,
+        ),
+        (
+            TURN,
+            "openai",
+            r#"{"provider":"openai","prompt":"hi","context":{"worker_owns_loop":true}}"#,
+            403,
+        ),
+    ] {
+        let reply = f.post(path, provider, &full, body).await;
+        assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{reply}");
+    }
+    assert_eq!(f.checks.load(Ordering::SeqCst), 0);
+    assert!(f.executed.try_recv().is_err());
+
+    for token in ["other-canary", "invalid-canary"] {
+        let headers = format!("{CAPS}{ID}Authorization: Bearer {token}\r\n");
+        let reply = f.post(TURN, "openai", &headers, BODY).await;
+        assert!(
+            reply.starts_with("HTTP/1.1 403") && reply.ends_with("cloud account mismatch"),
+            "{reply}"
+        );
+    }
+    assert_eq!(f.checks.load(Ordering::SeqCst), 2);
+    assert!(f.executed.try_recv().is_err());
+    assert!(
+        !f.root
+            .path()
+            .join("tenants/alice/sessions/room.checkpoint.json")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn rate_limit_precedes_account_verification() {
+    let f = Fixture::start(|h| h.max_turns_per_minute = Some(0)).await;
+    let reply = f
+        .post(TURN, "openai", &format!("{CAPS}{ID}{AUTH}"), BODY)
+        .await;
+    assert!(reply.starts_with("HTTP/1.1 429"), "{reply}");
+    assert_eq!(f.checks.load(Ordering::SeqCst), 0);
+}
