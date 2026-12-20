@@ -31,7 +31,7 @@ pub(super) fn existing_api_key_notice(
 /// `load_api_key_from_env_or_config`: the process environment wins over the
 /// saved config file.
 fn credential_source(resolved: &ResolvedOpenAiCompatibleProfile) -> String {
-    if std::env::var(&resolved.api_key_env).is_ok_and(|value| !value.trim().is_empty()) {
+    if jcode_env::var(&resolved.api_key_env).is_ok_and(|value| !value.trim().is_empty()) {
         return format!("the {} environment variable", resolved.api_key_env);
     }
     match crate::storage::app_config_dir() {

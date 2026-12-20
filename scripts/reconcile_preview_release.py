@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reconcile unpublished master previews without bypassing exact-source CI.
 
-Runs after CI completion and periodically for transient build/publish failures.
+Manual recovery only. The stable v1.0.0 tag closes the preview window.
 Only dispatches the existing, fail-closed preview workflow. Never reruns failed
 source CI, publishes assets, or consumes code from a workflow_run artifact.
 """

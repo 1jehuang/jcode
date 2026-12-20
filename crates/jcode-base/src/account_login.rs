@@ -405,3 +405,146 @@ pub async fn current_account(
 
 #[cfg(test)]
 mod tests;
+
+/// Sign in as `email` without a code, by presenting an id token from a tool
+/// already signed in with that email on this machine: Codex or Jcode's own
+/// ChatGPT login (OpenAI), or Jcode's Gemini/Antigravity login (Google).
+/// Only id tokens are sent; they assert identity and cannot call any API.
+/// Cheapest sources are tried first and later ones are only refreshed if
+/// needed. Other tools' refresh tokens are never used, so their logins are
+/// never rotated out from under them. Returns `Ok(None)` when no such login
+/// exists or none is accepted, so the caller can fall back to the email code.
+pub async fn sign_in_with_local_identity(
+    client: &reqwest::Client,
+    email: &str,
+) -> Result<Option<ApprovedLogin>, AccountLoginError> {
+    let api_base = subscription_api::configured_api_base();
+    let wanted = email.trim().to_lowercase();
+    let try_token = |provider: &'static str, id_token: String| {
+        let api_base = api_base.clone();
+        let wanted = wanted.clone();
+        async move {
+            if !id_token_fresh_for(&id_token, &wanted) {
+                return None;
+            }
+            match subscription_api::sign_in_with_token_proof(client, &api_base, provider, &id_token)
+                .await
+            {
+                Ok(key) if key.email.trim().eq_ignore_ascii_case(&wanted) => Some(ApprovedLogin {
+                    api_key: key.api_key,
+                    account_id: key.account_id,
+                    email: key.email,
+                    tier: key.tier,
+                    status: key.status,
+                }),
+                Ok(_) => None,
+                Err(error) => {
+                    crate::logging::info(&format!(
+                        "token-proof sign-in via {provider} not accepted: {error}"
+                    ));
+                    None
+                }
+            }
+        }
+    };
+
+    // 1. Unexpired id tokens already on disk.
+    let codex_cli = crate::storage::user_home_path(".codex/auth.json")
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v.pointer("/tokens/id_token")?.as_str().map(str::to_owned));
+    if let Some(token) = codex_cli
+        && let Some(approved) = try_token("openai", token).await
+    {
+        return Ok(Some(approved));
+    }
+    let accounts: Vec<_> = crate::auth::codex::list_accounts()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|account| {
+            account
+                .id_token
+                .as_deref()
+                .and_then(crate::auth::codex::extract_email)
+                .is_some_and(|e| e.eq_ignore_ascii_case(&wanted))
+        })
+        .collect();
+    for account in &accounts {
+        if let Some(token) = account.id_token.clone()
+            && let Some(approved) = try_token("openai", token).await
+        {
+            return Ok(Some(approved));
+        }
+    }
+
+    // 2. Refresh Jcode's own logins for a new id token.
+    for account in &accounts {
+        if let Ok(tokens) = crate::auth::oauth::refresh_openai_tokens_for_account(
+            &account.refresh_token,
+            &account.label,
+        )
+        .await
+            && let Some(token) = tokens.id_token
+            && let Some(approved) = try_token("openai", token).await
+        {
+            return Ok(Some(approved));
+        }
+    }
+    if let Ok((_, token)) = crate::auth::gemini::fresh_id_token().await
+        && let Some(approved) = try_token("google", token).await
+    {
+        return Ok(Some(approved));
+    }
+    if let Ok((_, token)) = crate::auth::antigravity::fresh_id_token().await
+        && let Some(approved) = try_token("google", token).await
+    {
+        return Ok(Some(approved));
+    }
+    Ok(None)
+}
+
+/// Whether `token` is an unexpired id token whose email claim is `email`.
+fn id_token_fresh_for(token: &str, email: &str) -> bool {
+    let Some(claims) = crate::auth::codex::decode_jwt_payload(token) else {
+        return false;
+    };
+    let now = chrono::Utc::now().timestamp();
+    claims["exp"].as_i64().is_some_and(|exp| exp > now + 60)
+        && claims["email"]
+            .as_str()
+            .is_some_and(|e| e.trim().eq_ignore_ascii_case(email))
+}
+
+/// Offline check: whether `sign_in_with_local_identity` has a login it could
+/// try for `email`. Used by onboarding rehearsals, which must not mint keys.
+pub fn has_local_identity_for(email: &str) -> bool {
+    let wanted = email.trim().to_lowercase();
+    let matches = |e: Option<String>| e.is_some_and(|e| e.trim().eq_ignore_ascii_case(&wanted));
+    let codex_cli = crate::storage::user_home_path(".codex/auth.json")
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v.pointer("/tokens/id_token")?.as_str().map(str::to_owned));
+    codex_cli.is_some_and(|t| id_token_fresh_for(&t, &wanted))
+        || crate::auth::codex::list_accounts()
+            .unwrap_or_default()
+            .iter()
+            .any(|a| {
+                matches(
+                    a.id_token
+                        .as_deref()
+                        .and_then(crate::auth::codex::extract_email),
+                )
+            })
+        || matches(
+            crate::auth::gemini::load_tokens()
+                .ok()
+                .and_then(|t| t.email),
+        )
+        || matches(
+            crate::auth::antigravity::load_tokens()
+                .ok()
+                .and_then(|t| t.email),
+        )
+}

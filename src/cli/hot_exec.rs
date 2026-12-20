@@ -5,11 +5,20 @@ pub use crate::session_rebuild::{hot_rebuild, spawn_background_session_rebuild};
 
 use crate::{build, tui::RunResult, update};
 
+/// Re-exec must carry both the overlay (including cleared inherited runtime
+/// credentials) and an explicit mode so startup defaults cannot change it.
+fn reexec_command(exe: &std::path::Path) -> ProcessCommand {
+    let mut cmd = jcode_env::command(exe);
+    cmd.arg(crate::serverless_client::reexec_runtime_arg());
+    cmd
+}
+
 pub fn has_requested_action(run_result: &RunResult) -> bool {
     run_result.reload_session.is_some()
         || run_result.rebuild_session.is_some()
         || run_result.update_session.is_some()
         || run_result.restart_session.is_some()
+        || run_result.restart_local_session.is_some()
         || run_result.hibernate_session.is_some()
 }
 
@@ -26,8 +35,10 @@ pub fn execute_requested_action(run_result: &RunResult) -> Result<()> {
         hot_update(update_session_id)?;
     }
 
-    if let Some(ref restart_session_id) = run_result.restart_session {
-        hot_restart(restart_session_id)?;
+    if let Some(ref id) = run_result.restart_local_session {
+        hot_restart(id, RestartMode::Local)?;
+    } else if let Some(ref id) = run_result.restart_session {
+        hot_restart(id, RestartMode::Preserve)?;
     }
 
     if let Some(ref session_id) = run_result.hibernate_session {
@@ -40,23 +51,79 @@ pub fn execute_requested_action(run_result: &RunResult) -> Result<()> {
     Ok(())
 }
 
-pub fn hot_restart(session_id: &str) -> Result<()> {
-    let cwd = std::env::current_dir()?;
-    let exe = std::env::current_exe()?;
-    let is_selfdev = crate::cli::selfdev::client_selfdev_requested();
+enum RestartMode {
+    Preserve,
+    Local,
+}
 
-    crate::logging::info(&format!("Restarting with current binary: {:?}", exe));
+const LOCAL_RESUME_ENV: &str = "JCODE_LOCAL_RESUME";
 
-    crate::env::set_var("JCODE_RESUMING", "1");
+/// Only the replacement client can consume the draft. Do not pass an
+/// auto-continuation instruction to the daemon, its tools or a later launch.
+pub(super) fn take_local_resume(session: Option<&str>, local: bool) -> Option<u32> {
+    let marker = jcode_env::var_os(LOCAL_RESUME_ENV)?;
+    crate::env::remove_var(LOCAL_RESUME_ENV);
+    let Some((owner, target)) = marker.to_str().and_then(|s| s.split_once(':')) else {
+        crate::logging::warn("Invalid local resume marker. Skipping continuation.");
+        return None;
+    };
+    if !local || target.is_empty() || Some(target) != session {
+        return None;
+    }
+    match owner.parse::<std::num::NonZeroU32>() {
+        Ok(pid) => Some(pid.get()),
+        Err(err) => {
+            crate::logging::warn(&format!("Invalid local resume owner PID: {err}"));
+            None
+        }
+    }
+}
 
-    let mut cmd = ProcessCommand::new(&exe);
+fn restart_command(
+    exe: &std::path::Path,
+    session_id: &str,
+    mode: RestartMode,
+    is_selfdev: bool,
+) -> ProcessCommand {
+    let mut cmd = match mode {
+        RestartMode::Preserve => reexec_command(exe),
+        RestartMode::Local => {
+            let mut cmd = jcode_env::command(exe);
+            // --no-serverless clears session state at startup, but socket_path()
+            // still honors JCODE_SOCKET ahead of the runtime directory default.
+            for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
+                cmd.env_remove(key);
+            }
+            cmd.env_remove("JCODE_SOCKET")
+                .env_remove("JCODE_PER_RUN_SERVER_OWNER_PID")
+                .env_remove("JCODE_SERVERLESS")
+                .env_remove("JCODE_SERVERLESS_HOST")
+                .env_remove("JCODE_RELOAD_FAST_START")
+                .env(
+                    LOCAL_RESUME_ENV,
+                    format!("{}:{session_id}", std::process::id()),
+                )
+                .arg("--no-serverless");
+            cmd
+        }
+    };
     if is_selfdev {
         cmd.arg("self-dev");
     }
-    cmd.arg("--resume")
+    cmd.env("JCODE_RESUMING", "1")
+        .arg("--resume")
         .arg(session_id)
-        .args(crate::tui::jarvis::reexec_args())
-        .current_dir(&cwd);
+        .args(crate::tui::jarvis::reexec_args());
+    cmd
+}
+
+fn hot_restart(session_id: &str, mode: RestartMode) -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let exe = std::env::current_exe()?;
+    let is_selfdev = crate::cli::selfdev::client_selfdev_requested();
+    crate::logging::info(&format!("Restarting with current binary: {:?}", exe));
+    let mut cmd = restart_command(&exe, session_id, mode, is_selfdev);
+    cmd.current_dir(cwd);
     let err = crate::platform::replace_process(&mut cmd);
 
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
@@ -67,11 +134,11 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
 
     crate::env::set_var("JCODE_RESUMING", "1");
 
-    if let Ok(migrate_binary) = std::env::var("JCODE_MIGRATE_BINARY") {
+    if let Ok(migrate_binary) = jcode_env::var("JCODE_MIGRATE_BINARY") {
         let binary_path = std::path::PathBuf::from(&migrate_binary);
         if binary_path.exists() {
             crate::logging::info("Migrating to stable binary...");
-            let mut cmd = ProcessCommand::new(&binary_path);
+            let mut cmd = reexec_command(&binary_path);
             cmd.arg("--resume")
                 .arg(session_id)
                 .args(crate::tui::jarvis::reexec_args())
@@ -118,7 +185,7 @@ pub fn hot_reload(session_id: &str) -> Result<()> {
                 continue;
             }
         }
-        let mut cmd = ProcessCommand::new(&exe);
+        let mut cmd = reexec_command(&exe);
         if is_selfdev {
             cmd.arg("self-dev");
         }
@@ -186,7 +253,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
 
                     crate::env::set_var("JCODE_RESUMING", "1");
 
-                    let mut cmd = ProcessCommand::new(&exe);
+                    let mut cmd = reexec_command(&exe);
                     if is_selfdev {
                         cmd.arg("self-dev");
                     }
@@ -226,7 +293,7 @@ pub fn hot_update(session_id: &str) -> Result<()> {
     crate::env::set_var("JCODE_RESUMING", "1");
     let exe = std::env::current_exe()?;
     let is_selfdev = crate::cli::selfdev::client_selfdev_requested();
-    let mut cmd = ProcessCommand::new(&exe);
+    let mut cmd = reexec_command(&exe);
     if is_selfdev {
         cmd.arg("self-dev");
     }
@@ -403,10 +470,12 @@ pub fn run_auto_update() -> Result<()> {
         .map(|(p, _)| p)
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| anyhow::anyhow!("No executable path found after update"))?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| arg != "--serverless" && arg != "--no-serverless")
+        .collect();
 
-    let err =
-        crate::platform::replace_process(ProcessCommand::new(&exe).args(&args).arg("--no-update"));
+    let err = crate::platform::replace_process(reexec_command(&exe).args(&args).arg("--no-update"));
 
     Err(anyhow::anyhow!(
         "Failed to exec new binary {:?}: {}",
@@ -549,5 +618,151 @@ fn reload_server_after_update(reason: &str) -> bool {
             ));
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_restart_local_drops_serverless_route_and_grant() {
+        let _lock = crate::storage::lock_test_env();
+        let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", "/tmp/jcode-serverless-42.sock");
+        let _owner = jcode_env::EnvVarGuard::set("JCODE_PER_RUN_SERVER_OWNER_PID", "42");
+        let _runtime = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_RUNTIME", "serverless");
+        let _grant = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_GRANT", "test-grant");
+        let _dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", "local-runtime");
+        let exe = std::env::current_exe().unwrap();
+        let cmd = restart_command(&exe, "session_test", RestartMode::Local, false);
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(&args[..3], ["--no-serverless", "--resume", "session_test"]);
+        let marker = format!("{}:session_test", std::process::id());
+        assert!(
+            cmd.get_envs().any(|(key, value)| key == LOCAL_RESUME_ENV
+                && value == Some(std::ffi::OsStr::new(&marker)))
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| *arg == "--serverless" || *arg == "--socket")
+        );
+        for key in [
+            "JCODE_SOCKET",
+            "JCODE_PER_RUN_SERVER_OWNER_PID",
+            "JCODE_SERVERLESS",
+            "JCODE_SERVERLESS_HOST",
+            "JCODE_SERVERLESS_GRANT",
+        ]
+        .into_iter()
+        .chain(
+            crate::serverless_client::SERVERLESS_SESSION_ENV
+                .iter()
+                .copied(),
+        ) {
+            assert!(
+                cmd.get_envs().any(|(k, v)| k == key && v.is_none()),
+                "{key}"
+            );
+        }
+        assert!(
+            cmd.get_envs().any(|(k, v)| k == "JCODE_RUNTIME_DIR"
+                && v == Some(std::ffi::OsStr::new("local-runtime")))
+        );
+        assert_eq!(
+            jcode_env::var("JCODE_SERVERLESS_GRANT").unwrap(),
+            "test-grant"
+        );
+    }
+
+    #[test]
+    fn hot_restart_local_marker_is_session_scoped_and_consumed_before_spawn() {
+        let _lock = crate::storage::lock_test_env();
+        for (marker, local, expected) in [
+            ("42:session_test", true, Some(42)),
+            ("42:session_test", false, None),
+            ("42:other", true, None),
+            ("0:session_test", true, None),
+            ("invalid:session_test", true, None),
+            ("4294967296:session_test", true, None),
+            ("session_test", true, None),
+        ] {
+            let _marker = jcode_env::EnvVarGuard::set(LOCAL_RESUME_ENV, marker);
+            assert_eq!(take_local_resume(Some("session_test"), local), expected);
+            assert!(jcode_env::var_os(LOCAL_RESUME_ENV).is_none());
+            assert!(take_local_resume(Some("session_test"), true).is_none());
+        }
+    }
+
+    #[test]
+    fn hot_restart_preserves_serverless_socket_and_selfdev() {
+        let _lock = crate::storage::lock_test_env();
+        let _runtime = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_RUNTIME", "serverless");
+        let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", "private.sock");
+        let cmd = restart_command(
+            std::path::Path::new("jcode"),
+            "session_test",
+            RestartMode::Preserve,
+            true,
+        );
+        let args: Vec<_> = cmd.get_args().take(4).collect();
+        assert_eq!(
+            args,
+            ["--serverless", "self-dev", "--resume", "session_test"]
+        );
+        assert!(
+            cmd.get_envs().any(
+                |(k, v)| k == "JCODE_SOCKET" && v == Some(std::ffi::OsStr::new("private.sock"))
+            )
+        );
+    }
+
+    fn assert_reexec_mode(runtime: Option<&str>, expected_arg: &str) {
+        let _lock = crate::storage::lock_test_env();
+        const RUNTIME: &str = "JCODE_SERVERLESS_RUNTIME";
+        const RESUMING: &str = "JCODE_RESUMING";
+        let previous_runtime = jcode_env::var_os(RUNTIME);
+        let previous_resuming = jcode_env::var_os(RESUMING);
+        match runtime {
+            Some(value) => crate::env::set_var(RUNTIME, value),
+            None => crate::env::remove_var(RUNTIME),
+        }
+        crate::env::set_var(RESUMING, "1");
+
+        // Inspect the command, never replace the test process or spawn a client.
+        let mut cmd = reexec_command(std::path::Path::new("jcode-test-binary"));
+        cmd.args(["--resume", "test-session"]);
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_os_string()).collect();
+        let env: Vec<_> = cmd
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(|v| v.to_os_string())))
+            .collect();
+
+        for (key, previous) in [(RUNTIME, previous_runtime), (RESUMING, previous_resuming)] {
+            match previous {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+
+        assert_eq!(args, [expected_arg, "--resume", "test-session"]);
+        assert!(env.contains(&(RUNTIME.into(), runtime.map(Into::into))));
+        assert!(env.contains(&(RESUMING.into(), Some("1".into()))));
+    }
+
+    #[test]
+    fn hot_exec_local_command_preserves_mode_and_overlay_removal() {
+        assert_reexec_mode(None, "--no-serverless");
+    }
+
+    #[test]
+    fn hot_exec_serverless_command_preserves_mode_and_overlay_value() {
+        assert_reexec_mode(Some("gateway-runtime"), "--serverless");
+    }
+
+    #[test]
+    fn hot_exec_blank_runtime_command_stays_local() {
+        assert_reexec_mode(Some("  "), "--no-serverless");
     }
 }

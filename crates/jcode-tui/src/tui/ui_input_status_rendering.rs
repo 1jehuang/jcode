@@ -164,6 +164,8 @@ pub(in super::super) fn draw_status(
             }
             ProcessingStatus::Streaming => {
                 let mut snapshot = live_status_snapshot(app, elapsed);
+                // Serverless renders exactly like a local turn: same phase,
+                // same live token counters (polled from the gateway).
                 snapshot.phase = "streaming".into();
                 if app.stream_reveal_pending() {
                     snapshot.stream_message_ended = false;
@@ -305,7 +307,7 @@ pub(in super::super) fn draw_status(
             }
         }
     } else if let Some((total_in, total_out)) = app.total_session_tokens() {
-        let total = total_in + total_out;
+        let total = total_in.saturating_add(total_out);
         if let Some(warning) = occasional_session_history_warning(
             total,
             app.session_compaction_count(),
@@ -381,6 +383,50 @@ pub(crate) fn mask_secret_input_for_display(input: &str, cursor_pos: usize) -> (
     (masked, cursor)
 }
 
+/// Text hint shown on the row above the composer, if any. Voice previews are
+/// handled separately because they render a waveform instead of text.
+pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'static str, Color)> {
+    if app.voice_composer_preview().is_some() {
+        return None;
+    }
+    if let Some(hint) = app.login_input_hint() {
+        return Some((hint, accent_color()));
+    }
+    let input_text = app.input();
+    if command_suggestions_active(app, &app.command_suggestions()) {
+        return None;
+    }
+    let mode = composer_mode(input_text, app.is_remote_mode());
+    if let Some(hint) = shell_mode_hint(mode) {
+        return Some((hint, shell_mode_color()));
+    }
+    if app.next_prompt_new_session_armed() {
+        return Some(("  ↗ Next prompt opens a new session", rgb(120, 200, 255)));
+    }
+    None
+}
+
+/// Queue/send-now hint rendered inline on the composer's last row, right
+/// aligned next to the send-mode indicator (only when it fits).
+pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option<&'static str> {
+    if !app.is_processing() || app.input().is_empty() || app.login_input_hint().is_some() {
+        return None;
+    }
+    if app.voice_composer_preview().is_some()
+        || command_suggestions_active(app, &app.command_suggestions())
+    {
+        return None;
+    }
+    if composer_mode(app.input(), app.is_remote_mode()).is_shell() {
+        return None;
+    }
+    Some(if app.queue_mode() {
+        "Ctrl/Cmd+Enter to send now"
+    } else {
+        "Ctrl/Cmd+Enter to queue"
+    })
+}
+
 pub(in super::super) fn draw_input(
     frame: &mut Frame,
     app: &dyn TuiState,
@@ -390,12 +436,6 @@ pub(in super::super) fn draw_input(
 ) -> Option<Position> {
     let input_text = app.input();
     let cursor_pos = app.cursor_pos();
-
-    let mode = composer_mode(input_text, app.is_remote_mode());
-    // Command suggestions render later as an overlay pass
-    // (`draw_command_suggestions_overlay`), never inline: they must not shift
-    // the input rows or anything below them.
-    let has_suggestions = command_suggestions_active(app, &app.command_suggestions());
 
     let (prompt_char, caret_color) = input_prompt(app);
     let num_str = format!("{}", next_prompt);
@@ -428,7 +468,7 @@ pub(in super::super) fn draw_input(
         prompt_char,
         caret_color,
         prompt_len,
-        &|number| app.input_image_attached(number),
+        &|kind, number| app.input_has_attachment(kind, number),
         voice_ghost(voice_preview.as_ref()),
     );
 
@@ -440,43 +480,20 @@ pub(in super::super) fn draw_input(
         let line = voice_waveform_line(preview, area.width as usize);
         hint_line = Some(line.spans.iter().map(|s| s.content.as_ref()).collect());
         lines.push(line);
-    } else if let Some(hint) = app.login_input_hint() {
+    } else if let Some((hint, color)) = composer_text_hint(app) {
         hint_shown = true;
-        hint_line = Some(hint.to_string());
-        lines.push(Line::from(Span::styled(
-            hint,
-            Style::default().fg(accent_color()),
-        )));
-    } else if has_suggestions {
-        // Overlay pass owns the palette rows; no inline hint line competes
-        // with it.
-    } else if let Some(shell_hint) = shell_mode_hint(mode) {
-        hint_shown = true;
-        hint_line = Some(shell_hint.trim().to_string());
-        lines.push(Line::from(Span::styled(
-            shell_hint,
-            Style::default().fg(shell_mode_color()),
-        )));
-    } else if app.next_prompt_new_session_armed() {
-        hint_shown = true;
-        let hint = "  ↗ Next prompt opens a new session";
         hint_line = Some(hint.trim().to_string());
-        lines.push(Line::from(Span::styled(
-            hint,
-            Style::default().fg(rgb(120, 200, 255)),
-        )));
-    } else if app.is_processing() && !input_text.is_empty() {
-        hint_shown = true;
-        let hint = if app.queue_mode() {
-            "  Ctrl/Cmd+Enter to send now"
-        } else {
-            "  Ctrl/Cmd+Enter to queue"
-        };
-        hint_line = Some(hint.trim().to_string());
-        lines.push(Line::from(Span::styled(
-            hint,
-            Style::default().fg(dim_color()),
-        )));
+        // With messages queued, the queue preview owns the left of this row
+        // and the hint moves to the right edge.
+        let mut line = Line::from(Span::styled(hint, Style::default().fg(color)));
+        if pending_prompt_count(app) > 0 {
+            line = Line::from(Span::styled(
+                format!("{} ", hint.trim()),
+                Style::default().fg(color),
+            ))
+            .alignment(Alignment::Right);
+        }
+        lines.push(line);
     }
 
     if let Some(capture) = debug_capture {
@@ -623,6 +640,24 @@ pub(in super::super) fn draw_input(
     };
 
     let cursor = Position::new(cursor_x, cursor_y);
+    if let Some(hint) = composer_inline_queue_hint(app).filter(|_| !centered && area.height > 0) {
+        let row = (area.height as usize - 1).min(lines.len().saturating_sub(1));
+        let used = lines.get(row).map(|l| l.width()).unwrap_or(0);
+        let hint_w = unicode_width::UnicodeWidthStr::width(hint) + 2;
+        let reserved = send_mode_reserved_width(app);
+        let total = area.width as usize;
+        if row == area.height as usize - 1 && used + hint_w + reserved <= total {
+            let hint_area = Rect::new(area.x, area.y + row as u16, (total - reserved) as u16, 1);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!("{hint} "),
+                    Style::default().fg(dim_color()),
+                )))
+                .alignment(Alignment::Right),
+                hint_area,
+            );
+        }
+    }
     draw_send_mode_indicator(frame, app, area);
     if app.input_drag_scroll_offset().is_some() {
         return None;

@@ -95,6 +95,7 @@ impl Registry {
                 "calendar",
                 calendar::CalendarTool::new,
             );
+            Self::insert_tool_timed(&mut m, &mut timings, "clock", || clock::Clock);
             Self::insert_tool_timed(&mut m, &mut timings, "schedule", ambient::ScheduleTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "selfdev", selfdev::SelfDevTool::new);
             Self::insert_tool_timed(

@@ -20,7 +20,7 @@ pub(crate) struct JarvisTarget {
 }
 
 pub(crate) fn status_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("jcode-jarvis"))
+    jcode_env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("jcode-jarvis"))
 }
 
 /// Ask Jarvis `pid` to act on recently heard speech (it consumes `<pid>.wake`).

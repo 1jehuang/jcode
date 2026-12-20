@@ -104,7 +104,7 @@ impl Target {
         if let Some(host) = self.host.clone().filter(|h| !h.trim().is_empty()) {
             return Ok(host);
         }
-        if let Ok(host) = std::env::var("JCODE_CLOUD_HOST")
+        if let Ok(host) = jcode_env::var("JCODE_CLOUD_HOST")
             && !host.trim().is_empty()
         {
             return Ok(host);
@@ -121,7 +121,7 @@ impl Target {
     pub(super) fn remote_binary(&self) -> String {
         self.remote_binary
             .clone()
-            .or_else(|| match std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+            .or_else(|| match jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
                 Ok(binary) => Some(binary),
                 Err(std::env::VarError::NotPresent) => None,
                 Err(std::env::VarError::NotUnicode(_)) => {
@@ -158,7 +158,7 @@ impl Target {
         };
         let key = self.preflight_key(host)?;
         if self.transport.is_none()
-            && std::env::var("JCODE_CLOUD_FORCE_UPGRADE").as_deref() != Ok("1")
+            && jcode_env::var("JCODE_CLOUD_FORCE_UPGRADE").as_deref() != Ok("1")
             && preflight_is_fresh(&key)
         {
             crate::logging::info("cloud move: host preflight skipped, prepared moments ago");
@@ -193,8 +193,8 @@ impl Target {
             "{host}\n{}\n{}\n{namespace}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}",
             self.remote_binary(),
             REQUIRED_REMOTE_COMMANDS.join(","),
-            std::env::var_os("JCODE_CLOUD_RELEASE"),
-            std::env::var_os("JCODE_CLOUD_FORCE_UPGRADE"),
+            jcode_env::var_os("JCODE_CLOUD_RELEASE"),
+            jcode_env::var_os("JCODE_CLOUD_FORCE_UPGRADE"),
             exe.display(),
             metadata,
             jcode_build_meta::VERSION,
@@ -210,7 +210,7 @@ impl Target {
                 // Calling connect here too would authorize the same key twice
                 // whenever the multiplexed master has expired.
                 step("prepare", "connecting to your Jcode Cloud machine");
-                let home = dirs::home_dir()
+                let home = jcode_env::home_dir()
                     .context("locate local home directory for cloud preparation")?
                     .to_string_lossy()
                     .into_owned();
@@ -223,9 +223,9 @@ impl Target {
                         // a stale PATH launcher, and verify it before switching.
                         if cfg!(all(target_os = "linux", target_arch = "x86_64"))
                             && !jcode_build_meta::is_release_build()
-                            && std::env::var_os("JCODE_CLOUD_RELEASE").is_none()
+                            && jcode_env::var_os("JCODE_CLOUD_RELEASE").is_none()
                             && self.remote_binary.is_none()
-                            && std::env::var_os("JCODE_CLOUD_REMOTE_BINARY").is_none()
+                            && jcode_env::var_os("JCODE_CLOUD_REMOTE_BINARY").is_none()
                         {
                             step(
                                 "prepare",
@@ -320,7 +320,7 @@ impl Target {
         std::fs::copy(&executable, payload.join("jcode.bin"))?;
         // Bundle the current executable's dependency closure, including its
         // loader. Never install these libraries into the cloud system paths.
-        let dependencies = Command::new("ldd")
+        let dependencies = jcode_env::command("ldd")
             .arg(&executable)
             .env_remove("LD_PRELOAD")
             .env_remove("LD_LIBRARY_PATH")
@@ -410,7 +410,7 @@ impl Target {
     /// `ssh` with the options every cloud call uses, including the private
     /// config for the managed machine.
     pub(super) fn ssh_command(host: &str) -> Result<Command> {
-        let mut command = Command::new("ssh");
+        let mut command = jcode_env::command("ssh");
         if super::super::cloud_managed::is_managed(host) {
             command.args(super::super::cloud_managed::ssh_args()?);
         }
@@ -477,7 +477,7 @@ impl Target {
                 let program = parts
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("empty --transport"))?;
-                let mut command = Command::new(program);
+                let mut command = jcode_env::command(program);
                 command.args(parts).arg(&remote_cmd);
                 command
             }

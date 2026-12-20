@@ -6,6 +6,7 @@
 //! `JCODE_RUNTIME_RELEASE_SEMVER`; the accessor functions below then present the
 //! tagged release identity without recompiling the dependency graph solely to
 //! change version strings.
+#![deny(unsafe_code)]
 
 use std::sync::OnceLock;
 
@@ -18,6 +19,10 @@ pub const VERSION: &str = env!("JCODE_VERSION");
 pub const GIT_HASH: &str = env!("JCODE_GIT_HASH");
 /// Commit date/time of the build commit (or `unknown`).
 pub const GIT_DATE: &str = env!("JCODE_GIT_DATE");
+/// `1` when the build tree had uncommitted changes, else `0`.
+pub const GIT_DIRTY: &str = env!("JCODE_GIT_DIRTY");
+/// `1` when the build commit is contained in the upstream main branch, else `0`.
+pub const GIT_ON_MAIN: &str = env!("JCODE_GIT_ON_MAIN");
 /// `git describe --tags --always` output (may be empty).
 pub const GIT_TAG: &str = env!("JCODE_GIT_TAG");
 /// Compile-time auto-incrementing build semver (dev) or explicit release semver.
@@ -45,7 +50,7 @@ fn parse_release_semver(value: &str) -> Option<String> {
 pub fn runtime_release_semver() -> Option<&'static str> {
     RUNTIME_RELEASE_SEMVER
         .get_or_init(|| {
-            std::env::var("JCODE_RUNTIME_RELEASE_SEMVER")
+            jcode_env::var("JCODE_RUNTIME_RELEASE_SEMVER")
                 .ok()
                 .and_then(|value| parse_release_semver(&value))
         })
@@ -63,7 +68,7 @@ pub fn version() -> &'static str {
 }
 
 fn runtime_identity_value(name: &str) -> Option<String> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -118,8 +123,67 @@ pub fn is_release_build() -> bool {
     option_env!("JCODE_RELEASE_BUILD").is_some() || runtime_release_semver().is_some()
 }
 
+/// Self-reported build provenance as semver build metadata (no leading `+`):
+/// `release.<hash>` for release builds, `<hash>` for clean source builds, and
+/// `<hash>.dirty` when built with uncommitted edits. Not tamper-proof.
+pub fn provenance() -> String {
+    provenance_tag(is_release_build(), git_hash(), GIT_DIRTY == "1")
+}
+
+fn provenance_tag(release: bool, hash: &str, dirty: bool) -> String {
+    let hash: String = hash
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect();
+    let hash = if hash.is_empty() {
+        "unknown".into()
+    } else {
+        hash
+    };
+    match (release, dirty) {
+        (true, _) => format!("release.{hash}"),
+        (false, true) => format!("{hash}.dirty"),
+        (false, false) => hash,
+    }
+}
+
+/// Client version plus provenance, e.g. `1.6.0+abc1234.dirty`.
+pub fn semver_with_provenance() -> String {
+    format!("{}+{}", semver(), provenance())
+}
+
+/// Client version plus provenance and client flags: `.main` when a source
+/// build's commit is on the main branch (else `.branch`), `.au` when
+/// auto-update is enabled (else `.noau`).
+/// e.g. `1.6.0+abc1234.main.au`. Self-reported display metadata only.
+pub fn semver_with_provenance_flags(auto_update: bool) -> String {
+    let mut out = semver_with_provenance();
+    if !is_release_build() {
+        // Unmodified main build: commit on main and no uncommitted changes.
+        out.push_str(if GIT_ON_MAIN == "1" && GIT_DIRTY != "1" {
+            ".main"
+        } else {
+            ".branch"
+        });
+    }
+    out.push_str(if auto_update { ".au" } else { ".noau" });
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provenance_tags_are_semver_build_metadata() {
+        use super::provenance_tag;
+        assert_eq!(provenance_tag(true, "abc1234", true), "release.abc1234");
+        assert_eq!(provenance_tag(false, "abc1234", false), "abc1234");
+        assert_eq!(provenance_tag(false, "abc1234", true), "abc1234.dirty");
+        assert_eq!(provenance_tag(false, "", false), "unknown");
+        let v = format!("1.6.0+{}", provenance_tag(false, "ab c;12", true));
+        assert_eq!(v, "1.6.0+abc12.dirty");
+    }
+
     use super::parse_release_semver;
 
     #[test]

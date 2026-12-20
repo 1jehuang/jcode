@@ -146,7 +146,7 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
             );
             std::fs::write(payload.join("libssl.so.10"), "fixture library").unwrap();
             let asset = self.dir.path().join("fixtures/jcode-linux-x86_64.tar.gz");
-            let mut tar = Command::new("tar");
+            let mut tar = jcode_env::command("tar");
             tar.arg("czf").arg(&asset).arg("-C").arg(&payload).args([
                 "jcode-linux-x86_64",
                 "jcode-linux-x86_64.bin",
@@ -161,7 +161,7 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
         }
 
         fn checksum(&self) {
-            let output = Command::new("sha256sum")
+            let output = jcode_env::command("sha256sum")
                 .current_dir(self.dir.path().join("fixtures"))
                 .arg("jcode-linux-x86_64.tar.gz")
                 .output()
@@ -191,8 +191,8 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
             self.prepared_command().output().unwrap()
         }
 
-        fn prepared_command(&self) -> Command {
-            let mut command = Command::new("sh");
+        fn prepared_command(&self) -> std::process::Command {
+            let mut command = jcode_env::command("sh");
             command
                 .arg(self.dir.path().join("prepare.sh"))
                 .env("HOME", self.dir.path())
@@ -578,7 +578,7 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
         );
         executable(&payload.join("jcode-linux-x86_64.bin"), &candidate);
         assert!(
-            Command::new("tar")
+            jcode_env::command("tar")
                 .arg("czf")
                 .arg(f.dir.path().join("fixtures/jcode-linux-x86_64.tar.gz"))
                 .arg("-C")
@@ -706,7 +706,7 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
                 std::fs::remove_file(payload.join("libssl.so.10")).unwrap();
                 std::os::unix::fs::symlink("/etc/passwd", payload.join("libssl.so.10")).unwrap();
                 assert!(
-                    Command::new("tar")
+                    jcode_env::command("tar")
                         .arg("czf")
                         .arg(f.dir.path().join("fixtures/jcode-linux-x86_64.tar.gz"))
                         .arg("-C")
@@ -806,7 +806,7 @@ exec /usr/bin/mv "$@"
     #[test]
     fn home_shell_metacharacters_are_quoted_without_loss() {
         let value = "/home/a'b $(touch should-not-exist)";
-        let result = Command::new("sh")
+        let result = jcode_env::command("sh")
             .arg("-c")
             .arg(format!("printf %s {}", shell_quote(value)))
             .output()
