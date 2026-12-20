@@ -100,7 +100,11 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
         map.insert(session_id.to_string(), config);
     }
     if let Some(client) = client {
-        CLIENTS.lock().await.insert(session_id.to_string(), client);
+        CLIENTS
+            .lock()
+            .await
+            .insert(session_id.to_string(), client.clone());
+        client.observe(session_id, false);
     }
     ENV_CHANGED.notify_waiters();
     list_envs(session_id)

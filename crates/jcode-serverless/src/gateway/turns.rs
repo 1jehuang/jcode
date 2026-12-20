@@ -25,6 +25,13 @@ pub(super) struct StoredTranscript {
     pub(super) relay_history: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_response_usage: Option<ResponseUsage>,
+    /// Exact final display snapshot for a direct mobile turn. Never restore access from this receipt.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "jcode_provider_core::deserialize_execution_environments"
+    )]
+    last_execution_environments: Option<Vec<jcode_provider_core::ExecutionEnvironment>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -49,6 +56,7 @@ fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTransc
             // named, gateway-reserved field can ever carry a response receipt.
             if !bytes.trim_ascii_start().starts_with(b"{") {
                 transcript.last_response_usage = None;
+                transcript.last_execution_environments = None;
             }
             Ok(transcript)
         }
@@ -124,6 +132,12 @@ pub(super) async fn handle_result(
                 result["response_usage"] = serde_json::to_value(usage)?;
             }
         }
+        if receipts.include_environments()
+            && valid_mobile_id(session_id)
+            && let Some(rows) = transcript.last_execution_environments
+        {
+            result["execution_environments"] = serde_json::json!(rows);
+        }
         ("200 OK", serde_json::to_vec(&result)?)
     };
     let head = format!(
@@ -189,6 +203,9 @@ fn store_result(
         history
     });
     transcript.last_turn_id = checkpoint.pending_turn_id.clone();
+    if ctx.mobile_workspace(&checkpoint.session_id).is_none() {
+        transcript.last_execution_environments = None;
+    }
     transcript.last_served_account = result.served_account;
     transcript.last_served_model = result
         .usage
@@ -635,6 +652,9 @@ pub(super) async fn handle_live_turn(
         .then(|| uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
     };
+    // Return precisely the receipt written to disk even if a background tool
+    // changes state between storing the turn and flushing the terminal frame.
+    let mut final_environments = None;
     let outcome_future = async {
         let mut transcript = load_transcript(ctx, session_id)
             .map_err(|error| ("500 Internal Server Error", error))?;
@@ -716,6 +736,13 @@ pub(super) async fn handle_live_turn(
             .usage
             .as_ref()
             .map(|usage| (usage.model.clone(), usage.tokens));
+        if let Some(workspace) = ctx.mobile_workspace(session_id) {
+            final_environments =
+                EnvironmentActivity::capture_receipt(workspace.session(), &active.progress);
+            transcript
+                .last_execution_environments
+                .clone_from(&final_environments);
+        }
         let (turn, response_usage) = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;
         let count = turn.count;
@@ -852,6 +879,9 @@ pub(super) async fn handle_live_turn(
             }
             if include_response_usage && let Some(usage) = response_usage {
                 out["response_usage"] = serde_json::to_value(usage)?;
+            }
+            if let Some(rows) = final_environments {
+                out["execution_environments"] = serde_json::json!(rows);
             }
             let out = out.to_string();
             if let Some(emitter) = events.as_mut() {

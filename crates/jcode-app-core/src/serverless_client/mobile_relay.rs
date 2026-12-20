@@ -252,6 +252,7 @@ mod tests {
                 turn_admission: None,
                 turn_executor: None,
                 worker_attach: None,
+                mobile_device: None,
                 reload_handler: None,
                 admin_token: None,
                 max_turns_per_minute: None,

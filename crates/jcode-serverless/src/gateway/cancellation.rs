@@ -67,6 +67,13 @@ pub struct LiveTurnProgress {
     /// worker, absent means unchanged on a delta (or an older gateway).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_machine: Option<String>,
+    /// Display history independent of selection and inference activity.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "jcode_provider_core::deserialize_execution_environments"
+    )]
+    pub execution_environments: Option<Vec<jcode_provider_core::ExecutionEnvironment>>,
     /// An optional display hint, independent of assistant output and replay safety.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent_video_preview: bool,
@@ -550,6 +557,7 @@ impl TurnCancellations {
             served_model: None,
             serving_updates: Default::default(),
             execution_machine: None,
+            execution_environments: None,
             silent_video_preview: p.silent_video_preview,
             text: p.text.clone(),
             events: p.events.clone(),

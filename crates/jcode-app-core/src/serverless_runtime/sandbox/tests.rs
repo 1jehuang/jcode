@@ -1,5 +1,6 @@
 use super::*;
 
+mod devices;
 mod native;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
@@ -47,7 +48,7 @@ impl Connector for Fixture {
         &self,
         workspace: &MobileWorkspace,
         _key: Arc<PrivateKey>,
-    ) -> Result<Box<dyn Stream>> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32])> {
         ensure!(
             !self.reject.load(Ordering::SeqCst),
             "fixture declined admission"
@@ -55,7 +56,7 @@ impl Connector for Fixture {
         self.opens.fetch_add(1, Ordering::SeqCst);
         ensure!(workspace.directory() == "/home/jcode");
         if self.docker {
-            return ssh::fixture().await;
+            return Ok((ssh::fixture().await?, [1; 32]));
         }
         let (stream, peer) = tokio::io::duplex(65536);
         tokio::spawn(async move {
@@ -84,7 +85,7 @@ impl Connector for Fixture {
                     .unwrap();
             }
         });
-        Ok(Box::new(stream))
+        Ok((Box::new(stream), [1; 32]))
     }
 }
 
@@ -109,7 +110,8 @@ impl Provider for Fixture {
         ensure!(
             tools.iter().any(|t| t.name == "env"
                 && t.description.contains("action=sandbox")
-                && t.input_schema["properties"]["action"]["enum"] == json!(["list", "sandbox"])),
+                && t.input_schema["properties"]["action"]["enum"]
+                    == json!(["list", "switch", "wait", "sandbox"])),
             "missing mobile env tool"
         );
         ensure!(
@@ -218,7 +220,7 @@ async fn exercise(docker: bool) -> Result<()> {
         .await?
         .text()
         .await?;
-    assert!(health.contains("mobile.cloud.v1"));
+    assert!(health.contains("mobile.cloud.v1") && health.contains("mobile.device.v1"));
     let post = |path: &str, body: Value| {
         client
             .post(format!("{base}/v1/mobile/{path}"))
@@ -317,6 +319,11 @@ async fn exercise(docker: bool) -> Result<()> {
         .error_for_status()?
         .text()
         .await?;
+    let restored: Value = serde_json::from_str(&history)?;
+    assert_eq!(
+        restored["execution_environments"],
+        json!([{"kind":"sandbox", "name":"Sandbox 1", "state":"offline"}])
+    );
     assert!(
         history.contains("cold answer")
             && history.contains("workspace answer")

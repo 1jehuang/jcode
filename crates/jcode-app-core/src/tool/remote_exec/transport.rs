@@ -110,7 +110,8 @@ pub(super) struct Client {
     pub(super) announced_name: Option<String>,
     pub(super) client_env: Option<String>,
     pub(super) frames: mpsc::UnboundedSender<Frame>,
-    pub(super) alive: AtomicBool,
+    pub(super) alive: Arc<AtomicBool>,
+    pub(super) guest: std::sync::OnceLock<[u8; 32]>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
 }
@@ -121,10 +122,34 @@ pub(super) struct Request {
     // returned stream still owns a request. The I/O pump holds only a Weak.
     client: Arc<Client>,
     pub(super) closed: CancellationToken,
+    pub(super) activity: Option<jcode_serverless::gateway::ExecutionWork>,
     replies: mpsc::UnboundedReceiver<Frame>,
 }
 
 impl Client {
+    pub(super) fn activity_target(&self) -> Option<jcode_serverless::gateway::ExecutionTarget> {
+        use jcode_serverless::gateway::ExecutionTarget;
+        Some(match self.guest.get() {
+            Some(id) => ExecutionTarget::Sandbox(*id),
+            None => ExecutionTarget::Device(self.announced_name.clone()?),
+        })
+    }
+
+    pub(super) fn observe(
+        &self,
+        session: &str,
+        busy: bool,
+    ) -> Option<jcode_serverless::gateway::ExecutionWork> {
+        use jcode_serverless::gateway::EnvironmentActivity;
+        let target = self.activity_target()?;
+        let parent = session
+            .starts_with(SWARM_CHILD_PREFIX)
+            .then(|| swarm_target(session).ok())
+            .flatten();
+        let scope = parent.as_ref().map_or(session, |p| p.parent.as_str());
+        EnvironmentActivity::observe(scope, target, &self.alive, busy)
+    }
+
     pub(super) fn touch(&self) -> bool {
         let mut pending = self.lock();
         pending.idle_since = Some(tokio::time::Instant::now());
@@ -198,6 +223,7 @@ impl Client {
             },
         );
         Ok(Request {
+            activity: None,
             id,
             client: Arc::clone(self),
             closed,
@@ -229,6 +255,12 @@ impl Client {
             pending.idle_since = Some(tokio::time::Instant::now());
         }
         Ok(())
+    }
+
+    /// Revoke a shared connection (including pending requests) when its authorization expires.
+    pub(super) fn revoke(&self) {
+        self.disconnect();
+        self.released.cancel();
     }
 
     fn disconnect(&self) {
@@ -309,11 +341,13 @@ where
         announced_name,
         client_env,
         frames,
-        alive: AtomicBool::new(true),
+        alive: Arc::new(AtomicBool::new(true)),
+        guest: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
     });
     let weak = Arc::downgrade(&client);
+    let released = client.released.clone();
     let (eof, disconnected) = oneshot::channel();
     tokio::spawn(async move {
         let _child = child;
@@ -332,6 +366,7 @@ where
         let result = tokio::select! {
             result = read => result,
             result = write_frames(writer, outgoing) => result,
+            _ = released.cancelled() => Ok(()),
         };
         if let Some(client) = weak.upgrade() {
             client.disconnect();

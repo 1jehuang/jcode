@@ -26,6 +26,7 @@ pub(super) struct Emitter {
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
     execution_machine: Option<String>,
+    environments: Option<Vec<jcode_provider_core::ExecutionEnvironment>>,
     worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     sent_vault_sync: bool,
     sent_commit: bool,
@@ -44,6 +45,7 @@ impl Emitter {
             sent_events: 0,
             tokens: (None, None),
             execution_machine: None,
+            environments: None,
             worker_live: BTreeMap::new(),
             sent_vault_sync: false,
             sent_commit: false,
@@ -114,6 +116,7 @@ impl Emitter {
             preview,
             mut identities,
             machine_changed,
+            environments_changed,
         ) = {
             let mut p = self.progress.snapshot();
             if p.seq == self.seq {
@@ -134,6 +137,10 @@ impl Emitter {
             }
             let sync = p.vault_sync_requested && !self.sent_vault_sync;
             let identities = std::mem::take(p.serving_updates.pending.get_or_insert_default());
+            let environments_changed = self.environments != p.execution_environments;
+            if environments_changed {
+                self.environments.clone_from(&p.execution_environments);
+            }
             let machine_changed = self.execution_machine != p.execution_machine;
             if machine_changed {
                 self.execution_machine.clone_from(&p.execution_machine);
@@ -148,6 +155,7 @@ impl Emitter {
                 p.silent_video_preview && !self.sent_preview,
                 identities,
                 machine_changed,
+                environments_changed,
             )
         };
         let tokens_changed = tokens != self.tokens;
@@ -160,6 +168,7 @@ impl Emitter {
             && !preview
             && identities.is_empty()
             && !machine_changed
+            && !environments_changed
         {
             return false;
         }
@@ -180,6 +189,10 @@ impl Emitter {
             serde_json::json!({})
         };
         event["type"] = "progress".into();
+        if environments_changed {
+            event["execution_environments"] = serde_json::json!(&self.environments);
+            event["seq"] = self.seq.into();
+        }
         if machine_changed {
             event["execution_machine"] = serde_json::json!(&self.execution_machine);
             event["seq"] = self.seq.into();

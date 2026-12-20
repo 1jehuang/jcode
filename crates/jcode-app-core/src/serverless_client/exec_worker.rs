@@ -3,6 +3,7 @@ use crate::tool::remote_exec::{
     ReceiptImages, WorkerLifecycle, connect_worker_to_gateway_controlled,
 };
 use anyhow::{Context, Result};
+use jcode_provider_core::{ExecutionEnvironment, ExecutionEnvironmentState};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -16,8 +17,8 @@ struct Worker {
     task: AbortOnDropHandle<Result<()>>,
     retire: CancellationToken,
     images: Arc<ReceiptImages>,
-    // Progress polling may have overtaken a buffered SSE update. Keep the
-    // sequence and display name tied to this attachment, never a fork or reload.
+    // Polls can overtake buffered SSE. This legacy machine hint describes
+    // only the attached, live worker, unlike the hosted turn's history.
     machine: Option<(u64, String)>,
 }
 
@@ -33,6 +34,10 @@ struct State {
     worker: Option<Worker>,
     draining: Vec<AbortOnDropHandle<Result<()>>>,
     generation: u64,
+    display_epoch: u64,
+    // Hosted sandbox turns can proceed without this computer's reverse worker.
+    // Keep their history until the next turn, auth change or workspace rebind.
+    environments: Option<(u64, Vec<ExecutionEnvironment>)>,
     attachment: Option<(String, String)>,
 }
 
@@ -41,6 +46,14 @@ impl State {
         self.worker = None;
         self.draining.clear();
         self.attachment = None;
+        self.environments = None;
+    }
+
+    fn clear_display(&mut self) {
+        self.environments = None;
+        if let Some(worker) = &mut self.worker {
+            worker.machine = None;
+        }
     }
 }
 
@@ -48,6 +61,77 @@ pub(super) struct ExecutionWorker {
     pub(super) client_env: uuid::Uuid,
     state: Mutex<State>,
     startup: tokio::sync::Mutex<()>,
+}
+
+/// Owned by the progress forwarder, not the longer-lived reverse socket.
+/// A cancelled/retiring call must not mark the next call idle or write its data.
+pub(super) struct TurnObservation {
+    execution: Arc<ExecutionWorker>,
+    generation: u64,
+    epoch: u64,
+}
+
+impl TurnObservation {
+    fn update(&self, edit: impl FnOnce(&mut State)) {
+        let mut state = self
+            .execution
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.generation == self.generation && state.display_epoch == self.epoch {
+            edit(&mut state);
+        }
+    }
+
+    pub(super) fn progress(&self, progress: &super::Progress) {
+        use super::Progress;
+        let frame = match progress {
+            Progress::Handoff => {
+                self.update(State::clear_display);
+                return;
+            }
+            Progress::Snapshot(frame) | Progress::Delta { frame, .. } => frame,
+            Progress::Connection(..) => return,
+        };
+        if frame.execution_machine.is_none() && frame.execution_environments.is_none() {
+            return;
+        }
+        // Clear and replacement are ordered per field, not per frame. A sparse
+        // machine-only update must never consume a history update's sequence.
+        self.update(|state| {
+            if let Some(name) = &frame.execution_machine
+                && let Some(worker) = state.worker.as_mut()
+                && worker
+                    .machine
+                    .as_ref()
+                    .is_none_or(|(prior, _)| *prior < frame.seq)
+            {
+                worker.machine = Some((frame.seq, name.clone()));
+            }
+            if let Some(rows) = &frame.execution_environments
+                && state
+                    .environments
+                    .as_ref()
+                    .is_none_or(|(prior, _)| *prior < frame.seq)
+            {
+                state.environments = Some((frame.seq, rows.clone()));
+            }
+        });
+    }
+}
+
+impl Drop for TurnObservation {
+    fn drop(&mut self) {
+        self.update(|state| {
+            if let Some((_, rows)) = &mut state.environments {
+                for row in rows {
+                    if row.state == ExecutionEnvironmentState::Busy {
+                        row.state = ExecutionEnvironmentState::Idle;
+                    }
+                }
+            }
+        });
+    }
 }
 
 impl ExecutionWorker {
@@ -60,6 +144,8 @@ impl ExecutionWorker {
                 worker: None,
                 draining: Vec::new(),
                 generation: 0,
+                display_epoch: 0,
+                environments: None,
                 attachment: None,
             }),
             startup: tokio::sync::Mutex::new(()),
@@ -73,6 +159,7 @@ impl ExecutionWorker {
             .generation
     }
 
+    #[cfg(test)]
     pub(super) fn session_binding(&self) -> (String, u64) {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.session_id.clone(), state.generation)
@@ -83,6 +170,12 @@ impl ExecutionWorker {
         let worker = state.worker.as_ref()?;
         let (_, name) = worker.machine.as_ref()?;
         (!worker.task.is_finished() && !name.is_empty()).then(|| name.clone())
+    }
+
+    pub(super) fn environments(&self, session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, rows) = state.environments.as_ref()?;
+        (state.session_id == session_id).then(|| rows.clone())
     }
 
     pub(super) fn take_images(
@@ -97,37 +190,22 @@ impl ExecutionWorker {
             .map_or_else(Vec::new, |w| w.images.take(call, receipt))
     }
 
-    pub(super) fn observe_execution(&self, generation: u64, progress: &super::Progress) {
-        use super::Progress;
-        let update = match progress {
-            Progress::Handoff => None,
-            Progress::Snapshot(frame) | Progress::Delta { frame, .. } => {
-                let Some(name) = frame.execution_machine.as_ref() else {
-                    return;
-                };
-                Some((frame.seq, name))
-            }
-            Progress::Connection(..) => return,
-        };
+    pub(super) fn observe_turn(self: &Arc<Self>) -> (String, u64, TurnObservation) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.generation != generation {
-            return;
-        }
-        let Some(worker) = state.worker.as_mut() else {
-            return;
+        state.display_epoch = state.display_epoch.wrapping_add(1);
+        state.environments = None;
+        let observation = TurnObservation {
+            execution: self.clone(),
+            generation: state.generation,
+            epoch: state.display_epoch,
         };
-        match update {
-            None => worker.machine = None,
-            Some((seq, name))
-                if worker
-                    .machine
-                    .as_ref()
-                    .is_none_or(|(prior, _)| *prior < seq) =>
-            {
-                worker.machine = Some((seq, name.clone()));
-            }
-            _ => {}
-        }
+        (state.session_id.clone(), state.generation, observation)
+    }
+
+    pub(super) fn clear_display(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.display_epoch = state.display_epoch.wrapping_add(1);
+        state.clear_display();
     }
 
     pub(super) fn fork(&self) -> Arc<Self> {
@@ -319,18 +397,19 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{Duration, timeout};
 
+    fn attach_fixture(execution: &ExecutionWorker) {
+        execution.state.lock().unwrap().worker = Some(Worker {
+            task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
+            retire: CancellationToken::new(),
+            images: Default::default(),
+            machine: None,
+        });
+    }
+
     #[tokio::test]
     async fn execution_machine_cannot_cross_handoff_or_attachment_boundaries() {
         use super::super::Progress;
         let execution = ExecutionWorker::new(PathBuf::new());
-        let attach = || {
-            execution.state.lock().unwrap().worker = Some(Worker {
-                task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
-                retire: CancellationToken::new(),
-                images: Default::default(),
-                machine: None,
-            });
-        };
         let frame = |seq, machine: &str| {
             Progress::Snapshot(jcode_serverless::gateway::LiveTurnProgress {
                 seq,
@@ -338,23 +417,75 @@ mod tests {
                 ..Default::default()
             })
         };
-        attach();
-        let generation = execution.generation();
-        execution.observe_execution(generation, &frame(4, "desk"));
-        execution.observe_execution(generation, &frame(3, "stale"));
+        attach_fixture(&execution);
+        let (_, _, observation) = execution.observe_turn();
+        observation.progress(&frame(4, "desk"));
+        observation.progress(&frame(3, "stale"));
         assert_eq!(execution.machine().as_deref(), Some("desk"));
-        execution.observe_execution(generation, &Progress::Handoff);
+        observation.progress(&Progress::Handoff);
         assert!(execution.machine().is_none());
-        execution.observe_execution(generation, &frame(1, "jcode-cloud"));
+        observation.progress(&frame(1, "jcode-cloud"));
         assert_eq!(execution.machine().as_deref(), Some("jcode-cloud"));
         execution.set_session_id("another-session");
-        attach();
-        execution.observe_execution(generation, &frame(5, "stale"));
-        execution.observe_execution(
-            execution.generation(),
-            &Progress::Snapshot(Default::default()),
-        );
+        attach_fixture(&execution);
+        observation.progress(&frame(5, "stale"));
+        let (_, _, next) = execution.observe_turn();
+        next.progress(&Progress::Snapshot(Default::default()));
         assert!(execution.machine().is_none());
+    }
+
+    #[tokio::test]
+    async fn execution_environments_cannot_cross_turn_auth_or_workspace_boundaries() {
+        use super::super::Progress;
+        use serde_json::{Value, json};
+        let execution = ExecutionWorker::new(PathBuf::new());
+        let frame = |seq: u64, rows: Value| {
+            let poll =
+                serde_json::from_value::<jcode_serverless::gateway::LiveTurnProgress>(json!({
+                    "seq":seq, "execution_environments":rows
+                }))
+                .unwrap();
+            assert!(!poll.observed_work());
+            Progress::Snapshot(poll)
+        };
+        let rows = json!([{"kind":"device","name":"desk","state":"busy"}]);
+        // The initial turn can use the hosted sandbox with no local socket.
+        let (session, _, first) = execution.observe_turn();
+        let current = || serde_json::to_value(execution.environments(&session)).unwrap();
+        first.progress(&frame(7, rows.clone()));
+        first.progress(&frame(7, json!([])));
+        first.progress(&frame(
+            8,
+            json!([{"kind":"bad","name":"/private","state":"busy"}]),
+        ));
+        assert_eq!(current(), rows);
+        first.progress(&frame(9, json!([])));
+        first.progress(&frame(8, rows.clone()));
+        assert_eq!(current(), json!([]));
+        first.progress(&Progress::Handoff);
+        assert!(current().is_null());
+        first.progress(&frame(1, rows.clone()));
+        assert_eq!(current(), rows);
+
+        // Even within the same workspace, closing or receiving a delayed poll
+        // from a superseded stream must not affect its successor.
+        let (_, _, second) = execution.observe_turn();
+        assert!(current().is_null());
+        attach_fixture(&execution);
+        second.progress(&frame(1, rows.clone()));
+        first.progress(&frame(20, json!([])));
+        drop(first);
+        assert_eq!(current(), rows);
+        execution.clear_display();
+        second.progress(&frame(2, rows.clone()));
+        assert!(current().is_null());
+
+        let (_, _, rebound) = execution.observe_turn();
+        rebound.progress(&frame(1, rows.clone()));
+        execution.set_working_dir(Path::new("other"));
+        attach_fixture(&execution);
+        rebound.progress(&frame(2, rows));
+        assert!(current().is_null());
     }
 
     async fn headers(stream: &mut BufReader<TcpStream>) -> String {

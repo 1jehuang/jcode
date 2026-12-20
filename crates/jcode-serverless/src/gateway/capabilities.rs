@@ -4,6 +4,8 @@ use std::collections::HashSet;
 pub const CAP_TURNS_V1: &str = "turns.v1";
 /// Direct Cloud chat, independent of a mobile SSH relay or execution lease.
 pub const CAP_MOBILE_CLOUD_V1: &str = "mobile.cloud.v1";
+/// Explicitly shared, account-verified laptop workers for direct Cloud chats.
+pub const CAP_MOBILE_DEVICE_V1: &str = "mobile.device.v1";
 /// Request-local sandbox access for a native turn with a matching account bearer.
 pub const CAP_ENV_SANDBOX_V1: &str = "env.sandbox.v1";
 pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
@@ -34,6 +36,7 @@ pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     CAP_MOBILE_CLOUD_V1,
+    CAP_MOBILE_DEVICE_V1,
     CAP_ENV_SANDBOX_V1,
     "client_view.v1",
     "handoff.v1",

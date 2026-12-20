@@ -278,7 +278,7 @@ where
 {
     let session_id = session_id.into();
     if sandbox::managed(&session_id) {
-        // Direct Cloud accepts only a verified env sandbox connection.
+        // The Cloud scope accepts only verified broker or explicit share connections.
         return oneshot::channel().1;
     }
     let announced = env_name
@@ -370,6 +370,7 @@ struct SessionEnvs {
     envs: std::collections::BTreeMap<String, EnvSlot>,
     active: Option<String>,
     sandbox_turn: std::sync::Weak<()>,
+    shared: Option<mobile_device::Selection>,
 }
 
 /// Named execution environments per session.
@@ -456,7 +457,8 @@ pub(crate) fn bind_swarm_child(
             name: name.clone(),
         }),
     );
-    Ok(SwarmBinding(child.to_owned()))
+    let activity = jcode_serverless::gateway::EnvironmentActivity::worker_lifetime(parent);
+    Ok((SwarmBinding(child.to_owned()), activity))
 }
 
 fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
@@ -511,6 +513,28 @@ async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
 /// environment costs no model tokens.
 static ENV_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// Update display-only transport liveness without selecting or visiting a slot.
+pub(crate) fn refresh_activity(session: &str) {
+    use jcode_serverless::gateway::EnvironmentActivity;
+    if sandbox::managed(session) {
+        // Direct chats have account- and chat-scoped presence, not native slots.
+        return EnvironmentActivity::refresh(session);
+    }
+    let live = {
+        let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        envs.get(session)
+            .into_iter()
+            .flat_map(|entry| entry.envs.values())
+            .filter(|slot| slot.online())
+            .filter_map(|slot| {
+                let client = slot.client.as_ref()?;
+                Some((client.activity_target()?, Arc::downgrade(&client.alive)))
+            })
+            .collect()
+    };
+    EnvironmentActivity::refresh_native(session, &live);
+}
+
 #[path = "remote_exec/environments.rs"]
 mod environments;
 pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_for_env};
@@ -518,6 +542,9 @@ pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_fo
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
 fn env_hint(session_id: &str) -> String {
+    if sandbox::managed(session_id) {
+        return " Verify the previous outcome before retrying. Use env action=list to check the current device or sandbox.".into();
+    }
     if sandbox::selected(session_id) {
         return " Use the env tool with action=sandbox to reconnect. Verify the previous outcome before retrying.".into();
     }
@@ -566,6 +593,7 @@ pub async fn unregister_session_worker(session_id: &str) {
     pool.remove(session_id);
 }
 
+pub(crate) mod mobile_device;
 mod policy;
 pub(crate) mod sandbox;
 pub(crate) use policy::scoped as reserved_worker_scope;
@@ -622,7 +650,11 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let client = if sandbox::selected(session_id) {
+    let client = if sandbox::managed(session_id) {
+        mobile_device::current(session_id)
+            .ok()
+            .map(|(client, _)| client)
+    } else if sandbox::selected(session_id) {
         sandbox::client(session_id).map(|(client, _)| client)
     } else if session_id.starts_with(SWARM_CHILD_PREFIX) {
         match swarm_target(session_id) {
@@ -805,9 +837,14 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
 }
 
 async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<transport::Request> {
-    let (client, configured_dir) = client_for(&ctx.session_id).await?;
+    let (client, configured_dir) = if sandbox::managed(&ctx.session_id) {
+        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
+        mobile_device::current(&ctx.session_id)?
+    } else {
+        client_for(&ctx.session_id).await?
+    };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    client.submit(Frame::Call {
+    let mut request = client.submit(Frame::Call {
         id,
         name: name.into(),
         input,
@@ -815,7 +852,9 @@ async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<tran
         message_id: ctx.message_id.clone(),
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
-    })
+    })?;
+    request.activity = client.observe(&ctx.session_id, true);
+    Ok(request)
 }
 
 async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
@@ -926,10 +965,13 @@ impl crate::provider::Provider for NoModel {
 mod worker;
 mod worker_callbacks;
 #[cfg(test)]
+pub(crate) use worker::serve_test_share;
+#[cfg(test)]
 use worker::*;
 pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
+    share_mobile_device,
 };
 
 impl Registry {
