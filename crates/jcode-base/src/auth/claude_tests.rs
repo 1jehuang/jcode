@@ -8,7 +8,7 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: &std::path::Path) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, previous }
     }
@@ -99,7 +99,7 @@ fn sandboxed_jcode_home_is_detected_without_hiding_explicit_env_credentials() {
 #[test]
 fn real_jcode_home_is_not_treated_as_a_sandbox() {
     let _lock = crate::storage::lock_test_env();
-    let real_home = dirs::home_dir().unwrap().join(".jcode");
+    let real_home = jcode_env::home_dir().unwrap().join(".jcode");
     let _home = EnvVarGuard::set("JCODE_HOME", &real_home);
 
     assert!(!crate::storage::running_with_sandboxed_home());
@@ -580,13 +580,13 @@ struct EnvStringGuard {
 
 impl EnvStringGuard {
     fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::remove_var(key);
         Self { key, previous }
     }

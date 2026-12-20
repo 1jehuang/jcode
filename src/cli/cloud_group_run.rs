@@ -119,7 +119,7 @@ pub(crate) fn run_migrate(
             label: credentials.label().to_string(),
         });
         if let Some(account) = &auth_account {
-            sess.route_api_method = Some(account.route());
+            sess.pin_route(account.route());
         }
         let epoch = selected.epoch;
         if selected.session_id != sess.id {
@@ -136,7 +136,7 @@ pub(crate) fn run_migrate(
                 repo: None,
                 env: ENV_ALLOWLIST
                     .iter()
-                    .filter_map(|key| match std::env::var(key) {
+                    .filter_map(|key| match jcode_env::var(key) {
                         Ok(value) => Some(Ok((key.to_string(), value))),
                         Err(std::env::VarError::NotPresent) => None,
                         Err(std::env::VarError::NotUnicode(_)) => Some(Err(anyhow::anyhow!(
@@ -202,7 +202,7 @@ pub(crate) fn run_migrate(
                 .context("missing member working directory")?;
             member.manifest.repo = Some(member_repo);
             if let Some(account) = &member.manifest.auth_account {
-                sess.route_api_method = Some(account.route());
+                sess.pin_route(account.route());
             }
             sess.migration_epoch = member.manifest.epoch;
             let dangling = dangling_tool_use_ids(sess);

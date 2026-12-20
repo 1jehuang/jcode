@@ -11,7 +11,7 @@
 //! has a short timeout, and failures are ignored so herdr can never slow down
 //! or break the TUI. Outside herdr every entry point is a no-op.
 
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -97,7 +97,7 @@ static RESUME_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 fn reporter() -> Option<&'static Reporter> {
     REPORTER
         .get_or_init(|| {
-            let env = HerdrEnv::from_lookup(|key| std::env::var(key).ok())?;
+            let env = HerdrEnv::from_lookup(|key| jcode_env::var(key).ok())?;
             crate::logging::info(&format!(
                 "herdr: reporting agent state for pane {}",
                 env.pane_id
@@ -140,7 +140,7 @@ pub fn sync(state: AgentState, session_id: Option<&str>) {
             state,
             session_id: session_id.map(str::to_owned),
             resume_argv: session_id
-                .and_then(|id| resume_argv_for_session(id, |key| std::env::var(key).ok())),
+                .and_then(|id| resume_argv_for_session(id, |key| jcode_env::var(key).ok())),
         };
         *last = Some(report.clone());
         report
@@ -338,7 +338,7 @@ fn resume_argv_for_session(
 /// Run one herdr CLI call with a timeout. Returns its exit status, or `None`
 /// when it could not be started or timed out.
 fn run_herdr(bin: &str, args: &[String]) -> Option<ExitStatus> {
-    let child = Command::new(bin)
+    let child = jcode_env::command(bin)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

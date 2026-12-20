@@ -20,12 +20,31 @@ fn todo_payload_cache_reuses_exact_content_and_replaces_changed_payload() {
     let changed = content.replace("Task 0", "Task X");
     let next = cache.get(&changed).unwrap();
     assert!(!Arc::ptr_eq(&first, &next));
-    assert_eq!(next.todos()[0].content, "Task X 恢复");
+    assert_eq!(next.todos[0].content, "Task X 恢复");
     assert!(!Arc::ptr_eq(&first, &cache.get(&content).unwrap()));
     assert!(cache.get("invalid").is_none());
     assert!(cache.entry.as_ref().unwrap().1.is_none());
     assert!(cache.get("invalid").is_none());
-    assert_eq!(cache.get("[]").unwrap().todos().len(), 0);
+    assert_eq!(cache.get("[]").unwrap().todos.len(), 0);
+}
+
+#[test]
+fn todo_payload_cache_shares_large_live_plans_until_idle() {
+    let content = fixture(1).replace("Task 0", &"t".repeat(300 * 1024));
+    let parsed = cached_todo_payload(&content).unwrap();
+    assert_eq!(todo_blocker_footer(Some(&content), 80).len(), 1);
+    assert_eq!(todo_blocker_notes(Some(&content)).len(), 2);
+    let history = DisplayMessage::todos(fixture(2));
+    render_todos_message(&history, 80, crate::config::DiffDisplayMode::Off);
+    assert!(Arc::ptr_eq(
+        &parsed,
+        &cached_todo_payload(&content).unwrap()
+    ));
+    clear_todo_payload_cache();
+    assert!(!Arc::ptr_eq(
+        &parsed,
+        &cached_todo_payload(&content).unwrap()
+    ));
 }
 
 #[test]

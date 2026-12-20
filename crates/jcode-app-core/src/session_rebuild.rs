@@ -81,14 +81,57 @@ fn rebuild_reload_candidate(repo_dir: &Path, is_selfdev: bool) -> PathBuf {
 fn exec_rebuilt_session(exe: &Path, session_id: &str, cwd: &Path, is_selfdev: bool) -> Result<()> {
     crate::env::set_var("JCODE_RESUMING", "1");
 
-    let mut cmd = ProcessCommand::new(exe);
-    if is_selfdev {
-        cmd.arg("self-dev");
-    }
-    cmd.arg("--resume").arg(session_id).current_dir(cwd);
+    let mut cmd = rebuilt_session_command(exe, session_id, cwd, is_selfdev);
     let err = crate::platform::replace_process(&mut cmd);
 
     Err(anyhow::anyhow!("Failed to exec {:?}: {}", exe, err))
+}
+
+fn rebuilt_session_command(
+    exe: &Path,
+    session_id: &str,
+    cwd: &Path,
+    is_selfdev: bool,
+) -> ProcessCommand {
+    let mut cmd = jcode_env::command(exe);
+    if is_selfdev {
+        cmd.arg("self-dev");
+    }
+    cmd.arg("--resume")
+        .arg(session_id)
+        .arg(crate::serverless_client::reexec_runtime_arg())
+        .current_dir(cwd);
+    cmd
+}
+
+#[cfg(test)]
+mod runtime_mode_tests {
+    use super::*;
+
+    #[test]
+    fn rebuild_keeps_explicit_runtime_and_resume_target() {
+        for selfdev in [false, true] {
+            let command = rebuilt_session_command(
+                Path::new("jcode"),
+                "local-session",
+                Path::new("."),
+                selfdev,
+            );
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy())
+                .collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--resume", "local-session"])
+            );
+            assert!(
+                args.iter()
+                    .any(|arg| arg == crate::serverless_client::reexec_runtime_arg())
+            );
+            assert_eq!(args.iter().any(|arg| arg == "self-dev"), selfdev);
+        }
+    }
 }
 
 fn run_background_session_rebuild(session_id: String) {

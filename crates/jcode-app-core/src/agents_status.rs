@@ -368,6 +368,14 @@ fn with_tracker(f: impl FnOnce(&mut Tracker, Instant)) {
 pub fn turn_started(session_id: &str, title: &str) {
     with_tracker(|t, now| t.turn_started(session_id, title, now));
 }
+
+/// The plan is seeded on turn start and updated as todos change. Reuse its
+/// title for the push rather than reading the plan under the agent lock.
+pub(crate) fn plan_title(session_id: &str) -> Option<String> {
+    let tracker = TRACKER.lock().unwrap_or_else(|p| p.into_inner());
+    tracker.as_ref()?.plans.get(session_id)?.0.clone()
+}
+
 pub fn mark_worker(session_id: &str) {
     with_tracker(|t, now| t.mark_worker(session_id, now));
 }
@@ -420,9 +428,9 @@ pub fn host_id() -> &'static str {
             .find_map(|p| host_source(std::fs::read_to_string(p), p))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| host_source(std::env::var("HOSTNAME"), "HOSTNAME"))
+            .or_else(|| host_source(jcode_env::var("HOSTNAME"), "HOSTNAME"))
             .or_else(|| host_source(std::fs::read_to_string("/etc/hostname"), "/etc/hostname"))
-            .or_else(|| host_source(std::env::var("COMPUTERNAME"), "COMPUTERNAME"))
+            .or_else(|| host_source(jcode_env::var("COMPUTERNAME"), "COMPUTERNAME"))
             .unwrap_or_else(|| "jcode-host".to_string());
         sanitize_host(&raw)
     })

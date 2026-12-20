@@ -330,7 +330,7 @@ fn global_skill_precedence_is_identical_on_load_and_reload() {
             }
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     let temp = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", temp.path());
     let install = temp

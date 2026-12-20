@@ -76,6 +76,15 @@ const MIN_JUSTIFICATION_LEN: usize = 25;
 
 /// Decide what to do with an assessed command.
 pub fn gate(assessment: &RiskAssessment, justification: &Justification) -> GateOutcome {
+    gate_with_reflection(assessment, justification, true)
+}
+
+/// Hosts may opt out of the reflection prompt, never the catastrophic deny.
+pub fn gate_with_reflection(
+    assessment: &RiskAssessment,
+    justification: &Justification,
+    reflection_enabled: bool,
+) -> GateOutcome {
     match assessment.level {
         RiskLevel::Safe | RiskLevel::Low => GateOutcome::Allow,
         RiskLevel::Catastrophic => GateOutcome::Deny {
@@ -87,7 +96,7 @@ pub fn gate(assessment: &RiskAssessment, justification: &Justification) -> GateO
             ),
         },
         RiskLevel::Confirm => {
-            if justification.is_substantive() {
+            if !reflection_enabled || justification.is_substantive() {
                 GateOutcome::Allow
             } else {
                 GateOutcome::Reflect {
@@ -106,13 +115,13 @@ pub fn gate(assessment: &RiskAssessment, justification: &Justification) -> GateO
 /// a reflexive "yes, this is fine".
 fn reflection_prompt(assessment: &RiskAssessment) -> String {
     format!(
-        "This command was not run. It is irreversible:\n\n{}\n\
+        "This command was not run. It could overwrite or delete data:\n\n{}\n\
          Before it can proceed, stop and check it against the user's actual \
          request:\n\
-         - Which specific thing the user asked for requires deleting this?\n\
+         - Which specific thing the user asked for requires this change?\n\
          - Did the user name this path, or did you infer it?\n\
          - If you inferred it, is a narrower target enough?\n\
-         - If this is wrong, nothing here can be recovered.\n\n\
+         - Could a wrong target cause data loss?\n\n\
          If it is genuinely what the user asked for, re-issue the same call \
          with a `justification` field explaining which request it serves. If \
          you are not sure, ask the user instead: that costs one message, and \

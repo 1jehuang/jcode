@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use jcode_message_types::ToolCall;
 use serde::{Deserialize, Serialize};
 
