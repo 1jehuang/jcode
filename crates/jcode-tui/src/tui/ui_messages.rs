@@ -1,3 +1,9 @@
+#[path = "ui_messages/todo_payload_cache.rs"]
+mod todo_payload_cache;
+pub(super) use todo_payload_cache::clear_todo_payload_cache;
+pub(crate) use todo_payload_cache::todo_payload_counts;
+use todo_payload_cache::{TODO_PAYLOAD_CACHE, cached_todo_payload, todo_counts};
+
 use crate::tui::reload_notice::reload_build_transition;
 #[path = "ui_messages_overnight_progress.rs"]
 mod overnight_progress;
@@ -25,9 +31,6 @@ mod pinned_card;
 #[path = "ui_messages/todo_completion.rs"]
 pub(crate) mod todo_completion;
 pub(super) use pinned_card::project_pinned_todo_card;
-#[cfg(test)]
-#[path = "ui_messages/todo_payload_cache_tests.rs"]
-mod todo_payload_cache_tests;
 #[path = "ui_todo_stages.rs"]
 mod todo_stages;
 pub(crate) use todo_stages::TodoCardAgent;
@@ -964,44 +967,6 @@ fn todo_confidence_color() -> Color {
     rgb(135, 155, 180)
 }
 
-// One bounded snapshot. Blocker policy and spinner animation remain live.
-// Long-lived plans can exceed 4 MiB. The entry is released on hibernation.
-const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
-
-#[derive(Default)]
-struct TodoPayloadCache {
-    entry: Option<(String, Option<std::sync::Arc<TodoCardPayload>>)>,
-    pinned: Option<pinned_card::PinnedCard>,
-}
-
-impl TodoPayloadCache {
-    fn get(&mut self, content: &str) -> Option<std::sync::Arc<TodoCardPayload>> {
-        if let Some((source, parsed)) = &self.entry
-            && source == content
-        {
-            return parsed.clone();
-        }
-        self.pinned = None;
-        let parsed = TodoCardPayload::parse(content).map(std::sync::Arc::new);
-        self.entry = (content.len() <= MAX_CACHED_TODO_PAYLOAD_BYTES)
-            .then(|| (content.to_owned(), parsed.clone()));
-        parsed
-    }
-}
-
-thread_local! {
-    static TODO_PAYLOAD_CACHE: std::cell::RefCell<TodoPayloadCache> =
-        std::cell::RefCell::new(TodoPayloadCache::default());
-}
-
-fn cached_todo_payload(content: &str) -> Option<std::sync::Arc<TodoCardPayload>> {
-    TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| cache.get(content))
-}
-
-pub(super) fn clear_todo_payload_cache() {
-    TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| *cache = TodoPayloadCache::default());
-}
-
 struct ParsedTodoToolOutput {
     todos: Vec<crate::todo::TodoItem>,
     plan: crate::todo::TodoPlan,
@@ -1131,10 +1096,32 @@ pub(crate) fn render_todos_message(
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
     // Historical transcript cards must not evict the pinned snapshot.
-    match TodoCardPayload::parse(&msg.content) {
-        Some(payload) => render_todo_card(&payload, width, true, None),
-        None => render_system_message(msg, width, diff_mode),
+    let Some(payload) = TodoCardPayload::parse(&msg.content) else {
+        return render_system_message(msg, width, diff_mode);
+    };
+    if width < 10 {
+        return render_todo_card(&payload, width, true, None)
+            .into_iter()
+            .map(|line| super::truncate_line_with_ellipsis_to_width(&line, usize::from(width)))
+            .collect();
     }
+    let (done, total) = todo_counts(&payload);
+    let body = render_todo_card(&payload, width.saturating_sub(4), true, None);
+    let mut lines = render_rounded_box(
+        &format!("Todos {done}/{total}"),
+        body,
+        usize::from(width),
+        Style::default().fg(todo_border_color()),
+    );
+    if markdown::center_code_blocks() {
+        left_pad_lines_for_centered_mode(&mut lines, width);
+    }
+    lines
+}
+
+/// Shared border color for inline cards and the pinned band.
+pub(crate) fn todo_border_color() -> Color {
+    rgb(130, 115, 175)
 }
 
 /// Dedicated composer chrome, one non-wrapping row per todo awaiting the
@@ -1260,10 +1247,8 @@ fn render_todo_card(
     let mut agents = agents.clone();
     todo_stages::assign_gateway_icons(todos, &mut agents);
 
-    // Pinned todos are viewport chrome, not a centered transcript card. Using
-    // the code-block preference here makes short plans float in the middle of
-    // wide terminals, detached from the conversation's left edge.
-    let centered = cap_width && markdown::center_code_blocks();
+    // The enclosing card handles centering; its body stays left-aligned.
+    let centered = false;
     let meta_style = Style::default().fg(todo_meta_color());
     let card_width = match (centered, cap_width) {
         (true, true) => (width.saturating_sub(4) as usize).min(120),
@@ -1714,77 +1699,7 @@ fn wrap_todo_detail(value: &str, width: usize) -> Vec<String> {
     chunks
 }
 
-fn delivery_color(state: crate::todo::DeliveryState) -> Color {
-    match state {
-        crate::todo::DeliveryState::Undelivered => todo_failure_color(),
-        crate::todo::DeliveryState::PartiallyDelivered => todo_warning_color(),
-        crate::todo::DeliveryState::Delivered => todo_score_color(),
-    }
-}
-
-/// Plan-level assessment lines shown once above the todo groups.
-fn push_todo_plan_details(
-    lines: &mut Vec<Line<'static>>,
-    plan: &crate::todo::TodoPlan,
-    goals: &[crate::todo::TodoGoal],
-    base_indent: &str,
-    inner_width: usize,
-    compact_details: bool,
-) {
-    let intention = plan
-        .user_intention
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if let Some(state) = plan.understands_user_intent {
-        let state_color = match state {
-            crate::todo::IntentUnderstanding::Uncertain => todo_failure_color(),
-            crate::todo::IntentUnderstanding::Partial => todo_warning_color(),
-            crate::todo::IntentUnderstanding::Clear => todo_score_color(),
-        };
-        let mut spans = vec![
-            Span::styled("Intent ", Style::default().fg(todo_label_color())),
-            Span::styled(state.as_str().to_string(), Style::default().fg(state_color)),
-            Span::styled(": ", Style::default().fg(todo_label_color())),
-        ];
-        if let Some(intention) = intention {
-            spans.push(Span::styled(
-                intention.to_string(),
-                Style::default().fg(todo_meta_color()),
-            ));
-        }
-        lines.push(todo_card_line(spans, base_indent, inner_width));
-    } else if let Some(intention) = intention {
-        push_todo_detail(
-            lines,
-            "Intent",
-            intention,
-            base_indent,
-            inner_width,
-            compact_details,
-        );
-    }
-    push_todo_outcome_states(lines, goals, base_indent, inner_width);
-}
-
-fn push_todo_outcome_states(
-    lines: &mut Vec<Line<'static>>,
-    goals: &[crate::todo::TodoGoal],
-    base_indent: &str,
-    inner_width: usize,
-) {
-    if let Some(state) = goals.iter().filter_map(|goal| goal.delivery_state).min() {
-        let state_color = delivery_color(state);
-        lines.push(todo_card_line(
-            vec![
-                Span::styled("Delivery ", Style::default().fg(todo_label_color())),
-                Span::styled(state.as_str().to_string(), Style::default().fg(state_color)),
-            ],
-            base_indent,
-            inner_width,
-        ));
-    }
-}
+include!("ui_messages/todo_plan_details.rs");
 
 fn push_todo_detail(
     lines: &mut Vec<Line<'static>>,

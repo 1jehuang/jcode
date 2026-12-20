@@ -259,13 +259,33 @@ mod tests {
         let mode = crate::config::DiffDisplayMode::Off;
         for width in 1..=100 {
             let lines = render_with_gate_diagnostics(&snapshot, width, false).unwrap();
-            let compact = render_todos_message(&card, width, mode);
+            let framed = markdown::with_center_code_blocks(false, || {
+                render_todos_message(&card, width, mode)
+            });
+            // From width 10 the card sits in the rounded "Todos" frame; check its body.
+            let compact: Vec<Line<'static>> = if width < 10 {
+                framed.clone()
+            } else {
+                assert_eq!(framed.len(), 8, "width {width}");
+                framed[1..framed.len() - 1]
+                    .iter()
+                    .map(|row| {
+                        let mut spans = row.spans[1..row.spans.len() - 1].to_vec();
+                        if spans.last().is_some_and(|s| {
+                            s.style == Style::default() && s.content.trim().is_empty()
+                        }) {
+                            spans.pop();
+                        }
+                        Line::from(spans)
+                    })
+                    .collect()
+            };
             assert_eq!(lines.len(), 7, "width {width}");
             assert_eq!(compact.len(), 6, "width {width}");
             assert!(
                 lines
                     .iter()
-                    .chain(&compact)
+                    .chain(&framed)
                     .all(|l| l.width() <= width as usize)
             );
             if width == 80 {
