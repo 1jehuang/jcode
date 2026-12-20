@@ -7,6 +7,12 @@ use super::*;
 /// preserves that failure so callers can include it in their error message.
 pub async fn http_error_body(response: reqwest::Response, context: &str) -> String {
     match response.text().await {
+        // Keep the raw wire diagnostic, but make a JSON-escaped stop visible
+        // to callers which add context before checking the error chain.
+        Ok(body) if body.contains(r"\u") => match crate::recovery::error_body_stop(&body) {
+            Some(stop) => format!("{} {body}", stop.marker()),
+            None => body,
+        },
         Ok(body) => body,
         Err(err) => format!("<failed to read {context} response body: {err}>"),
     }

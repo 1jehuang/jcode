@@ -71,8 +71,32 @@ pub struct TurnCheckpoint {
     pub session_id: String,
     pub prompt: String,
     pub provider: String,
+    // Old gateways treated every in_flight=true as permission to execute.
+    // Read that format, but never write records they could replay on downgrade.
+    #[serde(rename = "unfinished", alias = "in_flight")]
     pub in_flight: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_turn_id: Option<String>,
+    /// A random queue identity, cleared durably before handing control to an
+    /// executor. Legacy in-flight records cannot prove tools haven't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_dispatch: Option<String>,
     pub updated_at_unix_s: u64,
+}
+
+impl TurnCheckpoint {
+    pub(super) fn can_dispatch(&self) -> bool {
+        self.in_flight
+            && self.provider != "worker"
+            && self.context.as_ref().is_none_or(|c| {
+                c.inference_binding.is_none() && !c.worker_owns_loop && !c.worker_handles_tools
+            })
+            && self.pending_turn_id.as_deref().is_none_or(valid_session_id)
+            && self
+                .pending_dispatch
+                .as_deref()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -98,6 +122,8 @@ pub struct VaultTenantSummary {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct GatewayStatusSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_hardware: Option<TenantHardwareSnapshot>,
     pub ok: bool,
     #[serde(default)]
     pub version: String, // Deployment revision retained for existing status consumers.
@@ -109,6 +135,8 @@ pub struct GatewayStatusSnapshot {
     pub uptime_secs: u64,
     pub proxy_endpoint: String,
     pub storage_root: String,
+    #[serde(default)]
+    pub draining: bool,
     pub active_turns: usize,
     pub total_turns: u64,
     pub failed_turns: u64,
@@ -124,6 +152,10 @@ pub struct GatewayStatusSnapshot {
     pub session_usage: Vec<SessionUsageSnapshot>,
     #[serde(default)]
     pub closed_sessions: Vec<ClosedSessionSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tenant_entitlements: Vec<TenantEntitlementSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub onboarding: Vec<super::TenantOnboardingSnapshot>,
     pub recent_turns: Vec<TurnSnapshot>,
     #[serde(default)]
     pub host: Option<HostResources>,
@@ -167,7 +199,7 @@ fn read_cpu_times() -> Option<(u64, u64)> {
     match read_cpu_times_result() {
         Ok(times) => Some(times),
         Err(error) => {
-            eprintln!("gateway CPU telemetry unavailable: {error:#}");
+            crate::gateway::oplog::log(format!("gateway CPU telemetry unavailable: {error:#}"));
             None
         }
     }
@@ -203,7 +235,9 @@ fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> Me
             let rss_kb: u64 = match rss.parse() {
                 Ok(value) => value,
                 Err(error) => {
-                    eprintln!("gateway invalid RSS sample for {comm}: {error}");
+                    crate::gateway::oplog::log(format!(
+                        "gateway invalid RSS sample for {comm}: {error}"
+                    ));
                     continue;
                 }
             };
@@ -294,10 +328,12 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    pub(super) hardware: super::hardware::Hardware,
     pub(super) idle: super::idle::Policy,
     pub(super) started_at: Instant,
     pub(super) proxy_endpoint: String,
     pub(super) storage_root: String,
+    pub(super) draining: Arc<std::sync::atomic::AtomicBool>,
     pub(super) active_turns: usize,
     pub(super) total_turns: u64,
     pub(super) failed_turns: u64,
@@ -306,6 +342,8 @@ pub(super) struct GatewayMetrics {
     pub(super) tenants_seen: HashSet<String>,
     pub(super) resumed_on_boot: usize,
     pub(super) session_usage: super::session_usage::UsageRecords,
+    entitlement_cache: usage::EntitlementCache,
+    onboarding_cache: super::onboarding::OnboardingCache,
     disk_cache: super::disk::DiskCache,
     active_workers: Vec<(u64, WorkerSnapshot)>,
     closed_sessions: Vec<ClosedSessionSnapshot>,
@@ -321,10 +359,12 @@ impl GatewayMetrics {
         let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
         session_usage.backfill(&storage_root, &stored);
         Self {
+            hardware: Default::default(),
             idle: Default::default(),
             started_at: Instant::now(),
             proxy_endpoint,
             storage_root: storage_root.display().to_string(),
+            draining: Default::default(),
             active_turns: 0,
             total_turns: 0,
             failed_turns: 0,
@@ -333,6 +373,8 @@ impl GatewayMetrics {
             tenants_seen: HashSet::new(),
             resumed_on_boot: 0,
             session_usage,
+            entitlement_cache: Default::default(),
+            onboarding_cache: Default::default(),
             disk_cache: Default::default(),
             active_workers: Vec::new(),
             closed_sessions: Self::load_closed(&storage_root, stored),
@@ -350,12 +392,16 @@ impl GatewayMetrics {
         let mut rows: Vec<ClosedSessionSnapshot> =
             match std::fs::File::open(root.join("closed_sessions.json")) {
                 Ok(file) => serde_json::from_reader(file).unwrap_or_else(|error| {
-                    eprintln!("gateway closed session history unavailable: {error}");
+                    crate::gateway::oplog::log(format!(
+                        "gateway closed session history unavailable: {error}"
+                    ));
                     Vec::new()
                 }),
                 Err(error) => {
                     if error.kind() != std::io::ErrorKind::NotFound {
-                        eprintln!("gateway closed session history unavailable: {error}");
+                        crate::gateway::oplog::log(format!(
+                            "gateway closed session history unavailable: {error}"
+                        ));
                     }
                     Vec::new()
                 }
@@ -397,7 +443,9 @@ impl GatewayMetrics {
         if before != self.closed_sessions.len()
             && let Err(error) = self.persist_closed()
         {
-            eprintln!("gateway closed session history write failed: {error:#}");
+            crate::gateway::oplog::log(format!(
+                "gateway closed session history write failed: {error:#}"
+            ));
         }
         self.total_worker_connections += 1;
         self.active_workers
@@ -434,7 +482,9 @@ impl GatewayMetrics {
             },
         );
         if let Err(error) = self.persist_closed() {
-            eprintln!("gateway closed session history write failed: {error:#}");
+            crate::gateway::oplog::log(format!(
+                "gateway closed session history write failed: {error:#}"
+            ));
         }
     }
 
@@ -476,11 +526,17 @@ impl GatewayMetrics {
         let binary_updated_at_unix_s = match binary_updated_at() {
             Ok(value) => Some(value),
             Err(error) => {
-                eprintln!("gateway binary timestamp unavailable: {error:#}");
+                crate::gateway::oplog::log(format!(
+                    "gateway binary timestamp unavailable: {error:#}"
+                ));
                 None
             }
         };
         GatewayStatusSnapshot {
+            tenant_hardware: authenticated_admin.then(|| {
+                self.hardware
+                    .snapshot(std::path::Path::new(&self.storage_root))
+            }),
             ok: true,
             version,
             runtime_semver: Some(jcode_build_meta::semver().to_owned()),
@@ -488,6 +544,7 @@ impl GatewayMetrics {
             uptime_secs: self.started_at.elapsed().as_secs(),
             proxy_endpoint: self.proxy_endpoint.clone(),
             storage_root: self.storage_root.clone(),
+            draining: self.draining.load(std::sync::atomic::Ordering::Acquire),
             active_turns: self.active_turns,
             total_turns: self.total_turns,
             failed_turns: self.failed_turns,
@@ -499,6 +556,14 @@ impl GatewayMetrics {
             active_workers: self.active_workers.iter().map(|(_, w)| w.clone()).collect(),
             closed_sessions: self.closed_sessions.clone(),
             session_usage: self.session_usage.snapshot(authenticated_admin),
+            tenant_entitlements: self.entitlement_cache.get(
+                authenticated_admin,
+                std::path::Path::new(&self.storage_root),
+            ),
+            onboarding: self.onboarding_cache.get(
+                authenticated_admin,
+                std::path::Path::new(&self.storage_root),
+            ),
             recent_turns: self.recent_turns.iter().cloned().collect(),
             host: Some(host),
             connected_clients,
@@ -511,7 +576,7 @@ fn parse_meminfo_kb(value: &str, label: &str) -> u64 {
     match value.split_whitespace().next().unwrap_or("").parse() {
         Ok(value) => value,
         Err(error) => {
-            eprintln!("gateway invalid {label} memory sample: {error}");
+            crate::gateway::oplog::log(format!("gateway invalid {label} memory sample: {error}"));
             0
         }
     }
@@ -530,6 +595,19 @@ pub(super) fn now_unix_s() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+pub(super) fn deployment_revision() -> String {
+    match jcode_env::var("JCODE_RUNTIME_VERSION") {
+        Ok(value) if !value.trim().is_empty() => value,
+        Ok(_) | Err(std::env::VarError::NotPresent) => {
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+        Err(error) => {
+            crate::gateway::oplog::log(format!("gateway runtime version unavailable: {error}"));
+            format!("v{}", env!("CARGO_PKG_VERSION"))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -569,23 +647,12 @@ mod closure_tests {
         assert_eq!(snapshot.closed_sessions.len(), 1);
         assert_eq!(snapshot.closed_sessions[0].tenant_id, "b");
         let mut legacy = serde_json::to_value(snapshot).unwrap();
+        assert!(legacy.get("tenant_entitlements").is_none());
         legacy.as_object_mut().unwrap().remove("runtime_semver");
         legacy.as_object_mut().unwrap().remove("closed_sessions");
         let legacy: GatewayStatusSnapshot = serde_json::from_value(legacy).unwrap();
         assert!(legacy.closed_sessions.is_empty());
+        assert!(legacy.tenant_entitlements.is_empty());
         assert_eq!(legacy.runtime_semver, None);
-    }
-}
-
-pub(super) fn deployment_revision() -> String {
-    match jcode_env::var("JCODE_RUNTIME_VERSION") {
-        Ok(value) if !value.trim().is_empty() => value,
-        Ok(_) | Err(std::env::VarError::NotPresent) => {
-            format!("v{}", env!("CARGO_PKG_VERSION"))
-        }
-        Err(error) => {
-            eprintln!("gateway runtime version unavailable: {error}");
-            format!("v{}", env!("CARGO_PKG_VERSION"))
-        }
     }
 }

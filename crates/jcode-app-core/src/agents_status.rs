@@ -368,6 +368,14 @@ fn with_tracker(f: impl FnOnce(&mut Tracker, Instant)) {
 pub fn turn_started(session_id: &str, title: &str) {
     with_tracker(|t, now| t.turn_started(session_id, title, now));
 }
+
+/// The plan is seeded on turn start and updated as todos change. Reuse its
+/// title for the push rather than reading the plan under the agent lock.
+pub(crate) fn plan_title(session_id: &str) -> Option<String> {
+    let tracker = TRACKER.lock().unwrap_or_else(|p| p.into_inner());
+    tracker.as_ref()?.plans.get(session_id)?.0.clone()
+}
+
 pub fn mark_worker(session_id: &str) {
     with_tracker(|t, now| t.mark_worker(session_id, now));
 }

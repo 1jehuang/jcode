@@ -372,7 +372,7 @@ pub(super) fn usage_report(
     let mut lines = vec!["Account router".to_string()];
     for (provider, accounts) in [("anthropic", anthropic), ("openai", openai)] {
         for account in accounts {
-            let name = account.email.as_deref().unwrap_or(&account.label);
+            let name = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let mut parts = vec![format!("{provider} {name}")];
             if let Some(error) = &account.error {
                 parts.push(error.clone());
@@ -719,11 +719,13 @@ mod usage_report_tests {
         let account = AccountUsageSnapshot {
             additional_windows: vec![],
             label: "otter".into(),
-            email: Some("j***5@gmail.com".into()),
+            email: Some("jane5@gmail.com".into()),
             exhausted: true,
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.0),
             secondary_label: Some("7d".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(1.0),
             resets_at: None,
             error: None,

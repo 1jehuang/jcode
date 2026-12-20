@@ -22,6 +22,8 @@ use std::time::Duration;
 mod protocol_disconnect;
 #[path = "client_behavior/protocol_partial_disconnect.rs"]
 mod protocol_partial_disconnect;
+#[path = "client_behavior/usage.rs"]
+mod usage;
 
 /// A socket-pair transport, so the test drives the client over the same code
 /// path a real connection uses.
@@ -113,6 +115,86 @@ fn push(event: ApiEvent, writer: &mut dyn Write) {
 
 #[path = "client_behavior/soft_interrupt_tests.rs"]
 mod soft_interrupt_tests;
+
+#[test]
+fn history_snapshot_has_an_exact_reader_boundary_for_repeated_prompts() {
+    let prompt = || ApiEvent::PeerUserMessage {
+        session_id: "s".into(),
+        content: "again".into(),
+    };
+    let client = fake_harness(move |frame, writer| {
+        assert!(matches!(frame.request, ApiRequest::GetHistory { .. }));
+        push(
+            ApiEvent::PeerUserMessage {
+                session_id: "other".into(),
+                content: "unrelated".into(),
+            },
+            writer,
+        );
+        push(prompt(), writer);
+        reply(
+            frame,
+            ApiEvent::History {
+                session_id: "s".into(),
+                messages: vec![jcode_sdk::HistoryMessage {
+                    role: "user".into(),
+                    content: "again".into(),
+                    tool: None,
+                    response_stats: None,
+                }],
+                images: vec![],
+            },
+            writer,
+        );
+        push(prompt(), writer);
+    });
+    let stream = client.events(Some("s"));
+    let observer = client.events(Some("s"));
+    for _ in 0..8 {
+        let snapshot = stream.history_snapshot(&client, "s").unwrap();
+        assert_eq!(snapshot.messages[0].content, "again");
+        assert_eq!(snapshot.preceding, vec![prompt()]);
+        assert_eq!(stream.next_timeout(Duration::from_secs(2)), Some(prompt()));
+        assert_eq!(
+            observer.next_timeout(Duration::from_secs(2)),
+            Some(prompt())
+        );
+        assert_eq!(
+            observer.next_timeout(Duration::from_secs(2)),
+            Some(prompt())
+        );
+    }
+}
+
+#[test]
+fn failed_snapshot_does_not_consume_live_events_or_cross_connections() {
+    let client = fake_harness(|frame, writer| {
+        push(
+            ApiEvent::PeerUserMessage {
+                session_id: "s".into(),
+                content: "keep".into(),
+            },
+            writer,
+        );
+        reply(
+            frame,
+            ApiEvent::Error {
+                code: jcode_sdk::api::ErrorCode::Internal,
+                message: "try again".into(),
+            },
+            writer,
+        );
+    });
+    let other = fake_harness(|_, _| panic!("wrong connection"));
+    let stream = client.events(None);
+    assert!(
+        matches!(stream.history_snapshot(&other, "s"), Err(e) if e.kind == jcode_sdk::ErrorKind::InvalidOption)
+    );
+    assert!(stream.history_snapshot(&client, "s").is_err());
+    assert!(
+        matches!(stream.next_timeout(Duration::ZERO), Some(ApiEvent::PeerUserMessage { content, .. }) if content == "keep")
+    );
+}
 
 #[path = "client_behavior/runtime_and_files.rs"]
 mod runtime_and_files;
@@ -235,130 +317,51 @@ fn a_filtered_subscription_only_sees_its_own_session() {
     }
 }
 
-/// `run` collects one turn: text, reasoning, tool calls, usage. The turn ends
-/// on `turn_done` rather than on the stream closing.
 #[test]
-fn run_collects_one_turn() {
-    let client = fake_harness(|frame, writer| {
-        if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
-            let s = session_id.clone();
-            push(
-                ApiEvent::MessageAccepted {
-                    session_id: s.clone(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::ReasoningDelta {
-                    session_id: s.clone(),
-                    text: "thinking".to_string(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TextDelta {
-                    message_id: None,
-                    session_id: s.clone(),
-                    text: "hello ".to_string(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::ToolDone {
-                    session_id: s.clone(),
-                    call_id: "c1".to_string(),
-                    name: "bash".to_string(),
-                    output: "ok".to_string(),
-                    error: None,
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TextDelta {
-                    message_id: None,
-                    session_id: s.clone(),
-                    text: "world".to_string(),
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TokenUsage {
-                    session_id: s.clone(),
-                    input: 10,
-                    output: 5,
-                    cache_read_input: Some(2),
-                    cache_creation_input: Some(3),
-                    effective_budget: None,
-                },
-                writer,
-            );
-            push(
-                ApiEvent::TurnDone {
-                    session_id: s,
-                    success: None,
-                    stop_reason: None,
-                    pending_soft_interrupts: None,
-                },
-                writer,
-            );
-        }
+fn run_sends_mixed_image_and_video_attachments() {
+    let (sent, received) = channel();
+    let client = fake_harness(move |frame, writer| {
+        let ApiRequest::SendMessage {
+            session_id, images, ..
+        } = &frame.request
+        else {
+            panic!("expected a message");
+        };
+        sent.send(images.clone()).unwrap();
+        push(
+            ApiEvent::MessageAccepted {
+                session_id: session_id.clone(),
+            },
+            writer,
+        );
+        push(
+            ApiEvent::TurnDone {
+                session_id: session_id.clone(),
+                success: None,
+                stop_reason: None,
+                pending_soft_interrupts: None,
+            },
+            writer,
+        );
     });
-
-    let turn = client
-        .run("s1", "hi", Default::default())
-        .expect("the turn must complete");
-    assert_eq!(turn.text, "hello world");
-    assert_eq!(turn.final_text, "hello world");
-    assert!(turn.messages.is_empty());
-    assert_eq!(turn.reasoning, "thinking");
-    assert_eq!(turn.tool_calls.len(), 1);
-    assert_eq!(turn.tool_calls[0].name, "bash");
-    let usage = turn.usage.expect("usage");
-    assert_eq!(usage.input, 10);
-    assert_eq!(usage.output, 5);
-    assert_eq!(usage.cache_read_input, Some(2));
-    assert_eq!(usage.cache_creation_input, Some(3));
-}
-
-#[test]
-fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
-    let client = fake_harness(|frame, writer| {
-        if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
-            for (input, cache_read_input, cache_creation_input) in
-                [(10, Some(2), Some(3)), (20, None, None)]
-            {
-                push(
-                    ApiEvent::TokenUsage {
-                        session_id: session_id.clone(),
-                        input,
-                        output: 5,
-                        cache_read_input,
-                        cache_creation_input,
-                        effective_budget: None,
-                    },
-                    writer,
-                );
-            }
-            push(
-                ApiEvent::TurnDone {
-                    session_id: session_id.clone(),
-                    success: None,
-                    stop_reason: None,
-                    pending_soft_interrupts: None,
-                },
-                writer,
-            );
-        }
-    });
-    let usage = client
-        .run("s1", "hi", Default::default())
-        .expect("the turn must complete")
-        .usage
-        .expect("usage");
-    assert_eq!(usage.input, 20);
-    assert_eq!(usage.output, 5);
-    assert_eq!(usage.cache_read_input, None);
-    assert_eq!(usage.cache_creation_input, None);
+    let images = vec![
+        ("image/png".into(), "aW1hZ2U=".into()),
+        ("video/webm".into(), "GkXfow==".into()),
+    ];
+    client
+        .run(
+            "s1",
+            "Compare",
+            jcode_sdk::RunOptions {
+                images: images.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)).unwrap(),
+        images
+    );
 }
 
 /// An error mid-turn fails `run` rather than hanging: the harness sends `error`

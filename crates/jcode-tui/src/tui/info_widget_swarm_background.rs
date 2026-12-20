@@ -572,10 +572,9 @@ fn render_swarm_dock(info: &SwarmInfo, inner: Rect) -> Framed {
     if hidden > 0 {
         framed = framed.footer(frame::more(hidden));
     } else {
-        let output: Option<u64> = members
+        let output = members
             .iter()
-            .filter_map(|m| m.runtime.output_tokens)
-            .fold(None, |total, n| Some(total.unwrap_or(0).saturating_add(n)));
+            .try_fold(0u64, |total, m| total.checked_add(m.runtime.output_tokens?));
         let footer = if let Some(output) = output {
             format!(
                 "{} out",
@@ -698,6 +697,25 @@ mod substantive_footer_tests {
         let rendered = render_background_widget(&data, Rect::new(0, 0, 40, 1));
         assert_eq!(rendered.lines.len(), 1);
         assert_eq!(rendered.footer.unwrap().to_string(), "✓ complete");
+    }
+
+    #[test]
+    fn dock_output_footer_requires_complete_representable_roster_counts() {
+        for (first, second, expected) in [
+            (Some(12_000), None, "1 client"),
+            (Some(u64::MAX), Some(1), "1 client"),
+            (Some(0), Some(0), "0 out"),
+        ] {
+            let mut info = SwarmInfo {
+                managed_members: vec![member("one", "running"), member("two", "completed")],
+                client_count: Some(1),
+                ..Default::default()
+            };
+            info.managed_members[0].runtime.output_tokens = first;
+            info.managed_members[1].runtime.output_tokens = second;
+            let rendered = render_swarm_dock(&info, Rect::new(0, 0, 40, 2));
+            assert_eq!(rendered.footer.unwrap().to_string(), expected);
+        }
     }
 
     #[test]
