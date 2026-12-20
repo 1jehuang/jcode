@@ -711,6 +711,9 @@ fn infer_persisted_session_interrupted_by_reload(session_id: &str) -> bool {
 }
 
 fn session_interrupted_by_reload(session: &Session) -> bool {
+    if super::client_session::failed_user_tail(session) {
+        return false;
+    }
     let session_id = session.id.as_str();
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
     let pending_turn =

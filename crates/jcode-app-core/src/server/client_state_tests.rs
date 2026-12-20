@@ -1029,6 +1029,44 @@ fn write_pending_user_session(
 }
 
 #[test]
+fn history_reload_does_not_resubmit_a_quota_rejected_prompt() -> Result<()> {
+    use crate::session::{Session, SessionStatus};
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _guard = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let id = "session_quota_rejected";
+    write_pending_user_session(id, SessionStatus::Active)?;
+    crate::server::write_reload_state(
+        "reload-after-quota",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        Some(id.into()),
+    );
+    let mut session = Session::load(id)?;
+    session.record_replay_display_message(
+        "error",
+        None,
+        "selected serverless account has exhausted its usage quota",
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.record_replay_display_message("system", None, crate::mobile_sync::AUTO_ACCOUNT_ENABLED);
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.add_message(
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Text {
+            text: "A new, explicitly requested turn".into(),
+            cache_control: None,
+        }],
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    Ok(())
+}
+
+#[test]
 fn history_reload_recovery_infers_pending_active_user_turn_during_reload() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new()?;
