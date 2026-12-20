@@ -12,17 +12,7 @@ pub const MOBILE_DEVICE_PROTOCOL: &str = "jcode-mobile-device-v1";
 pub const MOBILE_SHARE_HEADER: &str = "x-jcode-share";
 
 pub fn valid_device_name(name: &str) -> bool {
-    name.len() <= 48
-        && name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && !["sandbox", "local", "runtime", "gateway"]
-            .iter()
-            .any(|s| name.eq_ignore_ascii_case(s))
+    jcode_provider_core::ExecutionEnvironmentKind::Device.valid_name(name)
 }
 
 pub fn valid_mobile_id(id: &str) -> bool {
@@ -65,6 +55,16 @@ impl MobileDevice {
         self.draining.load(Ordering::Acquire)
     }
 
+    /// Report only presence, with exactly the scope verified at the upgrade.
+    pub fn presence(&self, alive: &Arc<AtomicBool>) -> impl Drop + use<> {
+        let chat = self.chat.as_deref().unwrap_or("*");
+        EnvironmentActivity::connected(
+            &self.owner.session_key(&format!("mobile::{chat}")),
+            ExecutionTarget::Device(self.name.clone()),
+            alive,
+        )
+    }
+
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
         self.owner == *workspace.tenant()
             && workspace
@@ -87,7 +87,7 @@ impl MobileDevice {
         Ok(())
     }
 
-    pub async fn reject(&self, stream: &mut TcpStream) -> Result<()> {
+    pub async fn reject(stream: &mut TcpStream) -> Result<()> {
         respond(
             stream,
             "409 Conflict",
