@@ -245,6 +245,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
         id: 7,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -263,6 +264,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
         selection,
         automatic_failover,
         retry_failed_input,
+        persist_default,
     } = decoded
     else {
         return Err(anyhow!(
@@ -271,6 +273,7 @@ fn test_structured_set_route_decodes_as_set_route_not_set_model() -> Result<()> 
     };
     assert!(!automatic_failover);
     assert!(!retry_failed_input);
+    assert!(!persist_default);
     assert_eq!(id, 7);
     assert_eq!(selection.model, "gpt-5.5");
     Ok(())
@@ -281,6 +284,7 @@ fn test_jcode_subscription_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
         id: 8,
         selection: jcode_provider_core::RouteSelection {
             model: "gpt-5.5".to_string(),
@@ -330,6 +334,7 @@ fn test_set_route_retry_markers_and_legacy_defaults() -> Result<()> {
         selection,
         automatic_failover: true,
         retry_failed_input: false,
+        persist_default: false,
     };
     let mut wire = serde_json::to_value(&request)?;
     assert_eq!(wire["automatic_failover"], true);
@@ -370,6 +375,7 @@ fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
         id: 9,
         selection: jcode_provider_core::RouteSelection {
             model: "grok-build:grok-4.6".to_string(),
@@ -410,6 +416,7 @@ fn test_unknown_runtime_key_other_set_route_is_wire_safe() -> Result<()> {
     let request = Request::SetRoute {
         automatic_failover: false,
         retry_failed_input: false,
+        persist_default: false,
         id: 10,
         selection: jcode_provider_core::RouteSelection {
             model: "custom-model".to_string(),

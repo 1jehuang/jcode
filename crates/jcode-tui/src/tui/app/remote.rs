@@ -780,9 +780,17 @@ async fn apply_terminal_event<B: Backend>(
                 if let Some(selection) = app.pending_route_selection.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
                     app.pending_model_switch = None;
+                    // Manual route selections persist the confirmed model as
+                    // the config default, but a fallback offer is a recovery
+                    // route, not a preference change: keep the saved default.
+                    let persist = app.pending_fallback_resend.is_none();
                     let retry_failed_input = app.pending_fallback_resend.is_some();
                     match remote
-                        .set_route_selection_with_retry(selection.clone(), retry_failed_input)
+                        .set_route_selection_with_retry(
+                            selection.clone(),
+                            persist,
+                            retry_failed_input,
+                        )
                         .await
                     {
                         Ok(id) => {

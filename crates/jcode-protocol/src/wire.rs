@@ -436,6 +436,11 @@ pub enum Request {
         /// requests receipt matching, not automatic route authorization.
         #[serde(default, skip_serializing_if = "is_false")]
         retry_failed_input: bool,
+        /// Ask the server to persist the confirmed switch as its own config
+        /// default. Only user-initiated picker selections set this; failover
+        /// and auth switches must not override the configured default.
+        #[serde(default, skip_serializing_if = "is_false")]
+        persist_default: bool,
     },
 
     /// Set or clear the session-scoped subagent model preference.

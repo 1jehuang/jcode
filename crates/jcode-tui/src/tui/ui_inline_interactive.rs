@@ -248,7 +248,8 @@ fn model_picker_top_hint(
             .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
     if is_runtime_model_picker {
         Some(
-            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite",
+            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite"
+                .to_string(),
         )
     } else {
         None

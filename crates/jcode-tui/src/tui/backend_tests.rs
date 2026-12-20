@@ -77,7 +77,7 @@ async fn initial_model_waits_for_its_own_ack_and_replays_bootstrap_in_order() ->
     let peer = async {
         let mut line = String::new();
         reader.read_line(&mut line).await?;
-        let Request::SetModel { id, model } = serde_json::from_str(&line)? else {
+        let Request::SetModel { id, model, .. } = serde_json::from_str(&line)? else {
             panic!("missing initial model request");
         };
         assert_eq!(model, "fixture-model");
@@ -575,8 +575,9 @@ async fn route_selection_wire_distinguishes_manual_retry_from_automatic_failover
     assert_eq!(manual["type"], "set_route");
     assert!(manual.get("automatic_failover").is_none());
     assert!(manual.get("retry_failed_input").is_none());
+    assert!(manual.get("persist_default").is_none());
     remote
-        .set_route_selection_with_retry(selection.clone(), true)
+        .set_route_selection_with_retry(selection.clone(), false, true)
         .await
         .unwrap();
     line.clear();
