@@ -24,10 +24,32 @@ pub(super) fn is_internal_system_reminder_message(message: &StoredMessage) -> bo
         .is_some_and(|text| text.starts_with("<system-reminder>"))
 }
 
+/// Single projection for sync, terminal history, prompt ordinals and turn
+/// accounting. Never reinterpret model prose or labels attached to tool results.
+pub(crate) fn display_role(message: &StoredMessage) -> &'static str {
+    if let Some(role) = message.display_role {
+        return role.as_str();
+    }
+    if message.role == Role::Assistant {
+        return "assistant";
+    }
+    if let Some(text) = message.content.iter().find_map(|block| match block {
+        ContentBlock::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    }) && let Some(role) = crate::message::legacy_display_role(text)
+    {
+        return role.as_str();
+    }
+    if is_scheduled_task_message(message) {
+        "system"
+    } else {
+        "user"
+    }
+}
+
 pub(super) fn is_visible_conversation_message(message: &StoredMessage) -> bool {
-    !message.has_context_display_role()
+    matches!(display_role(message), "user" | "jarvis_user" | "assistant")
         && !is_internal_system_reminder_message(message)
-        && !is_scheduled_task_message(message)
 }
 
 /// Recognize scheduler prompts persisted before they received an explicit
@@ -46,21 +68,21 @@ pub fn derive_session_provider_key(provider_name: &str) -> Option<String> {
         return Some("jcode".to_string());
     }
 
-    if let Ok(runtime_provider) = std::env::var("JCODE_RUNTIME_PROVIDER") {
+    if let Ok(runtime_provider) = jcode_env::var("JCODE_RUNTIME_PROVIDER") {
         let runtime_provider = runtime_provider.trim().to_ascii_lowercase();
         if !runtime_provider.is_empty() && runtime_provider != "openai-compatible" {
             return Some(runtime_provider);
         }
     }
 
-    if let Ok(namespace) = std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
+    if let Ok(namespace) = jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
         let namespace = namespace.trim().to_ascii_lowercase();
         if !namespace.is_empty() {
             return Some(namespace);
         }
     }
 
-    if let Ok(active) = std::env::var("JCODE_ACTIVE_PROVIDER") {
+    if let Ok(active) = jcode_env::var("JCODE_ACTIVE_PROVIDER") {
         let active = active.trim().to_ascii_lowercase();
         if !active.is_empty() {
             return Some(active);

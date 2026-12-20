@@ -1,0 +1,281 @@
+//! Publish cached tools immediately, then reconcile each live MCP connection.
+use super::{Registry, Tool, mcp};
+use crate::protocol::ServerEvent;
+use tokio::sync::mpsc::UnboundedSender;
+
+fn notify_client(tx: &UnboundedSender<ServerEvent>, event: ServerEvent) {
+    // Registration belongs to the session, not its current client. If the
+    // client disconnects, keep populating the tool registry and schema cache.
+    if tx.send(event).is_err() {
+        crate::logging::debug("MCP registration observer disconnected");
+    }
+}
+
+impl Registry {
+    /// Register MCP tools (MCP management and server tools)
+    /// Connections happen in background to avoid blocking startup.
+    /// If `event_tx` is provided, sends an McpStatus event when connections complete.
+    /// If `shared_pool` is provided, shared servers reuse processes from the pool.
+    pub async fn register_mcp_tools(
+        &self,
+        event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
+        shared_pool: Option<std::sync::Arc<crate::mcp::SharedMcpPool>>,
+        session_id: Option<String>,
+    ) {
+        self.register_mcp_tools_for_dir(event_tx, shared_pool, session_id, None)
+            .await
+    }
+
+    /// Like [`Self::register_mcp_tools`], but resolves project-local MCP config
+    /// (`.mcp.json`, `.jcode/mcp.json`, `.claude/mcp.json`) against
+    /// `working_dir` instead of the server process cwd. Remote/client sessions
+    /// must pass their session working directory here (issue #420).
+    pub async fn register_mcp_tools_for_dir(
+        &self,
+        event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
+        shared_pool: Option<std::sync::Arc<crate::mcp::SharedMcpPool>>,
+        session_id: Option<String>,
+        working_dir: Option<std::path::PathBuf>,
+    ) {
+        use crate::mcp::McpManager;
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+
+        let mcp_manager = if let Some(pool) = shared_pool {
+            let sid = session_id.clone().unwrap_or_else(|| "unknown".to_string());
+            Arc::new(RwLock::new(McpManager::with_shared_pool_for_dir(
+                pool,
+                sid,
+                working_dir,
+            )))
+        } else {
+            Arc::new(RwLock::new(McpManager::new()))
+        };
+
+        // A deferred helper may have added or removed tools since the last
+        // probe. Reconcile on its first real connection, without making the
+        // registry or its proxies keep their own manager alive.
+        let registry = self.downgrade();
+        let manager = Arc::downgrade(&mcp_manager);
+        mcp_manager
+            .write()
+            .await
+            .on_lazy_connect(Box::new(move |name, defs| {
+                let registry = registry.upgrade();
+                let manager = manager.upgrade();
+                Box::pin(async move {
+                    if let (Some(registry), Some(manager)) = (registry, manager) {
+                        let tools = crate::mcp::create_mcp_tools_from_cached(&name, &defs, manager);
+                        registry.refresh_connected_mcp_server(tools, &name).await;
+                    }
+                })
+            }));
+
+        // Register MCP management tool immediately (with registry for dynamic tool registration)
+        let mcp_tool =
+            mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone());
+        self.register("mcp".to_string(), Arc::new(mcp_tool) as Arc<dyn Tool>)
+            .await;
+        self.register(
+            "mcp_search".to_string(),
+            Arc::new(mcp::McpSearchTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()))
+                as Arc<dyn Tool>,
+        )
+        .await;
+        self.register(
+            "mcp_call".to_string(),
+            Arc::new(mcp::McpCallTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone()))
+                as Arc<dyn Tool>,
+        )
+        .await;
+
+        // Check if we have enabled servers to connect to. Disabled servers stay
+        // configured (visible to the mcp management tool, connectable by name)
+        // but are not spawned, advertised, or shown as connecting (issue #436).
+        let (enabled_count, disabled_count) = {
+            let manager = mcp_manager.read().await;
+            let enabled = manager
+                .config()
+                .servers
+                .values()
+                .filter(|cfg| cfg.is_enabled())
+                .count();
+            (enabled, manager.config().servers.len() - enabled)
+        };
+
+        if disabled_count > 0 {
+            crate::logging::info(&format!(
+                "MCP: {} disabled server(s) in config (kept, not spawned)",
+                disabled_count
+            ));
+        }
+
+        if enabled_count > 0 {
+            crate::logging::info(&format!("MCP: Found {} server(s) in config", enabled_count));
+
+            // Send immediate "connecting" status so the TUI shows loading state
+            // Server names with count 0 means "connecting..."
+            if let Some(ref tx) = event_tx {
+                let server_names: Vec<String> = {
+                    let manager = mcp_manager.read().await;
+                    manager
+                        .config()
+                        .servers
+                        .iter()
+                        .filter(|(_, cfg)| cfg.is_enabled())
+                        .map(|(name, _)| format!("{}:0", name))
+                        .collect()
+                };
+                notify_client(
+                    tx,
+                    ServerEvent::McpStatus {
+                        servers: server_names,
+                    },
+                );
+            }
+
+            // Advertise-early: register proxy tools for each configured server
+            // from the on-disk schema cache *before* connections settle, so the
+            // first locked tool snapshot already contains MCP tools and we avoid
+            // the intentional prompt-cache miss entirely (#206 Phase 2). The
+            // proxies connect-on-first-call. Servers with no cached schemas yet
+            // (cold start, or reconfigured) fall back to the post-connect
+            // registration + one-shot late-register rebuild below.
+            let schema_cache = crate::mcp::McpSchemaCache::load();
+            let configs = mcp_manager.read().await.config().servers.clone();
+            let mut server_counts = std::collections::BTreeMap::new();
+            let mut cached_tools = Vec::new();
+            for (server, config) in &configs {
+                if config.is_enabled()
+                    && let Some(cached) = schema_cache.tools_for(server, config)
+                    && !cached.is_empty()
+                {
+                    server_counts.insert(server.clone(), cached.len());
+                    cached_tools.extend(cached.iter().cloned().map(|tool| (server.clone(), tool)));
+                }
+            }
+            self.reconcile_mcp_tools(crate::mcp::create_mcp_tools_from_cached_many(
+                &cached_tools,
+                Arc::clone(&mcp_manager),
+            ))
+            .await;
+            if !cached_tools.is_empty() {
+                crate::logging::info(&format!(
+                    "MCP: advertised {} cached tool(s) from {} server(s) at spawn (connect-on-first-call)",
+                    cached_tools.len(),
+                    server_counts.len()
+                ));
+                if let Some(ref tx) = event_tx {
+                    let servers = server_counts
+                        .iter()
+                        .map(|(name, count)| format!("{name}:{count}"))
+                        .collect();
+                    notify_client(tx, ServerEvent::McpStatus { servers });
+                }
+            }
+
+            // Publish each completed connection independently. A slow handshake
+            // must not hide an already-connected peer until an entire batch ends.
+            let registry = self.clone();
+            tokio::spawn(async move {
+                use futures::StreamExt;
+
+                crate::mcp::McpSchemaCache::prune(&configs.keys().cloned().collect::<Vec<_>>());
+                let mut connections = futures::stream::FuturesUnordered::new();
+                for (name, config) in configs {
+                    // Shared stdio proxies already know how to connect on first
+                    // call. Do not also start a full helper tree per terminal.
+                    if !config.is_enabled() || schema_cache.can_defer(&name, &config) {
+                        continue;
+                    }
+                    server_counts.remove(&name);
+                    let manager = Arc::clone(&mcp_manager);
+                    connections.push(async move {
+                        let result = manager.read().await.discover_tools(&name, &config).await;
+                        (name, result)
+                    });
+                }
+                drop(schema_cache);
+                let mut failed_servers = Vec::new();
+                while let Some((name, result)) = connections.next().await {
+                    let defs = match result {
+                        Ok(defs) => defs,
+                        Err(error) => {
+                            failed_servers.push(name.clone());
+                            crate::logging::event_rate_limited(
+                                crate::logging::LogLevel::Error,
+                                &format!("mcp_register_failed:{name}"),
+                                std::time::Duration::from_secs(60),
+                                "MCP_REGISTER_FAILED",
+                                vec![("server", name), ("error", format!("{error:#}"))],
+                            );
+                            continue;
+                        }
+                    };
+
+                    // Only this server changed. Rebuilding every server's
+                    // proxies and re-reconciling the whole schema cache on each
+                    // of ~13 connections per session made a reload storm spend
+                    // most of its CPU here.
+                    let handler_cpu = crate::server::thread_cpu_ms();
+                    let handler_start = std::time::Instant::now();
+                    let tools = crate::mcp::create_mcp_tools_from_cached(
+                        &name,
+                        &defs,
+                        Arc::clone(&mcp_manager),
+                    );
+                    // Servers with no tools are not listed, matching the
+                    // previous count-by-tool-identity status.
+                    if tools.is_empty() {
+                        server_counts.remove(&name);
+                    } else {
+                        server_counts.insert(name.clone(), tools.len());
+                    }
+                    let build_cpu = crate::server::thread_cpu_ms() - handler_cpu;
+                    registry.refresh_connected_mcp_server(tools, &name).await;
+                    let refresh_cpu = crate::server::thread_cpu_ms() - handler_cpu;
+
+                    let refresh_ms = handler_start.elapsed().as_millis();
+                    crate::logging::info(&format!(
+                        "[TIMING] mcp_discovered: server={}, tools={}, refresh={}ms, total={}ms, cpu~{:.0}ms (build~{:.0} refresh~{:.0})",
+                        name,
+                        server_counts.get(&name).copied().unwrap_or(0),
+                        refresh_ms,
+                        handler_start.elapsed().as_millis(),
+                        crate::server::thread_cpu_ms() - handler_cpu,
+                        build_cpu,
+                        refresh_cpu,
+                    ));
+                    // Notify client of MCP status
+                    if let Some(ref tx) = event_tx {
+                        let servers: Vec<String> = server_counts
+                            .iter()
+                            .map(|(name, count)| format!("{}:{}", name, count))
+                            .collect();
+                        notify_client(tx, ServerEvent::McpStatus { servers });
+                    }
+                }
+                if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
+                    failed_servers.sort();
+                    notify_client(
+                        &tx,
+                        ServerEvent::McpReady {
+                            session_id,
+                            tool_count: server_counts.values().sum(),
+                            failed_servers,
+                        },
+                    );
+                }
+            });
+        } else if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
+            notify_client(
+                &tx,
+                ServerEvent::McpReady {
+                    session_id,
+                    tool_count: 0,
+                    failed_servers: Vec::new(),
+                },
+            );
+        }
+    }
+}

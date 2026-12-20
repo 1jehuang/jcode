@@ -71,7 +71,7 @@ fn macos_notification_script_compiles_as_applescript() {
         Some("com.apple.Terminal"),
     );
     // `osacompile` parses without executing, so no notification is posted.
-    let output = std::process::Command::new("osacompile")
+    let output = jcode_env::command("osacompile")
         .args(["-o", "/dev/null", "-e", &script])
         .output();
     let Ok(output) = output else {

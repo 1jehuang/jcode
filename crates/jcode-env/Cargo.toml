@@ -1,0 +1,15 @@
+[package]
+name = "jcode-env"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dirs = "5"
+tokio = { version = "1", features = ["process"], optional = true }
+
+[features]
+default = ["tokio"]
+
+[lints]
+workspace = true
