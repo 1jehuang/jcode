@@ -27,9 +27,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 const CACHE_FILE: &str = "mcp-schema-cache.json";
 const CACHE_VERSION: u32 = 1;
+const REFRESH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// One server's cached tool schemas plus the config fingerprint they were
 /// observed under.
@@ -39,6 +41,9 @@ pub struct CachedServerSchemas {
     pub fingerprint: String,
     /// Tool definitions exactly as returned by the server's `tools/list`.
     pub tools: Vec<McpToolDef>,
+    /// A different server rewriting the file must not postpone this refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified_at: Option<SystemTime>,
 }
 
 /// On-disk representation of the whole cache.
@@ -125,6 +130,22 @@ fn cache_path() -> Option<PathBuf> {
     crate::storage::jcode_dir().ok().map(|d| d.join(CACHE_FILE))
 }
 
+// Hold this only across a local read/merge/atomic rename. Discovery and tool
+// calls must never wait behind another server's subprocess handshake here.
+fn writer_lock() -> std::io::Result<std::fs::File> {
+    let path = cache_path().ok_or_else(|| std::io::Error::other("no Jcode home"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 impl McpSchemaCache {
     /// Load the cache from disk, or return an empty cache on any error or if it
     /// does not exist yet (cold start).
@@ -182,6 +203,40 @@ impl McpSchemaCache {
         }
     }
 
+    /// Only shared local processes can skip startup. Stateful helpers keep
+    /// their per-session lifecycle and remote catalogs still reconcile live.
+    pub fn can_defer(&self, server: &str, config: &McpServerConfig) -> bool {
+        config.shared
+            && config.is_stdio()
+            && self.tools_for(server, config).is_some()
+            && self.recently_verified(server)
+    }
+
+    fn recently_verified(&self, server: &str) -> bool {
+        self.servers
+            .get(server)
+            .and_then(|s| s.verified_at)
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age < REFRESH_AFTER)
+    }
+
+    pub fn prune(configured: &[String]) {
+        if Self::load()
+            .servers
+            .keys()
+            .all(|name| configured.contains(name))
+        {
+            return;
+        }
+        let Ok(_lock) = writer_lock() else {
+            return;
+        };
+        let mut cache = Self::load();
+        if cache.retain_servers(configured) {
+            cache.save();
+        }
+    }
+
     /// Persist `tools` for `server` unless this process already recorded the
     /// identical catalog under the same config. Each session reports every
     /// shared server's connection, so without this a reload storm cloned,
@@ -207,6 +262,7 @@ impl McpSchemaCache {
             if let Some(path) = cache_path()
                 && let Ok(meta) = std::fs::metadata(&path)
             {
+                path.hash(&mut hasher);
                 meta.len().hash(&mut hasher);
                 meta.modified().ok().hash(&mut hasher);
             }
@@ -214,9 +270,14 @@ impl McpSchemaCache {
         };
         if let Ok(seen) = SEEN.lock()
             && seen.get(server) == Some(&digest())
+            && (!config.shared || !config.is_stdio() || Self::load().can_defer(server, config))
         {
             return false;
         }
+        let Ok(_lock) = writer_lock() else {
+            crate::logging::warn("MCP: cannot acquire schema cache writer lock");
+            return false;
+        };
         let mut cache = Self::load();
         let written = cache.update(server, config, tools.to_vec());
         if written {
@@ -240,14 +301,20 @@ impl McpSchemaCache {
         let fingerprint = fingerprint_config(config);
         let changed = match self.servers.get(server) {
             Some(existing) => {
-                existing.fingerprint != fingerprint || !tool_defs_equal(&existing.tools, &tools)
+                existing.fingerprint != fingerprint
+                    || !tool_defs_equal(&existing.tools, &tools)
+                    || (config.shared && config.is_stdio() && !self.recently_verified(server))
             }
             None => true,
         };
         if changed {
             Arc::make_mut(&mut self.servers).insert(
                 server.to_string(),
-                Arc::new(CachedServerSchemas { fingerprint, tools }),
+                Arc::new(CachedServerSchemas {
+                    fingerprint,
+                    tools,
+                    verified_at: (config.shared && config.is_stdio()).then(SystemTime::now),
+                }),
             );
         }
         changed
@@ -275,22 +342,11 @@ impl McpSchemaCache {
         let Some(path) = cache_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match serde_json::to_string_pretty(self) {
-            Ok(json) => {
-                if let Err(err) = std::fs::write(&path, json) {
-                    crate::logging::error(&format!(
-                        "MCP schema cache: failed to write {}: {}",
-                        path.display(),
-                        err
-                    ));
-                }
-            }
-            Err(err) => {
-                crate::logging::error(&format!("MCP schema cache: failed to serialize: {}", err));
-            }
+        if let Err(err) = crate::storage::write_json_fast(&path, self) {
+            crate::logging::error(&format!(
+                "MCP schema cache: failed to write {}: {err}",
+                path.display()
+            ));
         }
     }
 

@@ -340,7 +340,11 @@ async fn cancellation_preserves_finished_result_while_output_is_being_read() -> 
         );
         assert_eq!(delivered.status, saved.status);
         assert_eq!(delivered.exit_code, saved.exit_code);
-        assert_eq!(delivered.output_preview, "original task output");
+        // A failed preview leads with its cause (see preview.rs).
+        assert_eq!(
+            delivered.output_preview,
+            saved.completion_preview("original task output".into())
+        );
         assert!(delivered.notify && delivered.wake);
         assert_eq!(Some(delivered.duration_secs), saved.duration_secs);
         assert!(!manager.is_live_task(&info.task_id));

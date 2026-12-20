@@ -28,18 +28,6 @@ pub(super) fn model_picker_provider_hint_from_model_spec(model_spec: &str) -> Op
     }
 }
 
-pub(super) fn model_picker_route_provider_matches_key(
-    route_provider_key: Option<&str>,
-    route_provider_label: &str,
-    desired_provider: &str,
-) -> bool {
-    jcode_provider_core::model_route_provider_matches_key(
-        route_provider_key,
-        route_provider_label,
-        desired_provider,
-    )
-}
-
 /// Keep the active route visible even when temporarily blocked. Without an
 /// active row, prefer an available saved default, then an available route.
 pub(in crate::tui::app) fn model_picker_initial_selection(entries: &[PickerEntry]) -> usize {

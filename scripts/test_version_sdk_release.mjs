@@ -21,10 +21,11 @@ test('all six runtime dependencies pin the same preview version', () => {
     for (const name of readdirSync(new URL('sdk/npm/', source))) {
       cpSync(new URL(`sdk/npm/${name}/package.json`, source), resolve(root, `sdk/npm/${name}/package.json`), { recursive: true });
     }
+    const base = JSON.parse(readFileSync(resolve(root, 'sdk/typescript/package.json'), 'utf8')).version;
     versionPackages(root, 'v1.0.0-preview.42');
     const read = path => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
     const main = read('sdk/typescript/package.json');
-    assert.equal(main.version, '1.2.0-preview.42');
+    assert.equal(main.version, `${base}-preview.42`);
     assert.equal(Object.keys(main.optionalDependencies).length, 6);
     for (const name of readdirSync(resolve(root, 'sdk/npm'))) {
       const runtime = read(`sdk/npm/${name}/package.json`);

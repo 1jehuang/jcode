@@ -20,6 +20,26 @@ fn history_provider_name_prefers_persisted_openai_key() {
 }
 
 #[test]
+fn history_provider_name_uses_the_local_route_not_the_relay_or_account_key() {
+    let session = session_with_provider_key(Some("serverless"));
+    assert_eq!(
+        history_provider_name(&session, &SlotOnlyProvider).as_deref(),
+        Some("DeepSeek")
+    );
+    for (key, label) in [
+        ("openai-oauth@work", "OpenAI"),
+        ("openai-api", "OpenAI"),
+        ("claude-oauth@work", "Anthropic"),
+    ] {
+        let session = session_with_provider_key(Some(key));
+        assert_eq!(
+            history_provider_name(&session, &SlotOnlyProvider).as_deref(),
+            Some(label)
+        );
+    }
+}
+
+#[test]
 fn history_provider_name_preserves_unknown_runtime_profile() {
     let session = session_with_provider_key(Some("remote-catalog"));
     assert_eq!(

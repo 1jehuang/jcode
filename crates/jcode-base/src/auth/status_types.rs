@@ -44,6 +44,10 @@ pub struct AuthStatus {
     pub antigravity: AuthState,
     /// Gemini CLI available
     pub gemini: AuthState,
+    /// Process-local route bit for cache-only readers. Never re-read a key to
+    /// distinguish an API-key login from Code Assist OAuth during presence.
+    #[serde(skip)]
+    pub gemini_uses_api_key: bool,
     /// Cursor provider configured via Cursor Agent plus API key or CLI session
     pub cursor: AuthState,
     /// Grok Build CLI is installed. Runtime auth is delegated to its cached login.

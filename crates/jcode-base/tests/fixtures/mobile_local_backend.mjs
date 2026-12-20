@@ -2,10 +2,17 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
 const root = process.argv[2];
+// The Worker bundles this as text. Match that import in Node, never run it.
+registerHooks({ load(url, context, next) {
+  if (!url.endsWith('/tools/jcode-cloud-runtime.sh')) return next(url, context);
+  const text = readFileSync(new URL(url), 'utf8');
+  return { format: 'module', source: `export default ${JSON.stringify(text)}`, shortCircuit: true };
+} });
 const { default: worker } = await import(pathToFileURL(resolve(root, 'src/worker.js')));
 const { hashApiKey } = await import(pathToFileURL(resolve(root, 'src/lib.js')));
 const db = new DatabaseSync(':memory:');

@@ -120,11 +120,13 @@ fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
         let mut state = model_picker_state();
         state.inline_interactive_state.as_mut().unwrap().preview = preview;
         assert_eq!(crate::tui::ui::inline_ui::inline_ui_height(&state), 0);
-        let lines = render_model_suggestions(&state, 120, 20, 12);
+        // Wide enough for the whole hint, which also names Ctrl+P provider.
+        let lines = render_model_suggestions(&state, 160, 20, 12);
         let text = lines.join("\n");
         assert!(text.contains("GPT-5.4"), "{text}");
         assert!(text.contains("openai"), "{text}");
         assert!(text.contains("current"), "{text}");
+        assert!(text.contains("type high or effort:all"), "{text}");
         assert!(text.contains("Ctrl+N favorite"), "{text}");
         assert!(!text.contains('╭') && !text.contains('│'), "{text}");
         assert!(lines[12..].iter().all(|line| line.trim().is_empty()));
@@ -132,7 +134,7 @@ fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
 }
 
 #[test]
-fn model_suggestions_keep_selection_visible_on_short_terminals() {
+fn model_suggestions_show_up_to_sixteen_options_and_keep_selection_visible() {
     let mut state = model_picker_state();
     let picker = state.inline_interactive_state.as_mut().unwrap();
     picker.entries = (0..20)
@@ -144,20 +146,49 @@ fn model_suggestions_keep_selection_visible_on_short_terminals() {
         .collect();
     picker.filtered = (0..20).collect();
     picker.selected = 17;
-    for height in [1, 2, 3, 10] {
-        let lines = render_model_suggestions(&state, 120, 20, height);
-        let text = lines.join("\n");
-        assert!(text.contains("▸ custom-model-17"), "{text}");
-        assert!(
-            lines[height as usize..]
-                .iter()
-                .all(|line| line.trim().is_empty())
-        );
+    // The focused browser spends one row on its search line once two rows fit.
+    for (height, preview_options, browse_options) in [
+        (1, 1, 1),
+        (2, 1, 1),
+        (3, 2, 1),
+        (10, 9, 8),
+        (17, 16, 15),
+        (18, 16, 16),
+        (30, 16, 16),
+    ] {
+        for (preview, options) in [(true, preview_options), (false, browse_options)] {
+            state.inline_interactive_state.as_mut().unwrap().preview = preview;
+            let lines = render_model_suggestions(&state, 120, 32, height);
+            let text = lines.join("\n");
+            assert_eq!(text.matches("custom-model-").count(), options, "{text}");
+            assert!(text.contains("▸ custom-model-17"), "{text}");
+            assert!(text.contains("+2 more"), "{text}");
+            assert!(
+                lines[height as usize..]
+                    .iter()
+                    .all(|line| line.trim().is_empty())
+            );
+        }
     }
     assert!(
         render_model_suggestions(&state, 120, 20, 0)
             .iter()
             .all(|line| line.trim().is_empty())
+    );
+}
+
+#[test]
+fn loading_model_picker_renders_a_message_not_a_selection() {
+    let mut state = model_picker_state();
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries.clear();
+    picker.filtered.clear();
+    picker.filter = "gpt".to_string();
+    let text = render_model_suggestions(&state, 100, 20, 12).join("\n");
+    assert!(text.contains("Loading models…"), "{text}");
+    assert!(
+        !text.contains('▸') && !text.contains("Enter select"),
+        "{text}"
     );
 }
 

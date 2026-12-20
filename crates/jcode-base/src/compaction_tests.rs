@@ -3,6 +3,9 @@ use crate::provider::{EventStream, Provider};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[path = "compaction/image_history_tests.rs"]
+mod image_history;
+
 struct MockSummaryProvider;
 
 #[async_trait::async_trait]

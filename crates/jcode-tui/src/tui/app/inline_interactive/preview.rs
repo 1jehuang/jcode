@@ -211,6 +211,8 @@ impl App {
         {
             return true;
         }
+        // Only a picker that actually opens counts as a committed command.
+        self.note_picker_command();
         if let Some(ref mut picker) = self.inline_interactive_state {
             picker.preview = false;
         }

@@ -31,6 +31,8 @@ fn snapshot() -> AccountUsageSnapshot {
         primary_label: Some("5-hour".into()),
         five_hour_ratio: Some(1.0),
         secondary_label: Some("7-day".into()),
+        five_hour_resets_at: None,
+        seven_day_resets_at: None,
         seven_day_ratio: Some(0.0),
         resets_at: Some("2099-01-01T00:00:00Z".into()),
         error: None,
@@ -42,6 +44,24 @@ fn providers() -> [(UsageProvider, &'static str); 2] {
         (UsageProvider::Anthropic, "claude-oauth"),
         (UsageProvider::OpenAI, "openai-oauth"),
     ]
+}
+
+#[test]
+fn remote_sidebar_usage_renders_both_window_countdowns() {
+    let mut usage = snapshot();
+    let now = chrono::Utc::now();
+    usage.five_hour_ratio = Some(0.4);
+    usage.seven_day_ratio = Some(1.0);
+    usage.five_hour_resets_at = Some((now + chrono::Duration::minutes(126)).to_rfc3339());
+    usage.seven_day_resets_at =
+        Some((now + chrono::Duration::hours(85) + chrono::Duration::minutes(30)).to_rfc3339());
+    for (provider, _) in providers() {
+        let info = remote_oauth_widget_usage(provider, Some(&usage), false, None);
+        let rows = crate::tui::info_widget::compact_usage_rows(&info, 38, false);
+        assert!(rows[1].to_string().contains("60% left · 2h"));
+        assert!(rows[2].to_string().contains("0% left · 3d 13h"));
+        assert!(rows.iter().all(|row| row.width() <= 38));
+    }
 }
 
 #[test]
