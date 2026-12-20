@@ -163,13 +163,9 @@ impl ExactRoute {
             "ambiguous exact route account"
         );
         if check_health {
-            anyhow::ensure!(!route.known_exhausted, VaultRouteError::Exhausted);
-            anyhow::ensure!(
-                route
-                    .unavailable_until_unix_ms
-                    .is_none_or(|until| until <= routing::now_unix_ms()),
-                VaultRouteError::CoolingDown
-            );
+            let now = routing::now_unix_ms();
+            anyhow::ensure!(!route.quota_exhausted_at(now), VaultRouteError::Exhausted);
+            anyhow::ensure!(route.available_at(now), VaultRouteError::CoolingDown);
         }
         Ok(route)
     }
@@ -294,6 +290,13 @@ mod tests {
         let mut manifest = manifest();
         manifest.routes[1].known_exhausted = true;
         assert!(exact.account("anthropic", &manifest).is_err());
+        manifest.routes[1].quota_reset_unix_ms = Some(routing::now_unix_ms() + 60_000);
+        assert!(exact.account("anthropic", &manifest).is_err());
+        manifest.routes[1].quota_reset_unix_ms = Some(routing::now_unix_ms());
+        assert_eq!(
+            exact.account("anthropic", &manifest).unwrap(),
+            &manifest.routes[1]
+        );
         manifest.routes[1].known_exhausted = false;
         manifest.routes.push(manifest.routes[1].clone());
         assert!(exact.account("anthropic", &manifest).is_err());

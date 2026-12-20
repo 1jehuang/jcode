@@ -54,18 +54,31 @@ pub struct VaultAccountRoute {
     pub auto_switch: bool,
     pub known_exhausted: bool,
     pub known_available: bool,
+    /// A runtime cooldown can be much shorter than a weekly limit. Legacy
+    /// undated exhaustion stays binding until the next sync.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_reset_unix_ms: Option<u64>,
     pub unavailable_until_unix_ms: Option<u64>,
 }
 
 impl VaultAccountRoute {
-    /// Unknown usage remains eligible. A future cooldown or cached exhaustion
-    /// is not cleared just because a different runtime evaluates this policy.
-    pub fn eligible_for_failover(&self, now_unix_ms: u64) -> bool {
-        self.auto_switch
-            && !self.known_exhausted
+    pub fn quota_exhausted_at(&self, now_unix_ms: u64) -> bool {
+        self.known_exhausted
+            && self
+                .quota_reset_unix_ms
+                .is_none_or(|until| until > now_unix_ms)
+    }
+
+    pub fn available_at(&self, now_unix_ms: u64) -> bool {
+        !self.quota_exhausted_at(now_unix_ms)
             && self
                 .unavailable_until_unix_ms
                 .is_none_or(|until| until <= now_unix_ms)
+    }
+
+    /// Unknown usage remains eligible. Never change membership on reset.
+    pub fn eligible_for_failover(&self, now_unix_ms: u64) -> bool {
+        self.auto_switch && self.available_at(now_unix_ms)
     }
 }
 
@@ -155,6 +168,23 @@ mod tests {
                 .unwrap(),
             route
         );
+    }
+
+    #[test]
+    fn quota_reset_is_independent_of_transport_cooldown_and_consent() {
+        let mut route: VaultAccountRoute = serde_json::from_str(
+            r#"{"auto_switch":true,"known_exhausted":true,"unavailable_until_unix_ms":100}"#,
+        )
+        .unwrap();
+        assert!(!route.available_at(100));
+        route.quota_reset_unix_ms = Some(200);
+        assert!(!route.eligible_for_failover(199));
+        assert!(route.eligible_for_failover(200));
+        route.unavailable_until_unix_ms = Some(300);
+        assert!(!route.available_at(200));
+        route.auto_switch = false;
+        assert!(route.available_at(300));
+        assert!(!route.eligible_for_failover(300));
     }
 
     #[test]

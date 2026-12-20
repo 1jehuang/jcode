@@ -5,9 +5,8 @@ use crate::provider::{self, ModelRoute};
 
 pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
     let mut routes = build_with_health(keys, models_for_key, |key| {
-        let (exhausted, _, cooldown) = super::routing_manifest::account_status(key);
-        !exhausted
-            && cooldown.is_none_or(|until| until <= chrono::Utc::now().timestamp_millis() as u64)
+        super::routing_manifest::account_status(key)
+            .available_at(chrono::Utc::now().timestamp_millis() as u64)
     });
     for route in &mut routes {
         if let Some(scope) = route.api_method.strip_prefix("openai-oauth@") {
@@ -54,6 +53,10 @@ pub(super) fn restrict_model_denials(
 /// login. A legacy/unlabelled OAuth key cannot identify an account, so leave
 /// that route unbound rather than silently choosing a different saved login.
 pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact_route::Selection {
+    // The relay can be a separate process from the one that prepared the grant.
+    if !super::mobile_relay::read_only() {
+        crate::usage::hydrate_persisted_account_usage();
+    }
     let config = &crate::config::config().provider;
     let configured =
         config
@@ -112,9 +115,6 @@ fn prefer_ready_sibling(
             .iter()
             .any(|r| r.available && r.model == route.model)
     };
-    if supports(&source) {
-        return;
-    }
     let pool = crate::auth::account_pool::AccountPool::load();
     let siblings: Vec<_> = keys
         .iter()
@@ -125,10 +125,9 @@ fn prefer_ready_sibling(
     if !members.contains(&source.as_str()) {
         return;
     }
+    // The gateway orders the same pool by priority and known headroom. Don't
+    // bind the first uploaded login just because its status is still unknown.
     for key in members {
-        if key == source {
-            continue;
-        }
         let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
         if jcode_provider_core::oauth_account_label(&method).is_some() && supports(key) {
             route.api_method = Some(method);
