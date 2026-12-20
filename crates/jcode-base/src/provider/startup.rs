@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone)]
 struct FreshRouteMemo {
     key: (String, u64, u64, crate::auth::account_pool::AccountPool),
+    usage_generation: u64,
     at: std::time::Instant,
     spec: Option<String>,
 }
@@ -465,8 +466,8 @@ impl MultiProvider {
         // saved credential and pool approval across the whole route catalog, so 40
         // parallel forks took seconds. Identical forks pick the same route, so share
         // one recent decision. The key covers the inputs that matter (pre-selection
-        // provider state, auth and catalog generations). A short TTL bounds how stale
-        // quota and cooldown state can get.
+        // provider state, auth, catalog and usage generations). The TTL also
+        // covers time-based expiry when no new observation has arrived.
         const FRESH_ROUTE_MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(3);
         static FRESH_ROUTE_MEMO: Mutex<Option<FreshRouteMemo>> = Mutex::new(None);
         static FRESH_ROUTE_BUILD_LOCK: Mutex<()> = Mutex::new(());
@@ -481,7 +482,11 @@ impl MultiProvider {
                 .lock()
                 .ok()
                 .and_then(|memo| memo.clone())
-                .filter(|memo| memo.key == key && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL)
+                .filter(|memo| {
+                    memo.key == key
+                        && memo.usage_generation == crate::usage::routing_usage_generation()
+                        && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL
+                })
         };
         let apply = |memo: FreshRouteMemo| match memo.spec {
             None => true,
@@ -500,10 +505,14 @@ impl MultiProvider {
         {
             return;
         }
+        // Sample before computing: a racing quota change must invalidate this
+        // decision, not stamp an old choice with the new generation.
+        let usage_generation = crate::usage::routing_usage_generation();
         let spec = self.compute_fresh_session_pool_route(key.3.clone());
         if let Ok(mut memo) = FRESH_ROUTE_MEMO.lock() {
             *memo = Some(FreshRouteMemo {
                 key,
+                usage_generation,
                 at: std::time::Instant::now(),
                 spec,
             });
