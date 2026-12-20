@@ -126,7 +126,7 @@ async fn queue_soft_interrupt_for_session_registers_queue_on_fallback_lookup() {
 async fn queue_soft_interrupt_for_session_persists_when_live_queue_is_unavailable() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let agent = test_agent().await;

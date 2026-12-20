@@ -84,7 +84,7 @@ async fn saved_account_observed_binding_is_persisted() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider: Arc<dyn Provider> = Arc::new(BoundSavedAccountProvider);

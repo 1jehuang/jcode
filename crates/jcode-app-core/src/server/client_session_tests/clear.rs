@@ -274,6 +274,10 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         assert!(
             matches!(viewer_rx.recv().await, Some(ServerEvent::TextDelta { text }) if text == "source still live")
         );
+        // The fresh registry reports MCP startup (no servers here) before SessionId.
+        assert!(
+            matches!(client_event_rx.recv().await, Some(ServerEvent::McpReady { session_id, .. }) if session_id == client_session_id)
+        );
         assert!(
             matches!(client_event_rx.recv().await, Some(ServerEvent::SessionId { session_id }) if session_id == client_session_id)
         );
@@ -367,6 +371,13 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     registered_signal.fire();
     assert!(new_cancel_signal.is_set());
 
+    let ready = client_event_rx
+        .recv()
+        .await
+        .ok_or_else(|| anyhow!("mcp ready event"))?;
+    assert!(
+        matches!(ready, ServerEvent::McpReady { session_id, .. } if session_id == client_session_id)
+    );
     let first = client_event_rx
         .recv()
         .await

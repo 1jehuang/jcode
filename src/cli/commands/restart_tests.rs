@@ -17,7 +17,7 @@ impl TestEnvGuard {
         let temp_home = tempfile::Builder::new()
             .prefix("jcode-cli-restart-test-home-")
             .tempdir()?;
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp_home.path());
         Ok(Self {
             prev_home,
@@ -70,7 +70,7 @@ async fn pending_restore_returns_false_for_unarmed_snapshot() {
 async fn pending_restore_does_not_auto_restore_recent_crash_without_snapshot() {
     let _guard = TestEnvGuard::new().expect("setup test env");
 
-    let mut child = std::process::Command::new("sh")
+    let mut child = jcode_env::command("sh")
         .arg("-c")
         .arg("exit 0")
         .spawn()

@@ -15,11 +15,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "v1.2.3"
 MANDATORY_JOBS = (
-    "Quality Guardrails",
     "Build & Test (ubuntu-latest)",
     "Build & Test (macos-latest)",
     "Build & Test (windows-latest)",
     "Windows ARM64 Release Configuration",
+    "Linux Release Build",
 )
 FAKE_GH = r'''#!/usr/bin/env python3
 import json
@@ -33,10 +33,23 @@ config = json.loads(Path(os.environ["TEST_CI_CONFIG"]).read_text())
 scenario = config["scenario"]
 with open(os.environ["TEST_GH_LOG"], "a") as log:
     log.write(json.dumps(args) + "\n")
+dispatched = Path(os.environ['TEST_CI_CONFIG']).with_suffix('.requested')
+if args[:2] == ['workflow', 'run']:
+    assert args == ['workflow', 'run', 'ci.yml', '--repo', '1jehuang/jcode', '--ref', 'master']
+    assert scenario in ('need_ci', 'moving_head', 'dispatch_error', 'dispatched_red')
+    assert not dispatched.exists()
+    if scenario == 'dispatch_error':
+        sys.exit(1)
+    dispatched.touch()
+    sys.exit(0)
 if args[:2] == ["repo", "view"]:
     if scenario == "repo_error":
         sys.exit(1)
-    print("owner/repo")
+    print(config.get("repository", "owner/repo"))
+    sys.exit(0)
+if args[:2] == ["run", "view"]:
+    assert args[2] == '234' and os.environ['GH_REPO'] == '1jehuang/jcode'
+    print('completed failure' if scenario == 'release_failed' else 'completed success')
     sys.exit(0)
 if args[0] == "release":
     if args[1] == "view" and "--json" in args:
@@ -47,9 +60,23 @@ if args[0] != "api":
 if scenario == "api_error":
     sys.exit(1)
 endpoint = args[1]
+if endpoint.endswith('/releases/latest'):
+    print(json.dumps({'tag_name': 'v1.2.2', 'draft': False, 'prerelease': False}))
+    sys.exit(0)
+if endpoint.endswith('/releases?per_page=100'):
+    print(json.dumps([[{'tag_name': 'v1.2.3'}]] if scenario == 'reserved_draft' else [[]]))
+    sys.exit(0)
+if endpoint.endswith('/git/ref/heads/master'):
+    moved = scenario == 'old_head' or (scenario == 'moving_head' and dispatched.exists())
+    print(json.dumps({'object': {'sha': 'b' * 40 if moved else config['sha']}}))
+    sys.exit(0)
 run = dict(id=100, run_number=10, run_attempt=1, head_sha=config["sha"],
            event="push", head_branch="master", path=".github/workflows/ci.yml",
            status="completed", conclusion="success")
+if dispatched.exists() and ('/workflows/ci.yml/' in endpoint or '/runs/100' in endpoint):
+    run.update(event='workflow_dispatch', head_repository={'full_name': '1jehuang/jcode'})
+    if scenario == 'dispatched_red':
+        run['conclusion'] = 'failure'
 if scenario == "failure":
     run["conclusion"] = "failure"
 elif scenario == "pending":
@@ -58,8 +85,52 @@ elif scenario == "other_sha":
     run["head_sha"] = "b" * 40
 elif scenario == "pull_request":
     run["event"] = "pull_request"
-if "/workflows/ci.yml/runs?" in endpoint:
-    print(json.dumps([{"workflow_runs": [] if scenario == "missing" else [run]}]))
+if '/workflows/release.yml/runs?branch=' in endpoint:
+    assert 'branch=v1.2.3&event=push' in endpoint
+    print(json.dumps([{'workflow_runs': [run] if scenario == 'deleted_tag' else []}]))
+elif "/workflows/release.yml/runs?" in endpoint:
+    assert f'head_sha={config["sha"]}&event=push' in endpoint
+    run.update(id=234, path='.github/workflows/release.yml', head_branch='v1.2.3')
+    print(json.dumps([{'workflow_runs': [run]}]))
+elif endpoint.endswith('/runs/234'):
+    run.update(id=234, path='.github/workflows/release.yml', head_branch='v1.2.3')
+    if scenario == 'attempt_changed' and Path(os.environ['DOWNLOADED']).exists():
+        run.update(run_attempt=2)
+    print(json.dumps(run))
+elif '/runs/234/attempts/1/jobs?' in endpoint:
+    def job(name, *steps):
+        return dict(name=name, status='completed', conclusion='success', run_id=234,
+                    head_sha=config['sha'], run_attempt=1,
+                    steps=[dict(name=s, conclusion='success') for s in steps])
+    final = job('Finalize release', 'Verify staged assets before publication',
+                'Publish completed release', 'Verify public assets and exact source provenance',
+                'Smoke test public Linux installer in an isolated home')
+    mac = [job(f'Build ({arch}-apple-darwin)', 'Package binary', 'Publish asset to release')
+           for arch in ('x86_64', 'aarch64')]
+    win = job('Sign and publish Windows assets', 'Determine signing mode',
+              'Authenticode-sign Windows binaries', 'Verify signatures and package Windows assets',
+              'Publish Windows assets to release')
+    if scenario == 'no_smoke':
+        final['steps'][-1]['conclusion'] = 'skipped'
+    if scenario == 'wrong_attempt':
+        final['run_attempt'] = 2
+    if scenario == 'no_package':
+        mac[0]['steps'][0]['conclusion'] = 'skipped'
+    if scenario in ('undisclosed', 'unsigned'):
+        win['steps'][1]['conclusion'] = 'skipped'
+    print(json.dumps([{'jobs': [final, win, *mac]}]))
+elif endpoint.endswith('/releases/tags/v1.2.3'):
+    print(json.dumps({'body': 'Windows executables are **unsigned**. WINDOWS_SIGNING_REQUIRED=false'
+                      if scenario == 'unsigned' else ''}))
+elif "/workflows/ci.yml/runs?" in endpoint:
+    missing = scenario in ('missing', 'need_ci', 'old_head', 'moving_head', 'dispatch_error', 'dispatched_red')
+    if scenario == 'delayed_index':
+        missing = 'head_sha=' in endpoint
+        run.update(event='workflow_dispatch', head_repository={'full_name': '1jehuang/jcode'},
+                   status='queued', conclusion=None)
+    page = {"workflow_runs": [] if missing and not dispatched.exists() else [run]}
+    assert ('--paginate' in args) == ('head_sha=' in endpoint)
+    print(json.dumps([page] if '--paginate' in args else page))
 elif "/jobs?" in endpoint:
     jobs = [dict(name=name, status="completed", conclusion="success")
             for name in config["jobs"]]
@@ -173,23 +244,128 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertIn(self.sha, self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}^{{}}").stdout)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertEqual(calls[0], ["repo", "view", str(self.origin), "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
-        self.assertIn(f"head_sha={self.sha}&event=push", calls[1][1])
+        self.assertIn(f"head_sha={self.sha}&per_page=100", calls[1][1])
         self.assertIn("/attempts/1/jobs?", calls[3][1])
         self.assertIn("AUTHORIZED", result.stdout)
 
-    def test_non_green_or_incorrect_ci_never_creates_or_pushes_tag(self):
-        for scenario in ("missing", "pending", "failure", "other_sha", "pull_request",
-                         "missing_job", "failed_job", "api_error", "repo_error", "rerun"):
+    def follow_release(self, scenario):
+        # Keep the actual gate, annotated tag push, workflow lookup and watcher.
+        # The verifier's download/hash behavior has a separate fixture suite.
+        scripts = self.repo / 'scripts'
+        if not (scripts / 'remote_release.py').exists():
+            for name in ('remote_release.py', 'watch_release_run.sh'):
+                shutil.copy2(ROOT / 'scripts' / name, scripts / name)
+            (scripts / 'verify_public_release.py').write_text(
+                'import os, sys, subprocess\n'
+                'assert sys.argv[1:] == ["v1.2.3", "--repo", "1jehuang/jcode", "--sha", os.environ["EXPECTED_SHA"]]\n'
+                'open(os.environ["DOWNLOADED"], "w").close()\n'
+                'if os.environ["REMOVE_FIXTURE_TAG"] == "1":\n'
+                '    subprocess.run(["git", "--git-dir", os.environ["TEST_ORIGIN"], "update-ref", "-d", "refs/tags/v1.2.3"], check=True)\n'
+                'sys.exit(int(os.environ["FAIL_DOWNLOAD"]))\n')
+            self.git('add', 'scripts')
+            self.git('commit', '-m', 'Release monitor fixture')
+            self.git('push', 'origin', 'master')
+            self.sha = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.config.write_text(json.dumps(dict(scenario=scenario, sha=self.sha,
+                                               jobs=MANDATORY_JOBS, repository='1jehuang/jcode')))
+        marker = self.base / 'downloaded'
+        marker.unlink(missing_ok=True)
+        return subprocess.run(['python3', 'scripts/remote_release.py', 'publish', TAG, '--sha', self.sha],
+                              cwd=self.repo, text=True, capture_output=True, timeout=12,
+                              env=dict(self.env, PYTHONDONTWRITEBYTECODE='1', EXPECTED_SHA=self.sha,
+                                       DOWNLOADED=str(marker), TEST_ORIGIN=str(self.origin),
+                                       REMOVE_FIXTURE_TAG=str(int(scenario == 'lost_tag')),
+                                       FAIL_DOWNLOAD=str(int(scenario == 'bad_download'))))
+
+    def test_release_driver_refuses_deleted_tag_and_redirected_push(self):
+        result = self.follow_release('deleted_tag')
+        self.assertIn('Do not retag', result.stderr)
+        self.assert_no_tag()
+        self.git('remote', 'set-url', '--push', 'origin', str(self.base / 'different.git'))
+        for result in (self.follow_release('success'), self.release()):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('push URL', result.stderr)
+            self.assert_no_tag()
+
+    def test_release_requests_missing_ci_once_and_verifies_publication(self):
+        result = self.follow_release('need_ci')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('VERIFIED:', result.stdout)
+        self.assertNotIn('CI advisory, not blocking', result.stdout + result.stderr)
+        self.assertEqual(self.log.read_text().count('["workflow", "run"'), 1)
+
+    def test_rejected_dispatch_or_moving_source_never_tags(self):
+        # A red dispatched run is advisory now and is covered by the driver test below.
+        for scenario in ('old_head', 'dispatch_error', 'moving_head'):
             with self.subTest(scenario=scenario):
-                result = self.release(scenario)
+                self.config.with_suffix('.requested').unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                result = self.follow_release(scenario)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.log.read_text().count('["workflow", "run"'), int(scenario != 'old_head'))
                 self.assert_no_tag()
 
-    def test_failed_ci_does_not_push_existing_local_tag(self):
+    def test_manual_request_reuses_running_finished_and_failed_ci_without_tagging(self):
+        for scenario in ('pending', 'success', 'failure', 'delayed_index', 'need_ci', 'need_ci'):
+            with self.subTest(scenario=scenario):
+                self.config.write_text(json.dumps(dict(scenario=scenario, sha=self.sha)))
+                result = subprocess.run(['python3', str(ROOT / 'scripts/remote_release.py'),
+                                         'request-ci', '--sha', self.sha], cwd=self.repo,
+                                        env=self.env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.log.read_text().count('["workflow", "run"'), int(scenario == 'need_ci'))
+                self.assert_no_tag()
+
+    def test_release_driver_rechecks_tag_after_downloads(self):
+        result = self.follow_release('lost_tag')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is missing or no longer points to', result.stderr)
+        self.assertNotIn('VERIFIED:', result.stdout)
+
+    def test_release_driver_discloses_unsigned_windows_override(self):
+        result = self.follow_release('unsigned')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Windows UNSIGNED', result.stdout)
+
+    def test_release_driver_tags_despite_red_ci(self):
+        # Maintainer policy: red CI is advisory. The driver warns and continues to
+        # tagging. Dirty checkouts are still rejected by check_checkout().
+        for scenario in ('failure', 'failed_job', 'dispatched_red'):
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                result = self.follow_release(scenario)
+                self.assertIn('CI advisory, not blocking', result.stdout + result.stderr)
+                self.assertIn(self.sha, self.git('ls-remote', '--tags', 'origin', f'refs/tags/{TAG}^{{}}').stdout)
+
+    def test_release_driver_resumes_existing_tag_and_requires_publication_proofs(self):
+        for scenario in ('release_failed', 'no_smoke', 'no_package', 'undisclosed',
+                         'wrong_attempt', 'attempt_changed', 'bad_download', 'success'):
+            with self.subTest(scenario=scenario):
+                result = self.follow_release(scenario)
+                self.assertEqual(result.returncode == 0, scenario == 'success', result.stdout + result.stderr)
+                self.assertEqual('VERIFIED: v1.2.3' in result.stdout, scenario == 'success')
+                self.assertIn(self.sha, self.git('ls-remote', '--tags', 'origin', f'refs/tags/{TAG}^{{}}').stdout)
+                if scenario != 'release_failed':
+                    self.assertIn('No new workflow was triggered', result.stdout)
+
+    def test_ci_outcome_never_blocks_but_repo_errors_do(self):
+        for scenario in ("missing", "pending", "failure", "other_sha", "pull_request",
+                         "missing_job", "failed_job", "api_error", "rerun"):
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                result = self.release(scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.setUp()
+        result = self.release("repo_error")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assert_no_tag()
+
+    def test_failed_ci_still_pushes_existing_local_tag(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         result = self.release("failure")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}").stdout, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CI advisory, not blocking", result.stderr)
+        self.assertNotEqual(self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}").stdout, "")
 
     def test_wrong_committed_package_version_never_tags(self):
         manifest = self.repo / "Cargo.toml"
@@ -210,12 +386,12 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git("rev-parse", f"refs/tags/{TAG}^{{commit}}").stdout.strip(), self.sha)
 
-    def test_existing_remote_tag_still_requires_ci(self):
+    def test_red_ci_is_advisory_for_existing_remote_tag(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         self.git("push", "origin", f"refs/tags/{TAG}")
         result = self.release("failure")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("release blocked", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CI advisory, not blocking", result.stderr)
 
     def test_existing_green_tag_is_idempotent(self):
         self.git("tag", "-a", TAG, "-m", TAG)
@@ -266,12 +442,13 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertNotEqual(self.git("rev-parse", "HEAD").stdout.strip(), self.sha)
         self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
 
-    def test_explicit_source_still_requires_exact_green_ci(self):
+    def test_explicit_source_ci_is_advisory(self):
+        # Every CI outcome is advisory by maintainer policy: never blocks the tag.
         for scenario in ("failure", "pending", "other_sha", "pull_request", "failed_job", "rerun"):
             with self.subTest(scenario=scenario):
+                self.setUp()
                 result = self.release(scenario, "--source-commit", self.sha)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assert_no_tag()
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_explicit_source_rejects_mutable_short_missing_and_non_commit_inputs(self):
         self.git("tag", "-a", "source-fixture", "-m", "Annotated object")

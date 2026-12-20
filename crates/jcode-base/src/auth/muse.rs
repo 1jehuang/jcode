@@ -106,7 +106,7 @@ pub fn experimental_warning_message() -> &'static str {
 /// Require the experimental opt-in. Every network or mutating entry point
 /// calls this first.
 pub fn ensure_enabled() -> Result<()> {
-    let enabled = std::env::var(EXPERIMENTAL_ENV_VAR)
+    let enabled = jcode_env::var(EXPERIMENTAL_ENV_VAR)
         .map(|value| value.trim() == "1")
         .unwrap_or(false);
     if enabled {

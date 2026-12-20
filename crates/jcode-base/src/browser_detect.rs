@@ -264,7 +264,7 @@ impl BrowserKind {
     /// Per-user directories where this browser looks for native messaging
     /// host manifests (Linux and macOS; Windows uses the registry).
     pub fn native_messaging_dirs(self) -> Vec<PathBuf> {
-        let Some(home) = dirs::home_dir() else {
+        let Some(home) = jcode_env::home_dir() else {
             return Vec::new();
         };
         #[cfg(target_os = "macos")]
@@ -297,7 +297,8 @@ impl BrowserKind {
         }
         #[cfg(target_os = "windows")]
         {
-            let data = dirs::data_dir().unwrap_or_else(|| home.join("AppData").join("Roaming"));
+            let data =
+                jcode_env::data_dir().unwrap_or_else(|| home.join("AppData").join("Roaming"));
             match self {
                 BrowserKind::Firefox => vec![data.join("Mozilla").join("NativeMessagingHosts")],
                 BrowserKind::Safari => Vec::new(),
@@ -342,7 +343,7 @@ impl BrowserKind {
             }
             let app = format!("{}.app", self.macos_app_name());
             let mut roots = vec![PathBuf::from("/Applications")];
-            if let Some(home) = dirs::home_dir() {
+            if let Some(home) = jcode_env::home_dir() {
                 roots.push(home.join("Applications"));
             }
             roots.iter().any(|root| root.join(&app).exists())
@@ -359,7 +360,7 @@ impl BrowserKind {
             };
             ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
                 .iter()
-                .filter_map(|var| std::env::var_os(var).map(PathBuf::from))
+                .filter_map(|var| jcode_env::var_os(var).map(PathBuf::from))
                 .any(|root| rel.iter().any(|r| root.join(r).exists()))
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -376,7 +377,7 @@ impl BrowserKind {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = jcode_env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
@@ -385,7 +386,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn flatpak_installed(app_id: &str) -> bool {
     let mut roots = vec![PathBuf::from("/var/lib/flatpak/app")];
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         roots.push(home.join(".local/share/flatpak/app"));
     }
     roots.iter().any(|root| root.join(app_id).exists())
@@ -473,7 +474,7 @@ pub fn macos_default_bundle_from_launchservices(json: &serde_json::Value) -> Opt
 pub fn system_default_browser_id() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let home = dirs::home_dir()?;
+        let home = jcode_env::home_dir()?;
         let plist = home.join(
             "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist",
         );
@@ -481,7 +482,7 @@ pub fn system_default_browser_id() -> Option<String> {
             // No handler overrides recorded: Safari is the default.
             return Some("com.apple.Safari".to_string());
         }
-        let output = std::process::Command::new("plutil")
+        let output = jcode_env::command("plutil")
             .args(["-convert", "json", "-o", "-"])
             .arg(&plist)
             .stdin(std::process::Stdio::null())
@@ -496,7 +497,7 @@ pub fn system_default_browser_id() -> Option<String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let output = std::process::Command::new("reg")
+        let output = jcode_env::command("reg")
             .args([
                 "query",
                 r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
@@ -513,7 +514,7 @@ pub fn system_default_browser_id() -> Option<String> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let output = std::process::Command::new("xdg-settings")
+        let output = jcode_env::command("xdg-settings")
             .args(["get", "default-web-browser"])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

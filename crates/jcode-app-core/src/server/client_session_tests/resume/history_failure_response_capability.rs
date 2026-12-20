@@ -139,6 +139,7 @@ async fn resume_history_send_failure_withdraws_source_response_capability() -> R
         let resume = handle_resume_session(
             2369,
             target_id.clone(),
+            false,
             None,
             None,
             false,

@@ -15,7 +15,7 @@ use super::Config;
 #[test]
 fn configured_colors_survive_a_real_config_file_round_trip() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();
@@ -94,7 +94,7 @@ fn configured_colors_survive_a_real_config_file_round_trip() {
 #[test]
 fn reported_display_config_survives_a_real_config_file_round_trip() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();

@@ -108,6 +108,7 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
     handle_resume_session(
         77,
         target_session_id.to_string(),
+        false,
         None,
         None,
         false,

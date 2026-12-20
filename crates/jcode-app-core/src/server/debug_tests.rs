@@ -56,9 +56,9 @@ mod tests {
         // A child test process isolates the global gate from other tests' turns
         // and keeps all fixture sessions and leases outside user directories.
         const CHILD: &str = "JCODE_TEST_SCOPED_TRANSFER_CHILD";
-        if std::env::var_os(CHILD).is_none() {
+        if jcode_env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = jcode_env::command(std::env::current_exe().unwrap())
                 .args([
                     "production_group_transfer_scopes_admission_and_keeps_debug_socket_alive",
                     "--test-threads=1",
@@ -628,7 +628,7 @@ mod debug_execution_tests {
     impl EnvVarGuard {
         fn set(key: &'static str, value: &str) -> Self {
             let lock = lock_env();
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, value);
             Self {
                 _lock: lock,
@@ -639,7 +639,7 @@ mod debug_execution_tests {
 
         fn remove(key: &'static str) -> Self {
             let lock = lock_env();
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::remove_var(key);
             Self {
                 _lock: lock,

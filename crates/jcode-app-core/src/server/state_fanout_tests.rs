@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn event_fanout_moves_payload_to_final_live_receiver() {
+    let (first, mut first_rx) = mpsc::unbounded_channel();
+    let (closed, closed_rx) = mpsc::unbounded_channel();
+    let (last, mut last_rx) = mpsc::unbounded_channel();
+    drop(closed_rx);
+    let detail = "a large event payload".repeat(1000);
+    let original = detail.as_ptr();
+    assert_eq!(
+        send_event_to_targets(
+            [&first, &closed, &last],
+            ServerEvent::StatusDetail { detail },
+        ),
+        2
+    );
+    let ServerEvent::StatusDetail { detail: first } = first_rx.try_recv().unwrap() else {
+        panic!("first receiver got wrong event");
+    };
+    let ServerEvent::StatusDetail { detail: last } = last_rx.try_recv().unwrap() else {
+        panic!("last receiver got wrong event");
+    };
+    assert_eq!(first, last);
+    assert_ne!(first.as_ptr(), original);
+    assert_eq!(last.as_ptr(), original, "last receiver must not clone");
+    assert!(first_rx.try_recv().is_err());
+    assert!(last_rx.try_recv().is_err());
+}
+
+#[test]
 fn thousand_snapshots_avoid_single_recipient_heap_storage() {
     // Structural accounting, not a global allocator measurement: every nonempty
     // Vec owns heap storage, whereas Empty and One have no recipient allocation.
