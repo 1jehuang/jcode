@@ -438,7 +438,7 @@ The existing `/v1/event` endpoint remains compatible with legacy reports. Its mo
 keep `agent`, `compaction`, and `sidecar` sources separate. These are distinct
 response categories, not alternative copies of session totals. Input is already
 normalized to **uncached, disjoint tokens** before ingestion, so total tokens are
-input + output + cache read + cache creation. Do not subtract cache reads again,
+input + output + cache read + cache creation. Do not subtract either cache bucket again,
 regardless of `model_prices.input_includes_cache_read`. Exact `tokens` and
 `unpriced_tokens` accompany rounded billion-token display columns. CI is excluded.
 The old `daily_model_usage` rollup contains provider-native, mixed cache
@@ -472,24 +472,53 @@ totals to `model-usage` or union their rows with response usage**, even during a
 rollout with mixed client versions. Keep the series separately labeled rather
 than guessing a cutover or deduplicating unrelated granularities.
 
+Lifecycle token fields are optional. A client that saw only a remote agent's
+last response cannot supply complete turn or session counts. D1 preserves
+absent or invalid counters as SQL `NULL` in `events` and `turn_details`, not
+as measured zeros. Older rows written with zero defaults cannot be repaired
+from those values. The main Analytics Engine firehose has numeric-only slots
+for input, output and total, with zero placeholders and no cache buckets.
+Do not use that stream as evidence of token coverage or as a second ledger.
+
 Setup:
 
 ```bash
 npm run migrate:model-prices   # creates model_prices (migration 0023)
 npm run sync:model-prices      # fills it from https://models.dev/api.json
-npm run token-value:fresh      # refresh prices, then run the dashboard (recommended)
+npm run token-value:fresh      # writes prices to D1, then runs the legacy dashboard
 npm run token-value            # dashboard using prices already stored in D1
 npm run token-value:daily      # legacy per-day estimates, in date order
 npm run migrate:model-usage    # legacy response rollup table (migration 0027)
 npx wrangler d1 execute jcode-telemetry --remote --file=migrations/0031_usage_report_receipts.sql
 npx wrangler d1 execute jcode-telemetry --remote --file=migrations/0032_usage_model_attribution.sql
-npm run model-usage            # authoritative v2 response rollup, by month/source
+npm run model-usage            # authoritative v2 response rollup, stored D1 prices
 ```
 
-`npm run token-value:fresh` refreshes remote D1 price mappings before running the
-legacy panels. Refresh prices before quoting either dashboard, but a successful
-sync does not guarantee coverage for response-only labels, private aliases, or
-missing bucket rates. Inspect the coverage columns, not just the command result.
+**Read-only current prices (v2 only).** If D1 is full (error 7500) or a price
+refresh failed, stored `model_prices` may be stale. The ordinary dashboards
+warn on stderr but do not check freshness. From `telemetry-worker/` with Node
+22.13+ (`node:sqlite`) and Wrangler read access, run:
+
+```bash
+npm run model-usage -- --current-prices
+npm run --silent model-usage -- --current-prices --json
+```
+
+This covers **the previous UTC calendar month and the current month through
+today**. One indexed D1 `SELECT` groups non-CI `daily_model_usage_v2` counts by
+month, source, model, provider and which token buckets were used. No raw events,
+session IDs or user records are fetched. The script downloads the models.dev
+catalog without sending any labels, uses the shared resolver (including native
+list rates), and runs `model-usage.sql` in local in-memory SQLite. It neither
+reads nor writes D1 prices. An unavailable or too-small catalog, failed read or
+truncated aggregate (limit 50,000 groups) fails the report instead of falling
+back to stale prices.
+
+These are **current list-price equivalents**, not historical rates or a repair
+of missing usage. A missing rate for a used bucket leaves the whole affected
+rollup row unpriced, without excluding rows that didn't use that bucket.
+Inspect `unpriced_tokens` before quoting `list_usd`, even after a successful
+price sync. The read-only option does not apply to legacy session estimates.
 
 `npm run token-value:daily` is the plain time series when all you want is
 "dollars per day": one row per day with the tokens, sessions, and distinct
@@ -498,13 +527,23 @@ tracked tokens-per-user almost exactly (coefficient of variation 0.147 vs
 0.142 over a 10-day sample): the blended rate per million tokens barely moves,
 so it was the same series twice in different units.
 
-`scripts/sync-model-prices.mjs` reads the model labels actually observed in
-telemetry (`events.model_end` on `session_end` rows) and matches each one to a
-models.dev price, normalizing the gateway aliases users produce
-(`cc/claude-opus-5`, `openai/gpt-5.6-sol`, `claude-opus-4-5-20251101`,
-`...-4-8@Anthropic`, `-xhigh` effort suffixes). Re-run it after new models
-appear; it is an idempotent upsert. Coverage changes as models and gateway
-aliases change. Do not rely on a fixed historical coverage percentage.
+`scripts/sync-model-prices.mjs` and the nightly worker share `src/model-pricing.js`.
+They discover labels in `session_end` and both response rollups. This is label
+discovery only, not a combined usage series. Current native GPT-5.6, GPT-6 and
+Claude 5 releases enumerated in `NATIVE_LIST_RATES` use the CLI's published
+standard, short-context reference prices, including supported dated snapshots.
+Anthropic writes use the five-minute list rate. The rollups cannot reconstruct
+request sizes, service tiers or cache retention premiums. Keep this table in
+sync with `crates/jcode-provider-core/src/pricing.rs` and
+`crates/jcode-base/src/provider/usage_pricing.rs` when prices change.
+
+Other releases use models.dev rates after normalizing gateway labels such as
+`cc/claude-opus-5`, `openai/gpt-5.6-sol`, `...-4-8@Anthropic` and `-xhigh`
+effort suffixes. Unavailable or invalid bucket rates stay NULL, including cache
+reads and writes. Refresh the full reporting window after changing a mapping:
+an upsert repairs old inferred rates only on refreshed labels. The manual
+default is 30 days (`--days=60` for the whole daily series), the nightly
+default is three. Neither rewrites usage records.
 
 To investigate missing prices without modifying production, export the full
 unmatched-label list, ranked by volume, with the observed providers:
@@ -513,10 +552,11 @@ unmatched-label list, ranked by volume, with the observed providers:
 node scripts/sync-model-prices.mjs --dry-run --days=90 --report-json=unpriced.json
 ```
 
-The report counts every model/provider pair, even when the same label occurs
-under several providers. Its denominator is **raw reported token counters**,
-which may contain overlapping cache counts, not normalized billable tokens or
-the percentage of dollar value covered. Empty usage reports unknown coverage.
+The report uses **non-CI contract-v2 responses** within the requested date
+window (migration 0031). Legacy sessions and older rollups discover labels but
+never add to coverage. Every used token bucket must have an explicit catalog
+or free rate. A family guess is not coverage. Empty usage reports unknown
+coverage. The report previews the current mapping, not historical billing.
 `--dry-run` performs remote reads and writes the requested local report only.
 Without `--dry-run`, the command still updates production prices as usual.
 
@@ -534,12 +574,15 @@ There are two distinct fixes for unmatched labels:
 
 Three things to know before quoting the number:
 
-- **Legacy cache accounting is provider-specific.** The session-end dashboards
-  subtract cache reads from input, clamped to zero, only when
-  `model_prices.input_includes_cache_read = 1`. They use the same corrected token
-  denominator for totals and coverage. Unknown model mappings cannot establish
-  cache semantics, so legacy totals for those labels remain estimates. The
-  response rollup is already disjoint and must not use this correction.
+- **Legacy cache accounting is provider-specific.** For OpenAI-compatible,
+  Gemini and other inclusive transports, fresh input is `max(input - cache read
+  - cache creation, 0)`. Claude and Bedrock inputs are already disjoint. The
+  session's `provider_end` determines the convention even before a price sync
+  and when the same model runs on different transports. A model price flag
+  cannot establish the wire format. Missing or contradictory counters, unknown
+  cache overlap, and hosted client mirrors count as `incomplete_sessions`.
+  Known model or provider switches are not priced at the final label's rate.
+  Never apply legacy corrections to the already disjoint response rollup.
 - **It is list-price equivalent, not spend.** It is neither revenue, an actual
   bill nor COGS. Prices are current model-label mappings, not historical,
   provider-route, service-tier or context-tier billing records.
@@ -551,11 +594,14 @@ Three things to know before quoting the number:
   guesses are used. Known explicit free rows count toward coverage.
 
 `priced_token_pct` (legacy panels) and `priced_pct` (legacy daily series) measure
-fully priced token coverage, including known free traffic. Empty token totals
-have NULL percentage, not 100%. `model-usage` exposes exact unpriced counts as
-well as rounded billions. Dollar totals include only fully priced rows and can
-therefore omit partially priced usage. Refreshing cannot resolve ambiguous
-private aliases by itself.
+fully priced token coverage, including known free traffic. A window with
+incomplete sessions or no tokens has NULL coverage, not 100%. Token and dollar
+sums are known subtotals. Incomplete session counts are actual window counts,
+not scaled estimates, even for projected rows. `model-usage` exposes exact unpriced counts as
+well as rounded billions. Dollar totals include only fully priced usage. A
+group with no fully priced tokens reports NULL (blank in the table), not $0.
+Mixed groups show the known subtotal alongside the count of omitted tokens.
+Refreshing cannot resolve ambiguous private aliases by itself.
 
 Legacy daily dates are UTC session-end dates. The headline windows are rolling
 24 hours, 7 days and 30 days, not calendar-day approximations. The daily series
@@ -567,7 +613,7 @@ SQLite with migrations 0023, 0027 and 0031, including isolation from the legacy
 response rollup:
 
 ```bash
-node --test test/token-value.test.mjs
+node --test test/token-value.test.mjs test/model-pricing.test.mjs
 ```
 
 

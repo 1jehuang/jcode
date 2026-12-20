@@ -58,6 +58,61 @@ fn save_account(label: &str, token: &str, refresh: &str, identity: &str) -> Stri
 }
 
 #[tokio::test]
+async fn external_login_is_not_replaced_by_an_unrelated_global_active_account() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    let provider = OpenAIProvider::new(CodexCredentials {
+        access_token: "external-access".into(),
+        refresh_token: "external-refresh".into(),
+        id_token: None,
+        account_id: None,
+        expires_at: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+    });
+    save_account("unrelated", "saved-access", "saved-refresh", "saved-id");
+    assert!(jcode_base::auth::codex::active_account_label().is_some());
+    assert_eq!(provider.refresh_account_label(), None);
+    assert_eq!(
+        openai_access_token(provider.refresh_account_label(), &provider.credentials)
+            .await
+            .unwrap(),
+        "external-access"
+    );
+}
+
+#[tokio::test]
+async fn rejected_refresh_preserves_access_only_until_actual_expiry() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    let label = save_account("short-lived", "live", "used", "account");
+    jcode_base::auth::refresh_state::record_permanent_rejection(
+        "openai",
+        "used",
+        "refresh_token_reused",
+    )
+    .unwrap();
+    let provider =
+        OpenAIProvider::new(jcode_base::auth::codex::load_credentials_for_account(&label).unwrap());
+    let near_expiry = chrono::Utc::now().timestamp_millis() + 60_000;
+    for expiry in [near_expiry, 1] {
+        jcode_base::auth::codex::update_account_tokens(
+            &label,
+            "live",
+            "used",
+            None,
+            None,
+            Some(expiry),
+        )
+        .unwrap();
+        let result = openai_access_token(Some(label.clone()), &provider.credentials).await;
+        if expiry == near_expiry {
+            assert_eq!(result.unwrap(), "live");
+        } else {
+            assert!(result.unwrap_err().to_string().contains("/login openai"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn cloud_import_replaces_live_daemon_cached_bearer() {
     let _lock = jcode_base::storage::lock_test_env();
     let _sandbox = AccountSandbox::new();

@@ -29,6 +29,8 @@ async fn stdio_stream_handshake_ping_and_eof_release_daemon_connection() {
                 min_version: API_VERSION_MAJOR,
                 max_version: API_VERSION_MAJOR,
                 client: "stdio-test".into(),
+                supports_inline_html: false,
+                supports_tool_output_delta: false,
                 supports_user_response: false,
             },
         ),
@@ -197,6 +199,21 @@ async fn session_tools_negotiation_and_stream_translation() {
                 .unwrap()
                 .contains(&json!("named_token_usage"))
         );
+        // These published golden transcripts are consumed by downstream decoder tests.
+        let fixture = if supported {
+            include_str!("../../../docs/fixtures/bridge-v1/named.ndjson")
+        } else {
+            include_str!("../../../docs/fixtures/bridge-v1/legacy.ndjson")
+        };
+        let mut frames = fixture
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap());
+        write_json_line(&mut daemon_write, &json!({"type":"tool_done","id":"read-1","name":"read","output":"first line\nsecond line"})).await.unwrap();
+        read_frame(&mut read, &mut line).await.unwrap();
+        assert_eq!(
+            Some(serde_json::from_str::<Value>(&line).unwrap()),
+            frames.next()
+        );
         write_json_line(
             &mut daemon_write,
             &json!({"type":"tokens","input":10,"output":3,"cache_read_input":2}),
@@ -205,6 +222,8 @@ async fn session_tools_negotiation_and_stream_translation() {
         .unwrap();
         read_frame(&mut read, &mut line).await.unwrap();
         let wire: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(Some(&wire), frames.next().as_ref());
+        assert!(frames.next().is_none());
         let (input, output, absent) = if supported {
             ("input_tokens", "output_tokens", "output")
         } else {
@@ -219,7 +238,48 @@ async fn session_tools_negotiation_and_stream_translation() {
             ApiEvent::TokenUsage {
                 input: 10,
                 output: 3,
+                prompt_tokens: None,
                 cache_read_input: Some(2),
+                pricing: None,
+                ..
+            }
+        ));
+        // Preserve the breakdown and exact daemon receipt in both naming modes.
+        let snapshot = jcode_base::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            input: 10,
+            output: 3,
+            prompt_tokens: Some(54),
+            cache_read_input: Some(2),
+            cache_creation_input: Some(42),
+            pricing: Some(jcode_base::protocol::UsagePricingStatus::Metered { nanos: u64::MAX }),
+            cache_write_ttls: Some(jcode_base::message::CacheWriteTtls {
+                five_minutes: 12,
+                one_hour: 30,
+            }),
+            effective_budget: None,
+        };
+        write_json_line(&mut daemon_write, &snapshot).await.unwrap();
+        read_frame(&mut read, &mut line).await.unwrap();
+        let wire: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(wire[input], 10);
+        assert_eq!(wire[output], 3);
+        assert_eq!(wire["prompt_tokens"], 54);
+        assert_eq!(wire["cache_creation_input"], 42);
+        assert_eq!(
+            wire["cache_write_ttls"],
+            json!({"five_minutes":12,"one_hour":30})
+        );
+        assert_eq!(
+            wire["pricing"],
+            json!({"status":"metered","nanos":"18446744073709551615"})
+        );
+        let decoded: ServerFrame = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            decoded.event,
+            ApiEvent::TokenUsage {
+                prompt_tokens: Some(54),
+                pricing: Some(jcode_harness_api::UsagePricingStatus::Metered { nanos: u64::MAX }),
                 ..
             }
         ));

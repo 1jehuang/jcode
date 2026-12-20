@@ -2,19 +2,32 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(crate) fn render_tool_message(
     msg: &DisplayMessage,
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    if let Some(lines) = render_scheduled_tool_message(msg, width) {
+    render_tool_message_with_status(
+        msg,
+        width,
+        diff_mode,
+        &tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content),
+    )
+}
+
+pub(crate) fn render_tool_message_with_status(
+    msg: &DisplayMessage,
+    width: u16,
+    diff_mode: crate::config::DiffDisplayMode,
+    status: &tools_ui::ToolStatus<'_>,
+) -> Vec<Line<'static>> {
+    let output_failed = status.failed();
+    if !output_failed && let Some(lines) = render_scheduled_tool_message(msg, width) {
         return lines;
     }
 
     let centered = markdown::center_code_blocks();
-    let mut token_badge = tool_output_token_badge(&msg.content);
-    token_badge.label =
-        tools_ui::tool_usage_label(&token_badge.label, msg.duration_secs, &msg.content);
 
     // A restored or remotely mirrored transcript can occasionally retain the
     // todo result while losing its paired ToolCall metadata. Recognize the
@@ -25,7 +38,7 @@ pub(crate) fn render_tool_message(
         .as_ref()
         .is_none_or(|tc| tools_ui::canonical_tool_name(&tc.name) == "todo");
     if is_todo_tool
-        && !tools_ui::tool_output_looks_failed(&msg.content)
+        && !output_failed
         && let Some(parsed) = parse_todo_tool_output(&msg.content)
     {
         if !parsed.goal_updates.is_empty() || parsed.plan_update.is_some() {
@@ -59,11 +72,26 @@ pub(crate) fn render_tool_message(
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let Some(ref tc) = msg.tool_data else {
-        return lines;
+    // A restored error is still actionable even if its ToolCall was lost.
+    // Give it a real row (and copy target) without inventing any arguments.
+    let fallback;
+    let tc = match &msg.tool_data {
+        Some(tc) => tc,
+        None if output_failed || status.counts.is_some() => {
+            fallback = ToolCall {
+                name: "tool".into(),
+                ..Default::default()
+            };
+            &fallback
+        }
+        None => return lines,
     };
 
-    if tools_ui::is_memory_store_tool(tc) && !tools_ui::tool_output_looks_failed(&msg.content) {
+    let token_badge = tool_output_token_badge(&msg.content);
+    let usage_label =
+        || tools_ui::tool_usage_label(&token_badge.label, msg.duration_secs, &msg.content);
+
+    if tools_ui::is_memory_store_tool(tc) && !output_failed {
         let content = tc
             .input
             .get("content")
@@ -75,7 +103,7 @@ pub(crate) fn render_tool_message(
             .and_then(|v| v.as_str())
             .or_else(|| tc.input.get("tag").and_then(|v| v.as_str()))
             .unwrap_or("fact");
-        let title = format!("🧠 saved ({}) · {}", category, token_badge.label.as_str());
+        let title = format!("🧠 saved ({}) · {}", category, usage_label());
         let border_style = Style::default().fg(rgb(255, 200, 100));
         let text_style = Style::default().fg(dim_color());
         let max_box = (width.saturating_sub(4) as usize).min(72);
@@ -101,7 +129,7 @@ pub(crate) fn render_tool_message(
         return lines;
     }
 
-    if tools_ui::is_memory_recall_tool(tc) && !tools_ui::tool_output_looks_failed(&msg.content) {
+    if tools_ui::is_memory_recall_tool(tc) && !output_failed {
         let border_style = Style::default().fg(rgb(150, 180, 255));
         let text_style = Style::default().fg(dim_color());
 
@@ -130,7 +158,7 @@ pub(crate) fn render_tool_message(
                 "🧠 recalled {} memor{} · {}",
                 count,
                 if count == 1 { "y" } else { "ies" },
-                token_badge.label.as_str()
+                usage_label()
             );
             let header = Line::from(Span::styled(header_text, border_style));
             let total_width = (width.saturating_sub(4) as usize).min(120);
@@ -146,24 +174,16 @@ pub(crate) fn render_tool_message(
         }
     }
 
-    let batch_counts = if tc.name == "batch" {
-        tools_ui::parse_batch_completion_counts(&msg.content)
-    } else {
-        None
-    };
-    let is_error = if let Some(counts) = batch_counts {
-        counts.failed > 0 && counts.succeeded == 0
-    } else {
-        tools_ui::tool_output_looks_failed(&msg.content)
-    };
-    let is_partial_batch = batch_counts
-        .map(|counts| counts.failed > 0 && counts.succeeded > 0)
-        .unwrap_or(false);
+    let batch_counts = status.counts;
+    let is_partial_batch = output_failed && batch_counts.is_some_and(|counts| counts.succeeded > 0);
+    let is_error = output_failed && !is_partial_batch;
 
     let (icon, icon_color) = if is_partial_batch {
         ("⚠", rgb(214, 184, 92))
     } else if is_error {
         ("✗", rgb(220, 100, 100))
+    } else if status.children.iter().any(|child| child.missing_status()) {
+        ("?", dim_color())
     } else {
         ("✓", rgb(100, 180, 100))
     };
@@ -175,9 +195,11 @@ pub(crate) fn render_tool_message(
         (0, 0)
     };
     let has_diff_changes = additions > 0 || deletions > 0;
-    let show_header_diff_counts = is_edit_tool
-        && has_diff_changes
-        && !(diff_mode.is_inline() && edit_tool_has_inline_diff(tc, &msg.content));
+    let has_inline_diff = is_edit_tool
+        && diff_mode.is_inline()
+        && (has_diff_changes || !is_error)
+        && edit_tool_has_inline_diff(tc, &msg.content);
+    let show_header_diff_counts = has_diff_changes && !has_inline_diff;
 
     let block_width = if centered {
         super::super::centered_content_block_width(width, 96)
@@ -185,32 +207,30 @@ pub(crate) fn render_tool_message(
         width as usize
     };
     let row_width = block_width.saturating_sub(1);
-    let display_name = tools_ui::resolve_display_tool_name(&tc.name).to_string();
-    let base_prefix = format!("  {} {} ", icon, display_name);
-    let token_suffix_width =
-        UnicodeWidthStr::width(format!(" · {}", token_badge.label.as_str()).as_str());
-    let edit_suffix_width = if show_header_diff_counts {
-        UnicodeWidthStr::width(format!(" (+{} -{})", additions, deletions).as_str())
+    let token_suffix = tools_ui::tool_usage_suffix(
+        token_badge.label,
+        token_badge.color,
+        msg.duration_secs,
+        &msg.content,
+    );
+    let display_name = if batch_counts.is_some() {
+        "batch".to_string()
     } else {
-        0
+        tools_ui::resolve_display_tool_name(&tc.name).to_string()
     };
-    let reserved_summary_width = row_width
-        .saturating_sub(UnicodeWidthStr::width(base_prefix.as_str()))
-        .saturating_sub(token_suffix_width)
-        .saturating_sub(edit_suffix_width);
-
     let intent = tc
         .intent
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let intent_reserved_width = intent
-        .map(|intent| UnicodeWidthStr::width(intent).saturating_add(3))
-        .unwrap_or(0)
-        .min(reserved_summary_width.saturating_sub(8));
-    let technical_summary_width = reserved_summary_width.saturating_sub(intent_reserved_width);
-
-    let summary = if let Some(counts) = batch_counts {
+    // The default compact row shows just the intent. Do not measure and
+    // format a command, path or arguments only to discard them. The inline
+    // diff also carries the path unless the edit failed.
+    let show_summary = (intent.is_none() || is_partial_batch || tools_ui::show_tool_call_details())
+        && (!has_inline_diff || is_error);
+    let summary = if !show_summary {
+        String::new()
+    } else if let Some(counts) = batch_counts {
         if counts.failed > 0 {
             if counts.succeeded == 0 {
                 format!("{}/{} failed", counts.failed, counts.total())
@@ -222,33 +242,36 @@ pub(crate) fn render_tool_message(
         } else {
             format!("{} calls", counts.total())
         }
-    } else if tc.name == "subagent" {
-        msg.title
-            .as_deref()
-            .filter(|title| !title.trim().is_empty())
-            .map(|title| {
-                super::super::line_plain_text(&super::super::truncate_line_with_ellipsis_to_width(
-                    &Line::from(title.to_string()),
-                    technical_summary_width,
-                ))
-            })
-            .unwrap_or_else(|| {
-                tools_ui::get_tool_summary_with_budget(tc, 50, Some(technical_summary_width))
-            })
     } else {
-        tools_ui::get_tool_summary_with_budget(tc, 50, Some(technical_summary_width))
-    };
-    // Edit rows read like every other tool row: the intent. The file path is
-    // already shown on the inline diff header right below, so repeating it on
-    // the row is noise. Failures keep their call description on the header.
-    let edit_path_on_diff_header = is_edit_tool
-        && !is_error
-        && diff_mode.is_inline()
-        && edit_tool_has_inline_diff(tc, &msg.content);
-    let summary = if edit_path_on_diff_header {
-        String::new()
-    } else {
-        summary
+        let base_prefix = format!("  {} {} ", icon, display_name);
+        let edit_suffix_width = if show_header_diff_counts {
+            UnicodeWidthStr::width(format!(" (+{} -{})", additions, deletions).as_str())
+        } else {
+            0
+        };
+        let reserved_summary_width = row_width
+            .saturating_sub(UnicodeWidthStr::width(base_prefix.as_str()))
+            .saturating_sub(token_suffix.width())
+            .saturating_sub(edit_suffix_width);
+        let intent_reserved_width = intent
+            .map(|intent| UnicodeWidthStr::width(intent).saturating_add(3))
+            .unwrap_or(0)
+            .min(reserved_summary_width.saturating_sub(8));
+        let technical_summary_width = reserved_summary_width.saturating_sub(intent_reserved_width);
+
+        if tc.name == "subagent"
+            && let Some(title) = msg
+                .title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty())
+        {
+            super::super::line_plain_text(&super::super::truncate_line_with_ellipsis_to_width(
+                &Line::from(title.to_string()),
+                technical_summary_width,
+            ))
+        } else {
+            tools_ui::get_tool_summary_with_budget(tc, 50, Some(technical_summary_width))
+        }
     };
 
     let mut tool_line = vec![
@@ -261,8 +284,7 @@ pub(crate) fn render_tool_message(
             intent.to_string(),
             Style::default().fg(tool_color()),
         ));
-        let show_detail = tools_ui::show_tool_call_details() || is_partial_batch;
-        if show_detail && !summary.is_empty() && summary != intent {
+        if !summary.is_empty() && summary != intent {
             tool_line.push(Span::styled(" · ", Style::default().fg(dim_color())));
             tool_line.push(Span::styled(summary, Style::default().fg(dim_color())));
         }
@@ -285,21 +307,8 @@ pub(crate) fn render_tool_message(
         ));
         tool_line.push(Span::styled(")", Style::default().fg(dim_color())));
     }
-    let mut usage_spans = vec![Span::styled(" · ", Style::default().fg(dim_color()))];
-    usage_spans.extend(tools_ui::tool_usage_spans(
-        token_badge.label,
-        token_badge.color,
-        msg.duration_secs,
-        &msg.content,
-    ));
-    let token_suffix = Line::from(usage_spans);
-
-    let rendered_tool_line = super::super::truncate_line_preserving_suffix_to_width(
-        &Line::from(tool_line),
-        &token_suffix,
-        row_width,
-    );
-    let rendered_tool_line_text = super::super::line_plain_text(&rendered_tool_line);
+    let rendered_tool_line =
+        tools_ui::tool_header(&Line::from(tool_line), &token_suffix, row_width);
     lines.push(rendered_tool_line);
     // This is the requested speech, not confirmation that the player ran.
     if tools_ui::canonical_tool_name(&tc.name) == "speak"
@@ -316,12 +325,15 @@ pub(crate) fn render_tool_message(
             }
         }
     }
-    if is_error && (tc.name != "batch" || batch_counts.is_none()) {
-        lines.push(render_tool_failure_reason(&msg.content, row_width, 2));
-        if centered {
-            super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
+    if let Some(reason) = status.failure.as_deref() {
+        lines.push(compact_failure_line(reason, row_width, 2));
+        // A partial batch has both an outer warning and usable child receipts.
+        if status.children.is_empty() {
+            if centered {
+                super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
+            }
+            return lines;
         }
-        return lines;
     }
     if let Some(draft_lines) = render_gmail_draft_card(tc, &msg.content, is_error, row_width) {
         lines.extend(draft_lines);
@@ -345,7 +357,7 @@ pub(crate) fn render_tool_message(
     // spilling onto a second line.
     if tools_ui::canonical_tool_name(&tc.name) == "bash"
         && intent.is_none()
-        && !rendered_tool_line_text.contains('$')
+        && !lines[0].spans.iter().any(|span| span.content.contains('$'))
         && let Some(command) = tc.input.get("command").and_then(|v| v.as_str())
     {
         let detail_width = row_width.saturating_sub(4).max(1);
@@ -391,36 +403,29 @@ pub(crate) fn render_tool_message(
         }
     }
 
-    if tc.name == "batch"
-        && let Some(calls) = tc.input.get("tool_calls").and_then(|v| v.as_array())
-    {
-        let sub_results = tools_ui::parse_batch_sub_outputs_by_index(&msg.content);
-
-        for (i, call) in calls.iter().enumerate() {
-            let raw_name = call
-                .get("tool")
-                .or_else(|| call.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            let params = tools_ui::batch_subcall_params(call);
-            let intent = tools_ui::batch_subcall_intent(call, &params);
+    if !status.children.is_empty() {
+        let all_failed = batch_counts.is_some_and(|counts| {
+            counts.failed > 0 && counts.succeeded == 0 && counts.total() == status.children.len()
+        });
+        for child in &status.children {
+            let params = tools_ui::batch_subcall_params(child.input);
+            let intent = tools_ui::batch_subcall_intent(child.input, &params);
 
             let sub_tc = ToolCall {
                 id: String::new(),
-                name: tools_ui::resolve_display_tool_name(raw_name).to_string(),
+                name: tools_ui::resolve_display_tool_name(child.name).to_string(),
                 input: params,
                 intent,
                 thought_signature: None,
             };
 
-            let sub_result = sub_results.get(&(i + 1));
-            let sub_errored = sub_result.map(|result| result.errored).unwrap_or_else(|| {
-                batch_counts.is_some_and(|counts| {
-                    counts.failed > 0 && counts.succeeded == 0 && counts.total() == calls.len()
-                })
-            });
+            let sub_result = child.output;
+            let failure = child.failure.as_deref();
+            let sub_errored = failure.is_some() || all_failed;
             let (sub_icon, sub_icon_color) = if sub_errored {
                 ("✗", rgb(220, 100, 100))
+            } else if child.missing_status() {
+                ("?", dim_color())
             } else {
                 ("✓", rgb(100, 180, 100))
             };
@@ -431,14 +436,12 @@ pub(crate) fn render_tool_message(
                 sub_icon_color,
                 50,
                 Some(row_width),
-                sub_result.map(|result| result.content.as_str()),
+                sub_result,
             ));
 
             if sub_errored {
-                lines.push(render_tool_failure_reason(
-                    sub_result
-                        .map(|result| result.content.as_str())
-                        .unwrap_or("Error: Tool call failed"),
+                lines.push(compact_failure_line(
+                    failure.unwrap_or("Batch did not return a diagnostic for this call"),
                     row_width,
                     4,
                 ));
@@ -448,7 +451,7 @@ pub(crate) fn render_tool_message(
             if let Some(result) = sub_result
                 && let Some(mut draft_lines) = render_gmail_draft_card(
                     &sub_tc,
-                    &result.content,
+                    result,
                     sub_errored,
                     row_width.saturating_sub(4),
                 )
@@ -462,7 +465,7 @@ pub(crate) fn render_tool_message(
             if tools_ui::canonical_tool_name(&sub_tc.name) == "todo"
                 && !sub_errored
                 && let Some(result) = sub_result
-                && let Some(parsed) = parse_todo_tool_output(&result.content)
+                && let Some(parsed) = parse_todo_tool_output(result)
             {
                 let nested_width = row_width.saturating_sub(4).max(1).min(u16::MAX as usize) as u16;
                 let mut todo_lines =

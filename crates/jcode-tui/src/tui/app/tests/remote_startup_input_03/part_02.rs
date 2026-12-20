@@ -429,6 +429,7 @@ fn test_handle_server_event_updates_connection_type() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::ConnectionType {
+            cache: None,
             connection: "websocket".to_string(),
         },
         &mut remote,

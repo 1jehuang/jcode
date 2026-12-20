@@ -522,6 +522,7 @@ async fn moving_to_a_new_task_replaces_what_the_todos_panel_shows() {
                 "confidence": "plausible",
                 "completion_confidence": "validated",
             }],
+            "future_work": [],
             "plan": {"user_intention": "do task one", "understands_user_intent": "clear"},
             "goals": [{
                 "group": "first task",
@@ -724,6 +725,7 @@ async fn low_ownership_completion_is_saved_without_mid_write_rejection() {
     let output = TodoTool::new()
         .execute(
             json!({
+                "future_work": [],
                 "todos": [{
                     "content": "ship the complete workflow",
                     "status": "completed",
