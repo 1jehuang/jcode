@@ -183,6 +183,9 @@ impl RemoteConnection {
     /// protocol line" warnings, the real `History` was discarded, and the
     /// session stayed stuck on "loading session…" until a manual `/restart`.
     pub async fn next_event(&mut self) -> RemoteRead {
+        if let Some(event) = self.bootstrap_events.pop_front() {
+            return RemoteRead::Event(*event);
+        }
         let mut stray_lines = 0usize;
         loop {
             // Serve any complete line already buffered before touching the

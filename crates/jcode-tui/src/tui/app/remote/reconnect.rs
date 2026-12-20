@@ -607,7 +607,32 @@ pub(in crate::tui::app) async fn connect_with_retry(
             }
         }
     } {
-        Ok(remote) => {
+        Ok(mut remote) => {
+            // A pool never starts the daemon with the first client's model.
+            // Keep input live, but don't enter post-connect (which dispatches
+            // queued prompts) until this session has acknowledged its pin.
+            if crate::serverless_client::daemon_pool::is_pool_path(&crate::server::socket_path())
+                && let Some(model) = app.take_pending_initial_model_spec()
+            {
+                let pin = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    remote.confirm_initial_model(&model),
+                );
+                tokio::pin!(pin);
+                loop {
+                    tokio::select! {
+                        result = &mut pin => {
+                            result.map_err(|_| anyhow::anyhow!("Timed out confirming --model '{model}'"))??;
+                            break;
+                        }
+                        quit = disconnected_input(app, terminal, event_stream, bus, &mut redraw) => {
+                            if quit? {
+                                return Ok(ConnectOutcome::Quit);
+                            }
+                        }
+                    }
+                }
+            }
             // Request IDs are scoped to a connection. Old acknowledgements cannot
             // arrive on this new socket and must not swallow a new turn's Done.
             app.usage_reset.invalidate_requests.clear();
