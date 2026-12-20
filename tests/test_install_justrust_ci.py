@@ -88,7 +88,48 @@ cp "$FIXTURES/${url##*/}" "$out"
                           for _, _, target in cases])
         log = (self.root / "curl_log").read_text()
         self.assertIn("--retry 5", log)
-        self.assertNotIn("--retry-all-errors", log)
+        self.assertIn("--retry-all-errors", log)
+
+    def test_retries_broken_downloads(self):
+        import http.server
+        import threading
+
+        binary = self.fixture()
+        fixture_root = self.root
+        attempts = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                name = self.path.rsplit("/", 1)[-1]
+                attempts[name] = attempts.get(name, 0) + 1
+                if attempts[name] == 1:
+                    self.close_connection = True
+                    return
+                payload = (fixture_root / name).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_):
+                pass
+
+        (self.stubs / "curl").unlink()
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            self.env.update(JUSTRUST_TEST_BASE_URL=f"http://127.0.0.1:{server.server_port}",
+                            NO_PROXY="127.0.0.1")
+            try:
+                result = self.run_install()
+            finally:
+                server.shutdown()
+                worker.join(timeout=2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("justrust-fixture", result.stdout)
+        self.assertTrue((self.install / binary).is_file())
+        archive = "justrust-x86_64-unknown-linux-musl.tar.gz"
+        self.assertEqual(attempts, {archive: 2, archive + ".sha256": 2})
 
     def assert_preserved(self, **fixture_args):
         self.fixture(**fixture_args)
