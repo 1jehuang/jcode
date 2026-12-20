@@ -305,6 +305,7 @@ impl ContentBlockMemoryStats {
                 }
                 self.record_bytes(content.len());
             }
+            ContentBlock::Video { data, .. } => self.record_bytes(data.len()),
             ContentBlock::Image { data, .. } => {
                 self.image_blocks += 1;
                 self.image_data_bytes += data.len();

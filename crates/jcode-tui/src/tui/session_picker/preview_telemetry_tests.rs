@@ -25,6 +25,8 @@ fn fixture() -> (Session, SessionTelemetry) {
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(0.25),
             secondary_label: Some("Weekly".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(0.5),
             resets_at: None,
             error: None,
@@ -133,6 +135,10 @@ fn unattributed_legacy_requests_never_become_current_context_or_quota() {
                 cache_read_input_tokens: Some(300_000),
                 cache_creation_input_tokens: None,
                 request_elapsed_ms: None,
+                partial: false,
+                response_only: false,
+                unpriced: false,
+                metered_cost_nanos: None,
             }),
         );
     }

@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 
 const PROVIDER_FAILOVER_PROMPT_PREFIX: &str = "[jcode-provider-failover]";
 
+/// Preflight result shared across the worker's string-only inference boundary.
+pub const MISSING_PROVIDER: &str = "No model provider configured for this request. Use `/login` to connect a provider or `/model` to select a configured model.";
+
 /// Shared permission gate for automatic account/model switches. Explicit user
 /// selections do not use this gate. Eligibility must be recomputed immediately
 /// before applying a switch, not trusted from an earlier offer or countdown.
@@ -82,7 +85,12 @@ impl ProviderFailoverPrompt {
 pub fn parse_failover_prompt_message(message: &str) -> Option<ProviderFailoverPrompt> {
     let line = message.lines().next()?.trim();
     let json = line.strip_prefix(PROVIDER_FAILOVER_PROMPT_PREFIX)?;
-    serde_json::from_str(json).ok()
+    let prompt: ProviderFailoverPrompt = serde_json::from_str(json).ok()?;
+    // Check both the entire error chain and the decoded JSON reason. A
+    // provider-switch offer would resend the original input.
+    (crate::recovery::turn_stop(message).is_none()
+        && crate::recovery::turn_stop(&prompt.reason).is_none())
+    .then_some(prompt)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +134,13 @@ fn contains_independent_status_code(haystack: &str, code: &str) -> bool {
 /// HTTP 429, rate limits, billing errors and generic quota errors are ambiguous.
 pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
+    definitive_usage_exhaustion(&lower)
+}
+
+fn definitive_usage_exhaustion(lower: &str) -> bool {
     [
         "usage_limit_reached",
         "usage limit reached",
@@ -133,6 +148,7 @@ pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
         "you have reached your usage limit",
         "you have reached your weekly limit",
         "usage exhausted",
+        "selected serverless account has exhausted its usage quota",
         "quota exhausted",
         "quota has been exhausted",
         "quota_exhausted",
@@ -151,6 +167,9 @@ pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
 
 pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return FailoverDecision::None;
+    }
 
     let request_size_or_context = [
         "context length",
@@ -173,7 +192,7 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         return FailoverDecision::RetryNextProvider;
     }
 
-    let rate_or_quota = is_definitive_usage_exhaustion(message)
+    let rate_or_quota = definitive_usage_exhaustion(&lower)
         || [
             "rate limit",
             "rate-limited",
@@ -196,6 +215,12 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     if rate_or_quota {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
+
+    // After same-model retries, a temporary verification failure can still
+    // carry HTTP 403 Forbidden. Do not cool down or switch the selected route.
+    let forbidden = (lower.contains("forbidden")
+        || contains_independent_status_code(&lower, "403"))
+        && !jcode_tool_types::recovery::model_access_check_failed_lowercase(&lower);
 
     let auth_or_access = [
         // Some backends omit HTTP status codes for disabled accounts.
@@ -229,12 +254,12 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         "refresh token was previously rejected",
         "authentication failed",
         "unauthorized",
-        "forbidden",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
+        || crate::transport::has_rejected_oauth_grant(&lower)
         || contains_independent_status_code(&lower, "401")
-        || contains_independent_status_code(&lower, "403");
+        || forbidden;
     if auth_or_access {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
@@ -245,6 +270,31 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_model_access_check_does_not_rotate_or_cool_down_the_account() {
+        for message in [
+            r#"OpenAI API error 403 Forbidden: {"error":{"message":"Unable to verify model access right now. Please retry."}}"#,
+            "turn failed: HTTP 403: Could not verify model access. Try again later.",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None
+            );
+        }
+        for message in [
+            "OpenAI API error 403 Forbidden: Your account does not have access to this model",
+            "403 Forbidden: unable to verify credentials, please retry",
+            "401 Unauthorized: could not verify model access",
+            "403 Forbidden: account suspended, unable to verify model access",
+            "429 Too Many Requests: unable to verify model access",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable
+            );
+        }
+    }
 
     #[test]
     fn disabled_accounts_trigger_rotation_without_http_status() {
@@ -277,6 +327,8 @@ mod tests {
     #[test]
     fn definitive_exhaustion_excludes_ambiguous_rate_limits() {
         for message in [
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota",
+            "hosted turn outcome unknown: selected serverless account has exhausted its usage quota",
             "429 rate_limit_error: This request would exceed your account's rate limit. Please try again later.",
             "429 Too Many Requests",
             "quota exceeded",
@@ -287,6 +339,7 @@ mod tests {
             assert!(!is_definitive_usage_exhaustion(message), "{message}");
         }
         for message in [
+            "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota (retry_after_secs=60)",
             "usage_limit_reached: The usage limit has been reached",
             "You have reached your usage limit",
             "You have reached your weekly limit",
@@ -350,6 +403,7 @@ mod tests {
             "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token.",
             "claude refresh token was previously rejected by the provider and cannot be refreshed. Run `jcode login`.",
             "Failed to load credentials: REFRESH TOKEN WAS PREVIOUSLY REJECTED by the provider",
+            "OpenAI token refresh failed: refresh_token_reused",
         ] {
             assert_eq!(
                 classify_failover_error_message(message),

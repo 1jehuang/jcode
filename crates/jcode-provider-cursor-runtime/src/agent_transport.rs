@@ -36,6 +36,12 @@ use uuid::Uuid;
 
 use jcode_message_types::StreamEvent;
 
+mod turn;
+pub(crate) use turn::PreAcceptanceAuth;
+
+#[cfg(test)]
+mod turn_tests;
+
 const AGENT_HOST: &str = "agentn.global.api5.cursor.sh";
 const AGENT_PATH: &str = "/agent.v1.AgentService/Run";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -485,7 +491,7 @@ fn build_run_frames(
     _cwd: &str,
     tools: &[jcode_message_types::ToolDefinition],
     request_id: &str,
-) -> Vec<Vec<u8>> {
+) -> Result<Vec<Vec<u8>>> {
     let fast = model.fast;
     let model = model.id.as_str();
     let conv = Uuid::new_v4().to_string();
@@ -501,13 +507,9 @@ fn build_run_frames(
 
     let mut req = field_str(1, "");
     req.extend(messages);
-    if !tools.is_empty() {
-        if let Ok(mcp_tools_bytes) = crate::wire::encode_mcp_tools(tools) {
-            req.extend(field_ld(4, &mcp_tools_bytes));
-        }
-    } else {
-        req.extend(field_str(4, ""));
-    }
+    let mcp_tools =
+        crate::wire::encode_mcp_tools(tools).context("Failed to advertise Cursor tools")?;
+    req.extend(field_ld(4, &mcp_tools));
     req.extend(field_str(5, &conv));
     // AgentRunRequest.f9 is a model descriptor. Omitting the `fast` metadata can
     // leave AgentService at HTTP 200 with only heartbeats instead of starting
@@ -530,7 +532,7 @@ fn build_run_frames(
     req.extend(field_str(25, request_id));
     let frame0 = connect_frame(&field_ld(1, &req));
 
-    vec![frame0]
+    Ok(vec![frame0])
 }
 
 /// A single `f7:''` heartbeat frame.
@@ -551,8 +553,11 @@ fn next_frame(buf: &[u8]) -> Result<Option<(u8, Vec<u8>, usize)>> {
         return Ok(None);
     }
     let flag = buf[0];
+    anyhow::ensure!(flag & !0x03 == 0, "Invalid Cursor agent frame flags");
     let len = u32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]) as usize;
-    let end = 5 + len;
+    let end = len
+        .checked_add(5)
+        .context("Cursor agent frame length overflow")?;
     if buf.len() < end {
         return Ok(None);
     }
@@ -716,14 +721,10 @@ fn tls_config() -> Arc<tokio_rustls::rustls::ClientConfig> {
     Arc::new(config)
 }
 
-pub(crate) fn parse_tool_request_id(request_id: &str) -> (u32, &str) {
-    let mut parts = request_id.splitn(3, ':');
-    let _stream_uuid = parts.next();
-    let id = parts
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .unwrap_or(1);
-    (id, parts.next().unwrap_or(""))
+async fn emit(tx: &mpsc::Sender<Result<StreamEvent>>, event: StreamEvent) -> Result<()> {
+    tx.send(Ok(event))
+        .await
+        .map_err(|_| anyhow!("Cursor stream consumer closed"))
 }
 
 pub(crate) fn resolve_native_tool_name(
@@ -778,11 +779,13 @@ pub async fn run_agent_turn(
         .and_then(|p| p.to_str().map(|s| s.to_string()))
         .unwrap_or_else(|| "/".to_string());
 
-    let _ = tx
-        .send(Ok(StreamEvent::ConnectionType {
+    emit(
+        &tx,
+        StreamEvent::ConnectionType {
             connection: "native http2 (agent)".to_string(),
-        }))
-        .await;
+        },
+    )
+    .await?;
 
     // Establish TLS + HTTP/2.
     let tcp = tokio::time::timeout(
@@ -805,10 +808,10 @@ pub async fn run_agent_turn(
         .await
         .context("Timed out during HTTP/2 handshake with Cursor agent host")?
         .context("HTTP/2 handshake with Cursor agent host failed")?;
-    // Drive the connection in the background.
-    let conn_task = tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    // A dropped consumer cancels this future, including during setup. Scope
+    // the HTTP/2 driver to it so it cannot outlive the turn on any exit path.
+    let mut driver = tokio::task::JoinSet::new();
+    driver.spawn(connection);
     let mut h2 = tokio::time::timeout(CONNECT_TIMEOUT, h2.ready())
         .await
         .context("Timed out waiting for HTTP/2 connection readiness")?
@@ -851,10 +854,7 @@ pub async fn run_agent_turn(
         .send_request(request, false)
         .context("Failed to send Cursor agent request headers")?;
 
-    let _ = tx.send(Ok(StreamEvent::SessionId(session_id))).await;
-
-    let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(32);
-    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    emit(&tx, StreamEvent::SessionId(session_id)).await?;
 
     let prompt = routed_prompt(prompt, system, tools);
     let resolved_model = resolve_model_id_with_catalog(model, fast_override, model_catalog);
@@ -862,248 +862,170 @@ pub async fn run_agent_turn(
         "model requested={model} resolved={} fast={}",
         resolved_model.id, resolved_model.fast
     ));
-    let frames = build_run_frames(&prompt, &resolved_model, &cwd, tools, &request_id);
-    let sender = tokio::spawn(async move {
-        for (idx, frame) in frames.into_iter().enumerate() {
-            if send_stream.send_data(Bytes::from(frame), false).is_err() {
-                return;
-            }
-            // Drain any pending outbound frames between initial pace delays
-            while let Ok(outbound_frame) = outbound_rx.try_recv() {
-                if send_stream
-                    .send_data(Bytes::from(outbound_frame), false)
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            let pace = match idx {
-                0 => Duration::from_millis(1500),
-                1 => Duration::from_millis(800),
-                _ => Duration::from_millis(400),
-            };
-            tokio::select! {
-                _ = tokio::time::sleep(pace) => {}
-                Some(outbound_frame) = outbound_rx.recv() => {
-                    if send_stream.send_data(Bytes::from(outbound_frame), false).is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-        let mut ticker = interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
-        loop {
-            tokio::select! {
-                _ = &mut stop_rx => break,
-                Some(frame) = outbound_rx.recv() => {
-                    if send_stream.send_data(Bytes::from(frame), false).is_err() {
-                        return;
-                    }
-                }
-                _ = ticker.tick() => {
-                    if send_stream.send_data(Bytes::from(heartbeat_frame()), false).is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-        let _ = send_stream.send_data(Bytes::new(), true);
-    });
+    let frames = build_run_frames(&prompt, &resolved_model, &cwd, tools, &request_id)?;
+    // RunRequest is the only initial frame. Keep the stream open and write
+    // follow-ups directly: enqueueing a result to a detached task did not
+    // establish that HTTP/2 had accepted it before the terminal frame.
+    for frame in frames {
+        send_stream
+            .send_data(Bytes::from(frame), false)
+            .context("Failed to send Cursor agent request body")?;
+    }
+    let response = tokio::time::timeout(CONNECT_TIMEOUT, response)
+        .await
+        .context("Timed out waiting for Cursor agent response headers")?
+        .context("Cursor agent request failed before response headers")?;
+    read_response(
+        response,
+        send_stream,
+        stream_uuid,
+        tools,
+        tool_result_rx,
+        &tx,
+    )
+    .await
+}
 
-    // Receiver: read response body frames and forward assistant text.
-    let response = match tokio::time::timeout(CONNECT_TIMEOUT, response).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => {
-            let _ = stop_tx.send(());
-            sender.abort();
-            conn_task.abort();
-            return Err(error).context("Cursor agent request failed before response headers");
-        }
-        Err(_) => {
-            let _ = stop_tx.send(());
-            sender.abort();
-            conn_task.abort();
-            return Err(anyhow!(
-                "Timed out waiting for Cursor agent response headers"
-            ));
-        }
-    };
-    let status = response.status();
-    stream_debug(format_args!("response status={status}"));
-    let mut body = response.into_body();
-    let mut pending: Vec<u8> = Vec::new();
-    let mut error_message: Option<String> = None;
-    let mut got_text = false;
+async fn read_response(
+    response: http::Response<h2::RecvStream>,
+    mut send_stream: h2::SendStream<Bytes>,
+    stream_uuid: &str,
+    tools: &[jcode_message_types::ToolDefinition],
+    tool_result_rx: &mut mpsc::Receiver<jcode_provider_core::NativeToolResult>,
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+) -> Result<()> {
+    stream_debug(format_args!("response status={}", response.status()));
+    // Do not interpret an HTTP error body as executable AgentServerMessages.
+    turn::check_status(response.status())?;
     let mut in_thinking = false;
-    let mut active_tool_calls: usize = 0;
+    let result = read_frames(
+        response.into_body(),
+        &mut send_stream,
+        stream_uuid,
+        tools,
+        tool_result_rx,
+        tx,
+        &mut in_thinking,
+    )
+    .await;
+    if in_thinking {
+        emit(tx, StreamEvent::ThinkingEnd).await?;
+    }
+    result?;
+    // Best-effort half-close only after the server's authoritative trailer.
+    let _ = send_stream.send_data(Bytes::new(), true);
+    emit(
+        tx,
+        StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".to_string()),
+        },
+    )
+    .await
+}
+
+async fn read_frames(
+    mut body: h2::RecvStream,
+    send_stream: &mut h2::SendStream<Bytes>,
+    stream_uuid: &str,
+    tools: &[jcode_message_types::ToolDefinition],
+    tool_result_rx: &mut mpsc::Receiver<jcode_provider_core::NativeToolResult>,
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    in_thinking: &mut bool,
+) -> Result<()> {
+    let mut send = |frame: Vec<u8>| {
+        send_stream
+            .send_data(Bytes::from(frame), false)
+            .context("Failed to write Cursor agent stream")
+    };
+    let mut ticker = interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
+    let mut pending = Vec::new();
+    let mut turn = turn::Turn::new();
     let mut blob_store: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
-    let mut terminal_frame = false;
-    let mut idle_finished = false;
-    let mut stream_error: Option<anyhow::Error> = None;
 
-    // Idle timeouts guard against the server holding the stream open after
-    // the assistant message. The first-byte budget is longer because reasoning
-    // models can think for a while before streaming. The post-text budget has
-    // to tolerate mid-answer pauses (reasoning models such as Grok routinely
-    // go quiet for several seconds while planning a tool call); a 4s budget
-    // cut those turns off with a "timed out" error after partial output.
-    let first_byte_timeout = Duration::from_secs(120);
-    let idle_timeout = Duration::from_secs(30);
-    let tool_exec_timeout = Duration::from_secs(300);
-    // Heartbeat, KV, and acknowledgement frames are transport activity, not
-    // model progress. Keep a phase deadline so a server that only emits those
-    // frames cannot keep a user-facing turn alive forever.
-    let mut phase_started = Instant::now();
-    let mut last_meaningful = phase_started;
-
-    'read: loop {
-        let budget = if active_tool_calls > 0 {
-            tool_exec_timeout.saturating_sub(last_meaningful.elapsed())
-        } else if got_text {
-            idle_timeout.saturating_sub(last_meaningful.elapsed())
-        } else {
-            first_byte_timeout.saturating_sub(phase_started.elapsed())
-        };
-        let next = tokio::select! {
-            res = tokio::time::timeout(budget, body.data()) => {
-                match res {
-                    Ok(Some(Ok(chunk))) => {
-                        chunk
-                    }
-                    Ok(Some(Err(error))) => {
-                        stream_error = Some(error.into());
-                        break 'read;
-                    }
-                    Ok(None) => {
-                        if !terminal_frame {
-                            stream_error = Some(anyhow!(
-                                "Cursor agent stream ended before an authoritative terminal frame"
-                            ));
-                        }
-                        break 'read;
-                    }
-                    Err(_) => {
-                        if got_text && active_tool_calls == 0 {
-                            // The answer was delivered and the server just
-                            // never sent its trailer. Finish the turn with
-                            // what we have instead of discarding it.
-                            stream_debug(format_args!(
-                                "idle after text; finishing turn without trailer"
-                            ));
-                            idle_finished = true;
-                        } else {
-                            stream_error = Some(anyhow!(
-                                "Cursor agent stream timed out waiting for meaningful progress"
-                            ));
-                        }
-                        break 'read;
-                    }
-                }
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = tx.closed() => anyhow::bail!("Cursor stream consumer closed"),
+            _ = tokio::time::sleep_until(turn.deadline()) => {
+                turn.check_pending().context("Cursor agent timed out waiting for native tool results")?;
+                anyhow::bail!("Cursor agent stream timed out before an authoritative terminal frame");
             }
-            Some(tool_res) = tool_result_rx.recv() => {
-                let (id_u32, exec_id) = parse_tool_request_id(&tool_res.request_id);
-                let raw_content = if tool_res.is_error {
-                    tool_res.result.error.unwrap_or_default()
-                } else {
-                    tool_res.result.output.unwrap_or_default()
-                };
-                let redacted = jcode_base::message::redact_secrets(&raw_content);
-                let mcp_res_bytes = crate::wire::encode_mcp_success_result(
-                    id_u32,
-                    exec_id,
-                    &redacted,
-                    tool_res.is_error,
-                );
-                let agent_client_bytes = crate::wire::encode_agent_client_exec_message(&mcp_res_bytes);
-                let connect_bytes = crate::wire::connect_frame(&agent_client_bytes);
-                let _ = outbound_tx.send(connect_bytes).await;
-                active_tool_calls = active_tool_calls.saturating_sub(1);
-                phase_started = Instant::now();
-                last_meaningful = phase_started;
-                got_text = false;
-                continue 'read;
+            receipt = tool_result_rx.recv() => {
+                let receipt = receipt.context("Cursor native tool result route closed")?;
+                turn.send_receipt(receipt, &mut send)?;
+                continue;
             }
+            _ = ticker.tick() => {
+                send(heartbeat_frame())?;
+                continue;
+            }
+            chunk = body.data() => chunk.context(
+                "Cursor agent stream ended before an authoritative terminal frame"
+            )??,
         };
-        let chunk = next;
-        let _ = body.flow_control().release_capacity(chunk.len());
+        body.flow_control().release_capacity(chunk.len())?;
         stream_debug(format_args!("response chunk={}", chunk.len()));
         pending.extend_from_slice(&chunk);
-        loop {
-            let frame = match next_frame(&pending) {
-                Ok(Some(frame)) => frame,
-                Ok(None) => break,
-                Err(error) => {
-                    stream_error = Some(error);
-                    break 'read;
-                }
-            };
-            let (flag, payload, consumed) = frame;
+        while let Some((flag, payload, consumed)) = next_frame(&pending)? {
             stream_debug(format_args!(
                 "frame flag={flag:#04x} payload_len={}",
                 payload.len()
             ));
             pending.drain(..consumed);
             if flag & 0x02 != 0 {
-                // end-of-stream trailer (JSON). Detect errors, then finish.
-                if let Ok(text) = std::str::from_utf8(&payload)
-                    && let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
-                    && let Some(err) = json.get("error")
-                {
-                    error_message = Some(err.to_string());
-                }
-                terminal_frame = true;
-                break 'read;
+                anyhow::ensure!(pending.is_empty(), "Data after Cursor agent terminal frame");
+                return turn.terminal(&payload);
+            }
+            // Acceptance is monotonic, including after all results have been
+            // sent. A late login error must never replay text or native work.
+            turn.accept();
+            let fields =
+                crate::wire::checked_fields(&payload).context("Invalid Cursor agent message")?;
+            let exec = fields.iter().find(|field| field.field == 2);
+            if let Some(exec) = exec {
+                anyhow::ensure!(
+                    exec.wire == 2
+                        && fields.iter().filter(|f| matches!(f.field, 1..=4)).count() == 1,
+                    "Ambiguous Cursor agent execution message"
+                );
             }
             if let Some(text) = extract_answer_text(&payload) {
-                if in_thinking {
-                    let _ = tx.send(Ok(StreamEvent::ThinkingEnd)).await;
-                    in_thinking = false;
+                if *in_thinking {
+                    emit(tx, StreamEvent::ThinkingEnd).await?;
+                    *in_thinking = false;
                 }
-                got_text = true;
-                last_meaningful = Instant::now();
-                if tx.send(Ok(StreamEvent::TextDelta(text))).await.is_err() {
-                    break 'read;
-                }
+                turn.got_text = true;
+                turn.last_progress = Instant::now();
+                emit(tx, StreamEvent::TextDelta(text)).await?;
                 continue;
             }
             if let Some(thinking) = extract_thinking_text(&payload) {
-                if !in_thinking {
-                    let _ = tx.send(Ok(StreamEvent::ThinkingStart)).await;
-                    in_thinking = true;
+                if !*in_thinking {
+                    emit(tx, StreamEvent::ThinkingStart).await?;
+                    *in_thinking = true;
                 }
-                last_meaningful = Instant::now();
-                if tx
-                    .send(Ok(StreamEvent::ThinkingDelta(thinking)))
-                    .await
-                    .is_err()
-                {
-                    break 'read;
-                }
+                turn.last_progress = Instant::now();
+                emit(tx, StreamEvent::ThinkingDelta(thinking)).await?;
                 continue;
             }
             if let Some(used_tokens) = crate::wire::extract_checkpoint_used_tokens(&payload) {
-                last_meaningful = Instant::now();
-                let _ = tx
-                    .send(Ok(StreamEvent::TokenUsage {
+                emit(
+                    tx,
+                    StreamEvent::TokenUsage {
                         input_tokens: Some(used_tokens),
                         output_tokens: Some(0),
                         cache_read_input_tokens: None,
                         cache_creation_input_tokens: None,
-                    }))
-                    .await;
+                    },
+                )
+                .await?;
                 continue;
             }
             // KV server messages are emitted throughout a turn, including
             // ordinary chat. They must be acknowledged or Cursor keeps the
             // bidirectional stream alive indefinitely.
-            let mut kv_server_data: Option<&[u8]> = None;
-            for f in crate::wire::iter_fields(&payload) {
-                if f.field == 4 && f.wire == 2 {
-                    kv_server_data = Some(f.data);
-                    break;
-                }
-            }
-            if let Some(data) = kv_server_data {
+            if let Some(kv) = fields.iter().find(|f| f.field == 4 && f.wire == 2) {
+                let data = kv.data;
                 let mut kv_id = 0u32;
                 let mut get_blob_id: Option<Vec<u8>> = None;
                 let mut set_blob: Option<(Vec<u8>, Vec<u8>)> = None;
@@ -1135,39 +1057,27 @@ pub async fn run_agent_turn(
                 }
                 if let Some((id, blob)) = set_blob {
                     blob_store.insert(id, blob);
-                    let _ = outbound_tx
-                        .send(crate::wire::connect_frame(
-                            &crate::wire::encode_kv_set_blob_ack(kv_id),
-                        ))
-                        .await;
+                    send(connect_frame(&crate::wire::encode_kv_set_blob_ack(kv_id)))?;
                 } else if let Some(id) = get_blob_id {
                     let blob = blob_store.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-                    let _ = outbound_tx
-                        .send(crate::wire::connect_frame(
-                            &crate::wire::encode_kv_get_blob_result(kv_id, blob),
-                        ))
-                        .await;
+                    send(connect_frame(&crate::wire::encode_kv_get_blob_result(
+                        kv_id, blob,
+                    )))?;
+                } else {
+                    anyhow::bail!("Invalid Cursor agent KV request");
                 }
                 continue;
             }
 
-            // Check for ExecServerMessage (field 2 of AgentServerMessage)
-            let mut exec_server_data: Option<&[u8]> = None;
-            for f in crate::wire::iter_fields(&payload) {
-                if f.field == 2 && f.wire == 2 {
-                    exec_server_data = Some(f.data);
-                    break;
-                }
-            }
-            if let Some(data) = exec_server_data
-                && let Ok(msg) = crate::wire::decode_exec_server_message(data)
-            {
+            if let Some(exec) = exec {
+                let msg = crate::wire::decode_exec_server_message(exec.data)
+                    .context("Invalid Cursor agent execution request")?;
                 use crate::wire::ExecServerMessageVariant;
                 match msg.variant {
                     ExecServerMessageVariant::Mcp(mcp_args) => {
-                        if in_thinking {
-                            let _ = tx.send(Ok(StreamEvent::ThinkingEnd)).await;
-                            in_thinking = false;
+                        if *in_thinking {
+                            emit(tx, StreamEvent::ThinkingEnd).await?;
+                            *in_thinking = false;
                         }
                         // Cursor echoes the advertised wire name in `name`,
                         // but the original registry name is carried in
@@ -1176,20 +1086,25 @@ pub async fn run_agent_turn(
                         // break local MCP dispatch.
                         let bare_tool_name =
                             resolve_native_tool_name(&mcp_args.name, &mcp_args.tool_name, tools);
-                        let corr_request_id = format!("{}:{}:{}", stream_uuid, msg.id, msg.exec_id);
-                        active_tool_calls += 1;
-                        last_meaningful = Instant::now();
-                        if tx
-                            .send(Ok(StreamEvent::NativeToolCall {
-                                request_id: corr_request_id,
+                        anyhow::ensure!(
+                            !bare_tool_name.trim().is_empty(),
+                            "Cursor native tool call has no tool name"
+                        );
+                        let request_id = turn.begin_call(
+                            stream_uuid,
+                            msg.id,
+                            msg.exec_id,
+                            mcp_args.tool_call_id,
+                        )?;
+                        emit(
+                            tx,
+                            StreamEvent::NativeToolCall {
+                                request_id,
                                 tool_name: bare_tool_name,
                                 input: mcp_args.args,
-                            }))
-                            .await
-                            .is_err()
-                        {
-                            break 'read;
-                        }
+                            },
+                        )
+                        .await?;
                     }
                     ExecServerMessageVariant::RequestContext(_) => {
                         // The current AgentService request-context ack is intentionally
@@ -1203,7 +1118,7 @@ pub async fn run_agent_turn(
                         // wrap it a second time, or AgentService keeps the
                         // stream open and emits only heartbeats.
                         let connect_bytes = crate::wire::connect_frame(&res_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Shell(args) => {
                         let rej = crate::wire::reject_shell_exec(
@@ -1215,7 +1130,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Write(args) => {
                         let rej = crate::wire::reject_write_exec(
@@ -1226,7 +1141,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Delete(args) => {
                         let rej = crate::wire::reject_delete_exec(
@@ -1237,7 +1152,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Grep(_) => {
                         let rej = crate::wire::reject_grep_exec(
@@ -1247,7 +1162,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Read(args) => {
                         let rej = crate::wire::reject_read_exec(
@@ -1258,7 +1173,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Ls(args) => {
                         let rej = crate::wire::reject_ls_exec(
@@ -1269,7 +1184,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Diagnostics(args) => {
                         let rej = crate::wire::reject_diagnostics_exec(
@@ -1280,7 +1195,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::ShellStream(_) => {
                         let rej = crate::wire::reject_shell_stream_exec(
@@ -1290,7 +1205,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::BackgroundShellSpawn(args) => {
                         let rej = crate::wire::reject_background_shell_spawn_exec(
@@ -1302,7 +1217,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::ListMcpResources(_) => {
                         let rej = crate::wire::reject_list_mcp_resources_exec(
@@ -1312,7 +1227,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::ReadMcpResource(args) => {
                         let rej = crate::wire::reject_read_mcp_resource_exec(
@@ -1323,7 +1238,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::Fetch(args) => {
                         let rej = crate::wire::reject_fetch_exec(
@@ -1334,7 +1249,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::RecordScreen(_) => {
                         let rej = crate::wire::reject_record_screen_exec(
@@ -1344,7 +1259,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::ComputerUse(_) => {
                         let rej = crate::wire::reject_computer_use_exec(
@@ -1354,7 +1269,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::WriteShellStdin(_) => {
                         let rej = crate::wire::reject_write_shell_stdin_exec(
@@ -1364,7 +1279,7 @@ pub async fn run_agent_turn(
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&rej);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::McpState(args) => {
                         stream_debug(format_args!(
@@ -1386,7 +1301,7 @@ pub async fn run_agent_turn(
                         });
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&res);
                         let connect_bytes = crate::wire::connect_frame(&agent_bytes);
-                        let _ = outbound_tx.send(connect_bytes).await;
+                        send(connect_bytes)?;
                     }
                     ExecServerMessageVariant::McpAllowlistPrecheck {
                         provider_identifier,
@@ -1402,9 +1317,7 @@ pub async fn run_agent_turn(
                             allowlisted,
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&res);
-                        let _ = outbound_tx
-                            .send(crate::wire::connect_frame(&agent_bytes))
-                            .await;
+                        send(connect_frame(&agent_bytes))?;
                     }
                     ExecServerMessageVariant::OtherAllowlistPrecheck(field) => {
                         stream_debug(format_args!("allowlist precheck field={field} denied"));
@@ -1415,54 +1328,15 @@ pub async fn run_agent_turn(
                             false,
                         );
                         let agent_bytes = crate::wire::encode_agent_client_exec_message(&res);
-                        let _ = outbound_tx
-                            .send(crate::wire::connect_frame(&agent_bytes))
-                            .await;
+                        send(connect_frame(&agent_bytes))?;
                     }
                     ExecServerMessageVariant::Unknown(field, _) => {
-                        // An unanswered exec request stalls AgentService with
-                        // heartbeat-only frames. Make that visible instead of
-                        // silently waiting out the idle timeout.
-                        jcode_base::logging::warn(&format!(
-                            "Cursor agent sent unsupported exec request field {field}; the turn may stall"
-                        ));
-                        stream_debug(format_args!("unsupported exec field={field}"));
+                        anyhow::bail!("Unsupported Cursor agent execution request field {field}");
                     }
                 }
             }
         }
     }
-
-    let _ = stop_tx.send(());
-    let _ = sender.await;
-    conn_task.abort();
-
-    if in_thinking {
-        let _ = tx.send(Ok(StreamEvent::ThinkingEnd)).await;
-    }
-
-    if let Some(err) = stream_error {
-        anyhow::bail!("{err}");
-    }
-    if let Some(err) = error_message {
-        anyhow::bail!("Cursor agent stream error: {err}");
-    }
-    if !status.is_success() {
-        anyhow::bail!("Cursor agent request failed with HTTP {status}");
-    }
-    if !terminal_frame && !idle_finished {
-        anyhow::bail!(
-            "Cursor agent stream ended without a terminal frame{}",
-            if got_text { " after text output" } else { "" }
-        );
-    }
-
-    let _ = tx
-        .send(Ok(StreamEvent::MessageEnd {
-            stop_reason: Some("end_turn".to_string()),
-        }))
-        .await;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1592,6 +1466,7 @@ mod tests {
             &[],
             "req",
         )
+        .unwrap()
         .into_iter()
         .next()
         .unwrap();
@@ -1625,6 +1500,7 @@ mod tests {
             &[],
             "request-id",
         )
+        .unwrap()
         .into_iter()
         .next()
         .unwrap();
@@ -1762,7 +1638,8 @@ mod tests {
             "/tmp",
             &[],
             "req",
-        );
+        )
+        .unwrap();
         assert!(!frames.is_empty());
         for frame in &frames {
             assert!(frame.len() >= 5);
@@ -1784,7 +1661,8 @@ mod tests {
             "/tmp",
             &[],
             "req",
-        );
+        )
+        .unwrap();
         let frame0 = &frames[0];
         let hay = String::from_utf8_lossy(frame0);
         assert!(hay.contains("PROMPT_MARKER"));
@@ -1805,7 +1683,8 @@ mod tests {
             "/tmp",
             &[tool],
             "req",
-        );
+        )
+        .unwrap();
         let frame0 = &frames[0];
         let hay = String::from_utf8_lossy(frame0);
         assert!(hay.contains("read_file"));

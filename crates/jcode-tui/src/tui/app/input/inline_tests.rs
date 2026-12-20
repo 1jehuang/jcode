@@ -26,15 +26,16 @@ fn ssh_clipboard_image_bytes_work_without_local_file_or_url_fetch() {
 }
 
 use super::{
-    ClipboardPasteContent, ClipboardPasteKind, dropped_image_files, is_clipboard_paste_shortcut,
-    parse_dropped_paths, preferred_wayland_text_type, read_clipboard_for_paste_with,
-    shifted_printable_fallback, text_input_for_key,
+    App, ClipboardPasteCompleted, ClipboardPasteContent, ClipboardPasteKind, DroppedFiles,
+    is_clipboard_paste_shortcut, parse_dropped_paths, preferred_wayland_text_type,
+    read_clipboard_for_paste_with, shifted_printable_fallback, text_input_for_key,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 /// Drop parsing is disabled under SSH. Other tests set `JCODE_SSH_REMOTE`
 /// in-process while holding the env lock, so hold it too and run local.
-fn with_local_env<T>(f: impl FnOnce() -> T) -> T {
+pub(super) fn with_local_env<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     let previous = jcode_env::var_os("JCODE_SSH_REMOTE");
     crate::env::remove_var("JCODE_SSH_REMOTE");
@@ -79,11 +80,17 @@ fn dropped_images_load_all_supported_files_and_reject_mixed_text() {
         std::fs::write(&png, &png_bytes).unwrap();
         std::fs::write(&jpeg, &jpeg_bytes).unwrap();
 
-        let images =
-            dropped_image_files(&format!("'{}' '{}'", png.display(), jpeg.display())).unwrap();
-        assert_eq!(images[0], ("image/png".to_string(), png_bytes));
-        assert_eq!(images[1], ("image/jpeg".to_string(), jpeg_bytes));
-        assert!(dropped_image_files("ordinary pasted text").is_none());
+        let drop =
+            DroppedFiles::parse(&format!("'{}' '{}'", png.display(), jpeg.display()), 0).unwrap();
+        assert_eq!(
+            drop.attachments[0],
+            ("image/png".to_string(), STANDARD.encode(png_bytes))
+        );
+        assert_eq!(
+            drop.attachments[1],
+            ("image/jpeg".to_string(), STANDARD.encode(jpeg_bytes))
+        );
+        assert!(DroppedFiles::parse("ordinary pasted text", 0).is_none());
     });
 }
 
@@ -99,14 +106,100 @@ fn dropped_bmp_is_converted_and_fake_image_is_rejected() {
             .write_to(&mut bmp_bytes, image::ImageFormat::Bmp)
             .unwrap();
         std::fs::write(&bmp, bmp_bytes.into_inner()).unwrap();
-        let images = dropped_image_files(&bmp.display().to_string()).unwrap();
-        assert_eq!(images[0].0, "image/png");
-        assert!(images[0].1.starts_with(b"\x89PNG"));
+        let drop = DroppedFiles::parse(&bmp.display().to_string(), 0).unwrap();
+        assert_eq!(drop.attachments[0].0, "image/png");
+        assert!(
+            STANDARD
+                .decode(&drop.attachments[0].1)
+                .unwrap()
+                .starts_with(b"\x89PNG")
+        );
 
         let fake = dir.path().join("fake.png");
         std::fs::write(&fake, b"png bytes").unwrap();
-        assert!(dropped_image_files(&fake.display().to_string()).is_none());
+        assert!(
+            DroppedFiles::parse(&fake.display().to_string(), 0)
+                .unwrap()
+                .attachments
+                .is_empty()
+        );
     });
+}
+
+fn clipboard_text(app: &App, text: &str) -> ClipboardPasteCompleted {
+    ClipboardPasteCompleted {
+        session_id: super::active_clipboard_session_id(app),
+        kind: ClipboardPasteKind::Smart,
+        content: ClipboardPasteContent::Text(text.into()),
+    }
+}
+
+#[test]
+fn clipboard_text_before_remote_attach_is_client_specific() {
+    let _guard = crate::storage::lock_test_env();
+    let mut app = App::new_for_remote(None);
+    let other = App::new_for_remote(None);
+
+    app.set_status_notice(super::READING_CLIPBOARD);
+    assert!(!app.handle_clipboard_paste_completed(clipboard_text(&other, "other client")));
+    assert!(app.input.is_empty());
+    assert!(app.status_notice.is_some());
+    assert!(app.handle_clipboard_paste_completed(clipboard_text(&app, "own text")));
+    assert_eq!(app.input, "own text");
+    assert!(app.status_notice.is_none());
+
+    let pending = clipboard_text(&app, " more");
+    app.set_status_notice("Newer notice");
+    assert!(app.handle_clipboard_paste_completed(pending));
+    assert_eq!(app.status_notice.unwrap().0, "Newer notice");
+}
+
+#[test]
+fn clipboard_png_before_remote_attach_adds_an_image() {
+    let _guard = crate::storage::lock_test_env();
+    let mut app = App::new_for_remote(None);
+    let png = STANDARD.encode(super::tiny_png_bytes_for_test());
+    let result = ClipboardPasteCompleted {
+        session_id: super::active_clipboard_session_id(&app),
+        kind: ClipboardPasteKind::Smart,
+        content: ClipboardPasteContent::Image {
+            media_type: "image/png".into(),
+            base64_data: png.clone(),
+        },
+    };
+
+    assert!(app.handle_clipboard_paste_completed(result));
+    assert_eq!(app.input, "[image 1]");
+    assert_eq!(app.pending_images, [("image/png".to_string(), png)]);
+}
+
+#[test]
+fn clipboard_paste_survives_remote_attach_but_not_a_session_switch() {
+    use crate::protocol::ServerEvent;
+    use crate::tui::backend::ReplayRemoteState;
+
+    if crate::tui::app::commands_dispatch::ssh_test_runs_in_child(
+        "clipboard_paste_survives_remote_attach_but_not_a_session_switch",
+    ) {
+        return;
+    }
+    let mut app = App::new_for_remote(None);
+    let mut remote = ReplayRemoteState::default();
+    let session = |id: &str| ServerEvent::SessionId {
+        session_id: id.into(),
+    };
+    let late = clipboard_text(&app, "late paste");
+    let stale = clipboard_text(&app, "before attach");
+
+    app.handle_server_event(session("first"), &mut remote);
+    assert!(app.handle_clipboard_paste_completed(late));
+    assert_eq!(app.input, "late paste");
+
+    let attached = clipboard_text(&app, "from first session");
+    app.handle_server_event(session("second"), &mut remote);
+    assert!(!app.handle_clipboard_paste_completed(stale));
+    assert!(!app.handle_clipboard_paste_completed(attached));
+    assert_eq!(app.input, "late paste");
 }
 
 #[test]

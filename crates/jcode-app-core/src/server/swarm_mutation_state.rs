@@ -131,6 +131,38 @@ pub(super) fn clear_explicit_stop(swarm: &str, target: &str) {
     }
 }
 
+// Terminal status of a member that left the live registry without an explicit
+// stop (crash or client close), so awaits resolve instead of reporting unknown.
+const DEPARTED_DIR: &str = "jcode-swarm-departed";
+
+fn departed_key(swarm: &str, target: &str) -> String {
+    request_key("departed", swarm, &[target.to_owned()])
+}
+
+pub(super) fn record_departure(swarm: &str, target: &str, name: Option<&str>, status: &str) {
+    save_json_state(
+        DEPARTED_DIR,
+        &departed_key(swarm, target),
+        &(swarm, target, name, status),
+        "member departure",
+    );
+}
+
+pub(super) fn departure(swarm: &str, target: &str) -> Option<(Option<String>, String)> {
+    let (s, id, name, status): (String, String, Option<String>, String) =
+        load_json_state(DEPARTED_DIR, &departed_key(swarm, target), |_| false)?;
+    (s == swarm && id == target).then_some((name, status))
+}
+
+pub(super) fn clear_departure(swarm: &str, target: &str) {
+    let path = super::durable_state::state_path(DEPARTED_DIR, &departed_key(swarm, target));
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::warn(&format!("Failed to clear departure for {target}: {err}"));
+    }
+}
+
 fn is_stale(state: &PersistedSwarmMutationState) -> bool {
     if state.final_response.is_some() {
         elapsed_exceeds(state.created_at_unix_ms, FINAL_STATE_TTL)
