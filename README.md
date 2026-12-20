@@ -91,7 +91,7 @@ Both totals are for the optimized build and include its shared daemon. Each valu
 
 Five-turn sessions used scripted model replies and real tools. Fresh terminals accepted input but ran no turns. Serverless counts client-side memory only.
 
-[Method and reproduction steps](docs/benchmarks/session-pss-2026-12-20.md) · [Raw measurements (KiB)](docs/benchmarks/session-pss-2026-12-20.csv) · [Chart](https://jcode.sh/#performance)
+[Method and reproduction steps](docs/benchmarks/session-pss-2026-12-20.md) · [Raw measurements (KiB)](docs/benchmarks/session-pss-2026-12-20.csv) · [Chart](https://jcode.sh/#benchmarks)
 
 <details>
 <summary>October 21, 2026 snapshot: comparison with other tools</summary>
