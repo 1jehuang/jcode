@@ -25,6 +25,10 @@ use crossterm::event::{
 use ratatui::{DefaultTerminal, Terminal, backend::Backend};
 use std::time::{Duration, Instant};
 
+mod held_network;
+#[cfg(test)]
+pub(super) use held_network::wait_for_held_network_with;
+pub(super) use held_network::{sync_held_network_wait, wait_for_held_network};
 mod input_dispatch;
 mod key_handling;
 mod latency;
@@ -54,6 +58,7 @@ pub(super) use reconnect::{
     finalize_reload_reconnect, handle_post_connect, queue_reload_continuation_once,
     reload_handoff_active, should_allow_reconnect_takeover, should_use_same_session_fast_path,
 };
+pub(crate) use reconnect::{announce_serverless_connected, serverless_quiet_startup_active};
 use reconnect::{format_disconnect_reason, reconnect_status_message};
 use session_persistence::{
     persist_remote_session_metadata, persist_replay_display_message, persist_swarm_plan_snapshot,
@@ -77,6 +82,7 @@ pub(super) use latency::handle_server_event;
 
 const CONNECTION_MESSAGE_TITLE: &str = "Connection";
 const RELOAD_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
+const MAX_AUTO_SERVER_RELOADS: u32 = 3;
 
 fn handle_ctrl_kill_to_end(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
     // Match the local draft semantics before remote navigation can claim Ctrl+K.
@@ -124,20 +130,19 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.poll_jarvis_speech_error();
     needs_redraw |= app.poll_jarvis_listening(remote).await;
     needs_redraw |= app.poll_pending_startup_transcript();
+    if app.is_remote_client()
+        && !app.is_replay
+        && crate::tui::ui::header::poll_openai_key_budget(app)
+    {
+        crate::tui::ui::prepare::invalidate_header_prep_cache();
+        needs_redraw = true;
+    }
     if remote.has_loaded_history()
         && let Err(error) = remote
             .poll_account_usage_for_focus(app.client_focused())
             .await
     {
         crate::logging::warn(&format!("Failed to request daemon account usage: {error}"));
-    }
-    if app.model_catalog_after_history && remote.has_loaded_history() {
-        app.model_catalog_after_history = false;
-        if let Err(error) = remote.request_model_catalog().await {
-            crate::logging::warn(&format!(
-                "Failed to hydrate model routes after History: {error}"
-            ));
-        }
     }
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.poll_usage_reset();
@@ -182,6 +187,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         needs_redraw = true;
     }
     needs_redraw |= app.poll_ssh_login(remote).await;
+    needs_redraw |= app.poll_experience_feedback();
     needs_redraw |= app.poll_oauth_account_telemetry();
     needs_redraw |= app.poll_ssh_login_onboarding();
     needs_redraw |= app.flush_pending_resize_redraw();
@@ -189,14 +195,28 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();
     if std::mem::take(&mut app.idle_hibernation.history_reload_needed) {
-        // Transcript-mode hibernation released the transcript; refetch it.
-        match remote.request_history().await {
-            Ok(_) => app.set_status_notice("Reloading transcript after hibernation…"),
-            Err(err) => {
-                crate::logging::warn(&format!("hibernation wake: history request failed: {err}"))
+        // A discarded transcript or unusable delta needs a full replay. The
+        // ordinary request leaves history loaded, so the reply gets discarded.
+        match remote.refresh_ssh_history().await {
+            Ok(_) => {
+                app.begin_remote_history_wait();
+                app.set_status_notice("Reloading transcript…");
             }
+            Err(err) => crate::logging::warn(&format!("Transcript reload failed: {err}")),
         }
         needs_redraw = true;
+    } else {
+        // Run before any queue/turn gate can return on missing history.
+        needs_redraw |= recover_stuck_remote_history(app, remote).await;
+    }
+    // Catalog replies also use History. Never queue one ahead of a replay.
+    if app.model_catalog_after_history && remote.has_loaded_history() {
+        app.model_catalog_after_history = false;
+        if let Err(error) = remote.request_model_catalog().await {
+            crate::logging::warn(&format!(
+                "Failed to hydrate model routes after History: {error}"
+            ));
+        }
     }
     // Surface the cold-cache transcript warning the moment the TTL expires
     // while idle, not only when the next request starts.
@@ -236,7 +256,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         needs_redraw |= app.handle_server_event(event, remote);
     }
 
-    if app.remote_todos_refresh_due()
+    if remote.has_loaded_history()
+        && app.remote_todos_refresh_due()
         && let Err(error) = remote.request_todos().await
     {
         crate::logging::warn(&format!("Remote todo refresh failed: {error}"));
@@ -359,17 +380,27 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         }
     }
 
+    if let Some(deadline) = app.remote_queue_retry_not_before {
+        if Instant::now() < deadline {
+            return needs_redraw;
+        }
+        app.remote_queue_retry_not_before = None;
+        // No further server event is guaranteed after a deferred reload.
+        // The ordinary tick only handles the visible and hidden queues.
+        if !app.is_processing
+            && remote.has_loaded_history()
+            && (app.pending_prompt_before_history.is_some()
+                || app.pending_prompt_after_model_switch.is_some()
+                || app.submit_input_on_startup)
+        {
+            app.pending_queued_dispatch = true;
+            return true;
+        }
+    }
+
     if dispatch_due_remote_retry(app, remote).await {
         return true;
     }
-
-    if app
-        .remote_queue_retry_not_before
-        .is_some_and(|deadline| Instant::now() < deadline)
-    {
-        return needs_redraw;
-    }
-    app.remote_queue_retry_not_before = None;
 
     // Esc redirect hold. On timeout this arms pending_queued_dispatch, which
     // the next check hands to the normal follow-up path.
@@ -385,12 +416,14 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         return needs_redraw;
     }
 
-    if !app.is_processing && !app.queued_commands.is_empty() {
+    let hold_queue = !app.is_processing && followups::hold_unsupported_video(app, remote);
+    if !app.is_processing && !hold_queue && !app.queued_commands.is_empty() {
         // Commands queued with Ctrl+Enter run before queued prompts. Hand them
         // to the follow-up dispatcher, which runs them one at a time.
         app.pending_queued_dispatch = true;
         needs_redraw = true;
     } else if !app.is_processing
+        && !hold_queue
         && !app.queued_messages.is_empty()
         && !app.reload_recovery_blocks_queue()
     {
@@ -451,6 +484,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
                 app.queued_messages.insert(0, combined);
                 app.queued_images = images;
             }
+        } else {
+            app.start_queued_turn_timing(&messages);
         }
         needs_redraw = true;
     }
@@ -490,7 +525,6 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     }
 
     detect_and_cancel_stall(app, remote).await;
-    needs_redraw |= recover_stuck_remote_history(app, remote).await;
     needs_redraw |= detect_starved_queued_followup(app);
     needs_redraw |= app.maybe_finish_background_client_reload();
     needs_redraw |= app.maybe_hot_reload_onto_new_binary();
@@ -503,9 +537,11 @@ pub(super) async fn dispatch_due_remote_retry(
     app: &mut App,
     remote: &mut RemoteConnection,
 ) -> bool {
+    // The remote loop probes on both hints and timeout, alongside input.
     if !app
         .rate_limit_reset
         .is_some_and(|deadline| Instant::now() >= deadline)
+        || app.held_network_deadline().is_some()
     {
         return false;
     }
@@ -530,7 +566,7 @@ pub(super) async fn dispatch_due_remote_retry(
         );
         return false;
     }
-    let Some(pending) = app.rate_limit_pending_message.clone() else {
+    let Some(pending) = app.rate_limit_pending_message.as_ref() else {
         app.log_recovery_event(
             crate::logging::LogLevel::Warn,
             "RECOVERY_RETRY_DISARMED",
@@ -539,17 +575,12 @@ pub(super) async fn dispatch_due_remote_retry(
         app.rate_limit_reset = None;
         return false;
     };
+    if let Some(reason) = remote.video_send_error(&pending.images) {
+        app.set_status_notice(reason);
+        return false;
+    }
+    let pending = pending.clone();
     app.rate_limit_reset = None;
-    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
-        && !crate::network_retry::is_probably_online().await
-    {
-        app.schedule_pending_remote_network_wait("network probe still failing");
-        return true;
-    }
-    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {
-        app.status = ProcessingStatus::Idle;
-        app.status_detail = None;
-    }
     let status = if pending.auto_retry {
         "✓ Retrying continuation..."
     } else {
@@ -779,7 +810,7 @@ async fn apply_terminal_event<B: Backend>(
             input_attribution.scroll_delta = mouse_scroll_delta(&mouse);
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
                 needs_redraw |= dispatch_compacted_history_load(app, remote).await;
             }
@@ -946,79 +977,9 @@ pub(super) async fn handle_bus_event(
     }
 }
 
-/// Resolve the canonical auth provider id the server uses to attribute an
-/// auth-change refresh for a completed login.
-///
-/// `LoginCompleted.provider` is the login descriptor's display label (e.g.
-/// "Anthropic API"), id, or alias - not the canonical server provider id. This
-/// used to only map Azure and OpenAI-compatible logins, so direct logins
-/// (Claude OAuth/API key, OpenAI, OpenRouter, Bedrock, ...) sent no hint. With
-/// no hint the server fell back to the session's currently active provider,
-/// mislabeling the catalog-refresh message ("OpenAI credentials are active"
-/// after an Anthropic API-key login) and skipping the post-login model switch.
-fn auth_provider_hint_for_login_provider(provider: &str) -> Option<&'static str> {
-    let provider = provider.trim();
-    // Azure's runtime id ("azure-openai") differs from its login descriptor id
-    // ("azure"); keep the dedicated mapping used across the auth lifecycle.
-    if provider.eq_ignore_ascii_case("azure")
-        || provider.eq_ignore_ascii_case("azure-openai")
-        || provider.eq_ignore_ascii_case("azure openai")
-    {
-        return Some("azure-openai");
-    }
-
-    use crate::provider_catalog::LoginProviderTarget;
-    let descriptor = crate::provider_catalog::resolve_login_provider_loose(provider)?;
-    match descriptor.target {
-        LoginProviderTarget::Azure => Some("azure-openai"),
-        // OpenAI-compatible profiles carry their own catalog namespace id.
-        LoginProviderTarget::OpenAiCompatible(profile) => Some(profile.id),
-        // Auto-import has no single runtime to attribute the refresh to.
-        LoginProviderTarget::AutoImport => None,
-        _ => Some(descriptor.id),
-    }
-}
-
-fn auth_changed_event_for_login_provider(provider: &str) -> Option<crate::protocol::AuthChanged> {
-    use crate::provider_catalog::LoginProviderTarget;
-    let provider_id = auth_provider_hint_for_login_provider(provider)?;
-    let mut auth = crate::protocol::AuthChanged::new(provider_id);
-    // These fields are informational; the server routes off `provider` and the
-    // `expected_*` hints. Reflect the descriptor's auth kind so OAuth logins are
-    // not recorded as API-key pastes.
-    let descriptor = crate::provider_catalog::resolve_login_provider_loose(provider);
-    let api_key_login = descriptor
-        .map(|descriptor| {
-            use crate::provider_catalog::LoginProviderAuthKind;
-            matches!(
-                descriptor.auth_kind,
-                LoginProviderAuthKind::ApiKey | LoginProviderAuthKind::Hybrid
-            )
-        })
-        .unwrap_or(true);
-    if api_key_login {
-        auth.auth_method = Some(crate::protocol::AuthMethod::RemoteTuiPasteApiKey);
-        auth.credential_source = Some(crate::protocol::AuthCredentialSource::ApiKeyFile);
-    }
-    // Only logins whose descriptor actually targets the OpenAI-compatible
-    // runtime claim its namespace. Do not key this off
-    // `openai_compatible_profile_by_id`: native providers (`anthropic-api`,
-    // `openai-api`) alias doctor-probe compat profiles with the same id, but
-    // their auth activation deliberately routes through the native runtime.
-    if provider_id == "azure-openai" {
-        auth.expected_runtime = Some(crate::protocol::RuntimeProviderKey::new("azure-openai"));
-        auth.expected_catalog_namespace =
-            Some(crate::protocol::CatalogNamespace::new("azure-openai"));
-    } else if descriptor
-        .is_some_and(|d| matches!(d.target, LoginProviderTarget::OpenAiCompatible(_)))
-    {
-        auth.expected_runtime = Some(crate::protocol::RuntimeProviderKey::new(
-            "openai-compatible",
-        ));
-        auth.expected_catalog_namespace = Some(crate::protocol::CatalogNamespace::new(provider_id));
-    }
-    Some(auth)
-}
+#[path = "remote/auth_events.rs"]
+mod auth_events;
+use auth_events::{auth_changed_event_for_login_provider, auth_provider_hint_for_login_provider};
 
 pub(super) async fn check_debug_command(
     app: &mut App,
@@ -1077,7 +1038,7 @@ where
         Some(Ok(Event::Mouse(mouse))) => {
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
             }
         }
@@ -1097,7 +1058,7 @@ where
     }
 
     if needs_redraw {
-        terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
+        app.draw_connecting(terminal)?;
     }
 
     Ok(app.should_quit)
@@ -1266,6 +1227,7 @@ pub(super) fn handle_disconnect(
     state: &mut RemoteRunState,
     reason: Option<RemoteDisconnectReason>,
 ) {
+    app.local_resume_disconnected();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {
@@ -1356,6 +1318,7 @@ pub(super) fn handle_disconnect(
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
     app.clear_visible_turn_started();
+    app.disconnect_todo_workers();
     state.disconnect_start = Some(Instant::now());
     state.reconnect_attempts = state.reconnect_attempts.max(1);
     state.reload_recovery_attempted = false;
@@ -1385,19 +1348,9 @@ const REMOTE_HISTORY_RECOVERY_MAX_ATTEMPTS: u32 = 4;
 
 /// Watchdog for the "stuck on loading session…" bug.
 ///
-/// Every remote prompt path is gated behind `RemoteConnection::has_loaded_history()`:
-/// `submit_prepared_remote_input` parks prompts in `pending_prompt_before_history`,
-/// and `process_remote_followups` returns early at the `!has_loaded_history()`
-/// gate. That gate only clears when the server delivers a `History` event. If
-/// that event never arrives after a (re)connect or reload handoff (dropped
-/// event, momentarily busy agent, or a path that returned without history), the
-/// client is stuck forever showing "loading session…" and the only escape is a
-/// manual `/restart`.
-///
-/// This watchdog detects a connection that has been waiting too long for the
-/// bootstrap history and re-requests it a bounded number of times. If history
-/// still never loads, it surfaces an actionable message instead of leaving the
-/// user staring at a frozen header.
+/// Remote prompt submission and follow-ups are gated on `has_loaded_history`.
+/// Re-request a lost bootstrap a bounded number of times, then surface an
+/// actionable message rather than leaving every prompt parked indefinitely.
 async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnection) -> bool {
     // Once history has loaded the watchdog has nothing to do; make sure its
     // budget is cleared so a later rewind-triggered reload starts fresh.
@@ -1469,6 +1422,7 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
                     .to_string(),
             ));
             app.set_status_notice("Session history not loading - try /restart");
+            app.stop_waiting_for_local_history();
             // Clear last_attempt so we don't repeat the message every tick, but
             // keep attempts at max so we don't re-enter the retry path.
             app.remote_history_recovery_last_attempt = None;
@@ -1506,24 +1460,37 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     true
 }
 
-/// Record (once per distinct reason) why the restored startup auto-submit is
-/// being deferred. This makes "headed-spawn prompt seen but never sent" cases
-/// debuggable without spamming a log line on every event-loop tick.
-fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
-    if !app.submit_input_on_startup {
-        // Nothing pending; clear any stale reason so the next deferral logs.
-        app.startup_submit_deferred_reason = None;
-        return;
+/// Older hosted daemons publish `Starting` before waiting for background
+/// jobs. They still serve History, but reject messages with `Reloading` and
+/// never disconnect while a job is active. Match their admission check, not
+/// `recent_reload_state`, which can delete another daemon's stale marker.
+fn hosted_reload_delay(app: &App, remote: &RemoteConnection) -> Option<Duration> {
+    if app.remote_provider_name.as_deref() != Some("serverless") || crate::tui::is_ssh_remote() {
+        return None;
     }
-    if app.startup_submit_deferred_reason == Some(reason) {
-        return;
+    let marker = crate::server::ReloadState::load()?;
+    if marker.phase != crate::server::ReloadPhase::Starting
+        || marker.pid != remote.local_peer_pid()?
+    {
+        return None;
     }
-    app.startup_submit_deferred_reason = Some(reason);
-    crate::logging::info(&format!(
-        "Startup auto-submit deferred: {reason} (input_chars={}, pending_images={})",
-        app.input.chars().count(),
-        app.pending_images.len(),
-    ));
+    let modified = match std::fs::metadata(crate::server::reload_marker_path())
+        .and_then(|metadata| metadata.modified())
+    {
+        Ok(modified) => modified,
+        // The daemon can finish reloading between loading and checking the marker.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            crate::logging::warn(&format!("Cannot check hosted reload marker age: {err}"));
+            return None;
+        }
+    };
+    let age = modified.elapsed().unwrap_or_else(|err| {
+        crate::logging::debug(&format!("Hosted reload marker is in the future: {err}"));
+        Duration::ZERO
+    });
+    // The daemon rejects up to and including the age limit.
+    Some(RELOAD_MARKER_MAX_AGE.checked_sub(age)? + Duration::from_millis(100))
 }
 
 /// Fire a pending server reload (newer binary on disk, or a server/client
@@ -1534,14 +1501,15 @@ fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
 /// history as loaded, so the reload must be allowed to fire while history is
 /// still pending, otherwise the connection stalls indefinitely on
 /// "Loading session...".
-async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnection) {
+/// Returns true only when follow-ups must wait for a reload or admission.
+async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnection) -> bool {
     app.pending_server_reload = false;
+    let mut requested = false;
     if app.auto_server_reload {
         // Defense-in-depth for issue #277: a correct reload only needs to
         // happen once. If we keep being told a newer binary is available
         // after several auto-reloads, treat it as a false-positive loop and
         // stop hammering the server (which would otherwise flicker the UI).
-        const MAX_AUTO_SERVER_RELOADS: u32 = 3;
         if app.server_auto_reload_attempts >= MAX_AUTO_SERVER_RELOADS {
             crate::logging::warn(&format!(
                 "Suppressing server auto-reload after {} attempts; server keeps reporting an update (possible reload loop, issue #277)",
@@ -1553,6 +1521,7 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
             app.set_status_notice("Server auto-reload paused (possible loop)");
         } else {
             app.server_auto_reload_attempts += 1;
+            requested = true;
             app.append_reload_message("Reloading server with newer binary...");
             if let Err(err) = remote.reload().await {
                 app.push_display_message(DisplayMessage::error(format!(
@@ -1568,26 +1537,14 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
         ));
         app.set_status_notice("Server update available - manual /reload recommended");
     }
-}
-
-/// Run the oldest command queued with Ctrl+Enter through the same path as a
-/// plain Enter, so it behaves exactly as if the user typed it now. One per
-/// call: if it starts a turn, the rest wait for that turn to end.
-async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
-    if app.queued_commands.is_empty() {
-        return;
+    if remote.has_loaded_history()
+        && let Some(delay) = hosted_reload_delay(app, remote)
+    {
+        app.remote_queue_retry_not_before = Some(Instant::now() + delay);
+        app.set_status_notice("Waiting for server reload before sending");
+        return true;
     }
-    let command = app.queued_commands.remove(0);
-    crate::logging::info(&format!("Running queued command: {}", command));
-    let draft = input::swap_in_queued_command(app, command.clone());
-    let result = key_handling::submit_remote_enter_input(app, remote).await;
-    input::restore_composer_draft(app, draft);
-    if let Err(error) = result {
-        app.push_display_message(DisplayMessage::error(format!(
-            "Queued command {} failed: {}",
-            command, error
-        )));
-    }
+    requested
 }
 
 /// How long a queued follow-up may sit undispatched on an idle client before
@@ -1750,12 +1707,38 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
     }
 }
 
-fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
-    app.handle_mouse_event(mouse);
-}
-
-async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConnection) -> String {
+pub(super) async fn handle_debug_command(
+    app: &mut App,
+    cmd: &str,
+    remote: &mut RemoteConnection,
+) -> String {
     let cmd = cmd.trim();
+    if let Some(session) = cmd.strip_prefix("jarvis:on:") {
+        // Check the target at dispatch, not before sending a synthetic Enter.
+        // A reconnect can switch sessions or restore a draft in between.
+        if session.is_empty()
+            || app.remote_session_id.as_deref() != Some(session)
+            || !remote.has_loaded_history()
+        {
+            return "ERR: Jarvis requires the specified connected session".into();
+        }
+        if app.is_processing
+            || app.pending_turn
+            || app.pending_queued_dispatch
+            || app.current_message_id.is_some()
+            || remote.local_tools_request.is_some()
+        {
+            return "ERR: session busy".into();
+        }
+        app.handle_jarvis_command("/jarvis on", Some(remote.jarvis_tools_configured));
+        if !crate::tui::jarvis::enabled() {
+            return "ERR: cannot enable Jarvis speech".into();
+        }
+        if let Err(error) = app.prepare_local_tools(remote).await {
+            return format!("ERR: {error}");
+        }
+        return "OK: requested spoken replies".into();
+    }
     if cmd.starts_with("message:") {
         let msg = cmd.strip_prefix("message:").unwrap_or("");
         app.input = msg.to_string();
@@ -1792,6 +1775,10 @@ async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConne
             "scroll_offset": app.scroll_offset,
             "queued_messages": app.queued_messages.len(),
             "provider_session_id": app.provider_session_id,
+            "jarvis_enabled": crate::tui::jarvis::enabled(),
+            "jarvis_ready": crate::tui::jarvis::enabled() && remote.jarvis_tools_configured,
+            "jarvis_always_on": crate::tui::jarvis::always_on(),
+            "jarvis_screen": crate::tui::jarvis::screen_enabled(),
             "provider_name": app.remote_provider_name,
             "model": app.remote_provider_model.as_deref().unwrap_or(app.provider.name()),
             "connection_type": app.connection_type,
@@ -1874,6 +1861,9 @@ fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
 }
 
 fn queue_message_for_reconnect(app: &mut App) {
+    if app.intercept_login_or_chat_key() {
+        return;
+    }
     input::promote_dropped_images(app);
     let trimmed = app.input.trim().to_string();
     if trimmed.is_empty() {
@@ -1935,6 +1925,12 @@ fn handle_disconnected_key_internal(
     }
 
     if input::handle_scroll_overlay_key(app, code)? {
+        return Ok(());
+    }
+
+    // The relay may disappear after it delivered a terminal error. F2
+    // needs only the saved session, not a working connection to that relay.
+    if app.handle_local_resume_key(code, modifiers) {
         return Ok(());
     }
 

@@ -1,0 +1,40 @@
+{
+  "before": "v1.9.0",
+  "after": "v1.10.0",
+  "title": "Searches with no matches",
+  "caption": "A search with no results now explains exit code 1.",
+  "alt_before": "Searching for old_parser returns only “exit 1”.",
+  "alt_after": "The same search returns “no matches · exit 1”.",
+  "size": [
+    48,
+    26
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Find remaining uses of old_parser."
+      },
+      {
+        "role": "tool",
+        "content": "Exit code: 1",
+        "tool_data": {
+          "id": "check",
+          "name": "bash",
+          "input": {
+            "command": "rg old_parser src"
+          }
+        }
+      }
+    ]
+  },
+  "ready": "Find remaining uses of old_parser",
+  "expect": {
+    "before": "╰─exit 1",
+    "after": "no matches · exit 1"
+  },
+  "crop": {
+    "first": "Find remaining",
+    "last": "exit 1"
+  }
+}
