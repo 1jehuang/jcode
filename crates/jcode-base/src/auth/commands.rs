@@ -21,7 +21,7 @@ pub(crate) fn command_exists(command: &str) -> bool {
         return cached;
     }
 
-    let path_var = match std::env::var_os("PATH") {
+    let path_var = match jcode_env::var_os("PATH") {
         Some(p) if !p.is_empty() => p,
         _ => {
             cache_command_result(command, false);
@@ -92,7 +92,7 @@ fn explicit_command_exists(path: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
         let pathext =
-            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+            jcode_env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
         for ext in pathext
             .split(';')
             .map(str::trim)
@@ -127,7 +127,7 @@ pub(crate) fn command_candidates(command: &str) -> Vec<std::ffi::OsString> {
     #[cfg(windows)]
     {
         let pathext =
-            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+            jcode_env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
         let exts: Vec<&str> = pathext
             .split(';')
             .map(str::trim)

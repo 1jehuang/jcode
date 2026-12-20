@@ -5,37 +5,12 @@
 #[path = "withheld_identity.rs"]
 mod identity;
 use serde_json::{Value, json};
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::hash::{Hash, Hasher};
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
-struct CountingAllocator;
-static COUNT: AtomicBool = AtomicBool::new(false);
-static CALLS: AtomicU64 = AtomicU64::new(0);
-static BYTES: AtomicU64 = AtomicU64::new(0);
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNT.load(Relaxed) {
-            CALLS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(layout.size() as u64, Relaxed);
-        }
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if COUNT.load(Relaxed) {
-            CALLS.fetch_add(1, Relaxed);
-            BYTES.fetch_add(size as u64, Relaxed);
-        }
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 fn legacy(tool: &str, input: &Value) -> u64 {
     let mut input = input.clone();
     if let Some(object) = input.as_object_mut() {
@@ -56,12 +31,10 @@ fn pass(f: fn(&str, &Value) -> u64, value: &Value, iterations: usize) -> u128 {
     start.elapsed().as_nanos()
 }
 fn allocations(f: fn(&str, &Value) -> u64, value: &Value) -> (u64, u64) {
-    CALLS.store(0, Relaxed);
-    BYTES.store(0, Relaxed);
-    COUNT.store(true, Relaxed);
+    jcode_alloc_counter::start_global();
     pass(f, value, 100);
-    COUNT.store(false, Relaxed);
-    (CALLS.load(Relaxed) / 100, BYTES.load(Relaxed) / 100)
+    let c = jcode_alloc_counter::stop_global();
+    (c.calls / 100, c.bytes / 100)
 }
 fn main() {
     let mut large = serde_json::Map::new();

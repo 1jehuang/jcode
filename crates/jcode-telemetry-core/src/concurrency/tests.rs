@@ -1,6 +1,6 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::{Arc, Barrier};
 
 fn start(dir: &Path, child: bool) -> (Lease, Counts) {
@@ -197,13 +197,13 @@ fn clean_finish_unlocks_even_if_a_fork_inherited_the_file_description() {
 // wall-clock sleeps or assumptions about scheduling are used in crash tests.
 #[test]
 fn lease_subprocess_helper() {
-    let Some(dir) = std::env::var_os("JCODE_TEST_CONCURRENCY_DIR") else {
+    let Some(dir) = jcode_env::var_os("JCODE_TEST_CONCURRENCY_DIR") else {
         return;
     };
     let dir = PathBuf::from(dir);
     let mut command = [0];
     std::io::stdin().read_exact(&mut command).unwrap();
-    if std::env::var_os("JCODE_TEST_REGISTRY_CRASH").is_some() {
+    if jcode_env::var_os("JCODE_TEST_REGISTRY_CRASH").is_some() {
         let _registry = lock_registry(&dir).unwrap();
         std::fs::write(dir.join("registry.pending"), "interrupted publication").unwrap();
         println!("\nCONCURRENCY_READY 0");
@@ -226,7 +226,7 @@ struct Process {
 
 impl Process {
     fn spawn(dir: &Path, registry_crash: bool) -> Self {
-        let mut command = Command::new(std::env::current_exe().unwrap());
+        let mut command = jcode_env::command(std::env::current_exe().unwrap());
         command
             .args([
                 "--exact",
