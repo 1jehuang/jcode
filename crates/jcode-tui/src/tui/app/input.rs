@@ -33,6 +33,7 @@ use anyhow::Result;
 use base64::Engine;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::DefaultTerminal;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -587,10 +588,30 @@ pub(super) use terminal_reports::strip_terminal_control_sequences;
 /// `11;rgb:3030/3434/4646` lands in the draft character by character. No single
 /// insertion contains the whole sequence, so it has to be recognized in the
 /// accumulated buffer instead.
+/// An ST-terminated color reply can surface its final `\` as a separate key
+/// insertion after its body was already scrubbed. Remember the removal so that
+/// next insertion can drop the terminator instead of leaving a phantom
+/// backslash in the draft (#2767). The grace window keeps a much later
+/// user-typed backslash intact.
+const OSC_ST_GRACE: Duration = Duration::from_millis(500);
+
+thread_local! {
+    static PENDING_OSC_ST: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+fn take_pending_osc_st() -> bool {
+    PENDING_OSC_ST.with(|cell| cell.take().is_some_and(|at| at.elapsed() <= OSC_ST_GRACE))
+}
+
+fn note_pending_osc_st() {
+    PENDING_OSC_ST.with(|cell| cell.set(Some(Instant::now())));
+}
+
+fn clear_pending_osc_st() {
+    PENDING_OSC_ST.with(|cell| cell.set(None));
+}
+
 fn scrub_osc_color_replies(app: &mut App) {
-    if !app.input.contains("rgb") {
-        return;
-    }
     let Some((cleaned, cursor)) = strip_osc_color_replies(&app.input, app.cursor_pos) else {
         return;
     };
@@ -607,6 +628,10 @@ fn scrub_osc_color_replies(app: &mut App) {
 /// from matching early and leaving its tail behind. An adjacent `]` or `\` (surviving pieces of the OSC
 /// introducer and string terminator) is removed with it.
 pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(String, usize)> {
+    if input == "\\" && take_pending_osc_st() {
+        return Some((String::new(), 0));
+    }
+    clear_pending_osc_st();
     let bytes = input.as_bytes();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut search = 0usize;
@@ -682,6 +707,7 @@ pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(Str
         last = end;
     }
     cleaned.push_str(&input[last..]);
+    note_pending_osc_st();
     Some((cleaned, new_cursor))
 }
 

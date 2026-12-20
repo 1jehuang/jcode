@@ -97,6 +97,30 @@ fn strips_late_osc_color_replies() {
     );
 }
 
+/// An ST-terminated reply leaves its trailing `\` as a later, separate
+/// insertion on terminals such as WezTerm (#2767). The scrubber must drop it
+/// instead of letting it accumulate in the draft on every theme poll.
+#[test]
+fn strips_st_terminator_from_a_later_insertion() {
+    use super::strip_osc_color_replies;
+
+    // Clear state left by other tests sharing this worker thread.
+    assert_eq!(strip_osc_color_replies("", 0), None);
+
+    let body = "11;rgb:3030/3434/4646";
+    assert_eq!(
+        strip_osc_color_replies(body, body.len()),
+        Some((String::new(), 0))
+    );
+    assert_eq!(
+        strip_osc_color_replies("\\", 1),
+        Some((String::new(), 0))
+    );
+
+    // A backslash typed long after the reply is ordinary text again.
+    assert_eq!(strip_osc_color_replies("", 0), None);
+}
+
 /// Non-suspicious text must not be reallocated.
 #[test]
 fn borrows_when_nothing_to_strip() {
