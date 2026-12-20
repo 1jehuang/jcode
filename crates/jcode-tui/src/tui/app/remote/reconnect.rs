@@ -1,7 +1,7 @@
 #[path = "reconnect_input.rs"]
 mod input;
 use super::{App, DisplayMessage, ProcessingStatus, process_remote_followups};
-use crate::bus::BusEvent;
+use crate::bus::BusReceiver;
 use crate::tool::selfdev::ReloadContext;
 use crate::tui::app::PendingReloadReconnectStatus;
 use crate::tui::backend::{RemoteConnection, RemoteDisconnectReason};
@@ -10,7 +10,6 @@ use anyhow::Result;
 use input::disconnected_input;
 use ratatui::DefaultTerminal;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
 use tokio::time::MissedTickBehavior;
 
 const RELOAD_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
@@ -303,7 +302,7 @@ async fn wait_for_reload_handoff_before_reconnect(
     app: &mut App,
     terminal: &mut DefaultTerminal,
     event_stream: &mut EventStream,
-    bus: &mut broadcast::Receiver<BusEvent>,
+    bus: &mut BusReceiver,
     state: &mut RemoteRunState,
 ) -> Result<Option<ConnectOutcome>> {
     if app.awaiting_local_history() || !reload_handoff_active(state) {
@@ -517,7 +516,7 @@ async fn wait_for_background_startup<B: ratatui::backend::Backend>(
     app: &mut App,
     terminal: &mut ratatui::Terminal<B>,
     event_stream: &mut (impl futures::Stream<Item = std::io::Result<crossterm::event::Event>> + Unpin),
-    bus: &mut broadcast::Receiver<BusEvent>,
+    bus: &mut BusReceiver,
     state: &RemoteRunState,
 ) -> Result<Option<ConnectOutcome>>
 where
@@ -548,7 +547,7 @@ pub(in crate::tui::app) async fn connect_with_retry(
     app: &mut App,
     terminal: &mut DefaultTerminal,
     event_stream: &mut EventStream,
-    bus: &mut broadcast::Receiver<BusEvent>,
+    bus: &mut BusReceiver,
     state: &mut RemoteRunState,
     session_to_resume: Option<&str>,
     remote_working_dir: Option<&str>,
@@ -819,7 +818,8 @@ mod startup_backoff_tests {
         let mut events =
             futures::stream::iter([Ok(crossterm::event::Event::Paste("early draft".into()))])
                 .chain(futures::stream::pending());
-        let (_tx, mut bus) = broadcast::channel(4);
+        let source = crate::bus::Bus::new_isolated_for_tests();
+        let mut bus = source.subscribe();
         let state = RemoteRunState::default();
         {
             let mut wait = std::pin::pin!(wait_for_background_startup(
