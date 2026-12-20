@@ -323,7 +323,8 @@ mod tests {
             "credentials":{"anthropic":"routing-test-canary"},
             "routing":{"version":1,"failover_enabled":true,"routes":[{
                 "slot":"anthropic","account_key":"claude:test","provider":"anthropic",
-                "auto_switch":true,"priority":1
+                "auto_switch":true,"priority":1,"known_exhausted":true,
+                "quota_reset_unix_ms":1900000000000_u64,"unavailable_until_unix_ms":1800000000000_u64
             }]}
         })
         .to_string();
@@ -355,6 +356,14 @@ mod tests {
         assert_eq!(policy["routing_revision"], credential["routing_revision"]);
         assert_eq!(credential["secret"], "routing-test-canary");
         assert_eq!(policy["routing"]["routes"][0]["account_key"], "claude:test");
+        assert_eq!(
+            policy["routing"]["routes"][0]["quota_reset_unix_ms"],
+            1900000000000_u64
+        );
+        assert_eq!(
+            policy["routing"]["routes"][0]["unavailable_until_unix_ms"],
+            1800000000000_u64
+        );
     }
 
     fn snapshot(slot: &str, key: &str) -> VaultImport {

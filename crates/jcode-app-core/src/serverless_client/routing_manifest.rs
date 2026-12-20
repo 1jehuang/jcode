@@ -8,6 +8,9 @@ pub(super) fn collect(
     vault_keys: &[String],
     api_slots: &std::collections::HashSet<String>,
 ) -> VaultRoutingManifest {
+    // The grant is often prepared in a fresh process before MultiProvider or
+    // the first background usage poll. Include known limits in its fingerprint.
+    crate::usage::hydrate_persisted_account_usage();
     let pool = AccountPool::load();
     let mut slots: Vec<_> = credentials.keys().cloned().collect();
     slots.sort_by_key(|slot| slot_order(slot));
@@ -29,32 +32,31 @@ pub(super) fn collect(
     )
 }
 
-pub(super) fn account_status(key: &str) -> (bool, bool, Option<u64>) {
-    let cooldown = crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(key);
-    let Some((provider, label)) = key.split_once(':') else {
-        return (false, false, cooldown);
+pub(super) fn account_status(key: &str) -> VaultAccountRoute {
+    use crate::usage::MultiAccountProviderKind as Kind;
+    let mut status = VaultAccountRoute {
+        unavailable_until_unix_ms:
+            crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(key),
+        ..Default::default()
     };
-    let kind = match provider {
-        "claude" => crate::usage::MultiAccountProviderKind::Anthropic,
-        "openai" => crate::usage::MultiAccountProviderKind::OpenAI,
-        _ => return (false, false, cooldown),
+    let (kind, label) = match key.split_once(':') {
+        Some(("claude", label)) => (Kind::Anthropic, label),
+        Some(("openai", label)) => (Kind::OpenAI, label),
+        _ => return status,
     };
-    let exhausted = crate::usage::account_known_exhausted(kind, label);
-    let available = crate::usage::cached_account_usage_snapshot(kind, label).is_some_and(|usage| {
-        !usage.exhausted
-            && [usage.five_hour_ratio, usage.seven_day_ratio]
-                .into_iter()
-                .flatten()
-                .any(|ratio| ratio.is_finite() && ratio < 0.99)
-    });
-    (exhausted, available, cooldown)
+    status.quota_reset_unix_ms = crate::usage::account_exhaustion_reset_unix_ms(kind, label);
+    status.known_exhausted =
+        status.quota_reset_unix_ms.is_some() || crate::usage::account_known_exhausted(kind, label);
+    status.known_available =
+        !status.known_exhausted && crate::auth::account_pool::has_known_headroom(kind, label);
+    status
 }
 
 fn build(
     pool: &AccountPool,
     accounts: &[(String, String, bool)],
     failover_enabled: bool,
-    status: impl Fn(&str) -> (bool, bool, Option<u64>),
+    status: impl Fn(&str) -> VaultAccountRoute,
 ) -> VaultRoutingManifest {
     let keyed: Vec<_> = accounts
         .iter()
@@ -73,18 +75,13 @@ fn build(
                 .iter()
                 .filter(move |(_, candidate, _)| candidate == key)
         })
-        .map(|(slot, key, is_api)| {
-            let (known_exhausted, known_available, unavailable_until_unix_ms) = status(key);
-            VaultAccountRoute {
-                slot: slot.clone(),
-                account_key: key.to_owned(),
-                provider: slot.split('#').next().unwrap_or(slot).to_owned(),
-                priority: pool.priority(key),
-                auto_switch: pool.is_member(key, default_member(key, *is_api)),
-                known_exhausted,
-                known_available,
-                unavailable_until_unix_ms,
-            }
+        .map(|(slot, key, is_api)| VaultAccountRoute {
+            slot: slot.clone(),
+            account_key: key.to_owned(),
+            provider: slot.split('#').next().unwrap_or(slot).to_owned(),
+            priority: pool.priority(key),
+            auto_switch: pool.is_member(key, default_member(key, *is_api)),
+            ..status(key)
         })
         .collect();
     VaultRoutingManifest {
@@ -128,9 +125,50 @@ mod tests {
     }
 
     #[test]
+    fn first_hop_bootstrap_uses_a_dated_quota_before_a_local_provider_exists() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let now = chrono::Utc::now();
+        let reset = now + chrono::Duration::hours(1);
+        let persisted = serde_json::json!({"label:boot-spent": {"last_good": {
+            "fetched_unix_ms": now.timestamp_millis() - 3_600_000,
+            "five_hour":1.0, "five_hour_resets_at":reset.to_rfc3339(),
+            "seven_day":0.2, "seven_day_resets_at":(now + chrono::Duration::days(4)).to_rfc3339(),
+            "extra_usage_enabled":false
+        }}});
+        crate::usage::import_limits_snapshot(&serde_json::to_vec(&persisted).unwrap());
+        let keys = ["claude:boot-spent".into(), "claude:boot-ready".into()];
+        let manifest = collect(
+            &HashMap::from([
+                ("anthropic".into(), "a".into()),
+                ("anthropic#2".into(), "b".into()),
+            ]),
+            &keys,
+            &Default::default(),
+        );
+        let order = |at| {
+            manifest
+                .ordered_failover_routes(at)
+                .into_iter()
+                .map(|route| route.account_key.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(now.timestamp_millis() as u64), ["claude:boot-ready"]);
+        assert_eq!(
+            order(reset.timestamp_millis() as u64 - 1),
+            ["claude:boot-ready"]
+        );
+        assert_eq!(
+            order(reset.timestamp_millis() as u64),
+            ["claude:boot-spent", "claude:boot-ready"]
+        );
+        let selected = super::super::routing_catalog::initial_selection("anthropic", &keys);
+        assert_eq!(selected.account_label().as_deref(), Some("boot-ready"));
+    }
+
+    #[test]
     fn metered_keys_stay_manual_unless_explicitly_opted_in() {
         let mut pool = AccountPool::default();
-        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        let manifest = build(&pool, &accounts(), true, |_| Default::default());
         assert!(
             !manifest
                 .routes
@@ -140,7 +178,7 @@ mod tests {
                 .auto_switch
         );
         pool.members.push("anthropic-api".into());
-        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        let manifest = build(&pool, &accounts(), true, |_| Default::default());
         assert!(
             manifest
                 .routes
@@ -151,7 +189,7 @@ mod tests {
         );
         pool.excluded.push("anthropic-api".into());
         pool.excluded.push("claude:a".into());
-        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        let manifest = build(&pool, &accounts(), true, |_| Default::default());
         assert!(
             manifest
                 .routes
@@ -167,12 +205,12 @@ mod tests {
         pool.members = vec!["claude:b".into(), "claude:a".into()];
         pool.set_priority("claude:a", 4);
         pool.set_priority("claude:b", 4);
-        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        let manifest = build(&pool, &accounts(), true, |_| Default::default());
         assert_eq!(manifest.routes[0].account_key, "claude:b");
         assert_eq!(manifest.routes[0].slot, "anthropic#2");
         assert_eq!(manifest.routes[0].priority, 4);
         pool.set_priority("claude:a", 0);
-        let manifest = build(&pool, &accounts(), true, |_| (false, false, None));
+        let manifest = build(&pool, &accounts(), true, |_| Default::default());
         assert_eq!(manifest.routes[0].account_key, "claude:a");
         assert_eq!(manifest.routes[0].slot, "anthropic");
     }
@@ -181,9 +219,16 @@ mod tests {
     fn snapshot_carries_disabled_failover_quota_and_absolute_cooldown() {
         let manifest = build(&AccountPool::default(), &accounts(), false, |key| {
             if key == "claude:a" {
-                (true, false, Some(123456789))
+                VaultAccountRoute {
+                    known_exhausted: true,
+                    unavailable_until_unix_ms: Some(123456789),
+                    ..Default::default()
+                }
             } else {
-                (false, true, None)
+                VaultAccountRoute {
+                    known_available: true,
+                    ..Default::default()
+                }
             }
         });
         assert!(!manifest.failover_enabled);
@@ -204,7 +249,7 @@ mod tests {
             ("gemini#2".into(), "gemini".into(), true),
         ];
         let manifest = build(&AccountPool::default(), &accounts, true, |_| {
-            (false, false, None)
+            Default::default()
         });
         assert_eq!(manifest.routes.len(), 2);
         assert!(manifest.routes[0].auto_switch);
@@ -262,7 +307,7 @@ mod tests {
                 body
             });
             let manifest = build(&AccountPool::default(), &accounts(), false, |_| {
-                (false, false, None)
+                Default::default()
             });
             if include_routing {
                 exchange_grant_with_routing(
@@ -293,7 +338,7 @@ mod tests {
     fn every_routing_policy_change_invalidates_cached_grant() {
         let accounts = accounts();
         let manifest = build(&AccountPool::default(), &accounts, true, |_| {
-            (false, false, None)
+            Default::default()
         });
         let credentials = HashMap::from([("anthropic".into(), "unchanged-secret".into())]);
         let fingerprint = |routing: &VaultRoutingManifest| {
@@ -319,6 +364,9 @@ mod tests {
         changes.push(changed);
         let mut changed = manifest.clone();
         changed.routes[0].known_exhausted = true;
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes[0].quota_reset_unix_ms = Some(1234);
         changes.push(changed);
         let mut changed = manifest.clone();
         changed.routes[0].known_available = true;
