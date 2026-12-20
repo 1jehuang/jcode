@@ -260,6 +260,17 @@ impl ActivityGate {
         }
     }
 
+    /// Advisory only: the caller already holds one activity reservation.
+    /// Never take the runtime write lock for a hint or use this for admission.
+    pub fn has_other_activity(&self) -> bool {
+        let Ok(state) = self.scoped.try_lock() else {
+            return true;
+        };
+        state.unhealthy
+            || !state.fenced.is_empty()
+            || state.unknown + state.active.values().sum::<usize>() > 1
+    }
+
     /// Human-readable description of what currently blocks `sessions` from
     /// a scoped transfer. Used for diagnostics only.
     pub fn busy_summary(&self, sessions: &BTreeSet<String>) -> String {
@@ -516,6 +527,21 @@ mod tests {
         );
         drop(idle);
         assert!(gate.try_enter().is_ok());
+    }
+
+    #[test]
+    fn activity_hint_ignores_only_the_request_reservation() {
+        let gate = ActivityGate::default();
+        let request = gate.try_enter_session("client").unwrap();
+        assert!(!gate.has_other_activity());
+        for session in ["client", "worker"] {
+            let _worker = gate.try_enter_session(session).unwrap();
+            assert!(gate.has_other_activity());
+        }
+        let _global = gate.try_enter_global().unwrap();
+        assert!(gate.has_other_activity());
+        drop(request);
+        assert!(!gate.has_other_activity());
     }
 
     #[test]
