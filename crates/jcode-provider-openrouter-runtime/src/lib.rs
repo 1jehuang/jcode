@@ -855,6 +855,17 @@ impl OpenRouterProvider {
         ) {
             let effort = if effort == "max" { "xhigh" } else { effort };
             request["reasoning"] = serde_json::json!({"effort": effort});
+        } else if self.model_reasoning_support() == Some(true) {
+            // Model declared reasoning-capable in the provider's `models` list.
+            // Send the standard field the ladder exposes; without this arm a
+            // selection made through `/effort` was accepted by the provider
+            // API and then silently dropped from the request.
+            let effort = if strict_openai_schema && effort == "max" {
+                "xhigh"
+            } else {
+                effort
+            };
+            request["reasoning_effort"] = serde_json::json!(effort);
         } else {
             return false;
         }
@@ -945,12 +956,12 @@ impl OpenRouterProvider {
             .unwrap_or_default()
     }
 
-    fn model_reasoning_config(&self) -> Option<&(Option<bool>, Option<String>)> {
+    pub(crate) fn model_reasoning_config(&self) -> Option<&(Option<bool>, Option<String>)> {
         let model = self.model_snapshot().trim().to_ascii_lowercase();
         self.static_reasoning_config.get(&model)
     }
 
-    fn model_reasoning_support(&self) -> Option<bool> {
+    pub(crate) fn model_reasoning_support(&self) -> Option<bool> {
         self.model_reasoning_config().and_then(|config| config.0)
     }
 
@@ -982,6 +993,11 @@ impl OpenRouterProvider {
                 self.profile_id.as_deref(),
                 self.send_openrouter_headers,
             )
+            // A model the user declared reasoning-capable in the provider's
+            // `models` list supports effort even when its id matches no
+            // built-in family heuristic. Without this, `set_reasoning_effort`
+            // rejected every value the picker offered for such a model.
+            || self.model_reasoning_support() == Some(true)
     }
 
     pub(crate) fn normalize_reasoning_effort_for_self(&self, effort: &str) -> Option<String> {

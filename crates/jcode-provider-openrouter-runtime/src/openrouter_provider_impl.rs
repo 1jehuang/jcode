@@ -550,6 +550,16 @@ impl Provider for OpenRouterProvider {
             self.send_openrouter_headers,
         ) {
             jcode_provider_core::OPENROUTER_SELECTABLE_EFFORTS.to_vec()
+        } else if self.model_reasoning_support() == Some(true) {
+            // A user who set `reasoning = true` on a model in `[providers.*.models]`
+            // asked for `/effort` on an endpoint whose model id matches no
+            // built-in family heuristic. Without this arm the picker showed the
+            // model with no effort choices, so the configured effort was the
+            // only one the session could ever use. The OpenAI ladder is the
+            // superset accepted by the `reasoning_effort` wire field, and
+            // `apply_resolved_reasoning_effort` maps the rungs this endpoint
+            // does not take.
+            jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
         } else {
             vec![]
         }

@@ -3484,6 +3484,43 @@ fn venice_disables_venice_system_prompt_by_default_but_user_can_override() {
     assert!(OpenRouterProvider::with_profile_default_extra_body(Some("cerebras"), None).is_none());
 }
 
+#[test]
+fn config_declared_reasoning_model_exposes_efforts_and_sends_them() {
+    // A model the user declared in `[providers.<name>].models` with
+    // `reasoning = true` matches no built-in family heuristic, so before this
+    // fix the picker listed the model with no effort choices, `/effort` was
+    // rejected, and any configured effort was dropped from the request body.
+    let mut reasoning = HashMap::new();
+    reasoning.insert(
+        DEFAULT_MODEL.to_ascii_lowercase(),
+        (Some(true), Some("high".to_string())),
+    );
+    let provider = OpenRouterProvider {
+        static_reasoning_config: reasoning,
+        ..make_custom_compatible_provider()
+    };
+
+    assert!(
+        provider.supports_any_reasoning_effort(),
+        "a config-declared reasoning model must support effort"
+    );
+    assert_eq!(
+        provider.available_efforts(),
+        vec![
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm"
+        ]
+    );
+    provider
+        .set_reasoning_effort("medium")
+        .expect("config-declared reasoning model should accept a listed effort");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("medium"));
+
+    let mut request = serde_json::json!({});
+    let applied = provider.apply_resolved_reasoning_effort(&mut request, "medium", false);
+    assert!(applied, "the selected effort must reach the request body");
+    assert_eq!(request["reasoning_effort"], serde_json::json!("medium"));
+}
+
 #[path = "catalog_auth_tests.rs"]
 mod catalog_auth;
 

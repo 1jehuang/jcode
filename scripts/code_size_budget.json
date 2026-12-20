@@ -57,7 +57,7 @@
     "crates/jcode-provider-openai-runtime/src/lib.rs": 1468,
     "crates/jcode-provider-openai-runtime/src/openai_provider_impl.rs": 1239,
     "crates/jcode-provider-openai-runtime/src/openai_stream_runtime.rs": 1931,
-    "crates/jcode-provider-openrouter-runtime/src/lib.rs": 2844,
+    "crates/jcode-provider-openrouter-runtime/src/lib.rs": 2860,
     "crates/jcode-render-core/src/math.rs": 1235,
     "crates/jcode-sdk/src/client.rs": 1694,
     "crates/jcode-serverless/src/gateway.rs": 1639,
