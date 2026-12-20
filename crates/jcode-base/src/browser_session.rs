@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 fn runtime_dir() -> PathBuf {
     // Match the bridge CLI, which does not use JCODE_RUNTIME_DIR or TMPDIR.
-    std::env::var_os("XDG_RUNTIME_DIR")
+    jcode_env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
@@ -126,8 +126,11 @@ pub fn reset_browser_session_for(session_id: &str, browser: Option<&str>) {
     {
         #[cfg(unix)]
         // SAFETY: plain signal to the pid this session's daemon recorded.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
+        if let Err(error) = jcode_sys::kill(pid as i32, libc::SIGTERM)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!("Cannot terminate browser session: {error}"));
+            return;
         }
     }
     let _ = std::fs::remove_file(session_socket_path(&name));
@@ -149,7 +152,7 @@ pub fn is_stale_session_target_error(message: &str) -> bool {
 }
 
 fn browser_supports_bind_window(bin: &std::path::Path) -> bool {
-    std::process::Command::new(bin)
+    jcode_env::command(bin)
         .args(["session", "start", "--help"])
         .stdin(std::process::Stdio::null())
         .output()
@@ -170,7 +173,7 @@ fn spawn_browser_session(
     if bind_window {
         args.push("--bind-window");
     }
-    let mut command = std::process::Command::new(bin);
+    let mut command = jcode_env::command(bin);
     apply_bridge_browser_env(&mut command, browser);
     let result = command
         .args(&args)

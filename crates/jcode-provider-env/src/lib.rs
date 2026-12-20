@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use std::sync::{LazyLock, RwLock};
 
 use jcode_provider_metadata::{is_safe_env_file_name, is_safe_env_key_name};
@@ -98,7 +99,7 @@ pub fn load_api_key_from_env_or_config(env_key: &str, file_name: &str) -> Option
         return None;
     }
 
-    if let Ok(key) = std::env::var(env_key)
+    if let Ok(key) = jcode_env::var(env_key)
         && let Some(key) = clean_loaded_value(&key, env_key)
     {
         return Some(key);
@@ -118,7 +119,7 @@ pub fn load_api_key_from_env_or_config(env_key: &str, file_name: &str) -> Option
     }
 
     if env_key == "ZHIPU_API_KEY" {
-        if let Ok(key) = std::env::var("ZAI_API_KEY")
+        if let Ok(key) = jcode_env::var("ZAI_API_KEY")
             && let Some(key) = clean_loaded_value(&key, "ZAI_API_KEY")
         {
             return Some(key);
@@ -157,7 +158,7 @@ pub fn load_env_value_from_env_or_config(env_key: &str, file_name: &str) -> Opti
         return None;
     }
 
-    if let Ok(value) = std::env::var(env_key)
+    if let Ok(value) = jcode_env::var(env_key)
         && let Some(value) = clean_loaded_value(&value, env_key)
     {
         return Some(value);
@@ -269,7 +270,7 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let saved = keys
                 .iter()
-                .map(|key| (*key, std::env::var_os(key)))
+                .map(|key| (*key, jcode_env::var_os(key)))
                 .collect::<Vec<_>>();
             for key in keys {
                 jcode_core::env::remove_var(key);
@@ -378,7 +379,7 @@ mod tests {
             "the env file must be the source of truth"
         );
         assert!(
-            std::env::var_os("TEST_NAMED_API_KEY").is_none(),
+            jcode_env::var_os("TEST_NAMED_API_KEY").is_none(),
             "saving must not poison the process env"
         );
     }

@@ -160,63 +160,9 @@ fn send_model_changed_result(
     }
 }
 
-fn apply_cycle_model(
-    id: u64,
-    direction: i8,
-    agent: &mut Agent,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
-    let models = agent.available_models_for_switching();
-    if models.is_empty() {
-        let _ = client_event_tx.send(ServerEvent::ModelChanged {
-            id,
-            model: agent.provider_model(),
-            provider_name: None,
-            context_window: Some(agent.provider_context_window() as u64),
-            error: Some("Model switching is not available for this provider.".to_string()),
-            resolved_credential: None,
-            provider_oauth_email: None,
-            provider_oauth_account_label: None,
-            reasoning_effort: None,
-        });
-        return;
-    }
-
-    let current = agent.provider_model();
-    let current_index = models.iter().position(|m| *m == current).unwrap_or(0);
-    let len = models.len();
-    let next_index = if direction >= 0 {
-        (current_index + 1) % len
-    } else {
-        (current_index + len - 1) % len
-    };
-    let next_model = models[next_index].clone();
-    crate::logging::event_info(
-        "server_cycle_model_request",
-        vec![
-            ("id", id.to_string()),
-            ("direction", (direction as i64).to_string()),
-            ("current_model", current.clone()),
-            ("next_model", next_model.clone()),
-            ("available_models", len.to_string()),
-        ],
-    );
-    let result = {
-        let result = agent.set_model(&next_model);
-        if result.is_ok() {
-            agent.reset_provider_session();
-        }
-        result.map(|_| {
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
-        })
-    };
-    send_model_changed_result(id, result, current, agent, client_event_tx);
-}
+#[path = "cycle_model.rs"]
+mod cycle_model;
+use cycle_model::apply_cycle_model;
 
 pub(super) async fn handle_cycle_model(
     id: u64,
@@ -260,21 +206,67 @@ fn apply_set_model(
     );
 
     let current = agent.provider_model();
-    let result = {
-        let result = agent.set_model(&model);
-        if result.is_ok() {
+    let result = if model.trim() == "auto-account" {
+        agent.enable_account_failover().map(|_| {
+            send_catalog_activity(
+                client_event_tx,
+                "Automatic account failover enabled for this session.",
+            );
+        })
+    } else {
+        agent.set_model(&model).map(|_| {
             agent.reset_provider_session();
-        }
-        result.map(|_| {
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
         })
     };
+    let result = result.map(|_| {
+        (
+            agent.provider_model(),
+            agent.provider_name(),
+            agent.active_resolved_credential(),
+            agent.provider_reasoning_effort(),
+        )
+    });
     send_model_changed_result(id, result, current, agent, client_event_tx);
+}
+
+/// A vault login need not exist on this machine. Check the selected route,
+/// not the relay's display name or the local active account.
+fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
+    use crate::auth::account_pool::{AccountPool, account_key};
+    use jcode_provider_core::{AuthRoute, oauth_account_label};
+
+    let label = oauth_account_label(method);
+    let base = match method.split_once('@') {
+        Some((base, _)) if label.is_some() => base,
+        Some(_) => return false,
+        None => method,
+    };
+    let Some(route) = AuthRoute::parse_explicit_credential_prefix(base) else {
+        return false;
+    };
+    if provider.active_resolved_credential() != Some(route.resolved_credential()) {
+        return false;
+    }
+    let pool = AccountPool::load();
+    if !route.mode.is_subscription() {
+        return jcode_provider_core::route_pool_key(route.route_api_method())
+            .is_some_and(|key| pool.is_member(&key, false));
+    }
+    let family = route.provider.bare_model_prefix();
+    let bound = provider.oauth_account_label();
+    if label.zip(bound.as_deref()).is_some_and(|(a, b)| a != b) {
+        return false;
+    }
+    if let Some(label) = label.or(bound.as_deref()) {
+        return pool.is_member(&account_key(family, Some(label)), true);
+    }
+    // Older relays persisted just the subscription method. If a login is
+    // excluded and the source is ambiguous, don't infer consent to leave it.
+    let prefix = format!("{family}:");
+    !pool
+        .excluded
+        .iter()
+        .any(|key| key == family || key.starts_with(&prefix))
 }
 
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
@@ -284,6 +276,11 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
         "anthropic" | "claude" => "claude",
         "openai" => "openai",
         "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
+        "serverless" => {
+            return agent
+                .session_route_api_method()
+                .is_some_and(|method| relay_source_is_pool_member(provider.as_ref(), &method));
+        }
         _ => return false,
     };
     let key = match (name, provider.active_resolved_credential()) {
@@ -372,25 +369,12 @@ fn apply_set_route(
 
     let current = agent.provider_model();
     let result = {
-        let ineligible = if !automatic_failover {
-            None
-        } else if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
-        {
-            Some("countdown auto-switch is disabled")
-        } else if !automatic_failover_source_is_pool_member(agent) {
-            Some("source account is not in the auto-switch group")
-        } else if !crate::provider::MultiProvider::is_failover_route_pool_approved(
-            &selection.routed_model_spec(),
-        ) {
-            Some("target account is not eligible in the auto-switch group")
-        } else {
-            None
-        };
-        let result = if let Some(why) = ineligible {
-            Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
+        let result = if automatic_failover {
+            super::turn_failover::apply_automatic_switch(
+                agent,
+                &selection.routed_model_spec(),
+                Some(&selection),
+            )
         } else {
             agent.set_route_selection(&selection)
         };
@@ -971,12 +955,18 @@ pub(super) async fn handle_notify_auth_changed(
         let settle_started = Instant::now();
         let max_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut model_update_events = 0_u64;
-        while refresh_providers
-            .iter()
-            .any(|provider| provider.auth_model_refresh_pending())
-            && tokio::time::Instant::now() < max_deadline
-        {
+        loop {
+            let settled = crate::provider::catalog_scheduler::auth_refresh_settled();
+            if !refresh_providers
+                .iter()
+                .any(|p| p.auth_model_refresh_pending())
+            {
+                break;
+            }
             tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(max_deadline) => break,
+                _ = settled => continue,
                 event = bus_rx.recv() => {
                     if matches!(event, Ok(crate::bus::BusEvent::ModelsUpdated)) {
                         model_update_events = model_update_events.saturating_add(1);
@@ -984,14 +974,6 @@ pub(super) async fn handle_notify_auth_changed(
                         let _ = client_event_tx_clone.send(available_models_snapshot_into_event(latest_snapshot.clone()));
                     }
                 }
-                // ModelsUpdated is a catalog-change hint, not a completion wake:
-                // MultiProvider's PendingGuard clears pending without publishing
-                // on failure, and success publishes before the guard drops. An
-                // event-only wait could therefore stall until the 10 s ceiling,
-                // even after successful work. Keep polling until providers expose
-                // a completion notification ordered after clearing pending on
-                // every exit path (including failures and cancellation).
-                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
             }
         }
         let refresh_timed_out = refresh_providers
@@ -1253,3 +1235,7 @@ use account_switch::{account_switch_selection, apply_account_switch};
 #[cfg(test)]
 #[path = "provider_control_busy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gateway_consent_tests.rs"]
+mod gateway_consent_tests;

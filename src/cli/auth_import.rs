@@ -17,7 +17,6 @@ fn selected_provider(choice: &ProviderChoice) -> Result<TransferProvider, &'stat
 // Poll the pipe directly instead, bounding the lifetime even if its writer stalls.
 #[cfg(unix)]
 fn read_private_stdin() -> Result<Vec<u8>, &'static str> {
-    use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
@@ -30,35 +29,20 @@ fn read_private_stdin() -> Result<Vec<u8>, &'static str> {
         if remaining.is_zero() {
             return Err("Credential import input timed out");
         }
-        let mut fd = libc::pollfd {
-            fd: stdin.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: fd points to one initialized pollfd and lives through poll.
-        let ready = unsafe { libc::poll(&mut fd, 1, remaining.as_millis().min(30_000) as i32) };
-        if ready < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err("Could not read credential import input");
-        }
-        if ready == 0 {
-            return Err("Credential import input timed out");
+        match jcode_sys::poll_readable(&stdin, remaining.as_millis().min(30_000) as i32) {
+            Ok(true) => {}
+            Ok(false) => return Err("Credential import input timed out"),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("Could not read credential import input"),
         }
         let mut buffer = [0u8; 4096];
-        // SAFETY: stdin is valid and buffer is writable for its entire length.
-        // Use the raw fd rather than StdinLock, which can buffer bytes that a
+        // Use a raw read rather than StdinLock, which can buffer bytes that a
         // subsequent poll would not see.
-        let count =
-            unsafe { libc::read(stdin.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
-        if count < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err("Could not read credential import input");
-        }
-        let count = count as usize;
+        let count = match jcode_sys::read(&stdin, &mut buffer) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("Could not read credential import input"),
+        };
         if count == 0 {
             return Ok(bytes);
         }

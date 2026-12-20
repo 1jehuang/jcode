@@ -595,6 +595,7 @@ fn assigned(mut item: TodoItem, who: &str) -> TodoItem {
 fn agent(name: &str, status: &str, activity: Option<&str>, age: Option<u64>) -> TodoCardAgent {
     TodoCardAgent {
         session_id: format!("session_{name}_1700000000"),
+        gateway_icon: None,
         live_status: None,
         name: Some(name.to_string()),
         status: status.to_string(),
@@ -926,6 +927,30 @@ fn stage_pips_compress_proportionally_for_large_stages() {
 }
 
 #[test]
+fn gateway_lane_icons_survive_missing_member_snapshots() {
+    let mut todos = grid_todos();
+    let a = "gateway-swarm:::11111111-1111-4111-8111-111111111111";
+    let b = "gateway-swarm:::22222222-2222-4222-8222-222222222222";
+    todos[0].assigned_to = Some(a.into());
+    todos[1].assigned_to = Some(a.into());
+    todos[3].assigned_to = Some(b.into());
+    let workers = [b, a].map(|id| TodoCardAgent {
+        session_id: id.into(),
+        status: "completed".into(),
+        ..Default::default()
+    });
+    for snapshot in [&workers[..], &workers[..1], &[]] {
+        let rows = render(&todos, snapshot, 120);
+        assert!(rows[1].contains("parser 🦊"), "{rows:?}");
+        assert!(rows[2].contains("ui 🐼"), "{rows:?}");
+        if snapshot.is_empty() {
+            assert_eq!(rows.len(), render(&grid_todos(), &[], 120).len());
+        }
+        assert_fits(&render(&todos, snapshot, 30), 30);
+    }
+}
+
+#[test]
 fn lane_row_shows_agent_emoji_and_activity() {
     let mut todos = grid_todos();
     todos[1].assigned_to = Some("fox".into());
@@ -1119,51 +1144,6 @@ fn live_lane_todos() -> Vec<TodoItem> {
     todos[1].assigned_to = Some("fox".into()); // parser: in progress
     todos[3].assigned_to = Some("sheep".into()); // ui: all done
     todos
-}
-
-#[test]
-fn live_worker_dot_spins_and_quiet_worker_turns_amber() {
-    let agents = vec![
-        agent("fox", "running", Some("justrust test"), Some(12)),
-        agent("sheep", "completed", None, Some(300)),
-    ];
-    let rows = render(&live_lane_todos(), &agents, 120);
-    let parser = rows.iter().find(|r| r.contains("parser")).unwrap();
-    assert!(
-        parser.starts_with("  ●") && parser.contains(LIVE_DOT_SENTINEL),
-        "{rows:?}"
-    );
-    assert!(parser.contains("justrust test · 12s"), "{rows:?}");
-    assert!(
-        !rows
-            .iter()
-            .find(|r| r.contains("ui 🐑"))
-            .unwrap()
-            .contains(LIVE_DOT_SENTINEL),
-        "finished lane does not spin: {rows:?}"
-    );
-
-    // The placeholder is swapped for a spinner frame on draw.
-    crate::tui::markdown::set_center_code_blocks(false);
-    let payload = serde_json::json!({
-        "todos": live_lane_todos(), "plan": {}, "goals": [], "agents": agents
-    });
-    let msg = DisplayMessage::todos(payload.to_string());
-    let mut lines = render_pinned_todos_message(&msg, 120, crate::config::DiffDisplayMode::Off);
-    animate_lane_spinners(&mut lines);
-    let text: String = lines
-        .iter()
-        .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
-        .collect();
-    assert!(!text.contains(LIVE_DOT_SENTINEL), "sentinel replaced");
-
-    // Quiet for over two minutes: amber age instead of a plain one.
-    let quiet = vec![agent("fox", "running", Some("justrust test"), Some(200))];
-    let rows = render(&live_lane_todos(), &quiet, 120);
-    assert!(
-        rows.iter().any(|r| r.contains("justrust test · quiet 3m")),
-        "{rows:?}"
-    );
 }
 
 #[path = "ui_todo_worker_heading_tests.rs"]

@@ -79,10 +79,11 @@ pub(super) struct ProcessGroup(pub(super) Option<u32>);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Some(pid) = self.0 {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+        if let Some(pid) = self.0
+            && let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!("Failed to stop cloud git process group: {error}"));
         }
     }
 }

@@ -1,33 +1,8 @@
 //! Standalone allocator isolates this probe from the library test allocator.
 use jcode_message_types::provider_native::{ProviderNativeItems, provider_native_display};
 use serde_json::{Value, json};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-thread_local! { static ALLOCS: Cell<Option<(usize, usize)>> = const { Cell::new(None) }; }
-struct Counting;
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.with(|n| {
-            if let Some((calls, bytes)) = n.get() {
-                n.set(Some((calls + 1, bytes + layout.size())))
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCS.with(|n| {
-            if let Some((calls, bytes)) = n.get() {
-                n.set(Some((calls + 1, bytes + size)))
-            }
-        });
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 #[derive(Default)]
 struct Recorded {
     native: ProviderNativeItems,
@@ -65,6 +40,8 @@ fn thread_cpu_ns() -> u64 {
         fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
     }
     let mut time = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: `clock_gettime` only writes one `Timespec` through the pointer, which
+    // points at a live, `#[repr(C)]` local matching the C layout on Linux.
     assert_eq!(unsafe { clock_gettime(3, &mut time) }, 0);
     time.sec as u64 * 1_000_000_000 + time.nsec as u64
 }
@@ -104,15 +81,16 @@ fn lookup_alternating_thread_cpu_probe() {
                 [true, false]
             } {
                 // Count separately so allocation-counter updates are not timed.
-                ALLOCS.with(|v| v.set(Some((0, 0))));
-                for _ in 0..iterations {
-                    black_box(if optimized {
-                        black_box(&items).call_input(black_box("target"))
-                    } else {
-                        original(black_box(&items), black_box("target"))
-                    });
-                }
-                let allocs = ALLOCS.with(|v| v.replace(None).unwrap());
+                let ((), c) = jcode_alloc_counter::count_thread(|| {
+                    for _ in 0..iterations {
+                        black_box(if optimized {
+                            black_box(&items).call_input(black_box("target"))
+                        } else {
+                            original(black_box(&items), black_box("target"))
+                        });
+                    }
+                });
+                let allocs = (c.calls as usize, c.bytes as usize);
                 let start = thread_cpu_ns();
                 for _ in 0..iterations {
                     black_box(if optimized {

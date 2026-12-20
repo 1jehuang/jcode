@@ -273,7 +273,7 @@ impl WebSearchTool {
                     .search_bing_api(query, num_results, options.market, api_key)
                     .await;
             }
-            if let Ok(api_key) = std::env::var(options.api_key_env)
+            if let Ok(api_key) = jcode_env::var(options.api_key_env)
                 && !api_key.trim().is_empty()
             {
                 return self
@@ -382,7 +382,7 @@ impl WebSearchTool {
             .filter(|u| !u.trim().is_empty())
             .map(|u| u.to_string())
             .or_else(|| {
-                match std::env::var(&config.websearch.searxng_url_env) {
+                match jcode_env::var(&config.websearch.searxng_url_env) {
                     Ok(url) => Some(url).filter(|u| !u.trim().is_empty()),
                     Err(std::env::VarError::NotPresent) => None,
                     Err(std::env::VarError::NotUnicode(_)) => {
@@ -579,7 +579,7 @@ async fn search_custom_with_client(
 ) -> Result<Vec<SearchResult>> {
     // The selected profile preserves the no-redirect policy and 30s timeout.
     let request = custom_request(client, config, query, count, |name| {
-        match std::env::var(name) {
+        match jcode_env::var(name) {
             Ok(value) => Some(value),
             Err(error) => {
                 // The request builder returns the missing-credential error to the

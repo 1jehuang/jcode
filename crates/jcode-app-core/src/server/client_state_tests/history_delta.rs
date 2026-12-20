@@ -242,7 +242,7 @@ async fn recent_history_live_and_busy_bootstrap_and_expansion() {
     use super::*;
     let _env = crate::storage::lock_test_env();
     let home = tempfile::TempDir::new().unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
+    let previous = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", home.path());
     let session_id = "session_recent_window_paths";
     let mut session = crate::session::Session::create_with_id(session_id.to_owned(), None, None);

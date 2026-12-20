@@ -356,7 +356,7 @@ fn import_client(parsed: &setup::ClientJson, services: &[GoogleService]) -> Resu
 fn import_from_path(services: &[GoogleService]) -> Result<()> {
     let raw = prompt("\nPath to the downloaded client JSON: ")?;
     let path = match raw.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir()
+        Some(rest) => jcode_env::home_dir()
             .map(|h| h.join(rest))
             .unwrap_or_else(|| PathBuf::from(&raw)),
         None => PathBuf::from(&raw),
@@ -408,7 +408,7 @@ pub(super) fn import_google_client_json(source: &str, quiet: bool) -> Result<()>
         })?
     } else {
         let path = match source.strip_prefix("~/") {
-            Some(rest) => dirs::home_dir()
+            Some(rest) => jcode_env::home_dir()
                 .map(|h| h.join(rest))
                 .unwrap_or_else(|| PathBuf::from(source)),
             None => PathBuf::from(source),
