@@ -1011,9 +1011,10 @@ async fn start_gateway_with(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            if let Some(workspace) = mobile {
-                sandboxes.install(&registry, workspace).await;
-            } else if req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
+            // A signed workspace capability is valid only for this live turn.
+            // Registration and selection restoration never provision compute.
+            let _sandbox_permit = sandboxes.install(&registry, &ctx, &session_id).await?;
+            if mobile.is_none() && req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
                 registry
                     .register(
                         "maintainer_feedback".into(),

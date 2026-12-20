@@ -278,12 +278,21 @@ where
 {
     let session_id = session_id.into();
     if sandbox::managed(&session_id) {
-        // This namespace can only be attached by a verified env start.
+        // Direct Cloud accepts only a verified env sandbox connection.
         return oneshot::channel().1;
     }
     let announced = env_name
         .map(|n| sanitize_env_name(&n))
-        .filter(|n| !n.is_empty());
+        .filter(|n| !n.is_empty())
+        // Keep an actual machine named sandbox addressable without letting it
+        // impersonate the broker's public or internal slot.
+        .map(|n| {
+            if n == sandbox::NAME {
+                "device:sandbox".into()
+            } else {
+                n
+            }
+        });
     let name = announced
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
@@ -308,6 +317,7 @@ where
         // happens to an environment that is actually reachable).
         let take = match entry.active.as_deref() {
             None => true,
+            Some(sandbox::SLOT) => false,
             Some(active) if active == name => true,
             Some(active) => !entry.envs.get(active).is_some_and(EnvSlot::online),
         };
@@ -359,6 +369,7 @@ impl EnvSlot {
 struct SessionEnvs {
     envs: std::collections::BTreeMap<String, EnvSlot>,
     active: Option<String>,
+    sandbox_turn: std::sync::Weak<()>,
 }
 
 /// Named execution environments per session.
@@ -388,8 +399,8 @@ impl Drop for SwarmBinding {
     }
 }
 
-/// Keep this guard for the child's lifetime. Only a live reverse-connected
-/// worker can be inherited, never a command, another alias or the global pool.
+/// Keep this guard for the child's lifetime. Only a live device or authorized
+/// sandbox can be inherited, never a command, another alias or the global pool.
 pub(crate) fn bind_swarm_child(
     parent: &str,
     child: &str,
@@ -409,16 +420,28 @@ pub(crate) fn bind_swarm_child(
         .get(parent)
         .and_then(|entry| {
             let name = entry.active.as_ref()?;
+            if name == sandbox::SLOT
+                && !sandbox::managed(parent)
+                && entry.sandbox_turn.upgrade().is_none()
+            {
+                return None;
+            }
             entry.envs.get(name)?.online().then_some(name)
         })
-        .context(if sandbox::managed(parent) {
-            sandbox::NO_ENV
-        } else {
-            "swarm parent has no live attached worker"
-        })?;
+        .context(
+            if sandbox::managed(parent)
+                || envs
+                    .get(parent)
+                    .is_some_and(|entry| entry.active.as_deref() == Some(sandbox::SLOT))
+            {
+                sandbox::NO_ENV
+            } else {
+                "swarm parent has no live attached worker"
+            },
+        )?;
     let workers = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     anyhow::ensure!(
-        sandbox::managed(parent)
+        name == sandbox::SLOT
             || workers
                 .get(parent)
                 .is_some_and(|cfg| cfg.command.is_empty()),
@@ -446,6 +469,11 @@ fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
 }
 
 fn swarm_worker(target: &SwarmTarget) -> Option<(Arc<Client>, Option<PathBuf>)> {
+    // A binding pins the slot, not permission to use a warm native channel
+    // after its turn has ended or a client has lost authorization.
+    if target.name == sandbox::SLOT {
+        return sandbox::client(&target.parent);
+    }
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let slot = envs.get(&target.parent)?.envs.get(&target.name)?;
     if !slot.online() {
@@ -469,8 +497,8 @@ async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
             return Ok(worker);
         }
         anyhow::ensure!(
-            !sandbox::managed(&target.parent),
-            "Sandbox is offline. Ask the coordinator to use the env tool with action=start."
+            target.name != sandbox::SLOT,
+            "Sandbox is offline. Ask the coordinator to use the env tool with action=sandbox."
         );
         tokio::time::timeout_at(deadline, notified)
             .await
@@ -490,8 +518,8 @@ pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_fo
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
 fn env_hint(session_id: &str) -> String {
-    if sandbox::managed(session_id) {
-        return " Use the env tool with action=start to reconnect. Verify the previous outcome before retrying.".into();
+    if sandbox::selected(session_id) {
+        return " Use the env tool with action=sandbox to reconnect. Verify the previous outcome before retrying.".into();
     }
     let envs = list_envs(session_id);
     if envs.is_empty() {
@@ -594,7 +622,7 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let client = if sandbox::managed(session_id) {
+    let client = if sandbox::selected(session_id) {
         sandbox::client(session_id).map(|(client, _)| client)
     } else if session_id.starts_with(SWARM_CHILD_PREFIX) {
         match swarm_target(session_id) {
@@ -640,7 +668,7 @@ pub(crate) fn merge_worker_usage(
 }
 
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
-    if sandbox::managed(session_id) {
+    if sandbox::selected(session_id) {
         return sandbox::client(session_id).context(sandbox::NO_ENV);
     }
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
@@ -735,17 +763,16 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
     }
-    let handle =
-        if sandbox::managed(&ctx.session_id) || ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
-            // Never report a background task, or let it follow a later binding,
-            // if there was no worker when the model actually requested Bash.
-            let request = submit_call("bash", input, ctx).await?;
-            let session = ctx.session_id.clone();
-            tokio::spawn(async move { receive_call(request, &session).await })
-        } else {
-            let task_ctx = ctx.clone();
-            tokio::spawn(async move { call("bash", input, &task_ctx).await })
-        };
+    let handle = if reserved_worker_scope(&ctx.session_id) {
+        // Never report a background task, or let it follow a later binding,
+        // if there was no worker when the model actually requested Bash.
+        let request = submit_call("bash", input, ctx).await?;
+        let session = ctx.session_id.clone();
+        tokio::spawn(async move { receive_call(request, &session).await })
+    } else {
+        let task_ctx = ctx.clone();
+        tokio::spawn(async move { call("bash", input, &task_ctx).await })
+    };
     let info = crate::background::global()
         .adopt_with_options(
             "bash",
