@@ -1,4 +1,6 @@
-use super::{ToolOutput, format_task_details, is_terminal, status_label};
+use super::{
+    ToolContext, ToolOutput, format_task_details, is_terminal, require_wait_receipt, status_label,
+};
 use crate::background;
 use serde_json::json;
 
@@ -59,18 +61,20 @@ pub(super) const USER_INPUT_WAIT_NOTE: &str = "Wait ended early because the user
 pub(super) async fn user_input_wait_output(
     manager: &background::BackgroundTaskManager,
     task_id: &str,
-) -> ToolOutput {
+    ctx: &ToolContext,
+) -> anyhow::Result<ToolOutput> {
     let task = manager.status(task_id).await;
     let mut output = format!("{USER_INPUT_WAIT_NOTE}\n\n");
     if let Some(task) = &task {
+        require_wait_receipt(ctx, task)?;
         output.push_str(&format_task_details(task));
     }
-    ToolOutput::new(output)
+    Ok(ToolOutput::new(output)
         .with_title(format!("bg wait {}", task_id))
         .with_metadata(json!({
             "task_id": task_id,
             "wait_reason": "user_message",
             "timed_out": false,
             "status": task.as_ref().map(|task| status_label(&task.status)),
-        }))
+        })))
 }

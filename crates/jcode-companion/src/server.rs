@@ -330,17 +330,54 @@ fn terminal_command_from_request(
     }
 }
 
-/// Run the companion until SIGTERM/SIGINT. Fails if another companion already
-/// owns the socket.
+struct Binding {
+    listener: jcode_transport::Listener,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+/// Serialize check/unlink and bind/identify across concurrent companions. The
+/// lock is advisory, held only while changing the entry, never while serving.
+#[cfg(unix)]
+fn lock_socket_dir(path: &Path) -> Result<std::fs::File> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let lock = std::fs::File::open(dir)?;
+    lock.try_lock().context("companion socket directory busy")?;
+    Ok(lock)
+}
+
+/// The listener fd and its filesystem entry can have different inodes. Track
+/// the entry itself, without following a symlink installed in its place.
+#[cfg(unix)]
+fn socket_identity(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta
+            .file_type()
+            .is_socket()
+            .then_some((meta.dev(), meta.ino()))),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Run until SIGTERM/SIGINT or the Unix socket is removed or replaced.
 pub async fn run(options: CompanionOptions) -> Result<()> {
     // Terminal spawns from this process must use the local launcher, never
     // loop back into the companion socket.
     jcode_base::env::set_var("JCODE_COMPANION", "1");
 
-    let listener = bind(&options.socket)?;
+    let binding = bind(&options.socket)?;
+    #[cfg(unix)]
+    let listener = &binding.listener;
     // Windows named-pipe acceptance replaces the listening pipe instance.
     #[cfg(windows)]
-    let mut listener = listener;
+    let mut listener = binding.listener;
     let capabilities = options.capabilities();
     let companion = Arc::new(Companion::new(capabilities));
     jcode_base::logging::info(&format!(
@@ -362,16 +399,21 @@ pub async fn run(options: CompanionOptions) -> Result<()> {
     if options.browser_updates {
         tokio::spawn(browser_bridge_updates());
     }
-    {
-        let companion = companion.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(5));
-            loop {
-                tick.tick().await;
-                companion.expire_power_lease(Instant::now());
+    let maintenance = async {
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tick.tick().await;
+            companion.expire_power_lease(Instant::now());
+            // Unlinking a Unix socket leaves accept() waiting forever. Only
+            // exit on confirmed loss, not a transient error reading metadata.
+            #[cfg(unix)]
+            if socket_identity(&options.socket)
+                .is_ok_and(|current| current != Some(binding.identity))
+            {
+                break;
             }
-        });
-    }
+        }
+    };
 
     let accept = {
         let companion = companion.clone();
@@ -393,13 +435,22 @@ pub async fn run(options: CompanionOptions) -> Result<()> {
     let result = tokio::select! {
         result = accept => result,
         result = shutdown_signal() => result,
+        _ = maintenance => Ok(()),
     };
     companion.release_power();
+    // A signal or accept error can win the race with the next tick.
+    #[cfg(unix)]
+    if let Ok(_lock) = lock_socket_dir(&options.socket)
+        && socket_identity(&options.socket).is_ok_and(|identity| identity == Some(binding.identity))
+    {
+        jcode_transport::remove_socket(&options.socket);
+    }
+    #[cfg(windows)]
     jcode_transport::remove_socket(&options.socket);
     result
 }
 
-fn bind(path: &Path) -> Result<jcode_transport::Listener> {
+fn bind(path: &Path) -> Result<Binding> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| {
             format!(
@@ -408,6 +459,24 @@ fn bind(path: &Path) -> Result<jcode_transport::Listener> {
             )
         })?;
     }
+    #[cfg(unix)]
+    let _lock = lock_socket_dir(path)?;
+    #[cfg(unix)]
+    if let Some(previous) = socket_identity(path)? {
+        // A slow or still-starting companion may not yet reply to Status.
+        // Only a refused connection to the same socket proves it is stale.
+        match jcode_transport::SyncStream::connect(path) {
+            Ok(_) => anyhow::bail!("jcode companion is already running ({})", path.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                if socket_identity(path)? == Some(previous) {
+                    std::fs::remove_file(path)?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context("failed to check companion socket"),
+        }
+    }
+    #[cfg(windows)]
     if jcode_transport::is_socket_path(path) {
         // A live companion answers. Only a stale socket file may be replaced.
         if jcode_base::companion_client::request_at(
@@ -421,16 +490,13 @@ fn bind(path: &Path) -> Result<jcode_transport::Listener> {
         }
         jcode_transport::remove_socket(path);
     }
-    #[cfg(unix)]
-    {
-        jcode_transport::Listener::bind(path)
-            .with_context(|| format!("failed to bind {}", path.display()))
-    }
-    #[cfg(windows)]
-    {
-        jcode_transport::Listener::bind(path)
-            .with_context(|| format!("failed to bind {}", path.display()))
-    }
+    let listener = jcode_transport::Listener::bind(path)
+        .with_context(|| format!("failed to bind {}", path.display()))?;
+    Ok(Binding {
+        listener,
+        #[cfg(unix)]
+        identity: socket_identity(path)?.context("companion socket disappeared at bind")?,
+    })
 }
 
 async fn serve(stream: jcode_transport::Stream, companion: &Companion) -> Result<()> {
@@ -620,7 +686,7 @@ mod tests {
     async fn serves_requests_over_the_socket() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("companion.sock");
-        let listener = bind(&path).unwrap();
+        let listener = bind(&path).unwrap().listener;
         let companion = Arc::new(companion());
         let server = {
             let companion = companion.clone();
@@ -662,7 +728,7 @@ mod tests {
             .tempdir_in("/tmp")
             .unwrap();
         let path = dir.path().join("contextual-companion.sock");
-        let listener = bind(&path).unwrap();
+        let listener = bind(&path).unwrap().listener;
         let captured = Arc::new(Mutex::new(Vec::new()));
         let launcher_capture = captured.clone();
         let companion = Arc::new(companion_with_terminal_launcher(Arc::new(
@@ -781,10 +847,26 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn bind_never_unlinks_an_unrelated_file_or_a_contended_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("companion.sock");
+        std::fs::write(&path, "not a socket").unwrap();
+        assert!(bind(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a socket");
+        std::fs::remove_file(&path).unwrap();
+
+        let original = bind(&path).unwrap().identity;
+        let _other_start = lock_socket_dir(&path).unwrap();
+        assert!(bind(&path).is_err());
+        assert_eq!(socket_identity(&path).unwrap(), Some(original));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn refuses_to_replace_a_live_companion() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("companion.sock");
-        let listener = bind(&path).unwrap();
+        let listener = bind(&path).unwrap().listener;
         let companion = Arc::new(companion());
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();

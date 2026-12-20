@@ -53,6 +53,7 @@ impl BackgroundTaskManager {
         let Some(mut status) = self.read_status_file(&status_path).await else {
             return Ok(None);
         };
+        let wake = wake && !status.outcome_unknown();
         status.notify = notify;
         status.wake = wake;
         let event_status = status.status.clone();
@@ -201,11 +202,7 @@ impl BackgroundTaskManager {
         output: String,
     ) -> BackgroundTaskCompleted {
         let output_file = self.output_path_for(&status.task_id);
-        let output_preview = if output.len() > 500 {
-            format!("{}...", crate::util::truncate_str(&output, 500))
-        } else {
-            output
-        };
+        let output_preview = status.completion_preview(output);
         BackgroundTaskCompleted {
             task_id: status.task_id.clone(),
             tool_name: status.tool_name.clone(),

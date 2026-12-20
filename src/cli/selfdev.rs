@@ -126,7 +126,7 @@ pub(crate) async fn run_self_dev(should_build: bool, mut args: Args) -> Result<(
 
     if should_build {
         let source = build::current_source_state(&repo_dir)?;
-        let prerelease = build::linux_prerelease_candidate(&repo_dir, &source);
+        let release = build::selfdev_release_candidate(&repo_dir, &source, &session_id);
         let build = build::selfdev_build_command(&repo_dir);
         output::stderr_info(format!("Building with {}...", build.display));
 
@@ -134,8 +134,9 @@ pub(crate) async fn run_self_dev(should_build: bool, mut args: Args) -> Result<(
         build::ensure_source_state_matches(&repo_dir, &source)?;
 
         build::publish_local_current_build_for_source(&repo_dir, &source)?;
-        if prerelease {
-            build::dispatch_linux_prerelease(&repo_dir, &source, None);
+        if let Some(release) = release {
+            let build_id = uuid::Uuid::new_v4().simple().to_string();
+            output::stderr_info(release.dispatch_success(&build_id, None));
         }
 
         output::stderr_info("✓ Build complete; updated current launcher");

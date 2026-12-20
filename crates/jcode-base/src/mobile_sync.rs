@@ -6,7 +6,7 @@
 //! the account API key. Uploads are incremental: per-session high-water marks
 //! (message count + snapshot/journal revisions) live in `~/.jcode/mobile_sync.json`.
 //! Successful session persistence wakes a debounced incremental pass. A 20s
-//! reconciliation also catches saves made by other processes and retries.
+//! reconciliation by one daemon per home catches external saves and retries.
 //!
 //! Only user-visible text is uploaded: user/assistant text, tool calls as a
 //! one-line summary, and tool results truncated. Assistant markdown images in
@@ -62,6 +62,10 @@ impl Drop for SyncTiming {
 
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
+const MAX_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
+// The 3 MiB message budget leaves room for four JSON-escaped metadata
+// fields (up to six bytes per input byte), todos, delimiters and counters.
+const MAX_METADATA_FIELD_BYTES: usize = 16 * 1024;
 const MAX_TOOL_RESULT_CHARS: usize = 4_000;
 const MAX_TEXT_CHARS: usize = 100_000;
 const MAX_STRUCTURED_TOOLS: usize = 32;
@@ -78,58 +82,66 @@ const SYNC_DEBOUNCE: Duration = Duration::from_millis(150);
 // Evicted hints are recovered by the periodic snapshot/journal reconciliation.
 const MAX_DIRTY_SESSIONS: usize = 1024;
 static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static PRIORITY_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+// One buffered hint covers all new rows, including uploads during a claim.
+pub(crate) static LOCAL_PHONE_SESSION_UPLOADED: tokio::sync::Notify =
+    tokio::sync::Notify::const_new();
 static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static SYNC_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static FAILURE_BACKOFF: Mutex<Option<FailureBackoff>> = Mutex::new(None);
+static SYNC_MEMORY: Mutex<Option<SyncMemory>> = Mutex::new(None);
 
 // Process-local only: restarting, changing account/endpoint/home, or toggling
 // sync starts fresh. Failed uploads never advance durable successful progress.
 #[derive(Default)]
-struct FailureBackoff {
+struct SyncMemory {
     scope: (PathBuf, u64, String, u64),
-    sessions: BTreeMap<String, FailedSession>,
+    failures: BTreeMap<String, FailedSession>,
+    journals: journal::Cache,
+    todos: todo_payload::Watch,
 }
 
 struct FailedSession {
     revision: [u64; 4],
     attempts: u32,
     retry_at: Instant,
+    accepted: Option<scheduler::Accepted>,
 }
 
-impl FailureBackoff {
+impl SyncMemory {
     fn deferred(&mut self, id: &str, revision: [u64; 4], fresh: bool, now: Instant) -> bool {
         if fresh
             || self
-                .sessions
+                .failures
                 .get(id)
                 .is_some_and(|failure| failure.revision != revision)
         {
-            self.sessions.remove(id);
+            self.failures.remove(id);
         }
-        self.sessions
+        self.failures
             .get(id)
             .is_some_and(|failure| now < failure.retry_at)
     }
 
-    fn failed(&mut self, id: &str, revision: [u64; 4], now: Instant) {
+    fn failed(&mut self, id: &str, revision: [u64; 4], now: Instant) -> &mut FailedSession {
         let attempts = self
-            .sessions
+            .failures
             .get(id)
             .map_or(1, |f| f.attempts.saturating_add(1));
-        if self.sessions.len() >= MAX_DIRTY_SESSIONS && !self.sessions.contains_key(id) {
-            self.sessions.pop_first();
+        if self.failures.len() >= MAX_DIRTY_SESSIONS && !self.failures.contains_key(id) {
+            self.failures.pop_first();
         }
         let seconds = 20u64
             .saturating_mul(1u64 << attempts.saturating_sub(1).min(4))
             .min(300);
-        self.sessions.insert(
-            id.to_owned(),
-            FailedSession {
+        self.failures
+            .entry(id.to_owned())
+            .insert_entry(FailedSession {
                 revision,
                 attempts,
                 retry_at: now + Duration::from_secs(seconds),
-            },
-        );
+                accepted: None,
+            })
+            .into_mut()
     }
 }
 
@@ -139,6 +151,7 @@ impl FailureBackoff {
 pub(crate) fn notify_session_persisted(id: &str) {
     mark_dirty(id);
     PERSISTED.notify_one();
+    PRIORITY_WAKE.notify_one();
 }
 
 fn mark_dirty(id: &str) {
@@ -152,19 +165,8 @@ fn mark_dirty(id: &str) {
     dirty.insert(id.to_owned());
 }
 
-fn state_lock() -> Result<std::fs::File> {
-    let dir = storage::jcode_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("mobile_sync.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?;
-    file.lock()?;
-    Ok(file)
-}
+mod locks;
+use locks::state_lock;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct MobileSyncState {
@@ -317,7 +319,49 @@ struct UploadBody<'a> {
     model: Option<&'a str>,
     created_at: String,
     updated_at: String,
+    /// On-disk transcript size, so the phone can estimate tokens like cloud rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transcript_bytes: Option<u64>,
+    /// Cumulative built-in edit counters from `sessions/edit-stats/<id>.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edit_stats: Option<serde_json::Value>,
+    /// Top-level todos, plan intent and (for compact snapshots) exact progress.
+    #[serde(flatten)]
+    todos: Option<&'a todo_payload::Snapshot>,
     messages: &'a [WireMessage],
+}
+
+mod todo_payload;
+
+fn bounded_metadata(text: &str) -> &str {
+    &text[..text.floor_char_boundary(MAX_METADATA_FIELD_BYTES.min(text.len()))]
+}
+
+fn upload_bytes(body: &UploadBody<'_>) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(body)?;
+    // Last line of defense if the schema or serializer changes. Never POST
+    // an oversized request or treat an unsent message as acknowledged.
+    anyhow::ensure!(bytes.len() <= MAX_UPLOAD_BYTES, "mobile upload too large");
+    Ok(bytes)
+}
+
+/// Read the edit counter sidecar written by the harness. Bounded and lenient.
+fn local_edit_stats(session_path: &Path, id: &str) -> Option<serde_json::Value> {
+    let path = session_path
+        .parent()?
+        .join("edit-stats")
+        .join(format!("{id}.json"));
+    if std::fs::metadata(&path).ok()?.len() > 4096 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let added = value.get("added")?.as_u64()?;
+    let removed = value.get("removed")?.as_u64()?;
+    let approximate = value
+        .get("approximate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Some(serde_json::json!({ "added": added, "removed": removed, "approximate": approximate }))
 }
 
 fn state_path() -> Result<PathBuf> {
@@ -438,14 +482,21 @@ pub fn is_enabled() -> bool {
     load_state_snapshot().enabled
 }
 
+/// Pollers need two flags from the same current read, not an owned copy of
+/// every session's upload progress in every per-run server.
+pub(crate) fn phone_messages_enabled() -> bool {
+    let state = load_state_snapshot();
+    state.enabled && !state.phone_messages_off
+}
+
 fn sync_still_enabled(generation: u64) -> bool {
     let state = load_state_snapshot();
     state.enabled && state.generation == generation
 }
 
 mod host;
-pub(crate) use host::host_name;
 pub use host::session_source;
+pub(crate) use host::{host_name, machine_name};
 
 fn truncate(text: &str, max: usize) -> String {
     let mut out = BoundedText::new(max);
@@ -604,6 +655,7 @@ fn structured_tools(
     let mut has_prose = false;
     let mut calls = Vec::new();
     let mut results = Vec::new();
+    let mut preview_budget = MAX_STRUCTURED_BYTES;
     for block in blocks {
         match block {
             ContentBlock::Text { text, .. }
@@ -631,7 +683,22 @@ fn structured_tools(
                 calls.push(WireToolCall {
                     id: id.clone(),
                     name: name.chars().take(128).collect(),
-                    input: bounded_tool_input(input),
+                    // Generic tools keep their small textual previews. A document
+                    // must reach the phone intact or stay inert. Only copy the two
+                    // public fields and cap the aggregate before allocating.
+                    input: if name == "inline_html" {
+                        let title = input.get("title")?.as_str()?;
+                        let html = input.get("html")?.as_str()?;
+                        if title.trim().is_empty() || html.trim().is_empty() {
+                            return None;
+                        }
+                        preview_budget = preview_budget
+                            .checked_sub(title.len())?
+                            .checked_sub(html.len())?;
+                        serde_json::json!({"title":title, "html":html})
+                    } else {
+                        bounded_tool_input(input)
+                    },
                 });
             }
             ContentBlock::ToolResult {
@@ -681,6 +748,7 @@ pub use wire_payload::wire_messages;
 #[cfg(test)]
 use wire_payload::{attached_images, generated_images};
 use wire_payload::{image_thumbnail, message_chunks};
+#[cfg(test)]
 fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for message in messages.iter().take_while(|message| message.seq < end) {
@@ -691,9 +759,12 @@ fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
 
 #[path = "mobile_sync_incremental_cache.rs"]
 mod incremental_cache;
+mod journal;
 
+#[cfg(test)]
 fn incremental_messages(session: &Session, progress: &SessionProgress) -> (Vec<WireMessage>, u64) {
-    incremental_cache::messages(session, progress)
+    let rendered = incremental_cache::render(session, progress);
+    (rendered.messages, rendered.wire.finish())
 }
 
 fn mtime_ms(path: &Path) -> u64 {
@@ -814,10 +885,12 @@ async fn upload(
         api_base.trim_end_matches('/'),
         session_id
     );
+    let bytes = upload_bytes(body)?;
     let response = client
         .post(url)
         .bearer_auth(api_key)
-        .json(body)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(bytes)
         .timeout(Duration::from_secs(30))
         .send()
         .await
@@ -892,6 +965,9 @@ pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
     sync_pass(client, true).await
 }
 
+pub(crate) mod commits;
+mod scheduler;
+
 async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncReport> {
     let mut queue = SyncTiming::new("queue_wait");
     let _pass = SYNC_PASS.lock().await;
@@ -922,12 +998,12 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         api_base.clone(),
         credential_hash.finish(),
     );
-    let mut failures = FAILURE_BACKOFF
+    let mut memory = SYNC_MEMORY
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .filter(|cache| cache.scope == scope)
-        .unwrap_or_else(|| FailureBackoff {
+        .unwrap_or_else(|| SyncMemory {
             scope,
             ..Default::default()
         });
@@ -936,9 +1012,6 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let since = now_ms.saturating_sub(BACKFILL_WINDOW.as_millis() as u64);
-    let host = host_name();
-    let source = session_source();
-    let mut report = SyncReport::default();
     let mut candidates = if reconcile {
         candidate_sessions(since)?
     } else {
@@ -947,164 +1020,34 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     let dirty = std::mem::take(&mut *DIRTY_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()));
     let mut pending = dirty.clone();
     if reconcile {
-        pending.extend(failures.sessions.keys().cloned());
+        pending.extend(memory.failures.keys().cloned());
     }
-    for id in &pending {
-        if valid_session_id(id) && !candidates.iter().any(|(candidate, _, _)| candidate == id) {
-            let path = storage::jcode_dir()?
-                .join("sessions")
-                .join(format!("{id}.json"));
-            candidates.push((id.clone(), path.clone(), session_mtime_ms(&path)));
+    for (id, _, _) in &candidates {
+        pending.remove(id);
+    }
+    for id in pending {
+        if valid_session_id(&id) {
+            let path = crate::session::session_path(&id)?;
+            let mtime = session_mtime_ms(&path);
+            candidates.push((id, path, mtime));
         }
     }
-    candidates.sort_by_key(|(id, _, _)| !dirty.contains(id));
+    candidates.sort_by_key(|(id, _, mtime)| (!dirty.contains(id), std::cmp::Reverse(*mtime)));
 
-    let candidate_count = candidates.len();
-    let mut unchanged_count = 0;
-    let mut updates = BTreeMap::new();
-    let mut candidates = candidates.into_iter();
-    while let Some((id, path, mtime)) = candidates.next() {
-        if !valid_session_id(&id) {
-            continue;
-        }
-        // No previous upload means a new session, not an error.
-        let progress = state
-            .sessions
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(SessionProgress::default);
-        let revision = session_revision(&path);
-        if failures.deferred(&id, revision, dirty.contains(&id), Instant::now()) {
-            unchanged_count += 1;
-            continue;
-        }
-        if progress.wire_version == WIRE_VERSION
-            && progress.revision == Some(revision)
-            && !dirty.contains(&id)
-        {
-            unchanged_count += 1;
-            continue;
-        }
-        // Unchanged candidates cannot upload or mutate progress. Do not reload
-        // the entire state for each one. Keep uncached generation fences for
-        // changed sessions and, crucially, immediately before every request.
-        let mut upload_timing = SyncTiming::new("upload");
-        if !sync_still_enabled(state.generation) {
-            upload_timing.outcome = "skipped_disabled";
-            break;
-        }
-        let session = match Session::load_from_path(&path) {
-            Ok(s) => s,
-            Err(_) => {
-                upload_timing.outcome = "load_error";
-                failures.failed(&id, revision, Instant::now());
-                continue;
-            }
-        };
-        if session.is_debug || session.messages.is_empty() {
-            failures.sessions.remove(&id);
-            upload_timing.outcome = "skipped_empty_or_debug";
-            updates.insert(
-                id,
-                SessionProgress {
-                    wire_version: WIRE_VERSION,
-                    uploaded: progress.uploaded,
-                    mtime_ms: mtime,
-                    revision: Some(revision),
-                    fingerprint: progress.fingerprint,
-                },
-            );
-            continue;
-        }
-        let (messages, fingerprint) = incremental_messages(&session, &progress);
-        let todo_title = crate::todo::load_session_title(&session.id);
-        let title = synced_session_title(&session, todo_title.as_deref());
-        let mut ok = true;
-        // Always send at least one request so metadata (title, updated_at) refreshes.
-        let chunks: Vec<&[WireMessage]> = if messages.is_empty() {
-            vec![&[]]
-        } else {
-            message_chunks(&messages)
-        };
-        for chunk in chunks {
-            if !sync_still_enabled(state.generation) {
-                upload_timing.outcome = "skipped_disabled";
-                ok = false;
-                break;
-            }
-            let body = UploadBody {
-                title,
-                source,
-                host: host.clone(),
-                cwd: session.working_dir.as_deref(),
-                model: session.model.as_deref(),
-                created_at: session.created_at.to_rfc3339(),
-                updated_at: session.updated_at.to_rfc3339(),
-                messages: chunk,
-            };
-            if upload(client, &api_base, &api_key, &id, &body)
-                .await
-                .is_err()
-            {
-                upload_timing.outcome = "error";
-                report.errors += 1;
-                ok = false;
-                break;
-            }
-            report.messages_uploaded += chunk.len();
-        }
-        if ok {
-            failures.sessions.remove(&id);
-            upload_timing.outcome = "success";
-            report.sessions_uploaded += 1;
-            updates.insert(
-                id,
-                SessionProgress {
-                    wire_version: WIRE_VERSION,
-                    uploaded: session.messages.len(),
-                    mtime_ms: mtime,
-                    revision: Some(revision),
-                    fingerprint: Some(fingerprint),
-                },
-            );
-        } else if upload_timing.outcome == "error" {
-            failures.failed(&id, revision, Instant::now());
-        } else {
-            // A generation fence is not an upload failure. Preserve fresh work.
-            mark_dirty(&id);
-        }
-        if reconcile
-            && !DIRTY_SESSIONS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
-        {
-            // Finish this session, commit its progress, then let the event pass
-            // handle fresh saves. Unvisited backlog remains discoverable on the
-            // next periodic reconciliation. Preserve any consumed dirty hints.
-            for (id, _, _) in candidates {
-                if dirty.contains(&id) {
-                    mark_dirty(&id);
-                }
-            }
-            break;
-        }
-    }
-    // Merge under a cross-process lock, never write a stale enabled flag or
-    // overwrite another process's unrelated session progress.
-    let mut commit = SyncTiming::new("progress_commit");
-    *FAILURE_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(failures);
-    commit.outcome = "error";
-    commit_progress(state.generation, &updates)?;
-    commit.outcome = if updates.is_empty() {
-        "skipped_unchanged"
-    } else {
-        "success"
+    let target = scheduler::Target {
+        client,
+        api_base: &api_base,
+        api_key: &api_key,
+        generation: state.generation,
+        source: session_source(),
+        host: host_name()
+            .as_deref()
+            .map(bounded_metadata)
+            .map(str::to_owned),
     };
-    crate::logging::info(&format!(
-        "mobile_sync candidates={candidate_count} unchanged={unchanged_count} progress_updates={}",
-        updates.len()
-    ));
+    let result = scheduler::run(target, state, &mut memory, candidates, dirty).await;
+    *SYNC_MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = Some(memory);
+    let report = result?;
     timing.outcome = if report.errors == 0 {
         "success"
     } else {
@@ -1137,10 +1080,12 @@ pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
     Ok(())
 }
 
-/// Background loop used by the jcode server daemon.
 /// Match `RecentSessionMetadata::display_title` precedence:
 /// custom_title -> saved save_label -> todo plan title -> generated/prompt title.
-fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -> Option<&'a str> {
+pub fn synced_session_title<'a>(
+    session: &'a Session,
+    todo_title: Option<&'a str>,
+) -> Option<&'a str> {
     let non_empty = |value: &'a str| {
         let trimmed = value.trim();
         (!trimmed.is_empty()).then_some(trimmed)
@@ -1161,12 +1106,16 @@ fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -
 
 pub fn spawn_background_sync() {
     tokio::spawn(background_sync());
-    tokio::spawn(auto_enable_loop());
+    #[cfg(target_os = "linux")]
+    if jcode_env::var_os("NIRI_SOCKET").is_some() && session_source() == "local" {
+        tokio::spawn(niri::run());
+    }
 }
 
-#[path = "mobile_sync/auto_enable.rs"]
+#[cfg(target_os = "linux")]
+pub mod niri;
+
 mod auto_enable;
-use auto_enable::auto_enable_loop;
 pub(crate) use auto_enable::daemon_http_client;
 pub use auto_enable::{auto_enable_if_entitled, user_opted_out};
 

@@ -928,13 +928,12 @@ pub const OPENAI_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Refresh OpenAI/Codex OAuth tokens
 pub async fn refresh_openai_tokens(refresh_token: &str) -> Result<OAuthTokens> {
-    // External token (not stored in jcode auth) has no label: nothing on disk
-    // to coordinate against, refresh directly.
+    // Never bind an external login to an unrelated active account.
     refresh_openai_tokens_at(
         openai::TOKEN_URL,
         OPENAI_REFRESH_TIMEOUT,
         refresh_token,
-        crate::auth::codex::active_account_label(),
+        crate::auth::codex::label_for_refresh_token(refresh_token)?,
     )
     .await
 }
@@ -1036,14 +1035,6 @@ async fn refresh_openai_tokens_at(
                     .map(|tokens| tokens.refresh_token)
                     .filter(|token| !token.is_empty())
                     .unwrap_or(observed_refresh);
-                // A long-lived daemon may still remember a rejected token after
-                // /cloud imported a rotated credential. Check the effective
-                // disk token, not the stale caller snapshot, after reloading.
-                crate::auth::refresh_state::ensure_refresh_allowed(
-                    "openai",
-                    &token,
-                    "Run `jcode login --provider openai` to mint a fresh token.",
-                )?;
                 refresh_openai_tokens_inner(&token_url, timeout, &token, Some(&label)).await
             },
         )
@@ -1103,10 +1094,12 @@ async fn request_openai_token_refresh(
     };
 
     if !status.is_success() {
-        anyhow::bail!(
-            "OpenAI token refresh failed: {}",
-            String::from_utf8_lossy(&body)
-        );
+        if let Some(code) =
+            jcode_provider_core::transport::oauth_refresh_rejection(status.as_u16(), &body)
+        {
+            anyhow::bail!("OpenAI token refresh failed: {code}. Sign in again with /login openai.");
+        }
+        anyhow::bail!("OpenAI token refresh failed: {status}");
     }
 
     #[derive(Deserialize)]
@@ -1117,9 +1110,9 @@ async fn request_openai_token_refresh(
         id_token: Option<String>,
     }
 
-    // serde_json errors report only a position, never the credential body.
+    // Type errors may quote a field from the credential body.
     let tokens: TokenResponse = serde_json::from_slice(&body)
-        .map_err(|err| anyhow::anyhow!("OpenAI token refresh returned malformed JSON: {err}"))?;
+        .map_err(|_| anyhow::anyhow!("OpenAI token refresh returned malformed JSON"))?;
     let expires_at = chrono::Utc::now().timestamp_millis() + (tokens.expires_in * 1000);
     Ok(OAuthTokens {
         access_token: tokens.access_token,
@@ -1136,6 +1129,8 @@ async fn refresh_openai_tokens_inner(
     refresh_token: &str,
     label: Option<&str>,
 ) -> Result<OAuthTokens> {
+    // Guard both external and saved logins, after resolving any newer disk token.
+    crate::auth::codex::ensure_refresh_allowed(refresh_token)?;
     let result: Result<OAuthTokens> = async {
         let oauth_tokens = request_openai_token_refresh(token_url, timeout, refresh_token).await?;
 

@@ -125,10 +125,7 @@ impl BackgroundTaskManager {
                     error.clone()
                 } else {
                     match fs::read_to_string(self.output_path_for(&final_status.task_id)).await {
-                        Ok(output) if output.len() > 500 => {
-                            format!("{}...", crate::util::truncate_str(&output, 500))
-                        }
-                        Ok(output) => output,
+                        Ok(output) => final_status.completion_preview(output),
                         Err(error) => {
                             crate::logging::debug(&format!(
                                 "Cannot read reload completion output: {error}"
@@ -243,11 +240,7 @@ impl BackgroundTaskManager {
                     String::new()
                 }
             };
-            let output_preview = if output.len() > 500 {
-                format!("{}...", crate::util::truncate_str(&output, 500))
-            } else {
-                output
-            };
+            let output_preview = status.completion_preview(output);
             let (notify, wake) = *delivery_flags.borrow();
             if !(notify || wake) {
                 continue;
