@@ -7,6 +7,7 @@
 use crate::subscription_catalog::{
     DEFAULT_JCODE_API_BASE, JCODE_API_BASE_ENV, JCODE_API_KEY_ENV, JCODE_ENV_FILE,
 };
+use jcode_core::notification;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,10 +104,9 @@ pub struct PushPayload {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
-    /// The session's own name. The API shows it on the notification's second
-    /// line, leaving `session_title` as a short where/what/how-long headline.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_name: Option<String>,
+    /// The deployed API maps `session_name` directly to the APNs subtitle.
+    #[serde(rename = "session_name", skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<u64>,
@@ -121,14 +121,14 @@ pub struct PushPayload {
     pub duration_secs: Option<u64>,
 }
 
-/// Context shown ahead of the session name so a notification says where it
-/// came from before anything else.
+/// The host and repository are metadata only, not part of the alert text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PushLabels {
     pub origin: Option<String>,
     pub repo: Option<String>,
     pub elapsed: Option<Duration>,
     pub todos: Option<crate::agents_status::TodoProgress>,
+    pub prompt: Option<String>,
 }
 
 impl PushLabels {
@@ -154,6 +154,7 @@ impl PushLabels {
             origin: Some(origin_label().to_string()),
             repo: dir.and_then(|dir| repo_label(std::path::Path::new(dir))),
             elapsed,
+            prompt: None,
             todos: crate::todo::load_todos(session_id)
                 .ok()
                 .and_then(|items| crate::agents_status::TodoProgress::from_items(&items)),
@@ -162,9 +163,7 @@ impl PushLabels {
 }
 
 const CLOUD_ORIGIN: &str = "Cloud";
-const LABEL_SEPARATOR: &str = " \u{00B7} ";
 const LABEL_MAX_CHARS: usize = 24;
-const TITLE_MAX_CHARS: usize = 120;
 
 /// `Cloud` on a managed Jcode Cloud machine, otherwise this machine's name.
 pub(crate) fn origin_label() -> &'static str {
@@ -268,10 +267,6 @@ fn lookup_session_working_dir(session_id: &str) -> Option<String> {
     }
 }
 
-fn humanize_duration(elapsed: Duration) -> String {
-    humanize_secs(&elapsed.as_secs().to_string())
-}
-
 pub fn build_payload(
     kind: PushKind,
     session_id: &str,
@@ -297,11 +292,10 @@ pub fn build_payload_with(
     turn_id: Option<u64>,
     labels: &PushLabels,
 ) -> PushPayload {
-    let requested = kind;
     let title = session_title
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(|t| truncate_chars(&plain_inline(t), 120))
+        .map(plain_inline)
         .or_else(|| lookup_session_title(session_id));
     // An answer that ends by asking the user something is waiting on them.
     let (kind, summary) = match kind {
@@ -328,10 +322,6 @@ pub fn build_payload_with(
         truncate_words(&collapsed, BODY_MAX_CHARS)
     };
     let duration_secs = labels.elapsed.map(|elapsed| elapsed.as_secs());
-    // Each line has one job. The headline says where the session runs, which
-    // repo, what happened and how long it took, and is short enough to fit a
-    // lock screen. The session name gets the second line to itself and the
-    // body carries only the result.
     let clean_label = |label: &Option<String>| {
         label
             .as_deref()
@@ -346,36 +336,20 @@ pub fn build_payload_with(
     };
     let origin = clean_label(&labels.origin);
     let repo = clean_label(&labels.repo);
-    let run_time = labels.elapsed.map(humanize_duration);
-    let mut status = match (kind_status(kind), run_time) {
-        // A finished turn needs no word beyond its check mark and run time.
-        (_, Some(time)) if kind == PushKind::TurnDone => format!("{} {time}", kind_marker(kind)),
-        (word, Some(time)) => format!("{} {word}{LABEL_SEPARATOR}{time}", kind_marker(kind)),
-        (word, None) => format!("{} {word}", kind_marker(kind)),
+    let title = notification::title(title.as_deref().unwrap_or(""), duration_secs);
+    let subtitle = if kind == PushKind::Wake {
+        None
+    } else {
+        notification::subtitle(
+            labels.todos.map(|p| (p.done, p.total)),
+            labels.prompt.as_deref().unwrap_or(""),
+        )
     };
-    if requested == PushKind::TurnDone
-        && let Some(progress) = labels.todos.and_then(todo_indicator)
-    {
-        status = format!("{progress}{LABEL_SEPARATOR}{status}");
-    }
-    // Reserve the complete progress/status/runtime suffix before budgeting labels.
-    let context_budget = TITLE_MAX_CHARS
-        .saturating_sub(status.chars().count() + 2 * LABEL_SEPARATOR.chars().count());
-    let context_cap = LABEL_MAX_CHARS.min(context_budget / 2);
-    let origin = origin.map(|label| truncate_chars(&label, context_cap));
-    let repo = repo.map(|label| truncate_chars(&label, context_cap));
-    let headline = [origin.clone(), repo.clone(), Some(status)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(LABEL_SEPARATOR);
-    let session_name = title;
-    let title = Some(truncate_chars(&headline, TITLE_MAX_CHARS));
     PushPayload {
         kind,
         session_id: session_id.to_string(),
-        session_title: title,
-        session_name,
+        session_title: Some(title),
+        subtitle,
         body,
         // Message ids are random u64s. JSON numbers above 2^53 lose precision
         // in JavaScript and the API rejects them, so fold into the safe range.
@@ -386,49 +360,7 @@ pub fn build_payload_with(
     }
 }
 
-/// Keep large plans bounded while retaining their actual task count.
-fn todo_indicator(progress: crate::agents_status::TodoProgress) -> Option<String> {
-    let total = progress.total;
-    if total == 0 {
-        return None;
-    }
-    let done = progress.done.min(total);
-    let active = progress.active.min(total - done);
-    let bubbles = if total <= 8 {
-        format!(
-            "{}{}{}",
-            "●".repeat(done as usize),
-            "◐".repeat(active as usize),
-            "○".repeat((total - done - active) as usize)
-        )
-    } else {
-        // Same filled/empty glyph convention as the info widget's limit bar.
-        let filled = (u64::from(done) * 8 / u64::from(total)) as usize;
-        format!("{}{}", "▰".repeat(filled), "▱".repeat(8 - filled))
-    };
-    Some(format!("{bubbles} {done}/{total}"))
-}
-
 const JS_SAFE_INT_MASK: u64 = (1 << 53) - 1;
-
-pub fn kind_marker(kind: PushKind) -> &'static str {
-    match kind {
-        PushKind::TurnDone => "\u{2705}",   // white check mark
-        PushKind::TurnError => "\u{274C}",  // cross mark
-        PushKind::NeedsInput => "\u{2753}", // question mark
-        PushKind::Wake => "\u{23F0}",       // alarm clock
-    }
-}
-
-/// The word that follows the marker in the headline.
-fn kind_status(kind: PushKind) -> &'static str {
-    match kind {
-        PushKind::TurnDone => "Done",
-        PushKind::TurnError => "Failed",
-        PushKind::NeedsInput => "Needs input",
-        PushKind::Wake => "Update",
-    }
-}
 
 fn lookup_session_title(session_id: &str) -> Option<String> {
     if cfg!(test) || session_id.is_empty() {
@@ -437,7 +369,6 @@ fn lookup_session_title(session_id: &str) -> Option<String> {
     crate::process_title::terminal_display_title_for_id(session_id)
         .map(|t| plain_inline(t.trim()))
         .filter(|t| !t.is_empty())
-        .map(|t| truncate_chars(&t, 120))
 }
 
 #[path = "mobile_push_summary.rs"]
@@ -622,16 +553,48 @@ pub fn notify(
     notify_turn(kind, session_id, session_title, body, turn_id, None, None);
 }
 
-/// Queue a push for a turn that just ended, labeled with how long it ran and
-/// the directory it worked in.
-pub fn notify_turn(
+/// Captured at the end of the turn, before another message can be admitted.
+pub(crate) struct TurnDetails {
+    pub elapsed: Duration,
+    pub prompt: Option<String>,
+}
+
+/// Work only from the messages in this turn. A delivered follow-up wins over
+/// the initial prompt, but a queued message or a tool result never does.
+pub(crate) fn turn_prompt(
+    messages: &[crate::session::StoredMessage],
+    submitted: &str,
+) -> Option<String> {
+    let text = match crate::session::last_user_prompt(messages) {
+        Some(prompt) => prompt,
+        // A turn can fail before persisting the user's message. Do not fall
+        // back past a later attachment-only prompt or synthetic continuation.
+        None if messages.is_empty() => submitted.trim(),
+        None => return None,
+    };
+    if crate::todo::is_auto_poke_message(text)
+        || crate::message::is_background_task_notification_content(text)
+        || text.starts_with("[Scheduled task]")
+    {
+        return None;
+    }
+    if text.contains("<system-reminder>") {
+        // The existing title cleaner removes complete model-only envelopes.
+        let visible = crate::session::prompt_title(text)?;
+        return (!visible.contains("<system-reminder>")).then_some(visible);
+    }
+    let (text, _) = jcode_session_types::strip_transcription(text);
+    notification::subtitle(None, &text)
+}
+
+pub(crate) fn notify_turn(
     kind: PushKind,
     session_id: &str,
     session_title: Option<&str>,
     body: &str,
     turn_id: Option<u64>,
     working_dir: Option<&str>,
-    elapsed: Option<Duration>,
+    turn: Option<TurnDetails>,
 ) {
     if cfg!(test) {
         return;
@@ -675,14 +638,10 @@ pub fn notify_turn(
         );
         return;
     };
-    let payload = build_payload_with(
-        kind,
-        session_id,
-        session_title,
-        body,
-        turn_id,
-        &PushLabels::for_session(session_id, working_dir, elapsed),
-    );
+    let mut labels =
+        PushLabels::for_session(session_id, working_dir, turn.as_ref().map(|t| t.elapsed));
+    labels.prompt = turn.and_then(|t| t.prompt);
+    let payload = build_payload_with(kind, session_id, session_title, body, turn_id, &labels);
     let source = body.to_string();
     let pending_error = if payload.kind == PushKind::TurnError {
         Some(queue_pending_error(session_id))
@@ -761,7 +720,7 @@ pub fn note_skipped(kind: PushKind, reason: &str) {
 }
 
 /// Append one line per push attempt to `~/.jcode/logs/mobile-push.jsonl`:
-/// what was requested, the exact payload sent, a source excerpt, and the
+/// what was requested, the payload without user input, a source excerpt, and the
 /// outcome. This is the push history used to debug notification quality.
 fn record(
     requested: PushKind,
@@ -778,7 +737,7 @@ fn record(
         "outcome": outcome,
         "detail": detail,
         "http_status": http_status,
-        "payload": payload,
+        "payload": payload.map(|p| PushPayload { subtitle: None, ..p.clone() }),
         "source_chars": source.chars().count(),
         "source_excerpt": truncate_chars(source, 1500),
     });

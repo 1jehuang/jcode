@@ -150,6 +150,25 @@ mod tests {
 #[cfg(test)]
 #[tokio::test]
 async fn upgraded_idle_connection_closes_and_leaves_transcript_untouched() {
+    const ID: &str = "1cc910bd-8ffe-4a6b-994d-d7a13ab1552f";
+    for (headers, expected) in [
+        (String::new(), None),
+        (
+            format!("{CLIENT_ENV_HEADER}: {}\r\n", ID.to_uppercase()),
+            Some(ID),
+        ),
+        (format!("{CLIENT_ENV_HEADER}: malformed\r\n"), None),
+        (
+            format!("{CLIENT_ENV_HEADER}: {ID}\r\n{CLIENT_ENV_HEADER}: {ID}\r\n"),
+            None,
+        ),
+    ] {
+        check_idle_handshake(headers, expected).await;
+    }
+}
+
+#[cfg(test)]
+async fn check_idle_handshake(headers: String, expected: Option<&'static str>) {
     let root = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("idle-test"));
     let tenant = TenantId::remote("tenant").unwrap();
@@ -158,7 +177,7 @@ async fn upgraded_idle_connection_closes_and_leaves_transcript_untouched() {
     let ctx = TenantContext::remote(tenant, root.path(), endpoint, grant.clone()).unwrap();
     let path = "sessions/test.json";
     let history = br#"{"turns":[{"prompt":"already saved"}]}"#;
-    ctx.store.write_scoped(path, history).unwrap();
+    ctx.store().write_scoped(path, history).unwrap();
     let mut metrics = GatewayMetrics::new(endpoint.into(), root.path().into());
     metrics.idle.timeout = Some(Duration::from_millis(30));
     let metrics = Arc::new(StdMutex::new(metrics));
@@ -169,7 +188,8 @@ async fn upgraded_idle_connection_closes_and_leaves_transcript_untouched() {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let handlers = GatewayHandlers {
-            worker_attach: Some(Arc::new(|_, _, mut stream, _, _| {
+            worker_attach: Some(Arc::new(move |_, _, mut stream, _, _, client_env| {
+                assert_eq!(client_env.as_deref(), expected);
                 Box::pin(async move {
                     assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
                 })
@@ -188,7 +208,7 @@ async fn upgraded_idle_connection_closes_and_leaves_transcript_untouched() {
         .unwrap();
     });
     let mut peer = TcpStream::connect(addr).await.unwrap();
-    peer.write_all(format!("POST /v1/sessions/test/worker HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n{CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1},{CAP_IDLE_CLOSE_V1}\r\n\r\n", grant.expose()).as_bytes()).await.unwrap();
+    peer.write_all(format!("POST /v1/sessions/test/worker HTTP/1.1\r\nHost: localhost\r\n{GRANT_HEADER}: {}\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n{headers}{CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1},{CAP_IDLE_CLOSE_V1}\r\n\r\n", grant.expose()).as_bytes()).await.unwrap();
     let mut reply = String::new();
     tokio::time::timeout(Duration::from_secs(2), peer.read_to_string(&mut reply))
         .await
@@ -196,7 +216,7 @@ async fn upgraded_idle_connection_closes_and_leaves_transcript_untouched() {
         .unwrap();
     assert!(reply.starts_with("HTTP/1.1 101"), "{reply}");
     server.await.unwrap();
-    assert_eq!(ctx.store.read_scoped(path).unwrap(), history);
+    assert_eq!(ctx.store().read_scoped(path).unwrap(), history);
     let closed: Vec<ClosedSessionSnapshot> =
         serde_json::from_slice(&std::fs::read(root.path().join("closed_sessions.json")).unwrap())
             .unwrap();

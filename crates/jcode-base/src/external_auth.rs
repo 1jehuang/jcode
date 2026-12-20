@@ -576,12 +576,9 @@ async fn validate_claude_import() -> Result<String> {
     ))
 }
 
-async fn validate_openai_import() -> Result<String> {
-    let creds = auth::codex::load_credentials()?;
+fn validate_openai_import(source: Option<auth::external::ExternalAuthSource>) -> Result<String> {
+    let creds = auth::codex::credentials_for_import(source)?;
     if creds.refresh_token.trim().is_empty() {
-        if creds.access_token.trim().is_empty() {
-            anyhow::bail!("OpenAI source did not expose a usable token or API key.");
-        }
         return Ok("Loaded OpenAI API key credentials.".to_string());
     }
     Ok(format!(
@@ -595,9 +592,7 @@ async fn validate_openai_import() -> Result<String> {
 
 async fn validate_gemini_import() -> Result<String> {
     let tokens = auth::gemini::load_tokens()?;
-    if tokens.access_token.trim().is_empty() && tokens.refresh_token.trim().is_empty() {
-        anyhow::bail!("Gemini source did not expose a usable access or refresh token.");
-    }
+    tokens.validate_for_import()?;
     Ok(format!(
         "Loaded Gemini credentials.{}",
         token_freshness_note(tokens.expires_at)
@@ -654,7 +649,7 @@ async fn validate_shared_external_import(
     let mut errors = Vec::new();
     for label in auth::external::source_provider_labels(source) {
         let result = match label {
-            "OpenAI/Codex" => validate_openai_import().await,
+            "OpenAI/Codex" => validate_openai_import(Some(source)),
             "Claude" => validate_claude_import().await,
             "Gemini" => validate_gemini_import().await,
             "Antigravity" => validate_antigravity_import().await,
@@ -689,7 +684,7 @@ async fn validate_external_auth_review_candidate(
             validate_shared_external_import(source).await
         }
         ExternalAuthReviewAction::CodexLegacy => Ok((
-            validate_openai_import().await?,
+            validate_openai_import(None)?,
             candidate.telemetry_auth_labels(),
         )),
         ExternalAuthReviewAction::ClaudeCode | ExternalAuthReviewAction::ClaudeCodeNative => Ok((

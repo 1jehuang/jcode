@@ -12,6 +12,7 @@ pub(crate) use anthropic_fable_reset::auto_reset_fable_usage;
 mod anthropic_response;
 pub(crate) use anthropic_response::invalidate_auth_failure as invalidate_anthropic_usage_auth_failure;
 pub use anthropic_response::record_anthropic_response_limits;
+mod antigravity;
 mod api_keys;
 mod banked;
 pub use banked::{AccountBankedResets, cached_account_banked_resets};
@@ -20,6 +21,7 @@ mod disk_cache;
 mod display;
 mod flight;
 mod local_activity;
+pub use local_activity::is_local_usage_detail;
 mod model;
 mod openai_helpers;
 mod openai_reset;
@@ -34,15 +36,17 @@ pub use anthropic_reset::{
     invalidate_anthropic_usage_reset_state, prepare_anthropic_limit_reset,
 };
 use api_keys::enqueue_api_key_usage_tasks;
-pub(crate) use cache::hydrate_persisted_account_usage;
 use cache::*;
 pub use cache::{
     account_known_exhausted, cached_account_usage_snapshot, cached_account_usage_status_snapshot,
 };
+pub(crate) use cache::{hydrate_persisted_account_usage, request_account_exhausted};
 pub use disk_cache::{
     export_last_good as export_limits_snapshot, import_last_good as import_limits_snapshot,
 };
-pub use jcode_usage_types::{OpenAiResetCredits, ProviderUsage, ProviderUsageProgress, UsageLimit};
+pub use jcode_usage_types::{
+    OpenAiCredits, OpenAiResetCredits, ProviderUsage, ProviderUsageProgress, UsageLimit,
+};
 pub use model::*;
 pub use openai_reset::{
     OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
@@ -103,11 +107,45 @@ const RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(900);
 /// Minimum interval between /usage command fetches (per provider).
 const PROVIDER_USAGE_CACHE_TTL: Duration = Duration::from_secs(120);
 
-/// Cached provider usage reports (used by /usage command).
-/// Keyed by provider display name.
-static PROVIDER_USAGE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<HashMap<String, (Instant, ProviderUsage)>>,
-> = std::sync::OnceLock::new();
+/// Cache provider probes only. Local activity is projected on every read, not
+/// written back with a fresh timestamp or copied between different homes.
+struct ProviderUsageCache {
+    home: std::path::PathBuf,
+    fetched_at: Instant,
+    reports: Vec<ProviderUsage>,
+}
+
+static PROVIDER_USAGE_CACHE: std::sync::Mutex<Option<ProviderUsageCache>> =
+    std::sync::Mutex::new(None);
+
+fn provider_cache_home() -> Option<std::path::PathBuf> {
+    match crate::storage::jcode_dir() {
+        Ok(home) => Some(home),
+        Err(error) => {
+            crate::logging::warn(&format!("Skipping provider usage cache: {error}"));
+            None
+        }
+    }
+}
+
+fn cached_provider_reports(home: Option<&std::path::Path>) -> (Vec<ProviderUsage>, bool) {
+    let Ok(cache) = PROVIDER_USAGE_CACHE.lock() else {
+        return Default::default();
+    };
+    let Some(cache) = cache
+        .as_ref()
+        .filter(|cache| Some(cache.home.as_path()) == home)
+    else {
+        return Default::default();
+    };
+    let now = Instant::now();
+    let fresh = !cache.reports.is_empty()
+        && cache
+            .reports
+            .iter()
+            .all(|report| provider_usage_cache_is_fresh(now, cache.fetched_at, report));
+    (cache.reports.clone(), fresh)
+}
 
 async fn fetch_anthropic_usage_data(access_token: String, cache_key: String) -> Result<UsageData> {
     flight::fetch(cache_key.clone(), || {
@@ -278,9 +316,8 @@ fn cache_anthropic_usage_failure_with_hint(
     }
 }
 
-/// Fetch usage from all connected providers with OAuth credentials.
-/// Returns a list of ProviderUsage, one per provider that has credentials.
-/// Results are cached for 2 minutes to avoid hitting rate limits.
+/// Fetch subscription limits and API-key activity. Remote probes are cached
+/// to avoid hitting rate limits, but local spend and recency are always live.
 pub async fn fetch_all_provider_usage() -> Vec<ProviderUsage> {
     fetch_all_provider_usage_progressive(|_| {}).await
 }
@@ -293,41 +330,28 @@ pub async fn fetch_all_provider_usage_progressive<F>(mut on_update: F) -> Vec<Pr
 where
     F: FnMut(ProviderUsageProgress) + Send,
 {
-    let cache = PROVIDER_USAGE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let home = provider_cache_home();
     let openai_generation = openai_usage_generation();
-
-    let now = Instant::now();
-    let mut cached_results = if let Ok(map) = cache.lock() {
-        map.values().map(|(_, r)| r.clone()).collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    local_activity::refresh_cached_oauth_activity(&mut cached_results);
-    sort_reports_most_recent_first(&mut cached_results);
-    let all_fresh = if let Ok(map) = cache.lock() {
-        !map.is_empty()
-            && map
-                .values()
-                .all(|(fetched_at, report)| provider_usage_cache_is_fresh(now, *fetched_at, report))
-    } else {
-        false
-    };
+    let (mut results, all_fresh) = cached_provider_reports(home.as_deref());
+    let activity = local_activity::Snapshot::read();
+    if !results.is_empty() {
+        activity.refresh(&mut results);
+    }
 
     if all_fresh {
         on_update(ProviderUsageProgress {
-            completed: cached_results.len(),
-            total: cached_results.len(),
+            completed: results.len(),
+            total: results.len(),
             done: true,
             from_cache: true,
-            results: cached_results.clone(),
+            results: results.clone(),
         });
-        return cached_results;
+        return results;
     }
 
-    let mut results = cached_results.clone();
-    if !cached_results.is_empty() {
+    if !results.is_empty() {
         on_update(ProviderUsageProgress {
-            results: cached_results,
+            results: results.clone(),
             completed: 0,
             total: 0,
             done: false,
@@ -336,27 +360,17 @@ where
     }
 
     let mut tasks = tokio::task::JoinSet::<Option<ProviderUsage>>::new();
-    let total = enqueue_provider_usage_tasks(&mut tasks);
-
-    if total == 0 {
-        sync_cached_usage_from_reports(&results, openai_generation).await;
-        if let Ok(mut map) = cache.lock() {
-            map.clear();
-        }
-        on_update(ProviderUsageProgress {
-            results: results.clone(),
-            completed: 0,
-            total: 0,
-            done: true,
-            from_cache: false,
-        });
-        return results;
-    }
+    let total = enqueue_provider_usage_tasks(&mut tasks, &activity);
+    // Stale or ledger-only cards are useful while loading but must not become
+    // fresh quota reports if their credential disappeared or a probe failed.
+    let mut fetched = HashMap::new();
 
     let mut completed = 0usize;
     while let Some(joined) = tasks.join_next().await {
         completed += 1;
-        if let Ok(Some(report)) = joined {
+        if let Ok(Some(mut report)) = joined {
+            fetched.insert(report_key(&report).to_owned(), report.clone());
+            activity.attach(&mut report);
             upsert_provider_usage(&mut results, report);
         }
 
@@ -369,17 +383,23 @@ where
         });
     }
 
-    sync_cached_usage_from_reports(&results, openai_generation).await;
+    let reports: Vec<_> = fetched.into_values().collect();
+    sync_cached_usage_from_reports(&reports, openai_generation).await;
+    let mut results = reports.clone();
 
-    if let Ok(mut map) = cache.lock()
+    if let Some(home) = home
+        && provider_cache_home().as_ref() == Some(&home)
+        && let Ok(mut cache) = PROVIDER_USAGE_CACHE.lock()
         && openai_generation == openai_usage_generation()
     {
-        map.clear();
-        let now = Instant::now();
-        for r in &results {
-            map.insert(r.provider_name.clone(), (now, r.clone()));
-        }
+        *cache = Some(ProviderUsageCache {
+            home,
+            fetched_at: Instant::now(),
+            reports,
+        });
     }
+    // A completion can arrive while the remote probes are still outstanding.
+    local_activity::Snapshot::read().refresh(&mut results);
 
     on_update(ProviderUsageProgress {
         results: results.clone(),
@@ -392,10 +412,17 @@ where
     results
 }
 
+fn report_key(report: &ProviderUsage) -> &str {
+    report
+        .oauth_source_key
+        .as_deref()
+        .unwrap_or(&report.provider_name)
+}
+
 fn upsert_provider_usage(results: &mut Vec<ProviderUsage>, report: ProviderUsage) {
     if let Some(existing) = results
         .iter_mut()
-        .find(|existing| existing.provider_name == report.provider_name)
+        .find(|existing| report_key(existing) == report_key(&report))
     {
         *existing = report;
     } else {
@@ -411,117 +438,79 @@ fn sort_reports_most_recent_first(results: &mut [ProviderUsage]) {
         b.last_used_unix_secs
             .cmp(&a.last_used_unix_secs)
             .then_with(|| a.provider_name.cmp(&b.provider_name))
+            .then_with(|| report_key(a).cmp(report_key(b)))
     });
 }
 
-/// Stamp a report with last-used recency from the activity ledger: sets the
-/// sort key and appends human-readable activity details. OAuth totals
-/// are attached after fetching (including cached/error reports), so local usage
-/// never waits for the provider quota cache to expire.
-fn attach_activity(report: &mut ProviderUsage, source_key: &str) {
-    let oauth_details = source_key
-        .strip_prefix("openai:oauth:")
-        .map(|label| {
-            (
-                label,
-                crate::provider_activity::openai_oauth_usage_summary(label),
-            )
-        })
-        .or_else(|| {
-            source_key.strip_prefix("claude:oauth:").map(|label| {
-                (
-                    label,
-                    crate::provider_activity::anthropic_oauth_usage_summary(label),
-                )
-            })
-        });
-    if let Some((label, mut details)) = oauth_details {
-        details.push(("Account label".to_string(), label.to_string()));
-        // Replace rather than duplicate local values if a caller reattaches.
-        report
-            .extra_info
-            .retain(|(key, _)| !details.iter().any(|(local_key, _)| local_key == key));
-        report.extra_info.extend(details);
-    }
-    report.extra_info.retain(|(key, _)| key != "Last used");
-    if let Some(used) = crate::provider_activity::last_used_unix_secs(source_key) {
-        report.last_used_unix_secs = Some(used);
-        report.extra_info.push((
-            "Last used".to_string(),
-            crate::provider_activity::format_relative_age(used),
-        ));
-    }
+/// The historically named field is the stable activity identity, not an
+/// indication that a credential is OAuth. Never infer it from a display name.
+fn sourced(mut report: ProviderUsage, source_key: impl Into<String>) -> ProviderUsage {
+    report.oauth_source_key = Some(source_key.into());
+    report
 }
 
-fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>) -> usize {
+fn enqueue_provider_usage_tasks(
+    tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>,
+    activity: &local_activity::Snapshot,
+) -> usize {
     let mut total = 0usize;
 
     total += enqueue_anthropic_usage_tasks(tasks);
     total += enqueue_openai_usage_tasks(tasks);
-    total += enqueue_api_key_usage_tasks(tasks);
+    total += enqueue_api_key_usage_tasks(tasks, activity);
 
     if openrouter_api_key().is_some() {
         tasks.spawn(async {
-            fetch_openrouter_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "openrouter");
-                report
-            })
+            fetch_openrouter_usage_report()
+                .await
+                .map(|report| sourced(report, "openrouter"))
         });
         total += 1;
     }
 
     if auth::copilot::has_copilot_credentials() {
         tasks.spawn(async {
-            fetch_copilot_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "copilot");
-                report
-            })
+            fetch_copilot_usage_report()
+                .await
+                .map(|report| sourced(report, "copilot"))
         });
         total += 1;
     }
 
-    // Official Antigravity ACP does not expose a quota API. Never probe the
-    // legacy private endpoint or import OAuth credentials in the background.
+    total += antigravity::enqueue(tasks);
 
     if auth::gemini::has_api_key() {
         tasks.spawn(async {
-            fetch_gemini_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "gemini");
-                report
-            })
+            fetch_gemini_usage_report()
+                .await
+                .map(|report| sourced(report, "gemini"))
         });
         total += 1;
     }
 
     if auth::cursor::has_cursor_native_auth() {
         tasks.spawn(async {
-            fetch_cursor_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "cursor");
-                report
-            })
+            fetch_cursor_usage_report()
+                .await
+                .map(|report| sourced(report, "cursor"))
         });
         total += 1;
     }
 
     if crate::subscription_catalog::configured_api_key().is_some() {
         tasks.spawn(async {
-            fetch_jcode_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "jcode");
-                report
-            })
+            fetch_jcode_usage_report()
+                .await
+                .map(|report| sourced(report, "jcode"))
         });
         total += 1;
     }
 
-    total += enqueue_activity_sweeper_task(tasks);
-
     total
 }
 
-/// Source-key prefixes that already get a dedicated `/usage` report; the
-/// sweeper skips these so used-but-unreported logins (Cursor, Bedrock,
-/// Azure, jcode subscription, ...) still show recency + local spend without
-/// double-listing covered providers.
+/// Avoid generic recency-only cards for sources covered by a dedicated probe.
+/// New spend still shows immediately when that provider is not in the cache.
 fn activity_source_has_dedicated_report(source_key: &str) -> bool {
     // Dual-auth and OAuth surfaces always reported above.
     if source_key.starts_with("claude:") || source_key.starts_with("openai:") {
@@ -558,56 +547,13 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
     }
 }
 
-/// One catch-all task that reports every ledger entry without a dedicated
-/// fetcher: last-used recency plus locally tracked spend.
-fn enqueue_activity_sweeper_task(tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>) -> usize {
-    let leftover: Vec<(String, crate::provider_activity::ProviderActivityEntry)> =
-        crate::provider_activity::all_entries()
-            .into_iter()
-            .filter(|(key, _)| !activity_source_has_dedicated_report(key))
-            .collect();
-    if leftover.is_empty() {
-        return 0;
-    }
-
-    let count = leftover.len();
-    for (source_key, entry) in leftover {
-        tasks.spawn(async move {
-            let mut extra_info = Vec::new();
-            if source_key == "jcode" {
-                extra_info.push((
-                    "Inference balance".to_string(),
-                    "Unavailable: no Jcode account credential configured. Use /login jcode to load your remaining allowance.".to_string(),
-                ));
-            }
-            if let Some(spend) = entry.spend {
-                extra_info.push((
-                    "Local spend (this machine)".to_string(),
-                    format!(
-                        "${:.2} today · ${:.2} this month · ${:.2} all-time",
-                        spend.day_usd, spend.month_usd, spend.all_time_usd
-                    ),
-                ));
-            }
-            let mut report = ProviderUsage {
-                provider_name: crate::provider_activity::display_name_for_source_key(&source_key),
-                extra_info,
-                ..Default::default()
-            };
-            attach_activity(&mut report, &source_key);
-            Some(report)
-        });
-    }
-    count
-}
-
 fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>) -> usize {
     let accounts = match auth::claude::list_accounts() {
         Ok(a) if !a.is_empty() => a,
         _ => match auth::claude::load_credentials() {
             Ok(creds) if !creds.access_token.is_empty() => {
                 tasks.spawn(async move {
-                    let mut report = fetch_anthropic_usage_for_token(
+                    let report = fetch_anthropic_usage_for_token(
                         "Anthropic (Claude)".to_string(),
                         creds.access_token,
                         creds.refresh_token,
@@ -615,8 +561,7 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
                         creds.expires_at,
                     )
                     .await;
-                    attach_activity(&mut report, "claude:oauth:default");
-                    Some(report)
+                    Some(sourced(report, "claude:oauth:default"))
                 });
                 return 1;
             }
@@ -633,16 +578,8 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
             } else {
                 ""
             };
-            let email_suffix = account
-                .email
-                .as_deref()
-                .map(mask_email)
-                .map(|m| format!(" ({})", m))
-                .unwrap_or_default();
-            format!(
-                "Anthropic - {}{}{}",
-                account.label, email_suffix, active_marker
-            )
+            let name = auth::account_store::masked_account_name(account.email.as_deref());
+            format!("Anthropic - {name}{active_marker}")
         } else {
             let email_suffix = account
                 .email
@@ -655,7 +592,7 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
 
         tasks.spawn(async move {
             let source_key = format!("claude:oauth:{}", account.label);
-            let mut report = fetch_anthropic_usage_for_token(
+            let report = fetch_anthropic_usage_for_token(
                 label,
                 account.access,
                 account.refresh,
@@ -663,8 +600,7 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
                 account.expires,
             )
             .await;
-            attach_activity(&mut report, &source_key);
-            Some(report)
+            Some(sourced(report, source_key))
         });
     }
 
@@ -678,7 +614,6 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
         let account_count = accounts.len();
         for account in accounts {
             let display_name = openai_provider_display_name(
-                &account.label,
                 account.email.as_deref(),
                 account_count,
                 active_label.as_deref() == Some(&account.label),
@@ -693,10 +628,9 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
             };
             tasks.spawn(async move {
                 let source_key = format!("openai:oauth:{}", account_label);
-                let mut report =
+                let report =
                     fetch_openai_usage_for_account(display_name, creds, Some(&account_label)).await;
-                attach_activity(&mut report, &source_key);
-                Some(report)
+                Some(sourced(report, source_key))
             });
         }
         return account_count;
@@ -712,14 +646,13 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
     }
 
     tasks.spawn(async move {
-        let mut report = fetch_openai_usage_for_account(
-            openai_provider_display_name("default", None, 1, true),
+        let report = fetch_openai_usage_for_account(
+            openai_provider_display_name(None, 1, true),
             creds,
             None,
         )
         .await;
-        attach_activity(&mut report, "openai:oauth:default");
-        Some(report)
+        Some(sourced(report, "openai:oauth:default"))
     });
     1
 }
@@ -786,21 +719,18 @@ async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u
 }
 
 fn active_anthropic_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsage> {
-    let mut anthropic_reports = results
-        .iter()
-        .filter(|report| report.provider_name.starts_with("Anthropic"));
-
-    let first = anthropic_reports.next()?;
-    if !first.provider_name.contains(" - ") {
-        return Some(first);
-    }
-
+    // An API key can be the most recently used Anthropic credential, but it
+    // must never replace the active OAuth account's quota or reset state.
     results
         .iter()
-        .find(|report| {
-            report.provider_name.starts_with("Anthropic") && report.provider_name.contains(" ✦")
+        .filter(|report| match report.oauth_source_key.as_deref() {
+            Some(key) => key.starts_with("claude:oauth:"),
+            None => {
+                report.provider_name.starts_with("Anthropic (Claude)")
+                    || report.provider_name.starts_with("Anthropic - ")
+            }
         })
-        .or(Some(first))
+        .min_by_key(|report| !report.provider_name.contains(" ✦"))
 }
 
 fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsage> {
@@ -808,33 +738,28 @@ fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsag
     if accounts.is_empty() {
         return results
             .iter()
-            .find(|report| report.provider_name.starts_with("OpenAI (ChatGPT)"));
+            .find(|report| match report.oauth_source_key.as_deref() {
+                Some(key) => key == "openai:oauth:default",
+                None => report.provider_name.starts_with("OpenAI (ChatGPT)"),
+            });
     }
 
     let active_label = auth::codex::active_account_label();
-    let active_account = active_label.as_deref().and_then(|label| {
-        accounts
-            .iter()
-            .find(|account| account.label == label)
-            .or_else(|| accounts.first())
-    });
-
-    let expected_name = active_account.map(|account| {
-        openai_provider_display_name(
-            &account.label,
-            account.email.as_deref(),
-            accounts.len(),
-            accounts.len() > 1,
-        )
-    });
-
-    expected_name
+    let account = active_label
         .as_deref()
-        .and_then(|name| results.iter().find(|report| report.provider_name == name))
+        .and_then(|label| accounts.iter().find(|account| account.label == label))
+        .or_else(|| accounts.first())?;
+    let key = format!("openai:oauth:{}", account.label);
+    let expected_name =
+        openai_provider_display_name(account.email.as_deref(), accounts.len(), accounts.len() > 1);
+    results
+        .iter()
+        .find(|report| report.oauth_source_key.as_deref() == Some(&key))
+        // Direct account probes do not go through the aggregate source tagger.
         .or_else(|| {
-            results
-                .iter()
-                .find(|report| report.provider_name.starts_with("OpenAI"))
+            results.iter().find(|report| {
+                report.oauth_source_key.is_none() && report.provider_name == expected_name
+            })
         })
 }
 

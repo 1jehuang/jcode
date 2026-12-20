@@ -53,6 +53,37 @@ impl ForeignMarkerPolicy {
     }
 }
 
+/// How this server treats a reload marker written by another process.
+///
+/// `jcode.reload` is one file per runtime dir, shared by every socket. Since
+/// the daemon lock became socket-scoped, a server on a custom socket can start
+/// while the shared daemon is mid-reload, and both marker call sites below
+/// treat a pid mismatch as "stale" and delete it, erasing that daemon's
+/// in-flight `Starting` state and dropping the guard that makes clients wait
+/// while it drains, so they would send work into a daemon about to interrupt
+/// it.
+///
+/// Two production call sites consult this, and missing either leaves the hole
+/// open:
+///
+/// - `clear_reload_marker_if_stale_for_pid` during bind;
+/// - `publish_reload_socket_ready` once the accept loops are live, whose
+///   `state.pid != current_pid` branch also clears.
+///
+/// Note what is *not* restricted: a custom-socket server still reloads itself
+/// (`await_reload_signal` runs on every server), and on Unix the exec keeps
+/// the same pid, so it must still advance its own marker to `SocketReady`.
+/// Suppressing the publish outright left that marker stuck in `Starting` and
+/// the server rejecting messages until it expired. The policy is therefore by
+/// marker owner, not by socket.
+pub(super) fn reload_marker_policy(socket_path: &std::path::Path) -> ForeignMarkerPolicy {
+    if super::socket::is_shared_socket(socket_path) {
+        ForeignMarkerPolicy::MayClear
+    } else {
+        ForeignMarkerPolicy::Preserve
+    }
+}
+
 pub(super) fn clear_reload_marker_if_stale_for_pid(current_pid: u32, policy: ForeignMarkerPolicy) {
     if let Some(state) = ReloadState::load() {
         if state.phase == ReloadPhase::Starting && state.pid == current_pid {

@@ -29,7 +29,9 @@ pub(super) fn destructive_command_refusal(
     let justification = jcode_command_risk::Justification {
         text: justification.map(str::to_string),
     };
-    match jcode_command_risk::gate(&assessment, &justification) {
+    // Only the tool host can opt out, not assignments in the shell command.
+    let reflect = !jcode_env::var("JCODE_DISABLE_BASH_REFLECTION").is_ok_and(|v| v == "1");
+    match jcode_command_risk::gate_with_reflection(&assessment, &justification, reflect) {
         jcode_command_risk::GateOutcome::Allow => None,
         jcode_command_risk::GateOutcome::Deny { reason } => {
             crate::logging::warn(&format!("[bash] denied destructive command: {command}"));
