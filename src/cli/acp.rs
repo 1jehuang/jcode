@@ -1444,11 +1444,7 @@ impl AcpRuntime {
                     }
                 }
                 event @ ServerEvent::TokenUsage {
-                    input,
-                    output,
-                    cache_read_input,
-                    cache_creation_input,
-                    effective_budget,
+                    effective_budget, ..
                 } => {
                     if !outcome.acked {
                         continue;
@@ -1716,6 +1712,7 @@ fn acp_subscription(
         working_dir: Some(cwd.display().to_string()),
         selfdev: None,
         target_session_id,
+        require_live: false,
         client_instance_id: Some("acp".to_string()),
         client_has_local_history: false,
         history_base: None,
