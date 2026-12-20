@@ -9,8 +9,12 @@
 //! exercises the exact code path a real subscription session uses rather than a
 //! re-implementation of the Messages API.
 
+use crate::doctor_spend::{Call, NativeCall, Probe};
 use anyhow::{Context, anyhow, ensure};
+mod direct_usage;
+mod standalone;
 use serde::Deserialize;
+pub use standalone::*;
 
 use jcode_base::message::{ContentBlock, Message, Role, StreamEvent, ToolDefinition};
 use jcode_base::provider::Provider;
@@ -156,7 +160,8 @@ fn normalize_openai_compatible_model_id(
     model.to_string()
 }
 
-pub async fn run_live_openai_compatible_smoke(
+pub(crate) async fn openai_compatible_smoke(
+    mut probe: Probe<'_>,
     profile: OpenAiCompatibleProfile,
     api_key: &str,
     model: &str,
@@ -193,6 +198,11 @@ pub async fn run_live_openai_compatible_smoke(
     );
     let parsed: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("parse live {} smoke response", resolved.display_name))?;
+    let mut completion = direct_usage::Completion::default();
+    completion.observe(&parsed);
+    completion
+        .record(&mut probe, &resolved, api_key, model)
+        .await;
     let content = parsed
         .get("choices")
         .and_then(|choices| choices.get(0))
@@ -213,18 +223,19 @@ pub async fn run_live_openai_compatible_smoke(
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("http_status", serde_json::json!(status.as_u16()))
     .with_evidence("matched_expected_content", serde_json::json!(true));
-    for key in ["id", "model", "usage", "cost"] {
+    for key in ["id", "model"] {
         if let Some(value) = parsed.get(key) {
             stage = stage.with_evidence(key, value.clone());
         }
     }
-    Ok(stage)
+    Ok(probe.attach(completion.evidence(stage)))
 }
 
 #[cfg(test)]
 mod tests;
 
-pub async fn run_live_openai_compatible_stream_smoke(
+pub(crate) async fn openai_compatible_stream_smoke(
+    mut probe: Probe<'_>,
     profile: OpenAiCompatibleProfile,
     api_key: &str,
     model: &str,
@@ -261,65 +272,32 @@ pub async fn run_live_openai_compatible_stream_smoke(
         text.trim()
     );
 
-    let mut content = String::new();
-    let mut chunk_count = 0usize;
-    let mut finish_reason = serde_json::Value::Null;
-    let mut usage = serde_json::Value::Null;
-    for line in text.lines() {
-        let Some(data) = line.trim().strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" {
-            break;
-        }
-        if data.is_empty() {
-            continue;
-        }
-        let parsed: serde_json::Value = serde_json::from_str(data)
-            .with_context(|| format!("parse live {} stream chunk", resolved.display_name))?;
-        chunk_count += 1;
-        if let Some(reported) = parsed.get("usage").filter(|usage| !usage.is_null()) {
-            usage = reported.clone();
-        }
-        if let Some(delta) = parsed
-            .get("choices")
-            .and_then(|choices| choices.get(0))
-            .and_then(|choice| choice.get("delta"))
-            && let Some(part) = delta.get("content").and_then(|content| content.as_str())
-        {
-            content.push_str(part);
-        }
-        if let Some(reason) = parsed
-            .get("choices")
-            .and_then(|choices| choices.get(0))
-            .and_then(|choice| choice.get("finish_reason"))
-            .filter(|reason| !reason.is_null())
-        {
-            finish_reason = reason.clone();
-        }
-    }
+    let mut stream = direct_usage::Stream::default();
+    let parsed = stream.parse(&text);
+    stream
+        .completion
+        .record(&mut probe, &resolved, api_key, model)
+        .await;
+    parsed.with_context(|| format!("parse live {} stream chunk", resolved.display_name))?;
     ensure!(
-        content.contains("STREAM_TEST_OK"),
+        stream.content.contains("STREAM_TEST_OK"),
         "{} live stream smoke returned unexpected content: {:?}",
         resolved.display_name,
-        content
+        stream.content
     );
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::STREAMING_CHAT_COMPLETION,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("http_status", serde_json::json!(status.as_u16()))
-    .with_evidence("chunk_count", serde_json::json!(chunk_count))
-    .with_evidence("finish_reason", finish_reason)
+    .with_evidence("chunk_count", serde_json::json!(stream.chunks))
+    .with_evidence("finish_reason", stream.finish_reason)
     .with_evidence("matched_expected_content", serde_json::json!(true));
-    if !usage.is_null() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stream.completion.evidence(stage)))
 }
 
-pub async fn run_live_openai_compatible_tool_smoke(
+pub(crate) async fn openai_compatible_tool_smoke(
+    mut probe: Probe<'_>,
     profile: OpenAiCompatibleProfile,
     api_key: &str,
     model: &str,
@@ -381,6 +359,11 @@ pub async fn run_live_openai_compatible_tool_smoke(
             resolved.display_name
         )
     })?;
+    let mut completion = direct_usage::Completion::default();
+    completion.observe(&parsed);
+    completion
+        .record(&mut probe, &resolved, api_key, model)
+        .await;
     let tool_calls = parsed
         .get("choices")
         .and_then(|choices| choices.get(0))
@@ -439,12 +422,12 @@ pub async fn run_live_openai_compatible_tool_smoke(
             .cloned()
             .unwrap_or(serde_json::Value::Null),
     );
-    for key in ["id", "model", "usage", "cost"] {
+    for key in ["id", "model"] {
         if let Some(value) = parsed.get(key) {
             stage = stage.with_evidence(key, value.clone());
         }
     }
-    Ok(stage)
+    Ok(probe.attach(completion.evidence(stage)))
 }
 
 // ---------------------------------------------------------------------------
@@ -469,27 +452,6 @@ fn build_native_claude_provider(model: &str) -> anyhow::Result<AnthropicProvider
     Ok(provider)
 }
 
-/// Convert the provider's streamed token-usage event into the OpenAI-style
-/// `usage` evidence object the ledger/spend accounting already understands
-/// (`input_tokens`/`output_tokens`, mirrored into `prompt_tokens`/
-/// `completion_tokens`).
-fn usage_evidence(
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read: u64,
-    cache_creation: u64,
-) -> serde_json::Value {
-    serde_json::json!({
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "prompt_tokens": input_tokens,
-        "completion_tokens": output_tokens,
-        "total_tokens": input_tokens + output_tokens,
-        "cache_read_input_tokens": cache_read,
-        "cache_creation_input_tokens": cache_creation,
-    })
-}
-
 /// Outcome of consuming a native Claude stream for a single probe.
 #[derive(Default)]
 struct NativeClaudeStreamOutcome {
@@ -512,10 +474,6 @@ struct NativeClaudeStreamOutcome {
     saw_message_end: bool,
     stop_reason: Option<String>,
     tool_calls: Vec<NativeClaudeToolCall>,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read: u64,
-    cache_creation: u64,
 }
 
 #[cfg(test)]
@@ -552,18 +510,6 @@ struct NativeClaudeToolCall {
 }
 
 impl NativeClaudeStreamOutcome {
-    fn usage_evidence(&self) -> Option<serde_json::Value> {
-        if self.input_tokens == 0 && self.output_tokens == 0 {
-            return None;
-        }
-        Some(usage_evidence(
-            self.input_tokens,
-            self.output_tokens,
-            self.cache_read,
-            self.cache_creation,
-        ))
-    }
-
     /// Compact, secret-free description of what the stream produced, for failure
     /// messages (`stop_reason`, event/text/thinking counts).
     fn diagnostics(&self) -> String {
@@ -614,26 +560,45 @@ impl NativeClaudeStreamOutcome {
 /// tool-name mapping) rather than re-implementing the wire protocol, so the
 /// doctor exercises the exact code path a real session uses.
 async fn consume_native_stream(
+    probe: &mut Probe<'_>,
     provider: &dyn Provider,
     messages: &[Message],
     tools: &[ToolDefinition],
     system: &str,
     timeout: std::time::Duration,
 ) -> anyhow::Result<NativeClaudeStreamOutcome> {
-    use futures::StreamExt;
-
-    let mut stream = provider
+    let stream = provider
         .complete(messages, tools, system, None)
         .await
         .context("open native provider stream")?;
+    drain_native_events(
+        probe,
+        provider.name(),
+        stream,
+        || provider.native_result_sender(),
+        timeout,
+    )
+    .await
+}
 
-    tokio::time::timeout(timeout, async move {
+async fn drain_native_events(
+    probe: &mut Probe<'_>,
+    transport: &str,
+    mut stream: jcode_base::provider::EventStream,
+    result_sender: impl Fn() -> Option<jcode_base::provider::NativeToolResultSender>,
+    timeout: std::time::Duration,
+) -> anyhow::Result<NativeClaudeStreamOutcome> {
+    use futures::StreamExt;
+
+    let mut call = NativeCall::default();
+    let result = tokio::time::timeout(timeout, async {
         let mut outcome = NativeClaudeStreamOutcome::default();
         let mut current_tool: Option<String> = None;
         let mut pending_tools = std::collections::HashMap::<String, NativeClaudeToolCall>::new();
         while let Some(event) = stream.next().await {
             outcome.total_events += 1;
             let event = event.context("native provider stream event error")?;
+            call.observe(&event);
             let input_id = match &event {
                 StreamEvent::ToolInputDeltaFor { id, .. } | StreamEvent::ToolUseEndFor { id } => {
                     Some(id.clone())
@@ -727,8 +692,7 @@ async fn consume_native_stream(
                         input_json: input.to_string(),
                         thought_signature: None,
                     });
-                    let sender = provider
-                        .native_result_sender()
+                    let sender = result_sender()
                         .context("native provider emitted a tool call without a result bridge")?;
                     sender
                         .send(jcode_base::provider::NativeToolResult::success(
@@ -739,24 +703,11 @@ async fn consume_native_stream(
                         .await
                         .context("send native provider tool result")?;
                 }
-                StreamEvent::TokenUsage {
-                    input_tokens,
-                    output_tokens,
-                    cache_read_input_tokens,
-                    cache_creation_input_tokens,
-                } => {
-                    if let Some(value) = input_tokens {
-                        outcome.input_tokens = value;
-                    }
-                    if let Some(value) = output_tokens {
-                        outcome.output_tokens = value;
-                    }
-                    if let Some(value) = cache_read_input_tokens {
-                        outcome.cache_read = value;
-                    }
-                    if let Some(value) = cache_creation_input_tokens {
-                        outcome.cache_creation = value;
-                    }
+                StreamEvent::RetryRollback { .. } => {
+                    std::mem::take(&mut call).record(probe, transport);
+                    outcome = NativeClaudeStreamOutcome::default();
+                    current_tool = None;
+                    pending_tools.clear();
                 }
                 StreamEvent::MessageEnd { stop_reason } => {
                     outcome.saw_message_end = true;
@@ -773,8 +724,11 @@ async fn consume_native_stream(
         }
         Ok(outcome)
     })
-    .await
-    .context("native provider stream timed out")?
+    .await;
+    // Runtime complete() already wrote the provider ledger. Only aggregate
+    // its observations here, including partial usage on errors/timeouts.
+    call.record(probe, transport);
+    result.context("native provider stream timed out")?
 }
 
 /// Stage: non-streaming chat completion.
@@ -782,7 +736,8 @@ async fn consume_native_stream(
 /// The native runtime always streams, so "non-streaming" here means "a single
 /// turn that produces a coherent final answer". We assert the model returned
 /// text and reached a clean end-of-message.
-pub async fn run_live_claude_native_smoke(
+pub(crate) async fn claude_native_smoke(
+    mut probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let started = std::time::Instant::now();
@@ -799,6 +754,7 @@ pub async fn run_live_claude_native_smoke(
     }];
     let system = "You are a live provider smoke test. Answer with the exact requested token only.";
     let outcome = consume_native_stream(
+        &mut probe,
         &provider,
         &messages,
         &[],
@@ -819,17 +775,14 @@ pub async fn run_live_claude_native_smoke(
         outcome.diagnostics()
     );
 
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::NON_STREAMING_CHAT_COMPLETION,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("model", serde_json::json!(model))
     .with_evidence("matched_expected_content", serde_json::json!(true))
     .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
-    if let Some(usage) = outcome.usage_evidence() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: streaming chat completion.
@@ -837,7 +790,8 @@ pub async fn run_live_claude_native_smoke(
 /// Asserts the runtime delivered the answer incrementally (multiple text
 /// deltas) rather than as a single blob, which is the property the streaming
 /// checkpoint exists to guard.
-pub async fn run_live_claude_native_stream_smoke(
+pub(crate) async fn claude_native_stream_smoke(
+    mut probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let started = std::time::Instant::now();
@@ -869,6 +823,7 @@ pub async fn run_live_claude_native_stream_smoke(
     while attempts < MAX_ATTEMPTS {
         attempts += 1;
         let candidate = consume_native_stream(
+            &mut probe,
             &provider,
             &messages,
             &[],
@@ -908,7 +863,7 @@ pub async fn run_live_claude_native_stream_smoke(
         outcome.diagnostics()
     );
 
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::STREAMING_CHAT_COMPLETION,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
@@ -922,10 +877,7 @@ pub async fn run_live_claude_native_stream_smoke(
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
     .with_evidence("matched_expected_content", serde_json::json!(true))
     .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
-    if let Some(usage) = outcome.usage_evidence() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: tool-call parse + execution loop + result follow-up.
@@ -939,7 +891,8 @@ pub async fn run_live_claude_native_stream_smoke(
 /// `tool_execution_loop`, `tool_result_followup`, and `real_jcode_tool_smoke`
 /// checkpoints (mirroring how the OpenAI-compatible tool probe derives all
 /// four from one exchange).
-pub async fn run_live_claude_native_tool_smoke(
+pub(crate) async fn claude_native_tool_smoke(
+    mut probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let started = std::time::Instant::now();
@@ -978,6 +931,7 @@ pub async fn run_live_claude_native_tool_smoke(
     }];
 
     let first = consume_native_stream(
+        &mut probe,
         &provider,
         &first_turn,
         &tools,
@@ -1041,6 +995,7 @@ pub async fn run_live_claude_native_tool_smoke(
     });
 
     let second = consume_native_stream(
+        &mut probe,
         &provider,
         &followup,
         &tools,
@@ -1059,11 +1014,7 @@ pub async fn run_live_claude_native_tool_smoke(
         jcode_base::util::truncate_str(second.text.trim(), 200)
     );
 
-    // Total usage spans both turns so spend accounting reflects the full
-    // round-trip.
-    let total_input = first.input_tokens + second.input_tokens;
-    let total_output = first.output_tokens + second.output_tokens;
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::TOOL_CALL_PARSE,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
@@ -1071,10 +1022,7 @@ pub async fn run_live_claude_native_tool_smoke(
     .with_evidence("tool_name", serde_json::json!(tool_call.name))
     .with_evidence("tool_arguments", parsed_arguments)
     .with_evidence("followup_consumed_result", serde_json::json!(true));
-    if total_input != 0 || total_output != 0 {
-        stage = stage.with_evidence("usage", usage_evidence(total_input, total_output, 0, 0));
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: reasoning capability (observe-only).
@@ -1082,11 +1030,12 @@ pub async fn run_live_claude_native_tool_smoke(
 /// Delegates to the shared [`run_live_native_provider_reasoning_smoke`] so the
 /// native Claude runtime records whether the model streamed reasoning text
 /// (extended thinking) or hid it behind an opaque signal.
-pub async fn run_live_claude_native_reasoning_smoke(
+pub(crate) async fn claude_native_reasoning_smoke(
+    probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let provider = build_native_claude_provider(model)?;
-    run_live_native_provider_reasoning_smoke(&provider, model, "Claude").await
+    native_provider_reasoning_smoke(probe, &provider, model, "Claude").await
 }
 
 // === Native Antigravity probes ============================================
@@ -1109,7 +1058,8 @@ fn build_native_antigravity_provider(model: &str) -> anyhow::Result<AntigravityP
 }
 
 /// Stage: non-streaming chat completion (a single coherent final answer).
-pub async fn run_live_antigravity_native_smoke(
+pub(crate) async fn antigravity_native_smoke(
+    mut probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let started = std::time::Instant::now();
@@ -1126,6 +1076,7 @@ pub async fn run_live_antigravity_native_smoke(
     }];
     let system = "You are a live provider smoke test. Answer with the exact requested token only.";
     let outcome = consume_native_stream(
+        &mut probe,
         &provider,
         &messages,
         &[],
@@ -1146,24 +1097,22 @@ pub async fn run_live_antigravity_native_smoke(
         outcome.diagnostics()
     );
 
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::NON_STREAMING_CHAT_COMPLETION,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("model", serde_json::json!(model))
     .with_evidence("matched_expected_content", serde_json::json!(true))
     .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
-    if let Some(usage) = outcome.usage_evidence() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: streaming chat completion.
 ///
 /// The Antigravity runtime streams SSE responses from `streamGenerateContent`
 /// and emits live thinking/text deltas as chunks arrive.
-pub async fn run_live_antigravity_native_stream_smoke(
+pub(crate) async fn antigravity_native_stream_smoke(
+    mut probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let started = std::time::Instant::now();
@@ -1191,6 +1140,7 @@ pub async fn run_live_antigravity_native_stream_smoke(
     while attempts < MAX_ATTEMPTS {
         attempts += 1;
         let candidate = consume_native_stream(
+            &mut probe,
             &provider,
             &messages,
             &[],
@@ -1230,7 +1180,7 @@ pub async fn run_live_antigravity_native_stream_smoke(
         outcome.diagnostics()
     );
 
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::STREAMING_CHAT_COMPLETION,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
@@ -1240,10 +1190,7 @@ pub async fn run_live_antigravity_native_stream_smoke(
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
     .with_evidence("matched_expected_content", serde_json::json!(true))
     .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
-    if let Some(usage) = outcome.usage_evidence() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: tool-call parse + execution loop + result follow-up.
@@ -1258,11 +1205,12 @@ pub async fn run_live_antigravity_native_stream_smoke(
 /// position N"` field failure (a single round-trip cannot). Evidence for the
 /// `tool_call_parse`, `tool_execution_loop`, `tool_result_followup`, and
 /// `real_jcode_tool_smoke` checkpoints.
-pub async fn run_live_antigravity_native_tool_smoke(
+pub(crate) async fn antigravity_native_tool_smoke(
+    probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let provider = build_native_antigravity_provider(model)?;
-    run_live_native_provider_tool_smoke(&provider, model, "Antigravity").await
+    native_provider_tool_smoke(probe, &provider, model, "Antigravity").await
 }
 
 /// Stage: reasoning capability (observe-only).
@@ -1270,11 +1218,12 @@ pub async fn run_live_antigravity_native_tool_smoke(
 /// Delegates to the shared [`run_live_native_provider_reasoning_smoke`] so
 /// Antigravity records whether the resolved model streams reasoning thought
 /// summaries (`ThinkingDelta`) or hides reasoning behind an opaque signal.
-pub async fn run_live_antigravity_native_reasoning_smoke(
+pub(crate) async fn antigravity_native_reasoning_smoke(
+    probe: Probe<'_>,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
     let provider = build_native_antigravity_provider(model)?;
-    run_live_native_provider_reasoning_smoke(&provider, model, "Antigravity").await
+    native_provider_reasoning_smoke(probe, &provider, model, "Antigravity").await
 }
 
 // === Generic native-runtime probes ========================================
@@ -1294,7 +1243,8 @@ pub async fn run_live_antigravity_native_reasoning_smoke(
 /// "Non-streaming" means a single turn that produces a coherent final answer;
 /// every native runtime streams under the hood, so we assert the runtime
 /// returned the expected token and reached a clean end-of-message.
-pub async fn run_live_native_provider_smoke(
+pub(crate) async fn native_provider_smoke(
+    mut probe: Probe<'_>,
     provider: &dyn Provider,
     model: &str,
     label: &str,
@@ -1312,6 +1262,7 @@ pub async fn run_live_native_provider_smoke(
     }];
     let system = "You are a live provider smoke test. Answer with the exact requested token only.";
     let outcome = consume_native_stream(
+        &mut probe,
         provider,
         &messages,
         &[],
@@ -1332,17 +1283,14 @@ pub async fn run_live_native_provider_smoke(
         outcome.diagnostics()
     );
 
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::NON_STREAMING_CHAT_COMPLETION,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
     .with_evidence("model", serde_json::json!(model))
     .with_evidence("matched_expected_content", serde_json::json!(true))
     .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
-    if let Some(usage) = outcome.usage_evidence() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: streaming chat completion against an arbitrary native provider.
@@ -1350,7 +1298,8 @@ pub async fn run_live_native_provider_smoke(
 /// Some native runtimes deliver a single coalesced response that jcode re-emits
 /// as one or more text deltas, so we assert the runtime produced streamed text
 /// and a clean end-of-message rather than requiring a high delta count.
-pub async fn run_live_native_provider_stream_smoke(
+pub(crate) async fn native_provider_stream_smoke(
+    mut probe: Probe<'_>,
     provider: &dyn Provider,
     model: &str,
     label: &str,
@@ -1379,6 +1328,7 @@ pub async fn run_live_native_provider_stream_smoke(
     while attempts < MAX_ATTEMPTS {
         attempts += 1;
         let candidate = consume_native_stream(
+            &mut probe,
             provider,
             &messages,
             &[],
@@ -1418,7 +1368,7 @@ pub async fn run_live_native_provider_stream_smoke(
         outcome.diagnostics()
     );
 
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::STREAMING_CHAT_COMPLETION,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
@@ -1428,10 +1378,7 @@ pub async fn run_live_native_provider_stream_smoke(
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
     .with_evidence("matched_expected_content", serde_json::json!(true))
     .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
-    if let Some(usage) = outcome.usage_evidence() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: reasoning capability (observe-only).
@@ -1451,7 +1398,8 @@ pub async fn run_live_native_provider_stream_smoke(
 /// plus a coherent answer); it never hard-fails just because reasoning was
 /// hidden or absent. The classification is recorded as the `reasoning_capability`
 /// evidence. Expected-to-reason gating (a capability list) can layer on later.
-pub async fn run_live_native_provider_reasoning_smoke(
+pub(crate) async fn native_provider_reasoning_smoke(
+    mut probe: Probe<'_>,
     provider: &dyn Provider,
     model: &str,
     label: &str,
@@ -1480,6 +1428,7 @@ pub async fn run_live_native_provider_reasoning_smoke(
                   finish with the required REASON_TEST_ANSWER=<number> line.";
 
     let outcome = consume_native_stream(
+        &mut probe,
         provider,
         &messages,
         &[],
@@ -1510,7 +1459,7 @@ pub async fn run_live_native_provider_reasoning_smoke(
     );
 
     let classification = outcome.reasoning_capability();
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::REASONING_CAPABILITY,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
@@ -1530,10 +1479,7 @@ pub async fn run_live_native_provider_reasoning_smoke(
     )
     .with_evidence("total_events", serde_json::json!(outcome.total_events))
     .with_evidence("stop_reason", serde_json::json!(outcome.stop_reason));
-    if let Some(usage) = outcome.usage_evidence() {
-        stage = stage.with_evidence("usage", usage);
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 /// Stage: tool-call parse + execution loop + result follow-up against an
@@ -1565,7 +1511,8 @@ pub async fn run_live_native_provider_reasoning_smoke(
 ///    sequential loop in phase 2. Records `parallel_tool_calls: "verified"` when
 ///    the model emitted >=2 calls in one turn and the follow-up was accepted, or
 ///    `"skipped"` when the model only emitted one (best-effort, never a fail).
-pub async fn run_live_native_provider_tool_smoke(
+pub(crate) async fn native_provider_tool_smoke(
+    mut probe: Probe<'_>,
     provider: &dyn Provider,
     model: &str,
     label: &str,
@@ -1601,6 +1548,7 @@ pub async fn run_live_native_provider_tool_smoke(
     }];
 
     let first = consume_native_stream(
+        &mut probe,
         provider,
         &first_turn,
         &tools,
@@ -1639,6 +1587,7 @@ pub async fn run_live_native_provider_tool_smoke(
     ));
 
     let second = consume_native_stream(
+        &mut probe,
         provider,
         &history,
         &tools,
@@ -1668,8 +1617,6 @@ pub async fn run_live_native_provider_tool_smoke(
     // `consume_native_stream` below surfaces the regression. If the model never
     // makes a second tool call (common for providers that emit no signatures at
     // all), the phase records `multi_tool_replay: "skipped"` rather than failing.
-    let mut total_input = first.input_tokens + second.input_tokens;
-    let mut total_output = first.output_tokens + second.output_tokens;
     let mut multi_tool_replay = "skipped";
     let mut signatures_present: Vec<bool> = Vec::new();
 
@@ -1712,6 +1659,7 @@ pub async fn run_live_native_provider_tool_smoke(
             .count();
 
         let turn = consume_native_stream(
+            &mut probe,
             provider,
             &convo,
             &tools,
@@ -1726,8 +1674,6 @@ pub async fn run_live_native_provider_tool_smoke(
                  functionCall signature fails here when an earlier thought_signature is dropped)"
             )
         })?;
-        total_input += turn.input_tokens;
-        total_output += turn.output_tokens;
         if prior_calls >= 2 {
             multi_tool_replay = "verified";
         }
@@ -1762,6 +1708,7 @@ pub async fn run_live_native_provider_tool_smoke(
     let mut parallel_tool_calls = "skipped";
     let mut parallel_call_count = 0usize;
     let parallel_turn = consume_native_stream(
+        &mut probe,
         provider,
         &[Message {
             role: Role::User,
@@ -1782,8 +1729,6 @@ pub async fn run_live_native_provider_tool_smoke(
         std::time::Duration::from_secs(120),
     )
     .await?;
-    total_input += parallel_turn.input_tokens;
-    total_output += parallel_turn.output_tokens;
 
     if parallel_turn.tool_calls.len() >= 2 {
         parallel_call_count = parallel_turn.tool_calls.len();
@@ -1809,6 +1754,7 @@ pub async fn run_live_native_provider_tool_smoke(
             results,
         ];
         let parallel_followup = consume_native_stream(
+            &mut probe,
             provider,
             &convo,
             &tools,
@@ -1823,8 +1769,6 @@ pub async fn run_live_native_provider_tool_smoke(
                  accept parallel tool calls in a single message fails here)"
             )
         })?;
-        total_input += parallel_followup.input_tokens;
-        total_output += parallel_followup.output_tokens;
         ensure!(
             parallel_followup.saw_message_end,
             "native {label} parallel tool-call follow-up ended without a message_end event ({})",
@@ -1833,7 +1777,7 @@ pub async fn run_live_native_provider_tool_smoke(
         parallel_tool_calls = "verified";
     }
 
-    let mut stage = jcode_base::live_tests::LiveVerificationStage::passed(
+    let stage = jcode_base::live_tests::LiveVerificationStage::passed(
         jcode_base::live_tests::checkpoints::TOOL_CALL_PARSE,
     )
     .with_duration_ms(started.elapsed().as_millis() as u64)
@@ -1859,10 +1803,7 @@ pub async fn run_live_native_provider_tool_smoke(
         serde_json::json!(parallel_call_count),
     )
     .with_evidence("followup_consumed_result", serde_json::json!(true));
-    if total_input != 0 || total_output != 0 {
-        stage = stage.with_evidence("usage", usage_evidence(total_input, total_output, 0, 0));
-    }
-    Ok(stage)
+    Ok(probe.attach(stage))
 }
 
 #[path = "live_provider_probes_tool_replay.rs"]

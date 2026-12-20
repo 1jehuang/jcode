@@ -28,6 +28,10 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) jarvis: bool,
 
+    /// Preserve /jarvis scope when the terminal re-execs to resume a session.
+    #[arg(long, global = true, hide = true, requires = "jarvis")]
+    pub(crate) jarvis_session_only: bool,
+
     /// Experimental continuous microphone capture with actionable-speech gating
     #[arg(long, global = true)]
     pub(crate) jarvis_always_on: bool,
@@ -214,6 +218,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Set the reasoning effort for this run (overrides a resumed session)
+        #[arg(long, visible_alias = "reasoning-effort", value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -221,6 +229,10 @@ pub(crate) enum Command {
         /// Emit newline-delimited JSON events while the response streams
         #[arg(long, conflicts_with = "json")]
         ndjson: bool,
+
+        /// Attach a local video for a video-capable model (repeatable, 16 MiB per file)
+        #[arg(long, value_name = "PATH")]
+        video: Vec<std::path::PathBuf>,
 
         /// The message to send
         message: String,
@@ -671,6 +683,10 @@ pub(crate) enum Command {
     /// Show a live macOS menu bar indicator with running/streaming session counts
     #[command(alias = "menu-bar", alias = "statusbar")]
     Menubar {
+        /// Start the configured helper if missing, then exit (bundled Desktop).
+        #[arg(long, hide = true, conflicts_with_all = ["once", "json"])]
+        ensure: bool,
+
         /// Print the current counts once as text and exit (no menu bar item)
         #[arg(long)]
         once: bool,
@@ -702,6 +718,10 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
+
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
 
         /// Require a serverless relay with native history and explicit Stop support.
         /// Older companions reject this flag before opening an unsafe relay.

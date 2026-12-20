@@ -112,6 +112,34 @@ fn tools_for_respects_fingerprint() {
 }
 
 #[test]
+fn only_recent_matching_shared_stdio_catalogs_defer_process_startup() {
+    let mut cache = McpSchemaCache::default();
+    let mut config = cfg("server", &["one"]);
+    assert!(!cache.can_defer("s", &config));
+    cache.update("s", &config, vec![]);
+    assert!(
+        cache.can_defer("s", &config),
+        "an empty catalog is a real result"
+    );
+    assert!(!cache.can_defer("s", &cfg("server", &["two"])));
+    let entry = Arc::make_mut(Arc::make_mut(&mut cache.servers).get_mut("s").unwrap());
+    entry.verified_at = Some(SystemTime::now() - REFRESH_AFTER - Duration::from_secs(1));
+    assert!(!cache.can_defer("s", &config));
+    assert!(
+        cache.tools_for("s", &config).is_some(),
+        "keep advertising while refreshing"
+    );
+    assert!(cache.update("s", &config, vec![]));
+    assert!(cache.can_defer("s", &config));
+    config.shared = false;
+    cache.update("s", &config, vec![tool("stateful")]);
+    assert!(!cache.can_defer("s", &config));
+    let remote = serde_json::from_value(json!({"url":"https://example.invalid/"})).unwrap();
+    cache.update("s", &remote, vec![tool("remote")]);
+    assert!(!cache.can_defer("s", &remote));
+}
+
+#[test]
 fn update_reports_change_only_on_diff() {
     let mut cache = McpSchemaCache::default();
     let config = cfg("node", &["s.js"]);
