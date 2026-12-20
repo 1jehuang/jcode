@@ -977,6 +977,9 @@ async fn assert_history_service_tier_and_pdf_capability(
 #[path = "client_state_tests/model_catalog.rs"]
 mod model_catalog;
 
+#[path = "client_state_tests/hosted_identity.rs"]
+mod hosted_identity;
+
 struct ReloadHistoryEnvGuard {
     prev_home: Option<std::ffi::OsString>,
     prev_runtime: Option<std::ffi::OsString>,

@@ -559,8 +559,8 @@ impl SharedMcpPool {
                     Some((owner, cwd)) => (Some(owner), cwd),
                     None => (None, None),
                 };
-                let result =
-                    McpClient::connect_for_session(name.clone(), &config, cwd, owner).await;
+                // Shared stdio servers may attach to a compatible daemon's child.
+                let result = McpClient::connect_pooled(name.clone(), &config, cwd, owner).await;
                 let channel = match &result {
                     Ok(client) => client.handle().is_channel_server(),
                     Err(error) => error.is::<super::client::ChannelConnectionFailure>(),
@@ -730,6 +730,30 @@ mod tests {
         };
 
         assert!(Arc::ptr_eq(&first_notify, &second_notify));
+    }
+
+    #[tokio::test]
+    async fn cancelling_connection_leader_wakes_waiters_and_releases_slot() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let ConnectAttempt::Leader(notify) = pool.begin_connect("slow").await else {
+            panic!("first call must lead");
+        };
+        let guard = super::LeaderGuard {
+            name: "slow".into(),
+            connecting: pool.connecting.clone(),
+            notify: Some(notify.clone()),
+        };
+        let waiting = pool.wait_for_connect("slow", &notify);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap();
+        assert!(matches!(
+            pool.begin_connect("slow").await,
+            ConnectAttempt::Leader(_)
+        ));
     }
 
     #[tokio::test]

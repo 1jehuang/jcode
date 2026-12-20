@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("verifier", ROOT / "scripts/verify_public_release.py")
@@ -42,6 +43,84 @@ class PublicReleaseTests(unittest.TestCase):
 
     def verify(self):
         verifier.verify_downloads(self.directory, self.names, TAG, SHA)
+
+    def files(self):
+        return {name: (self.directory / name).read_bytes() for name in self.names}
+
+    def run_cli(self, snapshots, downloads, *options):
+        self.stages = []
+
+        def download(cmd, check):
+            stage = Path(cmd[cmd.index("--dir") + 1])
+            self.assertFalse(any(stage.iterdir()))
+            self.assertFalse(any(p.exists() for p in self.stages))
+            files = downloads[len(self.stages)]
+            self.stages.append(stage)
+            for name, content in files.items():
+                (stage / name).write_bytes(content)
+            return verifier.subprocess.CompletedProcess(cmd, 0 if files else 1)
+
+        with (mock.patch("sys.argv", ["verify", TAG, "--sha", SHA, *options]),
+              mock.patch.object(verifier, "fetch_release_metadata", side_effect=snapshots),
+              mock.patch.object(verifier.subprocess, "run", side_effect=download),
+              mock.patch.object(verifier.time, "sleep"), mock.patch("builtins.print")):
+            verifier.main()
+        self.assertEqual(len(self.stages), len(downloads))
+        self.assertFalse(any(p.exists() for p in self.stages))
+
+    def test_download_ahead_of_metadata_restarts_cleanly_and_keeps_only_verified_files(self):
+        early, final = metadata(), metadata()
+        early["assets"] = [a for a in early["assets"] if a["name"] != verifier.FREEBSD]
+        destination = self.directory / "kept"
+        files = self.files()
+        # Both API reads still lag gh's download of FreeBSD and the new manifest.
+        self.run_cli([early, early, final, final], [files, files],
+                     "--allow-missing", "freebsd-x86_64", "--directory", str(destination))
+        self.assertEqual({p.name: p.read_bytes() for p in destination.iterdir()}, files)
+        with self.assertRaises(FileExistsError):
+            self.run_cli([], [], "--directory", str(destination))
+
+    def test_replaced_manifest_with_same_name_retries_even_if_download_failed(self):
+        previous, current = metadata(), metadata()
+        next(a for a in previous["assets"] if a["name"] == "SHA256SUMS")["id"] = 42
+        for first in (self.files(), {}):
+            with self.subTest(download_failed=not first):
+                self.run_cli([previous, current, current, current], [first, self.files()])
+
+    def test_manifest_lag_must_converge_for_final_verification(self):
+        stale = self.files()
+        stale["SHA256SUMS"] = b"".join(line for line in stale["SHA256SUMS"].splitlines(True)
+                                       if verifier.FREEBSD.encode() not in line)
+        self.run_cli([metadata()] * 4, [stale, self.files()])
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            self.run_cli([metadata()] * (2 * verifier.ATTEMPTS), [stale] * verifier.ATTEMPTS)
+        self.assertEqual(len(self.stages), verifier.ATTEMPTS)
+        self.assertFalse(any(p.exists() for p in self.stages))
+        destination = self.directory / "pending"
+        self.run_cli([metadata()] * 2, [stale], "--allow-missing", "freebsd-x86_64",
+                     "--directory", str(destination))
+        self.assertEqual({p.name for p in destination.iterdir()}, self.names - {verifier.FREEBSD})
+
+    def test_missing_freebsd_or_manifest_never_passes_final_verification(self):
+        for name in (verifier.FREEBSD, "SHA256SUMS"):
+            with self.subTest(name=name):
+                incomplete = metadata()
+                incomplete["assets"] = [a for a in incomplete["assets"] if a["name"] != name]
+                self.run_cli([incomplete, metadata(), metadata()], [self.files()])
+                with self.assertRaisesRegex(ValueError, "Missing required"):
+                    self.run_cli([incomplete] * verifier.ATTEMPTS, [])
+
+    def test_stable_corruption_or_unlisted_download_fails_without_retry(self):
+        files = self.files()
+        (self.directory / "release-provenance.json").write_text("{}")
+        self.write_checksums()
+        for message, bad in (("Checksum mismatch", {**files, verifier.FREEBSD: b"bad"}),
+                             ("provenance", self.files()),
+                             ("unexpected file", {**files, "unlisted": b"bad"})):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.run_cli([metadata()] * 2, [bad], "--allow-missing", "freebsd-x86_64")
+        with self.assertRaises(verifier.subprocess.CalledProcessError):
+            self.run_cli([metadata()] * 2, [{}])
 
     def test_complete_release_passes(self):
         self.verify()
@@ -147,6 +226,7 @@ class PublicReleaseTests(unittest.TestCase):
         path = self.directory / "SHA256SUMS"
         original = path.read_text()
         for content in ("", original.splitlines()[0] + "\n", original + original.splitlines()[0] + "\n",
+                        original + "a" * 64 + "  SHA256SUMS\n",
                         original + "a" * 64 + "  ../unsafe\n", original + "invalid\n"):
             with self.subTest(content=content[:80]):
                 path.write_text(content)

@@ -468,9 +468,7 @@ done
         &Arc::new(RwLock::new(HashMap::new())),
         &queues,
         false,
-        None,
-        None,
-        None,
+        Default::default(),
         None,
         Some(Arc::new(crate::mcp::SharedMcpPool::new(
             crate::mcp::McpConfig::default(),

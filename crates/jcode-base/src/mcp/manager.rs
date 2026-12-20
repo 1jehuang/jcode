@@ -29,6 +29,8 @@ type ChannelCatalogInstaller = Arc<
         + Send
         + Sync,
 >;
+type LazyCatalogObserver =
+    Box<dyn Fn(String, Vec<McpToolDef>) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct McpManagerMemoryProfile {
@@ -56,6 +58,7 @@ pub struct McpManager {
     /// background startup and a manual connect from spawning two processes for
     /// the same session server at the same time.
     connecting: OwnedConnecting,
+    lazy_catalog_observer: Option<LazyCatalogObserver>,
     config: McpConfig,
     channel_catalog_installer: Option<ChannelCatalogInstaller>,
     session_id: Option<String>,
@@ -128,6 +131,7 @@ impl McpManager {
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
+            lazy_catalog_observer: None,
             config: McpConfig::load_for_dir(project_dir.as_deref()),
             channel_catalog_installer: None,
             session_id: None,
@@ -153,6 +157,7 @@ impl McpManager {
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
+            lazy_catalog_observer: None,
             config: McpConfig::load_for_dir(project_dir.as_deref()),
             channel_catalog_installer: None,
             session_id: Some(session_id),
@@ -167,6 +172,7 @@ impl McpManager {
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
+            lazy_catalog_observer: None,
             config: McpConfig::load_for_dir(project_dir.as_deref()),
             channel_catalog_installer: None,
             session_id: Some(session_id),
@@ -181,6 +187,7 @@ impl McpManager {
             pool_handles: RwLock::new(HashMap::new()),
             owned_clients: RwLock::new(HashMap::new()),
             connecting: Arc::new(Mutex::new(HashMap::new())),
+            lazy_catalog_observer: None,
             config,
             channel_catalog_installer: None,
             session_id: None,
@@ -191,6 +198,11 @@ impl McpManager {
     /// Whether this manager has a shared pool available
     pub fn is_shared(&self) -> bool {
         self.pool.is_some()
+    }
+
+    /// Install a non-owning registry callback for proxy-initiated connections.
+    pub fn on_lazy_connect(&mut self, observer: LazyCatalogObserver) {
+        self.lazy_catalog_observer = Some(observer);
     }
 
     /// Connect to all configured servers.
@@ -388,6 +400,18 @@ impl McpManager {
         }
     }
 
+    /// A cached channel must not let later sessions defer their connection.
+    pub(super) async fn is_channel_server(&self, server: &str) -> bool {
+        if let Some(client) = self.owned_clients.read().await.get(server) {
+            return client.handle().is_channel_server();
+        }
+        self.pool_handles
+            .read()
+            .await
+            .get(server)
+            .is_some_and(McpHandle::is_channel_server)
+    }
+
     /// Release channel notifications only after the caller installed reply tools.
     pub async fn activate_channel(&self, server: &str) {
         if let Some(client) = self.owned_clients.read().await.get(server) {
@@ -469,9 +493,12 @@ impl McpManager {
     pub async fn searchable_tools(&self) -> Vec<(String, McpToolDef)> {
         let mut tools: BTreeMap<(String, String), McpToolDef> = BTreeMap::new();
         let schema_cache = super::McpSchemaCache::load();
+        let connected = self.connected_servers().await;
 
         for (server, config) in &self.config.servers {
-            if !config.is_enabled() {
+            // A live list replaces the entire cached catalog, including when
+            // the server has removed every tool since last discovery.
+            if !config.is_enabled() || connected.contains(server) {
                 continue;
             }
             if let Some(cached) = schema_cache.tools_for(server, config) {
@@ -534,6 +561,19 @@ impl McpManager {
             let connect = self.connect(server, &config);
             match tokio::time::timeout(CONNECT_ON_CALL_TIMEOUT, connect).await {
                 Ok(Ok(())) => {
+                    if config.is_enabled()
+                        && config.shared
+                        && config.is_stdio()
+                        && let Some(tools) = self.server_tools(server).await
+                    {
+                        let channel = self.is_channel_server(server).await;
+                        super::McpSchemaCache::sync_server_with_channel(
+                            server, &config, &tools, channel,
+                        );
+                        if let Some(observer) = &self.lazy_catalog_observer {
+                            observer(server.to_owned(), tools).await;
+                        }
+                    }
                     // Retry once now that we should be connected.
                     {
                         let handles = self.pool_handles.read().await;
