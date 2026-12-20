@@ -29,11 +29,11 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn sessions_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("JCODE_HOME")
+    let home = jcode_env::var_os("JCODE_HOME")
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
+            jcode_env::var_os("HOME")
+                .or_else(|| jcode_env::var_os("USERPROFILE"))
                 .map(|home| PathBuf::from(home).join(".jcode"))
         })?;
     Some(home.join("sessions"))

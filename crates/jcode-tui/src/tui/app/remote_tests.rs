@@ -63,7 +63,7 @@ fn ensure_test_jcode_home_if_unset() {
 
     static TEST_HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
 
-    if std::env::var_os("JCODE_HOME").is_some() {
+    if jcode_env::var_os("JCODE_HOME").is_some() {
         return;
     }
 
@@ -135,7 +135,7 @@ fn reload_handoff_inactive_without_flag_or_marker() {
     // leak into the assertion.
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     let inactive = !reconnect::reload_handoff_active(&RemoteRunState::default());
@@ -741,7 +741,7 @@ fn process_remote_followups_pauses_auto_reload_after_repeated_attempts() {
 fn handle_post_connect_dispatches_reload_followup_even_if_history_snapshot_looks_busy() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_reload_busy_snapshot";
@@ -853,10 +853,8 @@ fn handle_server_event_applies_remote_memory_activity_snapshot() {
     crate::memory::clear_activity();
 }
 
-/// Reproduces the "stuck on loading session…" bug and verifies the watchdog
-/// recovers it: a remote connection that never receives the bootstrap History
-/// event (so `has_loaded_history()` stays false) must re-request `GetHistory`
-/// once it has waited past the recovery delay, instead of staying stuck forever.
+/// Exercise the real tick: previously the unloaded-history gate returned
+/// before the watchdog could ever request recovery on a stuck connection.
 #[test]
 fn remote_history_watchdog_rerequests_history_when_stuck() {
     use std::time::{Duration, Instant};
@@ -879,19 +877,18 @@ fn remote_history_watchdog_rerequests_history_when_stuck() {
         let mut reader = tokio::io::BufReader::new(reader);
 
         // First tick simply starts tracking the wait; no re-request yet.
-        let first = super::recover_stuck_remote_history(&mut app, &mut remote).await;
-        assert!(!first, "first observation should only arm the watchdog");
+        super::handle_tick(&mut app, &mut remote).await;
         assert!(app.remote_history_wait_started.is_some());
         assert_eq!(app.remote_history_recovery_attempts, 0);
 
         // Simulate the connection having been stuck past the recovery delay.
         app.remote_history_wait_started = Instant::now().checked_sub(Duration::from_secs(60));
 
-        let redraw = super::recover_stuck_remote_history(&mut app, &mut remote).await;
-        reader
-            .read_line(&mut line)
+        let redraw = super::handle_tick(&mut app, &mut remote).await;
+        tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
             .await
-            .expect("history re-request should be readable by peer");
+            .expect("tick must reach watchdog before returning")
+            .unwrap();
         (redraw, app.remote_history_recovery_attempts)
     });
 
@@ -942,8 +939,7 @@ fn remote_history_watchdog_does_not_rerequest_while_frame_is_arriving() {
         );
         assert!(remote.has_buffered_inbound_frame());
 
-        let redraw = super::recover_stuck_remote_history(&mut app, &mut remote).await;
-        assert!(!redraw, "in-flight history should not trigger recovery");
+        super::handle_tick(&mut app, &mut remote).await;
         assert_eq!(app.remote_history_recovery_attempts, 0);
 
         let mut line = String::new();
@@ -1219,6 +1215,9 @@ fn remote_embedded_known_slash_commands_are_sent_as_prompt_text() {
 include!("remote_tests/swarm_delivery.rs");
 
 include!("remote_tests/recall_cancellation.rs");
+
+#[path = "remote_tests/history_bootstrap.rs"]
+mod history_bootstrap;
 
 #[path = "remote_tests_additional_tests.rs"]
 mod additional_reload_handoff_active_when_server_flag_is_set;

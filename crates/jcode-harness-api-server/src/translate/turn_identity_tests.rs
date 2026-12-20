@@ -14,6 +14,56 @@ fn bridge() -> BridgeState {
 }
 
 #[test]
+fn token_usage_respects_turn_fences_and_repeat_bootstraps() {
+    let mut state = bridge();
+    let tokens = json!({"type":"tokens", "input":3, "output":4});
+    let request = json!({"type":"kv_cache_request"});
+    let done = json!({"type":"done", "id":0});
+    state.legacy_event_to_api(&started("runtime", 1));
+    state.legacy_event_to_api(&scoped("runtime", 1, tokens.clone()));
+    state.legacy_event_to_api(&scoped("runtime", 1, request.clone()));
+
+    // A different turn cannot inherit even an unresolved fallback.
+    state.legacy_event_to_api(&started("runtime", 2));
+    state.legacy_event_to_api(&scoped("runtime", 2, request.clone()));
+    let frames = state.legacy_event_to_api(&scoped("runtime", 2, done.clone()));
+    assert_eq!(frames.len(), 1);
+    assert!(matches!(frames[0].event, ApiEvent::TurnDone { .. }));
+
+    state.legacy_event_to_api(&started("runtime", 3));
+    state.legacy_event_to_api(&scoped("runtime", 3, tokens.clone()));
+    state.legacy_event_to_api(&scoped("runtime", 3, request.clone()));
+    state.legacy_event_to_api(&started("runtime", 3));
+    state.legacy_event_to_api(&json!({"type":"turn_state", "session_id":"session",
+        "runtime_generation":"runtime", "turn_id":3, "latest_turn_id":3}));
+    assert!(state.legacy_event_to_api(&tokens).is_empty());
+    assert!(
+        state
+            .legacy_event_to_api(&scoped("runtime", 1, tokens.clone()))
+            .is_empty()
+    );
+    let frames = state.legacy_event_to_api(&scoped("runtime", 3, done.clone()));
+    assert_eq!(frames.len(), 2);
+    assert!(matches!(
+        frames[0].event,
+        ApiEvent::TokenUsage {
+            pricing: Some(jcode_harness_api::UsagePricingStatus::Partial),
+            ..
+        }
+    ));
+    assert!(matches!(frames[1].event, ApiEvent::TurnDone { .. }));
+
+    // Nor may a bare request or rollback invalidate current scoped usage.
+    state.legacy_event_to_api(&started("runtime", 4));
+    state.legacy_event_to_api(&scoped("runtime", 4, tokens));
+    state.legacy_event_to_api(&request);
+    state.legacy_event_to_api(&json!({"type":"retry_rollback"}));
+    let frames = state.legacy_event_to_api(&scoped("runtime", 4, done));
+    assert_eq!(frames.len(), 1);
+    assert!(matches!(frames[0].event, ApiEvent::TurnDone { .. }));
+}
+
+#[test]
 fn request_rejection_does_not_settle_scoped_observer() {
     let mut state = bridge();
     state.legacy_event_to_api(&started("runtime", 1));

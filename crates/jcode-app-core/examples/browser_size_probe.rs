@@ -2,67 +2,34 @@
 //! Measures serialization CPU and allocation traffic, not process RSS.
 use jcode_app_core::process_memory::estimate_json_bytes;
 use serde_json::{Value, json};
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-struct Counting;
-static COUNT: AtomicBool = AtomicBool::new(false);
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNT.load(Ordering::Relaxed) {
-            ALLOCS.fetch_add(1, Ordering::Relaxed);
-            BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if COUNT.load(Ordering::Relaxed) {
-            ALLOCS.fetch_add(1, Ordering::Relaxed);
-            BYTES.fetch_add(size, Ordering::Relaxed);
-        }
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 
-fn cpu_ns() -> u128 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
-        0
-    );
-    time.tv_sec as u128 * 1_000_000_000 + time.tv_nsec as u128
+fn cpu_ns() -> std::io::Result<u128> {
+    Ok(jcode_sys::thread_cpu_time()?.as_nanos())
 }
-fn sample(values: &[Value], iterations: usize, count: bool) -> (u128, usize, usize) {
-    let allocations = ALLOCS.load(Ordering::Relaxed);
-    let bytes = BYTES.load(Ordering::Relaxed);
-    let start = cpu_ns();
-    for _ in 0..iterations {
-        for value in values {
-            black_box(if count {
-                estimate_json_bytes(black_box(value))
-            } else {
-                black_box(value).to_string().len()
-            });
+fn sample(
+    values: &[Value],
+    iterations: usize,
+    count: bool,
+) -> std::io::Result<(u128, usize, usize)> {
+    let start = cpu_ns()?;
+    let ((), c) = jcode_alloc_counter::count_thread(|| {
+        for _ in 0..iterations {
+            for value in values {
+                black_box(if count {
+                    estimate_json_bytes(black_box(value))
+                } else {
+                    black_box(value).to_string().len()
+                });
+            }
         }
-    }
-    (
-        cpu_ns() - start,
-        ALLOCS.load(Ordering::Relaxed) - allocations,
-        BYTES.load(Ordering::Relaxed) - bytes,
-    )
+    });
+    Ok((cpu_ns()? - start, c.calls as usize, c.bytes as usize))
 }
-fn main() {
+fn main() -> std::io::Result<()> {
     let workloads = [
         (
             "small",
@@ -88,24 +55,22 @@ fn main() {
         for value in &values {
             assert_eq!(estimate_json_bytes(value), value.to_string().len());
         }
-        sample(&values, 10, false);
-        sample(&values, 10, true);
+        sample(&values, 10, false)?;
+        sample(&values, 10, true)?;
         let mut old = Vec::new();
         let mut new = Vec::new();
         for round in 0..10 {
             let (a, b) = if round % 2 == 0 {
                 (
-                    sample(&values, iterations, false),
-                    sample(&values, iterations, true),
+                    sample(&values, iterations, false)?,
+                    sample(&values, iterations, true)?,
                 )
             } else {
-                let b = sample(&values, iterations, true);
-                (sample(&values, iterations, false), b)
+                let b = sample(&values, iterations, true)?;
+                (sample(&values, iterations, false)?, b)
             };
-            COUNT.store(true, Ordering::Relaxed);
-            let old_alloc = sample(&values, 1, false);
-            let new_alloc = sample(&values, 1, true);
-            COUNT.store(false, Ordering::Relaxed);
+            let old_alloc = sample(&values, 1, false)?;
+            let new_alloc = sample(&values, 1, true)?;
             println!(
                 "{name} round={round} legacy_cpu_ns={} count_cpu_ns={} legacy_allocs={} count_allocs={} legacy_alloc_bytes={} count_alloc_bytes={}",
                 a.0, b.0, old_alloc.1, new_alloc.1, old_alloc.2, new_alloc.2
@@ -121,4 +86,5 @@ fn main() {
         );
         assert!(new[5] <= old[5], "CPU regression in {name}");
     }
+    Ok(())
 }

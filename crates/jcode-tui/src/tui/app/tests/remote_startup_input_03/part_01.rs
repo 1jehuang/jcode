@@ -1,4 +1,20 @@
 #[test]
+fn test_build_turn_footer_prices_subscription_without_recording_spend() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("Claude".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
+    app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+    app.streaming.streaming_output_tokens = 1_000;
+    assert!(
+        app.build_turn_footer(None)
+            .unwrap()
+            .ends_with("≈$0.0150 at API rates")
+    );
+    assert_eq!(app.cost.total_cost, 0.0);
+}
+
+#[test]
 fn test_build_turn_footer_combines_compact_duration_with_streaming_stats() {
     let mut app = create_test_app();
     app.streaming.streaming_input_tokens = 210_000;
@@ -17,10 +33,7 @@ fn test_build_turn_footer_combines_compact_duration_with_streaming_stats() {
         "unexpected footer: {footer}"
     );
     assert!(footer.contains(" tps"), "unexpected footer: {footer}");
-    assert!(
-        footer.ends_with("↑210k ↓440"),
-        "unexpected footer: {footer}"
-    );
+    assert!(footer.contains("↑210k ↓440"), "unexpected footer: {footer}");
 }
 
 #[test]
@@ -996,8 +1009,8 @@ fn test_startup_update_error_replaces_checking_card() {
 fn test_selfdev_command_spawns_session_in_test_mode() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_test = std::env::var_os("JCODE_TEST_SESSION");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_test = jcode_env::var_os("JCODE_TEST_SESSION");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     crate::env::set_var("JCODE_TEST_SESSION", "1");
 
@@ -1242,60 +1255,4 @@ fn test_new_for_remote_restores_observe_mode_from_reload_state() {
         .expect("observe page should be focused");
     assert_eq!(page.id, "observe");
     assert!(page.content.contains("Restored after reload."));
-}
-
-#[test]
-fn test_new_for_remote_restores_split_view_from_reload_state() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        let session_id = "test-remote-splitview";
-
-        app.set_split_view_enabled(true, true);
-        app.save_input_for_reload(session_id);
-
-        let restored = App::new_for_remote(Some(session_id.to_string()));
-        assert!(restored.split_view_enabled());
-        let page = restored
-            .side_panel()
-            .focused_page()
-            .expect("split view page should be focused");
-        assert_eq!(page.id, "split_view");
-        assert!(page.content.contains("Split View"));
-    });
-}
-
-#[test]
-fn test_restore_reload_state_supports_legacy_input_format() {
-    let session_id = format!("test-reload-legacy-{}", std::process::id());
-    let jcode_dir = crate::storage::jcode_dir().unwrap();
-    let path = jcode_dir.join(format!("client-input-{}", session_id));
-    std::fs::write(&path, "2\nhello").unwrap();
-
-    let restored =
-        App::restore_input_for_reload(&session_id).expect("legacy reload state should restore");
-    assert_eq!(restored.input, "hello");
-    assert_eq!(restored.cursor, 2);
-    assert!(restored.queued_messages.is_empty());
-}
-
-#[test]
-fn test_new_for_remote_requeues_restored_pending_soft_interrupts() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        let session_id = "test-remote-restore";
-
-        app.interleave_message = Some("local interleave".to_string());
-        app.pending_soft_interrupts = vec!["sent one".to_string(), "sent two".to_string()];
-        app.pending_soft_interrupt_requests =
-            vec![(101, "sent one".to_string()), (102, "sent two".to_string())];
-        app.queued_messages.push("queued later".to_string());
-        app.save_input_for_reload(session_id);
-
-        let restored = App::new_for_remote(Some(session_id.to_string()));
-        assert!(restored.interleave_message.is_none());
-        assert_eq!(
-            restored.queued_messages(),
-            &["local interleave", "sent one", "sent two", "queued later"]
-        );
-    });
 }

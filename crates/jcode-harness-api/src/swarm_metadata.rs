@@ -35,14 +35,14 @@ struct Member {
 /// Only swarm ownership is used, never a transcript's ordinary fork parent.
 /// Statuses describe the last persisted snapshot, not a live liveness probe.
 pub fn enrich_sessions_from_local_swarm_state(sessions: &mut [SessionInfo]) {
-    let dir = if let Ok(runtime) = std::env::var("JCODE_RUNTIME_DIR") {
+    let dir = if let Ok(runtime) = jcode_env::var("JCODE_RUNTIME_DIR") {
         std::path::PathBuf::from(runtime).join("durable-state")
     } else {
-        let home = std::env::var_os("JCODE_HOME")
+        let home = jcode_env::var_os("JCODE_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
+                jcode_env::var_os("HOME")
+                    .or_else(|| jcode_env::var_os("USERPROFILE"))
                     .map(|home| std::path::PathBuf::from(home).join(".jcode"))
             });
         let Some(home) = home else { return };

@@ -6,6 +6,7 @@
 //! session comes from the `client_sessions` registry, so no server round trip
 //! is needed. Linux only: the registry lookup and process walk read `/proc`.
 
+use crate::client_focus::process_ancestry;
 use crate::config::ResumeOpenElsewhere;
 
 /// What happened to the other windows showing a session being resumed.
@@ -49,7 +50,7 @@ fn close_clients(pids: &[u32]) -> usize {
             };
             // SAFETY: kill only sends a signal; the pid was just verified to be
             // a live jcode client by the registry lookup.
-            pid > 1 && unsafe { libc::kill(pid, CLIENT_REPLACED_SIGNAL) } == 0
+            pid > 1 && jcode_sys::kill(pid, CLIENT_REPLACED_SIGNAL).is_ok()
         })
         .count()
 }
@@ -60,7 +61,7 @@ fn close_clients(_pids: &[u32]) -> usize {
 }
 
 fn niri_json(args: &[&str]) -> Option<serde_json::Value> {
-    let output = std::process::Command::new("niri")
+    let output = jcode_env::command("niri")
         .arg("msg")
         .arg("-j")
         .args(args)
@@ -87,7 +88,7 @@ fn niri_json(args: &[&str]) -> Option<serde_json::Value> {
 }
 
 fn niri_action(args: &[String]) -> bool {
-    std::process::Command::new("niri")
+    jcode_env::command("niri")
         .args(["msg", "action"])
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -95,35 +96,6 @@ fn niri_action(args: &[String]) -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
-}
-
-/// The process and its ancestors, nearest first.
-fn process_ancestry(pid: u32) -> Vec<u32> {
-    let mut chain = Vec::new();
-    let mut pid = pid;
-    while pid > 1 && !chain.contains(&pid) {
-        chain.push(pid);
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            break;
-        };
-        // The command name may contain spaces and parentheses; the parent pid
-        // is the second field after the final ')'.
-        let Some(parent) = stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-            .and_then(|ppid| match ppid.parse::<u32>() {
-                Ok(parent) => Some(parent),
-                Err(error) => {
-                    crate::logging::debug(&format!("invalid parent pid for {pid}: {error}"));
-                    None
-                }
-            })
-        else {
-            break;
-        };
-        pid = parent;
-    }
-    chain
 }
 
 /// A move the compositor should perform, derived from its JSON state.
@@ -267,7 +239,7 @@ fn plan_niri_move(
 /// the focused workspace and focus it. Returns false when there is no niri, or
 /// no unambiguous window.
 fn bring_client_window_here(client_pids: &[u32]) -> bool {
-    if cfg!(test) || std::env::var_os("NIRI_SOCKET").is_none() {
+    if cfg!(test) || jcode_env::var_os("NIRI_SOCKET").is_none() {
         return false;
     }
     let (Some(windows), Some(workspaces)) = (niri_json(&["windows"]), niri_json(&["workspaces"]))

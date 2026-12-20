@@ -1,0 +1,48 @@
+{
+  "before": "v1.10.0",
+  "after": "v1.10.1",
+  "title": "One row per model",
+  "caption": "The model picker groups effort levels so more models fit on screen.",
+  "alt_before": "Seven of the eight visible rows list different effort levels for GPT-5 Codex.",
+  "alt_after": "Eight different models are visible, with GPT-5.5 first.",
+  "size": [
+    51,
+    33
+  ],
+  "history": {
+    "available_models": [
+      "gpt-5.4",
+      "gpt-5.5",
+      "gpt-5.3-codex",
+      "gpt-5.4-mini",
+      "gpt-5.4-nano",
+      "gpt-5.2",
+      "gpt-5.1",
+      "gpt-5-codex"
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Fix the parser and run the tests."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the parser first."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "keys": "/model "
+    }
+  ],
+  "ready": "Fix the parser and run the tests",
+  "expect": {
+    "before": "GPT-5 Codex \\(minimal\\)",
+    "after": "GPT-5.4 Mini \\(high\\)"
+  },
+  "crop": {
+    "first": "^▸ GPT",
+    "last": "\\+\\d+ more|^  GPT-5 Codex \\(high\\)"
+  }
+}
