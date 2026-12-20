@@ -512,6 +512,28 @@ async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
 /// environment costs no model tokens.
 static ENV_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// Update display-only transport liveness without selecting or visiting a slot.
+pub(crate) fn refresh_activity(session: &str) {
+    use jcode_serverless::gateway::EnvironmentActivity;
+    if sandbox::managed(session) {
+        // Direct chats have account- and chat-scoped presence, not native slots.
+        return EnvironmentActivity::refresh(session);
+    }
+    let live = {
+        let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        envs.get(session)
+            .into_iter()
+            .flat_map(|entry| entry.envs.values())
+            .filter(|slot| slot.online())
+            .filter_map(|slot| {
+                let client = slot.client.as_ref()?;
+                Some((client.activity_target()?, Arc::downgrade(&client.alive)))
+            })
+            .collect()
+    };
+    EnvironmentActivity::refresh_native(session, &live);
+}
+
 #[path = "remote_exec/environments.rs"]
 mod environments;
 pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_for_env};
