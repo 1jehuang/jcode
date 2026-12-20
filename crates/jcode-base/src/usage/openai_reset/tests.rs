@@ -264,6 +264,10 @@ fn all_official_outcomes_are_handled_and_unknown_codes_are_not_success() {
         let outcome: OpenAiUsageResetOutcome =
             serde_json::from_value(json!({"code": code, "windows_reset": 2})).unwrap();
         assert!(outcome.message().contains(text));
+        assert_eq!(
+            outcome.restored(),
+            matches!(code, "reset" | "already_redeemed")
+        );
     }
     assert!(
         serde_json::from_value::<OpenAiUsageResetOutcome>(json!({"code": "future_outcome"}))
