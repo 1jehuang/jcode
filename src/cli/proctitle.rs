@@ -66,6 +66,8 @@ pub(crate) fn initial_title(args: &Args) -> String {
         Some(Command::ProviderDoctor { .. }) => "jcode provider-doctor".to_string(),
         Some(Command::AuthTest { .. }) => "jcode auth-test".to_string(),
         Some(Command::Restart { .. }) => "jcode restart".to_string(),
+        // A brief probe must not look like a running status item to other launchers.
+        Some(Command::Menubar { ensure: true, .. }) => "jcode menubar --ensure".to_string(),
         Some(Command::Menubar { .. }) => "jcode menubar".to_string(),
         Some(Command::SetupLauncher) => "jcode setup-launcher".to_string(),
         None => {
@@ -99,7 +101,7 @@ mod tests {
 
     fn with_selfdev_env_removed<T>(f: impl FnOnce() -> T) -> T {
         let _guard = lock_test_env();
-        let previous = std::env::var_os(SELFDEV_ENV);
+        let previous = jcode_env::var_os(SELFDEV_ENV);
         crate::env::remove_var(SELFDEV_ENV);
         let result = f();
         if let Some(value) = previous {

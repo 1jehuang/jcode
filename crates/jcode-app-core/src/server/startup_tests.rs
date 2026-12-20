@@ -40,7 +40,7 @@ impl Provider for TestProvider {
 async fn server_run_refuses_to_replace_live_socket() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
     let socket_path = temp.path().join("jcode.sock");
     let debug_socket_path = temp.path().join("jcode-debug.sock");

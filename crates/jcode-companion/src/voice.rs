@@ -25,7 +25,7 @@
 use jcode_base::protocol::VoiceActivity;
 use jcode_voice::global::hotkey::{Edge, Listener};
 use jcode_voice::{NariEvent, NariRecording, VoiceError};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -82,7 +82,7 @@ pub fn spawn(indicators: VoiceIndicators) {
     if devices.is_empty() {
         return;
     }
-    if std::env::var("JCODE_COMPANION_VOICE").as_deref() == Ok("0") {
+    if jcode_env::var("JCODE_COMPANION_VOICE").as_deref() == Ok("0") {
         return;
     }
     if !indicators.notifications && !indicators.waveform {
@@ -629,7 +629,7 @@ impl Indicator {
             return false;
         }
         let mut id = self.id.lock().unwrap_or_else(|p| p.into_inner());
-        let mut cmd = Command::new("notify-send");
+        let mut cmd = jcode_env::command("notify-send");
         cmd.args(["-a", "Jcode", "-p", "-u", "low", "Jcode voice", text]);
         if let Some(previous) = id.as_deref() {
             cmd.args(["-r", previous]);

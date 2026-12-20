@@ -1,7 +1,7 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::*;
 use crate::message::{Message, StreamEvent, ToolDefinition};
-use crate::provider::{EventStream, ModelRoute, Provider};
+use crate::provider::{EventStream, ModelRoute, Provider, catalog_scheduler::AuthRefreshGuard};
 use crate::tool::Registry;
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -86,7 +86,7 @@ struct AuthChangeMockState {
     routes_override: StdRwLock<Option<Vec<ModelRoute>>>,
     expose_selected_model_in_routes: StdRwLock<bool>,
     auth_refresh_delay_ms: AtomicUsize,
-    auth_refresh_pending: AtomicUsize,
+    auth_refresh_pending: Arc<AtomicUsize>,
     complete_calls: AtomicUsize,
     complete_models: StdMutex<Vec<String>>,
 }
@@ -363,13 +363,13 @@ impl Provider for AuthChangeMockProvider {
             return;
         }
 
-        self.state.auth_refresh_pending.store(1, Ordering::Release);
+        let pending = AuthRefreshGuard::start(&self.state.auth_refresh_pending);
         let state = Arc::clone(&self.state);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
             *state.logged_in.write().unwrap() = true;
-            state.auth_refresh_pending.store(0, Ordering::Release);
             crate::bus::Bus::global().publish_models_updated();
+            drop(pending);
         });
     }
 
@@ -414,7 +414,7 @@ impl EnvGuard {
         }
         let saved = all_keys
             .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
+            .map(|key| (*key, jcode_env::var(key).ok()))
             .collect();
         for key in &all_keys {
             crate::env::remove_var(key);
@@ -784,11 +784,11 @@ async fn notify_auth_changed_with_azure_hint_applies_runtime_model_without_compl
             .any(|model| model == "azure-deployment")
     );
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
         Ok("azure-openai")
     );
     assert_eq!(
-        std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
         Ok("openrouter")
     );
     assert_eq!(
@@ -824,27 +824,27 @@ fn cerebras_auth_hint_applies_openai_compatible_runtime_profile() {
     let default_model = activation.activated_model.as_deref();
     assert_eq!(default_model, Some("gpt-oss-120b"));
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
         Ok("openai-compatible")
     );
     assert_eq!(
-        std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
         Ok("openrouter")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_BASE").as_deref(),
         Ok("https://api.cerebras.ai/v1")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME").as_deref(),
         Ok("CEREBRAS_API_KEY")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_ENV_FILE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_ENV_FILE").as_deref(),
         Ok("cerebras.env")
     );
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
         Ok("cerebras")
     );
     assert_eq!(
@@ -929,7 +929,7 @@ async fn notify_auth_changed_typed_cerebras_event_controls_user_visible_catalog_
     );
     assert_eq!(final_message.lines().count(), 2);
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE").as_deref(),
         Ok("cerebras")
     );
 }

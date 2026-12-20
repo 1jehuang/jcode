@@ -107,7 +107,7 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 }
 
 fn env_flag(name: &str) -> bool {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|value| {
             let trimmed = value.trim();
@@ -130,13 +130,13 @@ fn session_command_event_types_param() -> String {
 }
 
 fn default_device_id() -> String {
-    if let Ok(value) = std::env::var("JCODE_JADE_RELAY_DEVICE_ID")
+    if let Ok(value) = jcode_env::var("JCODE_JADE_RELAY_DEVICE_ID")
         && !value.trim().is_empty()
     {
         return value.trim().to_string();
     }
-    let host = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
+    let host = jcode_env::var("HOSTNAME")
+        .or_else(|_| jcode_env::var("COMPUTERNAME"))
         .unwrap_or_else(|_| "device".to_string());
     format!("jcode-{host}")
 }

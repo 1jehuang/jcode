@@ -32,7 +32,7 @@ pub struct AuthOptions {
 impl Default for AuthOptions {
     fn default() -> Self {
         Self {
-            binary: std::env::var_os("JCODE_BIN")
+            binary: jcode_env::var_os("JCODE_BIN")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "jcode".into()),
             jcode_home: None,
@@ -474,7 +474,7 @@ impl FlowInner {
     }
 
     fn command(&self, operation: Operation) -> Command {
-        let mut command = Command::new(&self.options.binary);
+        let mut command = jcode_env::command(&self.options.binary);
         crate::process::no_console_window(&mut command);
         command.args(["--no-update", "--no-selfdev"]);
         if let Some(socket) = &self.options.socket {

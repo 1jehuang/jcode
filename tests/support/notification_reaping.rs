@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const FIXTURE_ENV: &str = "JCODE_NOTIFICATION_REAP_TEST_DIR";
@@ -11,7 +11,7 @@ const FIXTURE_ENV: &str = "JCODE_NOTIFICATION_REAP_TEST_DIR";
 #[test]
 #[ignore = "entry point launched by the notification lifecycle tests"]
 fn notification_probe() {
-    let dir = PathBuf::from(std::env::var_os(FIXTURE_ENV).expect("subprocess fixture"));
+    let dir = PathBuf::from(jcode_env::var_os(FIXTURE_ENV).expect("subprocess fixture"));
     for _ in 0..5 {
         // In app-core this public wrapper calls the rich helper. In setup-hints
         // this is the private helper used by the shortcut notification workflow.
@@ -50,7 +50,7 @@ impl Probe {
             std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let module = module_path!().split_once("::").unwrap().1;
-        let child = Command::new(std::env::current_exe().unwrap())
+        let child = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 &format!("{module}::notification_probe"),

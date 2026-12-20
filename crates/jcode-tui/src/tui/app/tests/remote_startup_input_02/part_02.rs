@@ -370,7 +370,7 @@ fn test_streaming_tokens() {
 
 #[test]
 fn test_build_turn_footer_uses_compact_duration_labels() {
-    let app = create_test_app();
+    let mut app = create_test_app();
 
     assert_eq!(
         app.build_turn_footer(Some(316.1)),

@@ -3,7 +3,7 @@ use super::*;
 /// Generate summary using the provider
 pub(super) async fn generate_compaction_artifact(
     provider: Arc<dyn Provider>,
-    messages: Vec<Message>,
+    mut messages: Vec<Message>,
     mut existing_summary: Option<Summary>,
 ) -> Result<CompactionResult> {
     let start = Instant::now();
@@ -29,6 +29,8 @@ pub(super) async fn generate_compaction_artifact(
         }
     }
 
+    // Native compaction also sends the original multimodal conversation.
+    image_history::ImageWindow::compact_summary(&mut messages);
     if let Ok(native) = provider
         .native_compact(
             &messages,

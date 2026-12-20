@@ -43,6 +43,7 @@ pub mod embedding_backend;
 #[cfg(not(feature = "embeddings"))]
 pub mod embedding_stub;
 pub mod env;
+pub use jcode_core::sys;
 pub mod external_auth;
 pub mod gateway;
 pub mod generated_image;
@@ -100,12 +101,12 @@ pub mod side_panel;
 pub mod sidecar;
 pub mod skill;
 pub mod soft_interrupt_store;
-pub mod sponsors;
 pub mod stdin_detect;
 pub mod storage;
 pub mod subscription_api;
 pub mod subscription_catalog;
 pub mod subscription_notice;
+pub mod swarm_traffic;
 pub mod telegram;
 pub mod telemetry {
     pub use jcode_telemetry_core::*;
