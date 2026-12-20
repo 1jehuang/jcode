@@ -1921,11 +1921,7 @@ impl SessionPicker {
                 .map(|(idx, (&line, text))| (line, idx + 1, text.clone()))
                 .collect();
             let tokens = loading::search_query_tokens(&cache.key.search_query);
-            cache.first_match_line = cache.wrapped_lines.iter().position(|line| {
-                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-                let lower = text.to_lowercase();
-                tokens.iter().any(|token| lower.contains(token.as_str()))
-            });
+            cache.first_match_line = cache.match_line(&tokens);
         }
         geometry
     }

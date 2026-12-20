@@ -372,14 +372,6 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
     // new process still took the resume path, leaving it on the primary screen
     // without mouse capture.
     let inherited_terminal = has_terminal_exec_handoff(is_resuming, inherited_modes);
-    if inherited_terminal {
-        // OSC terminal queries are unsafe here because the previous process
-        // deliberately exec'd without leaving raw mode or the alternate screen.
-        crate::tui::theme_detect::init_theme_mode_for_resume(inherited_theme.as_deref());
-    } else {
-        // The OSC 11 query needs the cooked terminal and must happen before init.
-        crate::tui::theme_detect::init_theme_mode();
-    }
     let terminal = init_tui_terminal(inherited_terminal)?;
     crate::tui::mermaid::install_jcode_mermaid_hooks();
     crate::tui::markdown::install_jcode_markdown_hooks();
@@ -397,6 +389,7 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
         focus_change: perf_policy.enable_focus_change,
     };
     let modes = if inherited_terminal {
+        crate::tui::theme_detect::init_theme_mode_for_resume(inherited_theme.as_deref());
         // The previous process intentionally preserved these modes across exec.
         // Reassert idempotent modes because terminals, multiplexers, or an older
         // process may have cleared them during the handoff. Do not push Kitty's
@@ -434,6 +427,9 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
             focus_change: perf_policy.enable_focus_change,
         };
         crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
+        // Now the normal input reader can distinguish a background color
+        // reply from a key or paste, even when they arrive in the same read.
+        crate::tui::theme_detect::init_interactive_theme_mode();
         if modes.focus_change {
             crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
         }
@@ -519,12 +515,7 @@ fn cleanup_tui_runtime_for_run_result(
 }
 
 fn run_result_will_exec(run_result: &crate::tui::RunResult, extra_exec: bool) -> bool {
-    extra_exec
-        || run_result.reload_session.is_some()
-        || run_result.rebuild_session.is_some()
-        || run_result.update_session.is_some()
-        || run_result.restart_session.is_some()
-        || run_result.hibernate_session.is_some()
+    extra_exec || super::hot_exec::has_requested_action(run_result)
 }
 
 fn export_tui_exec_handoff(state: &TuiRuntimeState) {
@@ -891,12 +882,21 @@ mod tests {
                 "rebuild" => result.rebuild_session = Some("session_test".into()),
                 "update" => result.update_session = Some("session_test".into()),
                 "restart" => result.restart_session = Some("session_test".into()),
+                "local" => result.restart_local_session = Some("session_test".into()),
+                "hibernate" => result.hibernate_session = Some("session_test".into()),
                 _ => unreachable!(),
             }
             result
         };
 
-        for field in ["reload", "rebuild", "update", "restart"] {
+        for field in [
+            "reload",
+            "rebuild",
+            "update",
+            "restart",
+            "local",
+            "hibernate",
+        ] {
             assert!(
                 run_result_will_exec(&with(field), false),
                 "{field} must preserve terminal modes across exec"

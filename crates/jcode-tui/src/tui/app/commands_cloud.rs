@@ -612,7 +612,7 @@ impl App {
             ),
             (!self.queued_messages.is_empty(), "queued messages"),
             (!self.queued_commands.is_empty(), "queued commands"),
-            (!self.pending_images.is_empty(), "image attachments"),
+            (!self.pending_images.is_empty(), "attachments"),
             (!self.pasted_contents.is_empty(), "pasted contents"),
             (
                 self.interleave_message
@@ -622,7 +622,7 @@ impl App {
             ),
             (
                 !self.interleave_images.is_empty(),
-                "pending interleave images",
+                "pending interleave attachments",
             ),
             (
                 !self.pending_soft_interrupts.is_empty(),

@@ -108,31 +108,49 @@ fn swarm_member(
 }
 
 #[test]
-fn event_fanout_moves_payload_to_final_live_receiver() {
-    let (first, mut first_rx) = mpsc::unbounded_channel();
-    let (closed, closed_rx) = mpsc::unbounded_channel();
-    let (last, mut last_rx) = mpsc::unbounded_channel();
-    drop(closed_rx);
-    let detail = "a large event payload".repeat(1000);
-    let original = detail.as_ptr();
-    assert_eq!(
-        super::super::state::send_event_to_targets(
-            [&first, &closed, &last],
-            ServerEvent::StatusDetail { detail },
-        ),
-        2
-    );
-    let ServerEvent::StatusDetail { detail: first } = first_rx.try_recv().unwrap() else {
-        panic!("first receiver got wrong event");
-    };
-    let ServerEvent::StatusDetail { detail: last } = last_rx.try_recv().unwrap() else {
-        panic!("last receiver got wrong event");
-    };
-    assert_eq!(first, last);
-    assert_ne!(first.as_ptr(), original);
-    assert_eq!(last.as_ptr(), original, "last receiver must not clone");
-    assert!(first_rx.try_recv().is_err());
-    assert!(last_rx.try_recv().is_err());
+fn swarm_parallelism_counts_only_the_roots_working_children() {
+    let mut members = HashMap::new();
+    for (id, owner, status) in [
+        ("root", None, "running"),
+        ("other", None, "running"),
+        ("foreign", Some("other"), "running"),
+        ("finished", Some("root"), "completed"),
+        ("idle", Some("root"), "ready"),
+        ("visible", Some("root"), "running"),
+        ("headless", Some("root"), "thinking"),
+    ] {
+        let (mut member, _) = swarm_member(id, "agent", id == "headless");
+        member.report_back_to_session_id = owner.map(str::to_owned);
+        member.status = status.into();
+        members.insert(id.to_owned(), member);
+    }
+    use super::super::state::active_workers_for_root as count;
+    assert_eq!(count(&members, "root"), Some(2));
+    assert_eq!(count(&members, "other"), Some(1));
+    assert_eq!(count(&members, "visible"), None);
+    assert_eq!(count(&members, "headless"), None);
+    assert_eq!(count(&members, "missing"), None);
+    members.get_mut("headless").unwrap().status = "stopped".into();
+    members.get_mut("visible").unwrap().swarm_id = Some("unrelated".into());
+    assert_eq!(count(&members, "root"), Some(0));
+    members.get_mut("root").unwrap().swarm_enabled = false;
+    assert_eq!(count(&members, "root"), None);
+}
+
+#[test]
+fn swarm_parallelism_standalone_counts_live_markers_not_stale_status() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let root = crate::id::new_id("root");
+    let id = super::super::util::swarm_id_for_session(&root).unwrap();
+    let (mut worker, _) = swarm_member("parallelism-probe", "agent", true);
+    worker.swarm_id = Some(id.clone());
+    worker.report_back_to_session_id = Some(root.clone());
+    worker.status = "running".into();
+    super::super::swarm_persistence::persist_swarm_state(&id, None, Some(&root), &[worker]);
+    let marker = crate::session::StreamingGuard::new("parallelism-probe");
+    assert_eq!(super::super::standalone_active_workers(&root), Some(1));
+    drop(marker);
+    assert_eq!(super::super::standalone_active_workers(&root), Some(0));
 }
 
 #[tokio::test]
@@ -254,16 +272,21 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
     update_member_status(sid, "running", None, &members, &swarms, None, None, None).await;
     for event in [
         ServerEvent::ConnectionType {
+            cache: None,
             connection: "sse".into(),
         },
         ServerEvent::ConnectionPhase {
             phase: "streaming".into(),
         },
         ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
             input: 123,
             output: 45,
             cache_read_input: Some(999),
             cache_creation_input: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
         },
         ServerEvent::ToolStart {
@@ -305,10 +328,14 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
         &members,
         sid,
         ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
             input: 124,
             output: 46,
             cache_read_input: None,
             cache_creation_input: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
         },
     )

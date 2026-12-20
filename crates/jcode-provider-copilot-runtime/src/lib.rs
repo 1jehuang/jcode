@@ -7,6 +7,7 @@
 //! at startup.
 
 mod catalog;
+use catalog::{ModelCatalog, ModelSelection};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -44,13 +45,14 @@ enum CatalogSource {
 /// Copilot API provider - uses GitHub Copilot's OpenAI-compatible API.
 /// Authenticates via GitHub OAuth token, exchanges for Copilot bearer token,
 /// and sends requests to api.githubcopilot.com.
+#[derive(Clone)]
 pub struct CopilotApiProvider {
     client: reqwest::Client,
-    model: Arc<RwLock<String>>,
+    api_base: String,
+    selection: Arc<RwLock<ModelSelection>>,
     github_token: String,
     bearer_token: Arc<tokio::sync::RwLock<Option<copilot_auth::CopilotApiToken>>>,
-    fetched_models: Arc<RwLock<Vec<String>>>,
-    catalog_source: Arc<RwLock<CatalogSource>>,
+    catalog: Arc<RwLock<ModelCatalog>>,
     session_id: String,
     machine_id: String,
     init_ready: Arc<tokio::sync::Notify>,
@@ -163,29 +165,7 @@ impl CopilotApiProvider {
     }
 
     pub fn new() -> Result<Self> {
-        let github_token = copilot_auth::load_github_token()?;
-        let model =
-            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
-
-        let provider = Self {
-            client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(model)),
-            github_token,
-            bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
-            catalog_source: Arc::new(RwLock::new(CatalogSource::None)),
-            session_id: Uuid::new_v4().to_string(),
-            machine_id: Self::get_or_create_machine_id(),
-            init_ready: Arc::new(tokio::sync::Notify::new()),
-            init_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            premium_mode: Arc::new(std::sync::atomic::AtomicU8::new(Self::env_premium_mode())),
-            user_turn_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            reasoning_effort: Arc::new(RwLock::new(None)),
-            model_efforts: Arc::new(RwLock::new(Default::default())),
-            created_at: std::time::Instant::now(),
-        };
-        provider.seed_cached_catalog();
-        Ok(provider)
+        Ok(Self::new_with_token(copilot_auth::load_github_token()?))
     }
 
     pub fn has_credentials() -> bool {
@@ -201,16 +181,15 @@ impl CopilotApiProvider {
     }
 
     pub fn new_with_token(github_token: String) -> Self {
-        let model =
-            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
-
-        let provider = Self {
+        Self {
             client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(model)),
+            api_base: copilot_auth::COPILOT_API_BASE.to_owned(),
+            selection: Arc::new(RwLock::new(ModelSelection::from_env())),
             github_token,
             bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
-            catalog_source: Arc::new(RwLock::new(CatalogSource::None)),
+            catalog: Arc::new(RwLock::new(
+                Self::load_persisted_catalog().unwrap_or_else(ModelCatalog::default),
+            )),
             session_id: Uuid::new_v4().to_string(),
             machine_id: Self::get_or_create_machine_id(),
             init_ready: Arc::new(tokio::sync::Notify::new()),
@@ -220,9 +199,7 @@ impl CopilotApiProvider {
             reasoning_effort: Arc::new(RwLock::new(None)),
             model_efforts: Arc::new(RwLock::new(Default::default())),
             created_at: std::time::Instant::now(),
-        };
-        provider.seed_cached_catalog();
-        provider
+        }
     }
 
     fn startup_prefetch_grace_ms() -> u64 {
@@ -329,7 +306,6 @@ impl CopilotApiProvider {
 
     async fn refresh_live_catalog(&self) -> Result<()> {
         let detect_start = std::time::Instant::now();
-        let model_pinned = jcode_env::var("JCODE_COPILOT_MODEL").is_ok();
 
         let bearer_start = std::time::Instant::now();
         let bearer = match self.get_bearer_token().await {
@@ -345,59 +321,26 @@ impl CopilotApiProvider {
         };
 
         let fetch_start = std::time::Instant::now();
-        match copilot_auth::fetch_available_models(&self.client, &bearer).await {
+        match copilot_auth::fetch_available_models(&self.client, &bearer, &self.api_base).await {
             Ok(models) => {
-                let picker_models: Vec<String> = models
-                    .iter()
-                    .filter(|m| m.model_picker_enabled)
-                    .map(|m| m.id.clone())
-                    .collect();
-                let all_ids: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
+                let catalog = ModelCatalog::from_live(&models)?;
+                jcode_base::logging::info(&format!(
+                    "Copilot tier detection: bearer={}ms, fetch_models={}ms, total={}ms, {} total, {} selectable, default -> {}",
+                    bearer_start.elapsed().as_millis(),
+                    fetch_start.elapsed().as_millis(),
+                    detect_start.elapsed().as_millis(),
+                    models.len(),
+                    catalog.models.len(),
+                    catalog.default,
+                ));
                 if let Ok(mut efforts) = self.model_efforts.write() {
                     *efforts = models
                         .iter()
                         .map(|m| (m.id.clone(), m.reasoning_efforts()))
                         .collect();
                 }
-                let default = copilot_auth::choose_default_model(&models);
-                jcode_base::logging::info(&format!(
-                    "Copilot tier detection: bearer={}ms, fetch_models={}ms, total={}ms, {} total, {} picker-enabled, default -> {}. Picker: [{}]. All: [{}]",
-                    bearer_start.elapsed().as_millis(),
-                    fetch_start.elapsed().as_millis(),
-                    detect_start.elapsed().as_millis(),
-                    all_ids.len(),
-                    picker_models.len(),
-                    default,
-                    picker_models.join(", "),
-                    all_ids.join(", ")
-                ));
-                // Only replace the placeholder default (or a model the live
-                // catalog no longer serves). A model the user or session already
-                // chose must survive the periodic tier re-detection.
-                if !model_pinned
-                    && let Ok(mut m) = self.model.try_write()
-                    && (m.as_str() == DEFAULT_MODEL || !all_ids.iter().any(|id| id == m.as_str()))
-                {
-                    *m = default;
-                }
-                let display_models = if picker_models.is_empty() {
-                    all_ids
-                } else {
-                    picker_models
-                };
-                if let Ok(mut fm) = self.fetched_models.try_write() {
-                    *fm = display_models;
-                }
-                if let Ok(mut source) = self.catalog_source.try_write() {
-                    *source = CatalogSource::Live;
-                }
-                Self::persist_catalog(
-                    &self
-                        .fetched_models
-                        .try_read()
-                        .map(|models| models.clone())
-                        .unwrap_or_default(),
-                );
+                Self::persist_catalog(&catalog.models);
+                *self.catalog.write().unwrap_or_else(|p| p.into_inner()) = catalog;
             }
             Err(e) => {
                 jcode_base::logging::info(&format!(
@@ -454,9 +397,11 @@ impl CopilotApiProvider {
         Ok(token_str)
     }
 
-    /// Check if an error indicates token expiration
-    fn is_auth_error(status: reqwest::StatusCode) -> bool {
-        status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN
+    fn should_refresh_bearer(status: reqwest::StatusCode, body: &str) -> bool {
+        matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) && jcode_provider_core::recovery::turn_stop(body).is_none()
     }
 
     /// Build OpenAI-compatible messages array from our message format.
@@ -472,19 +417,30 @@ impl CopilotApiProvider {
     /// Send a streaming request to Copilot API with retry logic
     async fn stream_request(
         &self,
+        api_base: &str,
         body: Value,
         uses_responses_api: bool,
         is_user_initiated: bool,
         tx: mpsc::Sender<Result<StreamEvent>>,
     ) {
         use jcode_message_types::ConnectionPhase;
+        use jcode_provider_core::attempt_tracker::while_consumer_open;
 
-        self.wait_for_init().await;
-        let model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        if while_consumer_open(&tx, self.wait_for_init())
+            .await
+            .is_none()
+        {
+            return;
+        }
+        // A concurrent catalog refresh or picker change must not relabel the
+        // outgoing payload or attribute a rejection to the wrong model.
+        let Some(model) = body["model"].as_str() else {
+            drop(
+                tx.send(Err(anyhow::anyhow!("Missing Copilot request model")))
+                    .await,
+            );
+            return;
+        };
         let initiator = if is_user_initiated { "user" } else { "agent" };
 
         const MAX_RETRIES: u32 = 3;
@@ -493,6 +449,9 @@ impl CopilotApiProvider {
         let mut attempted_auth_refresh = false;
 
         for attempt in 0..MAX_RETRIES {
+            if tx.is_closed() {
+                return;
+            }
             if attempt > 0 {
                 let delay = jcode_provider_core::attempt_tracker::retry_backoff_delay(
                     attempt,
@@ -512,7 +471,9 @@ impl CopilotApiProvider {
                         },
                     }))
                     .await;
-                tokio::time::sleep(delay).await;
+                if !jcode_provider_core::attempt_tracker::wait_to_retry(&tx, delay).await {
+                    return;
+                }
             }
 
             jcode_base::logging::info(&format!(
@@ -541,10 +502,9 @@ impl CopilotApiProvider {
                 jcode_provider_core::fresh_transport_client()
             };
 
-            let resp = attempt_client
+            let send = attempt_client
                 .post(format!(
-                    "{}/{}",
-                    copilot_auth::COPILOT_API_BASE,
+                    "{api_base}/{}",
                     copilot_api_path(uses_responses_api)
                 ))
                 .header("Authorization", format!("Bearer {}", bearer_token))
@@ -563,8 +523,10 @@ impl CopilotApiProvider {
                 .header("Vscode-Sessionid", &self.session_id)
                 .header("Vscode-Machineid", &self.machine_id)
                 .json(&body)
-                .send()
-                .await;
+                .send();
+            let Some(resp) = while_consumer_open(&tx, send).await else {
+                return;
+            };
 
             let resp = match resp {
                 Ok(r) => r,
@@ -590,17 +552,28 @@ impl CopilotApiProvider {
 
             let status = resp.status();
 
-            // On auth error, invalidate token and retry once
-            if Self::is_auth_error(status) && !attempted_auth_refresh {
-                attempted_auth_refresh = true;
-                *self.bearer_token.write().await = None;
-                jcode_base::logging::info("Copilot bearer token expired, refreshing...");
-                last_error = Some(anyhow::anyhow!("Copilot auth error (HTTP {})", status));
-                continue;
-            }
-
             if !status.is_success() {
-                let body_text = jcode_base::util::http_error_body(resp, "HTTP error").await;
+                let Some(body_text) =
+                    while_consumer_open(&tx, jcode_base::util::http_error_body(resp, "HTTP error"))
+                        .await
+                else {
+                    return;
+                };
+                // A nested stop is not an expired token. Inspect the body before
+                // invalidating shared credentials or dispatching another POST.
+                if let Ok(envelope) = serde_json::from_str::<Value>(&body_text)
+                    && let Some(error) = model_rejection(model, &envelope)
+                {
+                    drop(tx.send(Err(error)).await);
+                    return;
+                }
+                if !attempted_auth_refresh && Self::should_refresh_bearer(status, &body_text) {
+                    attempted_auth_refresh = true;
+                    *self.bearer_token.write().await = None;
+                    jcode_base::logging::info("Copilot bearer token expired, refreshing...");
+                    last_error = Some(anyhow::anyhow!("Copilot auth error (HTTP {})", status));
+                    continue;
+                }
                 let error_str =
                     format!("Copilot API error (HTTP {}): {}", status, body_text).to_lowercase();
                 if is_retryable_error(&error_str) && attempt + 1 < MAX_RETRIES {
@@ -631,6 +604,17 @@ impl CopilotApiProvider {
                     connection: format!("copilot-api ({})", model),
                 }))
                 .await;
+            if let Some(requested) = body["model"].as_str()
+                && tx
+                    .send(Ok(StreamEvent::ServingRoute {
+                        model: requested.to_owned(),
+                        auth_method: jcode_provider_core::ServingAuth::Oauth,
+                    }))
+                    .await
+                    .is_err()
+            {
+                return;
+            }
 
             // Track whether this attempt streams replay-visible output so a
             // mid-stream transport fault can roll the partial output back on
@@ -639,10 +623,15 @@ impl CopilotApiProvider {
                 jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
 
             // Process SSE stream - returns Err on timeout/stream errors
-            let stream_result = if uses_responses_api {
-                self.process_responses_sse_stream(resp, attempt_tx).await
-            } else {
-                self.process_sse_stream(resp, attempt_tx).await
+            let stream = async {
+                if uses_responses_api {
+                    self.process_responses_sse_stream(resp, attempt_tx).await
+                } else {
+                    self.process_sse_stream(resp, attempt_tx, model).await
+                }
+            };
+            let Some(stream_result) = while_consumer_open(&tx, stream).await else {
+                return;
             };
             match stream_result {
                 Ok(()) => {
@@ -652,7 +641,12 @@ impl CopilotApiProvider {
                     return;
                 }
                 Err(e) => {
-                    let saw_output = attempt_guard.finish().await;
+                    let Some(saw_output) = attempt_guard
+                        .finish_checked(&tx, Some(&format!("{e:#}")))
+                        .await
+                    else {
+                        return;
+                    };
                     // Full anyhow chain ({:#}) so a `.context(...)`-wrapped
                     // transport cause (e.g. TLS BadRecordMac) is visible to the
                     // retry classifier.
@@ -725,6 +719,10 @@ impl CopilotApiProvider {
                     timeout.as_secs()
                 ),
             };
+            if matches!(event, StreamEvent::Error { .. }) {
+                drop(tx.send(Ok(event)).await);
+                return Ok(());
+            }
             if let StreamEvent::TokenUsage {
                 input_tokens: input,
                 output_tokens: output,
@@ -747,6 +745,7 @@ impl CopilotApiProvider {
         &self,
         resp: reqwest::Response,
         tx: mpsc::Sender<Result<StreamEvent>>,
+        model: &str,
     ) -> Result<()> {
         use futures::StreamExt;
 
@@ -825,6 +824,19 @@ impl CopilotApiProvider {
                         Ok(v) => v,
                         Err(_) => continue,
                     };
+
+                    if !parsed["error"].is_null() || parsed["type"] == "error" {
+                        if let Some(error) = model_rejection(model, &parsed) {
+                            return Err(error);
+                        }
+                        let message = jcode_provider_core::recovery::error_envelope_stop(&parsed)
+                            .map(|stop| stop.marker())
+                            .or_else(|| parsed["error"]["message"].as_str())
+                            .or_else(|| parsed["error"].as_str())
+                            .or_else(|| parsed["message"].as_str())
+                            .unwrap_or("Unknown Copilot error");
+                        anyhow::bail!("Copilot API error: {message}");
+                    }
 
                     // Extract usage if present
                     if let Some(usage) = parsed.get("usage") {
@@ -935,6 +947,8 @@ impl CopilotApiProvider {
     }
 }
 
+#[cfg(test)]
+mod catalog_tests;
 #[path = "lib_provider_impl.rs"]
 mod provider_impl;
 #[cfg(test)]
@@ -949,11 +963,11 @@ mod canonical_payload_tests {
     fn provider() -> CopilotApiProvider {
         CopilotApiProvider {
             client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
+            api_base: copilot_auth::COPILOT_API_BASE.to_owned(),
+            selection: Arc::new(RwLock::new(ModelSelection::Automatic)),
             github_token: "test-token".into(),
             bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
-            catalog_source: Arc::new(RwLock::new(CatalogSource::None)),
+            catalog: Arc::new(RwLock::new(ModelCatalog::default())),
             session_id: "test-session".into(),
             machine_id: "test-machine".into(),
             init_ready: Arc::new(tokio::sync::Notify::new()),

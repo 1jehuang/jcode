@@ -41,6 +41,13 @@ pub(super) async fn awaited_member_statuses(
                     super::swarm_mutation_state::explicit_stop(swarm_id, session_id)
                         .map(|name| (name, "stopped".to_string(), None))
                 })
+                .or_else(|| {
+                    super::swarm_mutation_state::departure(swarm_id, session_id)
+                        .map(|(name, status)| (name, status, None))
+                })
+                .or_else(|| {
+                    persisted_terminal_status(session_id).map(|status| (None, status, None))
+                })
                 .unwrap_or_else(|| (None, "unknown".to_string(), None));
             // A missing runtime member is not evidence of completion. In
             // particular, the registry can be empty while a daemon restarts.
@@ -54,6 +61,25 @@ pub(super) async fn awaited_member_statuses(
             }
         })
         .collect()
+}
+
+/// A worker that dropped out of the live registry without an explicit stop
+/// (crash, error, closed client) still has a persisted session. Report its
+/// terminal state so awaits resolve instead of hanging on "unknown" until
+/// timeout. Non-terminal persisted states (e.g. active during a daemon
+/// restart) stay unknown, because absence is not evidence of completion.
+fn persisted_terminal_status(session_id: &str) -> Option<String> {
+    let session = crate::session::Session::load_startup_stub(session_id).ok()?;
+    terminal_status_label(&session.status)
+}
+
+pub(super) fn terminal_status_label(status: &crate::session::SessionStatus) -> Option<String> {
+    use crate::session::SessionStatus;
+    match status {
+        SessionStatus::Crashed { .. } | SessionStatus::Error { .. } => Some("failed".into()),
+        SessionStatus::Closed => Some("stopped".into()),
+        _ => None,
+    }
 }
 
 async fn current_peer_ids(

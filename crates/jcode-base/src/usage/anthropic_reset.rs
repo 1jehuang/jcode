@@ -310,9 +310,9 @@ async fn prepare_with_token(
     let email = profile.account.and_then(|account| account.email);
     let account_display = match (account_label.as_deref(), email) {
         (_, Some(email)) => display_text(&crate::auth::account_store::mask_email(&email)),
-        (Some(label), None) => {
-            display_text(&crate::auth::account_store::account_display_name(label))
-        }
+        (Some(label), None) => display_text(&crate::auth::account_store::provider_account_name(
+            "claude", label,
+        )),
         (None, None) => "current Claude login".to_string(),
     };
     Ok(Ok(PendingAnthropicLimitReset {
