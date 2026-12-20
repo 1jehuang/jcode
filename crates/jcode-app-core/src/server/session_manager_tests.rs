@@ -62,6 +62,63 @@ async fn agent(session_id: &str) -> AgentHandle {
 }
 
 #[tokio::test]
+async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Result<()> {
+    let _env_lock = crate::storage::lock_test_env();
+    let _home = TestHome::new();
+    let _test = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let manager = SessionManager::new();
+    let sid = "session_failure_owner";
+    let handle = agent(sid).await;
+    manager.register_new(sid.into(), handle.clone()).await?;
+    let foreign = agent(sid).await;
+    let mut owner = handle.lock().await;
+    owner.append_user_context_message("original", vec![])?;
+    let wrong_lease = foreign.lock().await.claim_server_turn()?;
+    manager.record_turn_failure(sid, &owner, &wrong_lease, FailureCategory::Failed);
+    assert!(manager.last_turn_failure(sid, &owner).is_none());
+
+    let lease = owner.claim_server_turn()?;
+    let signal = owner.graceful_shutdown_signal();
+    assert!(!lease.was_interrupted(&signal));
+    signal.fire();
+    signal.reset(); // ActiveTurnGuard resets this before the producer reports.
+    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Failed);
+    drop(lease);
+    assert!(manager.last_turn_failure(sid, &owner).is_none());
+
+    let lease = owner.claim_server_turn()?;
+    let first = lease.identity().clone();
+    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Failed);
+    assert!(
+        manager.last_turn_failure(sid, &owner).is_none(),
+        "still active"
+    );
+    drop(lease);
+    assert!(manager.last_turn_failure("different", &owner).is_none());
+    assert!(
+        SessionManager::new()
+            .last_turn_failure(sid, &owner)
+            .is_none()
+    );
+    assert!(manager.last_turn_failure(sid, &owner).is_some());
+    manager.forget_turn_failure(sid, Some(&first));
+    assert!(manager.last_turn_failure(sid, &owner).is_none());
+
+    let lease = owner.claim_server_turn()?;
+    manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Timeout);
+    drop(lease);
+    manager.forget_turn_failure(sid, Some(&first)); // stale cancel
+    assert_eq!(
+        manager.last_turn_failure(sid, &owner).unwrap()["category"],
+        "timeout"
+    );
+    owner.append_user_context_message("different tail", vec![])?;
+    assert!(manager.last_turn_failure(sid, &owner).is_none());
+    assert!(manager.turn_failures.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_get_or_start_runs_only_one_factory() -> Result<()> {
     let _env_lock = crate::storage::lock_test_env();
     let _home = TestHome::new();

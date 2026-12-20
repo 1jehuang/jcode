@@ -274,79 +274,9 @@ fn copilot_auth_state_from_credentials() -> (AuthState, bool) {
     }
 }
 
+mod status_cache;
+
 impl AuthStatus {
-    /// Check all authentication sources and return their status.
-    /// Results are cached for 30 seconds to avoid expensive PATH scanning on every frame.
-    pub fn check() -> Self {
-        let home_key = auth_cache_home_key();
-        if let Ok(cache) = AUTH_STATUS_CACHE.read()
-            && let Some((ref status, ref when, ref cached_home)) = *cache
-            && when.elapsed().as_secs() < AUTH_STATUS_CACHE_TTL_SECS
-            && *cached_home == home_key
-        {
-            return status.clone();
-        }
-
-        let status = Self::check_uncached();
-
-        if let Ok(mut cache) = AUTH_STATUS_CACHE.write() {
-            *cache = Some((status.clone(), Instant::now(), home_key.clone()));
-        }
-        if let Ok(mut cache) = AUTH_STATUS_FAST_CACHE.write() {
-            *cache = Some((status.clone(), Instant::now(), home_key));
-        }
-
-        status
-    }
-
-    /// Fast auth snapshot for interactive UI surfaces like `/account`.
-    ///
-    /// Prefers a recent full probe, and otherwise falls back to a cheap
-    /// local-files/env-only probe that avoids subprocesses such as
-    /// `cursor-agent status` or `sqlite3` lookups. Do not reuse the full cache
-    /// forever: external credential files may be deleted or replaced while the
-    /// process is running.
-    pub fn check_fast() -> Self {
-        let home_key = auth_cache_home_key();
-        if let Ok(cache) = AUTH_STATUS_CACHE.read()
-            && let Some((ref status, ref when, ref cached_home)) = *cache
-            && when.elapsed().as_secs() < AUTH_STATUS_CACHE_TTL_SECS
-            && *cached_home == home_key
-        {
-            return status.clone();
-        }
-
-        if let Ok(cache) = AUTH_STATUS_FAST_CACHE.read()
-            && let Some((ref status, ref when, ref cached_home)) = *cache
-            && when.elapsed().as_secs() < AUTH_STATUS_FAST_CACHE_TTL_SECS
-            && *cached_home == home_key
-        {
-            return status.clone();
-        }
-
-        // Single-flight: a startup prewarm (see `prewarm_fast_in_background`)
-        // may already be probing. Wait for it and reuse its snapshot instead of
-        // running a second identical probe in parallel on the frame thread.
-        static PROBE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _probe_guard = PROBE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Ok(cache) = AUTH_STATUS_FAST_CACHE.read()
-            && let Some((ref status, ref when, ref cached_home)) = *cache
-            && when.elapsed().as_secs() < AUTH_STATUS_FAST_CACHE_TTL_SECS
-            && *cached_home == home_key
-        {
-            return status.clone();
-        }
-
-        let status = Self::check_uncached_fast();
-        if let Ok(mut cache) = AUTH_STATUS_FAST_CACHE.write() {
-            *cache = Some((status.clone(), Instant::now(), home_key));
-        }
-
-        status
-    }
-
     /// Start the fast auth probe on a background thread so the first TUI
     /// frame finds a warm snapshot instead of paying ~5-10ms of credential
     /// file reads inline. Safe to call any time: [`Self::check_fast`] is
@@ -900,7 +830,8 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         // An official Gemini Developer API key is a static credential with no
         // expiry handshake, so treat its presence as immediately Available and
         // fall back to OAuth token state otherwise.
-        status.gemini = if gemini::uses_api_key() {
+        status.gemini_uses_api_key = gemini::uses_api_key();
+        status.gemini = if status.gemini_uses_api_key {
             AuthState::Available
         } else {
             refreshable_token_state(
@@ -964,7 +895,10 @@ fn apply_hidden_providers(status: &mut AuthStatus, hidden: &[String]) {
                 status.copilot_has_api_token = false;
             }
             "antigravity" => status.antigravity = AuthState::NotConfigured,
-            "gemini" => status.gemini = AuthState::NotConfigured,
+            "gemini" => {
+                status.gemini = AuthState::NotConfigured;
+                status.gemini_uses_api_key = false;
+            }
             "cursor" => status.cursor = AuthState::NotConfigured,
             "grok" | "grok-build" | "grok_build" => status.grok_build = AuthState::NotConfigured,
             "openai-compatible" | "openai_compatible" => {

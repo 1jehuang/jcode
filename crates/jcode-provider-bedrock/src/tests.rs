@@ -254,6 +254,56 @@ fn opus_request_omits_sampling_overrides_but_preserves_limits() {
 }
 
 #[cfg(feature = "aws-sdk")]
+#[tokio::test]
+async fn bedrock_terminal_usage_precedes_end_even_without_a_listener() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RECORDED: AtomicUsize = AtomicUsize::new(0);
+    let record: UsageRecorder = |model, report| {
+        Box::pin(async move {
+            assert_eq!(model, "profile.actual");
+            assert_eq!(report.input_tokens, Some(10));
+            assert_eq!(report.cache_read_input_tokens, Some(80));
+            RECORDED.fetch_add(1, Ordering::SeqCst);
+            Some(StreamEvent::MeteredCost(Some(1000)))
+        })
+    };
+    let usage = || {
+        Some(StreamEvent::TokenUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cache_read_input_tokens: Some(80),
+            cache_creation_input_tokens: Some(7),
+        })
+    };
+    let (tx, mut rx) = mpsc::channel(3);
+    finish_response(
+        &tx,
+        Some(record),
+        "profile.actual".into(),
+        usage(),
+        Some("stop".into()),
+    )
+    .await;
+    assert_eq!(RECORDED.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Ok(StreamEvent::MeteredCost(Some(1000)))
+    ));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Ok(StreamEvent::TokenUsage { .. })
+    ));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Ok(StreamEvent::MessageEnd { .. })
+    ));
+    drop(rx);
+    finish_response(&tx, Some(record), "profile.actual".into(), usage(), None).await;
+    finish_response(&tx, Some(record), "rejected".into(), None, None).await;
+    assert_eq!(RECORDED.load(Ordering::SeqCst), 2);
+}
+
+#[cfg(feature = "aws-sdk")]
 #[test]
 fn bedrock_metadata_preserves_disjoint_cache_usage() {
     for (read, write) in [

@@ -56,6 +56,13 @@ pub(super) fn spawn() -> Wakeups {
     )
 }
 
+#[cfg(test)]
+pub(super) fn test_channel() -> (watch::Sender<u64>, Wakeups) {
+    let (sender, receiver) = watch::channel(0);
+    let task = tokio::spawn(std::future::pending());
+    (sender, Wakeups { receiver, task })
+}
+
 fn event_request(
     base: &str,
     key: &str,
