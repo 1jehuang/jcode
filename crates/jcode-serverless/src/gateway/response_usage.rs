@@ -63,9 +63,18 @@ impl<'de> Deserialize<'de> for ResponseUsage {
 pub(super) struct ReceiptHeaders {
     pub(super) serving_model: bool,
     response_usage: Option<bool>,
+    execution_environments: Option<bool>,
 }
 
 impl ReceiptHeaders {
+    pub(super) fn set_execution_environments(&mut self, value: &str) {
+        self.execution_environments = Some(self.execution_environments.is_none() && value == "1");
+    }
+
+    pub(super) fn include_environments(&self) -> bool {
+        self.execution_environments == Some(true)
+    }
+
     pub(super) fn set_response_usage(&mut self, value: &str) {
         // Ambiguous duplicate headers do not opt a legacy client into a new shape.
         self.response_usage = Some(self.response_usage.is_none() && value == "1");

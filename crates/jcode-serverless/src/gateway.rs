@@ -22,6 +22,8 @@ mod cancellation;
 mod client_identity;
 pub mod client_view;
 mod disk;
+mod environments;
+pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
 pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
@@ -696,6 +698,8 @@ async fn handle_request(
                 stream_turn = val == "1";
             } else if key == SERVING_MODEL_HEADER {
                 receipts.serving_model = val == "1";
+            } else if key == "x-jcode-execution-environments" {
+                receipts.set_execution_environments(val);
             } else if key == RESPONSE_USAGE_HEADER {
                 receipts.set_response_usage(val);
             } else if key == "content-length" {
