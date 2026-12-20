@@ -75,7 +75,9 @@ worker does **not** give Cloud access to the computer. On a gateway with
    direct Cloud chat on the account while this command runs.
 3. Leave the command running and ask the chat to use xps14. The agent must
    call `env action=switch name=xps14` separately for each turn that needs
-   it. Listing and waiting never select a computer. To revoke, press Ctrl-C
+   it. A failed switch or sandbox connection attempt clears the previous
+   route, even if the arguments were invalid. Listing, waiting and status
+   checks do not change the selection. To revoke, press Ctrl-C
    on the laptop. Stopping access cannot undo already executed commands.
 
 The foreground client connects outbound over HTTPS. The dedicated
@@ -108,6 +110,13 @@ only `kind`, `name` and `state`. They travel on progress updates, attachment,
 history and terminal replies. A terminal `/result` lookup must send
 `X-Jcode-Execution-Environments: 1` to request the stored receipt. Clearing
 Cloud history clears its visit list. No snapshot restores workspace access.
+
+A terminal receipt records the state at completion, not a live query. A
+sandbox child can still be working when its coordinator finishes. The phone
+settles its busy indicators on turn exit. Reopening the chat or starting a
+new turn reads current activity, including work that began between turns.
+Reconnecting a visited computer can bring its indicator back to idle without
+adding another entry or authorizing tools on the replacement connection.
 
 ### Sandbox lifetime and acceptance test
 
