@@ -1,6 +1,68 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
+#[test]
+fn packaged_checkpoint_only_covers_existing_messages_on_our_own_idle_exec() {
+    use crate::server::{ReloadPhase, ReloadState};
+    let now = chrono::Utc::now();
+    let owned = ["attached".to_string()];
+    let marker = ReloadState {
+        pid: std::process::id(),
+        phase: ReloadPhase::Starting,
+        request_id: crate::id::new_id("packaged_upgrade"),
+        hash: "packaged".into(),
+        timestamp: now.to_rfc3339(),
+        detail: None,
+    };
+    let capture = |state: &ReloadState| IdleCheckpoint::capture(state, &owned, now);
+    let checkpoint = capture(&marker).unwrap();
+    let prior = Some(now - chrono::Duration::minutes(5));
+    assert!(checkpoint.covers("attached", prior));
+    assert!(!checkpoint.covers("unrelated", prior));
+    assert!(!checkpoint.covers("attached", None));
+    assert!(!checkpoint.covers("attached", Some(now + chrono::Duration::seconds(1))));
+    for ineligible in [
+        ReloadState {
+            timestamp: "invalid".into(),
+            ..marker.clone()
+        },
+        ReloadState {
+            pid: 0,
+            ..marker.clone()
+        },
+        ReloadState {
+            phase: ReloadPhase::Failed,
+            ..marker.clone()
+        },
+        ReloadState {
+            phase: ReloadPhase::SocketReady,
+            ..marker.clone()
+        },
+        ReloadState {
+            hash: "ordinary".into(),
+            ..marker.clone()
+        },
+        ReloadState {
+            request_id: "reload".into(),
+            ..marker.clone()
+        },
+        ReloadState {
+            timestamp: (now - chrono::Duration::seconds(61)).to_rfc3339(),
+            ..marker.clone()
+        },
+        ReloadState {
+            timestamp: (now + chrono::Duration::seconds(1)).to_rfc3339(),
+            ..marker.clone()
+        },
+        ReloadState {
+            timestamp: "invalid".into(),
+            ..marker
+        },
+    ] {
+        assert!(capture(&ineligible).is_none(), "{ineligible:?}");
+    }
+}
+
 struct TestHome(Option<std::ffi::OsString>, tempfile::TempDir);
 impl TestHome {
     fn new() -> Self {

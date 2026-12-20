@@ -1,7 +1,10 @@
 #[path = "ui_viewport_copy_badge_layout.rs"]
 mod copy_badge_layout;
+#[cfg(test)]
+use copy_badge_layout::copy_badge_shortcut_width;
 pub(crate) use copy_badge_layout::{
-    copy_badge_reserved_width, pick_copy_badge_line, reserve_copy_badge_margins,
+    copy_badge_reserved_width, expand_badge_reserved_width, pick_copy_badge_line,
+    reserve_copy_badge_margins, shortcut_badge_spans,
 };
 
 #[path = "ui_viewport_pinned_band.rs"]
@@ -45,35 +48,6 @@ fn handterm_native_latex_cell_symbol(source: &str, rows: u16, cols: u16) -> Opti
     // terminal cursor and advance once so its state matches that accounting.
     symbol.push_str("\x1b[u\x1b[1C");
     Some(symbol)
-}
-
-pub(crate) fn shortcut_badge_spans(
-    key: char,
-    alt_style: Style,
-    shift_style: Style,
-    key_style: Style,
-) -> [Span<'static>; 5] {
-    let dim = Style::default().fg(dim_color());
-    [
-        Span::styled("[", dim),
-        Span::styled(copy_badge_alt_label(), alt_style),
-        Span::styled("⇧", shift_style),
-        Span::styled(key.to_ascii_uppercase().to_string(), key_style),
-        Span::styled("]", dim),
-    ]
-}
-
-fn copy_badge_shortcut_width(key_label: &str) -> usize {
-    // Includes the single separator space rendered between the row content and
-    // the first badge.
-    UnicodeWidthStr::width(format!(" [{}⇧{key_label}]", copy_badge_alt_label()).as_str())
-}
-
-/// Display width reserved for the compact inline expand-edit badge (`[Alt⇧E] …`).
-/// The badge text differs between the collapsed (` expand`) and just-activated
-/// (` ✓ Expanded`) states, so callers pass the suffix that will actually render.
-pub(crate) fn expand_badge_reserved_width(badge_text: &str) -> usize {
-    UnicodeWidthStr::width(format!(" [{}⇧E]{badge_text}", copy_badge_alt_label()).as_str())
 }
 
 fn expand_badge_spans(
@@ -335,6 +309,12 @@ pub(super) fn draw_messages(
         active_file_diff_context(prepared.as_ref(), scroll, visible_height);
 
     let visible_end = (scroll + visible_height).min(total_lines);
+    if !super::secondary_render_active() && content_area.width > 0 {
+        crate::tui::app::client_observation::note_viewport(
+            &prepared.header_rows,
+            scroll..visible_end,
+        );
+    }
     let visible_user_start = lower_bound(wrapped_user_indices, scroll);
     let visible_user_end = lower_bound(wrapped_user_indices, visible_end);
     let visible_user_indices: Vec<usize> = wrapped_user_indices
@@ -605,6 +585,14 @@ pub(super) fn draw_messages(
                 let Some(msg) = messages.get(msg_idx) else {
                     continue;
                 };
+                if msg.role == "todos" {
+                    if let Some(lines) = visible_lines
+                        .get_mut(start.max(scroll) - scroll..end.min(visible_end) - scroll)
+                    {
+                        super::messages::animate_lane_spinners(lines);
+                    }
+                    continue;
+                }
                 let Some(completed_at) =
                     crate::tui::ui::messages::todo_completion::completed_at(msg)
                 else {

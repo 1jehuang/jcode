@@ -7,7 +7,7 @@ fn project_pinned_todo_card<R>(
     payload: Option<&str>,
     diff_mode: crate::config::DiffDisplayMode,
     width: u16,
-    active_first: bool,
+    collapsed_budget: Option<usize>,
     project: impl FnOnce(&[Line<'static>]) -> R,
 ) -> R {
     if width < 16 || !crate::config::config().display.pin_todos {
@@ -16,21 +16,11 @@ fn project_pinned_todo_card<R>(
     let Some(payload) = payload else {
         return project(&[]);
     };
-    // Distinct title avoids sharing the width-capped transcript card's entry.
-    let mut msg = crate::tui::DisplayMessage::todos(payload.to_string());
-    msg.title = Some(
-        if active_first {
-            "Pinned todos (overflow)"
-        } else {
-            "Pinned todos"
-        }
-        .to_string(),
-    );
-    super::super::messages::project_cached_message_lines(
-        &msg,
+    super::super::messages::project_pinned_todo_card(
+        payload,
         width,
         diff_mode,
-        |msg, width, mode| super::super::messages::pinned_todo_rows(msg, width, mode, active_first),
+        collapsed_budget,
         project,
     )
 }
@@ -44,7 +34,7 @@ pub(super) fn pinned_todo_card_has_lines(
     diff_mode: crate::config::DiffDisplayMode,
     width: u16,
 ) -> bool {
-    project_pinned_todo_card(payload, diff_mode, width, false, |lines| !lines.is_empty())
+    project_pinned_todo_card(payload, diff_mode, width, None, |lines| !lines.is_empty())
 }
 
 /// Pinned todo band for an arbitrary todo payload. Shared by the live chat
@@ -62,62 +52,56 @@ pub(crate) fn pinned_todo_band_lines_for_payload(
 
     PINNED_TODO_LAST_MAX.store(0, std::sync::atomic::Ordering::Relaxed);
 
-    // Band budget: about a third of the viewport.
+    // Clone and animate only the visible slice of the immutable card. A long
+    // plan can have thousands of lanes but the collapsed band shows at most 12.
     let budget = ((viewport_height as usize) / 3).clamp(2, 12);
-    let content_budget = budget.max(2);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let normal = project_pinned_todo_card(payload, diff_mode, width, false, |rows| {
-        (expanded || rows.len() <= content_budget).then(|| rows.to_vec())
-    });
-    let has_more = normal.is_none();
-    let mut card_lines = normal.unwrap_or_else(|| {
-        project_pinned_todo_card(payload, diff_mode, width, true, <[Line<'static>]>::to_vec)
-    });
-    if card_lines.is_empty() {
-        return (Vec::new(), None);
-    }
-    super::super::messages::animate_lane_spinners(&mut card_lines);
-    let mut more_line = None;
-    if has_more {
-        let shown = content_budget.saturating_sub(1);
-        let hidden = card_lines.len() - shown;
-        lines.extend(card_lines.into_iter().take(shown));
-        more_line = Some(lines.len());
-        lines.push(Line::from(Span::styled(
-            format!("  … +{} more (todo)", hidden),
-            Style::default().fg(dim_color()),
-        )));
-    } else {
-        if expanded {
-            // Expanded bands get a larger budget but stay bounded so a long plan
-            // cannot swallow the transcript. Overflow scrolls with the wheel.
-            let expanded_budget = ((viewport_height as usize) * 2 / 3).max(content_budget);
-            let window = expanded_budget.saturating_sub(1).max(1);
-            let total = card_lines.len();
-            let max_offset = total.saturating_sub(window);
-            let offset = pinned_todo_scroll().min(max_offset);
-            PINNED_TODO_LAST_MAX.store(max_offset, std::sync::atomic::Ordering::Relaxed);
-            more_line = Some(lines.len());
-            let label = if max_offset > 0 {
-                format!(
-                    "  ▴ Collapse todos ({}-{} of {}, scroll)",
-                    offset + 1,
-                    (offset + window).min(total),
-                    total
-                )
+    let (mut lines, control) = project_pinned_todo_card(
+        payload,
+        diff_mode,
+        width,
+        (!expanded).then_some(budget),
+        |rows| {
+            if rows.is_empty() {
+                return (Vec::new(), None);
+            }
+            let total = rows.len();
+            if expanded {
+                let expanded_budget = ((viewport_height as usize) * 2 / 3).max(budget);
+                let window = expanded_budget.saturating_sub(1).max(1);
+                let max_offset = total.saturating_sub(window);
+                let offset = pinned_todo_scroll().min(max_offset);
+                PINNED_TODO_LAST_MAX.store(max_offset, std::sync::atomic::Ordering::Relaxed);
+                let label = if max_offset > 0 {
+                    format!(
+                        "  ▴ Collapse todos ({}-{} of {}, scroll)",
+                        offset + 1,
+                        (offset + window).min(total),
+                        total
+                    )
+                } else {
+                    "  ▴ Collapse todos".to_string()
+                };
+                let mut lines = vec![Line::from(Span::styled(
+                    label,
+                    Style::default().fg(dim_color()),
+                ))];
+                lines.extend_from_slice(&rows[offset..(offset + window).min(total)]);
+                (lines, Some(0))
+            } else if total > budget {
+                let shown = budget - 1;
+                let mut lines = rows[..shown].to_vec();
+                lines.push(Line::from(Span::styled(
+                    format!("  … +{} more (todo)", total - shown),
+                    Style::default().fg(dim_color()),
+                )));
+                (lines, Some(shown))
             } else {
-                "  ▴ Collapse todos".to_string()
-            };
-            lines.push(Line::from(Span::styled(
-                label,
-                Style::default().fg(dim_color()),
-            )));
-            lines.extend(card_lines.into_iter().skip(offset).take(window));
-            return (lines, more_line);
-        }
-        lines.extend(card_lines);
-    }
-    (lines, more_line)
+                (rows.to_vec(), None)
+            }
+        },
+    );
+    super::super::messages::animate_lane_spinners(&mut lines);
+    (lines, control)
 }
 
 pub(crate) fn compute_visible_margins(

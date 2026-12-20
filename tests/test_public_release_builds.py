@@ -5,6 +5,7 @@ compiler/installer commands, not a real Docker build.
 """
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -27,6 +28,31 @@ class PublicReleaseTests(unittest.TestCase):
         cargo = (ROOT / "Cargo.toml").read_text()
         self.assertIn('[profile.release]\nopt-level = 1', cargo)
         self.assertIn('[profile.selfdev]\ninherits = "release"\nopt-level = 0', cargo)
+
+    def test_only_debug_harness_moves_off_windows_signing_path(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        windows = workflow.split("  build-windows:\n", 1)[1].split("  publish-windows:\n", 1)[0]
+        build, smoke = windows.split("  windows-smoke:\n")
+        self.assertNotIn("--test e2e", build)
+        self.assertNotIn("\n    continue-on-error:", build)
+        required = build.split("      - name: Build release binary\n", 1)[1]
+        self.assertNotIn("continue-on-error:", required)
+        checks = ["& justrust @cargoArgs", "git diff --exit-code -- Cargo.lock",
+                  'release/jcode.exe" --version', "& ./.github/scripts/verify_windows_install.ps1",
+                  "uses: actions/upload-artifact@v4"]
+        positions = [required.index(check) for check in checks]
+        self.assertEqual(positions, sorted(positions))
+
+        self.assertIn("runs-on: windows-latest", smoke)
+        self.assertIn("arch: amd64", smoke)
+        self.assertIn("targets: x86_64-pc-windows-msvc", smoke)
+        self.assertEqual(re.findall(r"'(provider_behavior::\w+)'", smoke), [
+            "provider_behavior::test_socket_model_cycle_supported_models",
+            "provider_behavior::test_model_switch_resets_provider_session",
+        ])
+        self.assertIn("& cargo test --locked --target x86_64-pc-windows-msvc "
+                      "--test e2e $testName -- --exact --nocapture", smoke)
+        self.assertIn('throw "Windows smoke test failed: $testName"', smoke)
 
     def test_freebsd_lock_guard_without_git_metadata(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()

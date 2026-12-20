@@ -1,12 +1,14 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::{Tool, ToolContext, ToolOutput};
 use crate::bus::{Bus, BusEvent, TodoEvent};
+#[cfg(test)]
+use crate::todo::save_todos;
 use crate::todo::{
     GateObservation, GateObservationKind, SEVERE_INTENT_MISUNDERSTANDING,
     TODO_INTENT_UNDERSTANDING_CONTINUATION_MESSAGE, TodoGoal, TodoGoalChange, TodoGoalField,
     TodoItem, TodoPlan, TodoPlanChange, TodoPlanField, append_gate_observations,
     feedback_loop_passes, intent_understanding_passes, load_goals, load_plan, load_todos,
-    save_goals, save_plan, save_todos, update_todo_review_cycle,
+    save_goals, save_plan, update_todo_review_cycle,
 };
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -18,6 +20,9 @@ pub struct TodoTool;
 
 #[path = "todo_names.rs"]
 mod names;
+
+#[path = "todo_future.rs"]
+mod future;
 
 #[cfg(test)]
 #[path = "todo_name_tests.rs"]
@@ -50,65 +55,6 @@ fn patch_lane_field(todos: &mut [Value], id: &str, field: &str, value: Value) ->
 
 fn patch_lane_after(todos: &mut [Value], id: &str, value: Value) -> Result<()> {
     patch_lane_field(todos, id, "lane_after", value)
-}
-
-/// Resolve the item pause fields at the tool boundary. `waiting_on` arrives as
-/// `{ids, reason}` (a bare ID list is still accepted) and is stored as the ID
-/// list plus `waiting_reason`. Items have no block of their own, so the removed
-/// blocker fields are rejected with the replacement spelled out.
-fn normalize_item_pauses(input: &mut Value) -> Result<()> {
-    let Some(obj) = input.as_object_mut() else {
-        return Ok(());
-    };
-    for key in ["update", "add", "todos"] {
-        let Some(items) = obj.get_mut(key).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for item in items {
-            let Some(fields) = item.as_object_mut() else {
-                continue;
-            };
-            for removed in ["external_blocker", "completely_blocked"] {
-                if fields.get(removed).is_some_and(|value| !value.is_null()) {
-                    bail!(
-                        "{removed} was removed: todos cannot be blocked. Use waiting_on for \
-                         running tasks or other agents, requires_user_auth when the step needs a login \
-                         or credential only the user has, or the goal's cannot_complete when the goal \
-                         is impossible. Otherwise keep working."
-                    );
-                }
-                fields.remove(removed);
-            }
-            let Some(waiting) = fields.get_mut("waiting_on") else {
-                continue;
-            };
-            if let Value::String(raw) = waiting
-                && let Ok(parsed @ (Value::Object(_) | Value::Array(_) | Value::Null)) =
-                    serde_json::from_str::<Value>(raw.trim())
-            {
-                *waiting = parsed;
-            }
-            // Writing `{ids, reason}` replaces the reason. A bare list is
-            // either a model write without a reason (clears it) or an already
-            // normalized item, whose resolved reason must survive a second pass.
-            match waiting {
-                Value::Object(wait) => {
-                    let reason = wait
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|reason| !reason.is_empty())
-                        .map(|reason| json!(reason));
-                    *waiting = wait.remove("ids").unwrap_or(Value::Null);
-                    fields.insert("waiting_reason".into(), reason.unwrap_or(Value::Null));
-                }
-                _ => {
-                    fields.entry("waiting_reason").or_insert(Value::Null);
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Validate the entire replacement before touching either todo storage or
@@ -160,7 +106,7 @@ async fn prepare_background_dependencies(
             }
             continue;
         }
-        let Some(task) = manager.status(id).await else {
+        let Some(task) = manager.dependency_status(session_id, id).await else {
             if is_new {
                 bail!("Unknown waiting_on background task: {id}");
             }
@@ -206,7 +152,7 @@ fn todo_write_mode(input: &Value) -> &'static str {
     ) {
         (true, _) => "full",
         (false, true) => "patch",
-        (false, false) if has("goals") || has("plan") => "assessment",
+        (false, false) if has("goals") || has("plan") || has("future_work") => "assessment",
         _ => "read",
     }
 }
@@ -522,6 +468,7 @@ fn prepare_todo_patch(
 
 #[derive(Deserialize)]
 struct TodoInput {
+    future_work: Option<Vec<crate::todo::FutureDirection>>,
     todos: Option<Vec<TodoItem>>,
     goals: Option<Vec<TodoGoal>>,
     plan: Option<TodoPlan>,
@@ -806,6 +753,7 @@ fn merge_plan(stored: &TodoPlan, incoming: Option<TodoPlan>) -> TodoPlan {
     if plan.understands_user_intent.is_none() {
         plan.understands_user_intent = stored.understands_user_intent;
     }
+    plan.future_work = stored.future_work.clone();
     plan.understands_user_intent_history = stored.understands_user_intent_history.clone();
     record_score_observation(
         &mut plan.understands_user_intent_history,
@@ -1016,7 +964,7 @@ fn build_todo_output(
 
 #[path = "todo_normalize.rs"]
 mod normalize;
-use normalize::normalize_todo_input;
+use normalize::{normalize_item_pauses, normalize_todo_input};
 
 #[async_trait]
 impl Tool for TodoTool {
@@ -1038,6 +986,12 @@ impl Tool for TodoTool {
             "type": "object",
             "properties": {
                 "intent": super::intent_schema_property(),
+                "future_work": {
+                    "type": "array",
+                    "description": future::GUIDANCE,
+                    "items": {"type":"object", "required":["name","relevance"], "additionalProperties":false,
+                        "properties": {"name":{"type":"string","minLength":1}, "relevance":{"type":"string","enum":["requested","necessary","related","optional"]}}}
+                },
                 "update": {
                     "type": "array",
                     "description": "Patch by name with fields as in add; omitted fields stay unchanged.",
@@ -1280,22 +1234,36 @@ impl Tool for TodoTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        let write_mode_input = input.clone();
+        for _ in 0..16 {
+            if let Some(output) = self.try_edit(&input, &ctx).await? {
+                return Ok(output);
+            }
+        }
+        bail!("Todo plan kept changing during this edit. Retry against the latest plan.")
+    }
+}
+
+impl TodoTool {
+    async fn try_edit(
+        &self,
+        write_mode_input: &Value,
+        ctx: &ToolContext,
+    ) -> Result<Option<ToolOutput>> {
+        let previous = load_todos(&ctx.session_id)?;
         let mut cancellations = Vec::new();
         let input = prepare_todo_patch(
-            input,
-            || {
-                serde_json::to_value(load_todos(&ctx.session_id).unwrap_or_default())
-                    .unwrap_or(Value::Array(Vec::new()))
-            },
+            write_mode_input.clone(),
+            || serde_json::to_value(&previous).unwrap_or(Value::Array(Vec::new())),
             &mut cancellations,
         )?;
         let params = parse_todo_input(input)?;
-        let is_write = params.todos.is_some() || params.goals.is_some() || params.plan.is_some();
+        let is_write = params.future_work.is_some()
+            || params.todos.is_some()
+            || params.goals.is_some()
+            || params.plan.is_some();
         let operation = if is_write { "write" } else { "read" };
         let result = if is_write {
             // Goals/plan-only writes keep the stored todo list.
-            let previous = load_todos(&ctx.session_id).unwrap_or_default();
             let mut todos = params.todos.unwrap_or_else(|| previous.clone());
             if let Some(todo) = todos.iter().find(|todo| {
                 crate::todo::todo_status_is_cancelled(&todo.status)
@@ -1308,6 +1276,18 @@ impl Tool for TodoTool {
                     todo.content
                 );
             }
+            let stored_plan = load_plan(&ctx.session_id)?;
+            let mut plan = merge_plan(&stored_plan, params.plan);
+            let stored_goals = load_goals(&ctx.session_id)?;
+            let incoming_goals = params.goals;
+            let merged_goals = merge_goals(&stored_goals, incoming_goals.clone());
+            let direction_note = future::review(
+                &previous,
+                &mut todos,
+                &mut plan,
+                &merged_goals,
+                params.future_work,
+            )?;
             crate::todo::stages::normalize_lane_owners(&mut todos);
             crate::todo::store::validate_session_lane_dependencies(
                 &crate::storage::jcode_dir()?,
@@ -1332,28 +1312,34 @@ impl Tool for TodoTool {
                 &todos,
             )
             .await?;
-            record_todo_write_mode(&write_mode_input);
+            // Dependency subscriptions may yield. Retry the original named
+            // edits, not a stale full list, before recording any side effects.
+            let write = crate::todo::TodoWrite::lock(&ctx.session_id)?;
+            if write.load()? != previous
+                || load_goals(&ctx.session_id)? != stored_goals
+                || load_plan(&ctx.session_id)? != stored_plan
+            {
+                return Ok(None);
+            }
+            record_todo_write_mode(write_mode_input);
             merge_confidence_history(&previous, &mut todos);
             (|| {
-                let stored_goals = load_goals(&ctx.session_id).unwrap_or_default();
-                let stored_plan = load_plan(&ctx.session_id).unwrap_or_default();
-                let incoming_goals = params.goals;
                 let ignored_goals =
                     ignored_goal_groups_note(incoming_goals.as_deref().unwrap_or_default(), &todos);
-                let mut goals = prune_orphaned_goals(
-                    merge_goals(&stored_goals, incoming_goals.clone()),
-                    &todos,
-                );
+                let mut goals = prune_orphaned_goals(merged_goals, &todos);
                 clear_resumed_goal_cannot_complete(
                     &mut goals,
                     incoming_goals.as_deref(),
                     &previous,
                     &todos,
                 );
-                let plan = merge_plan(&stored_plan, params.plan);
                 let (observations, mut nudges) =
                     record_reframe_observations(&plan, &goals, &todos, &previous);
                 nudges.extend(ignored_goals);
+                nudges.extend(direction_note);
+                nudges.extend(crate::todo::throughput::imbalance_nudge_on_write(
+                    &previous, &todos,
+                ));
                 for observation in &observations {
                     let kind = match observation.kind {
                         GateObservationKind::IntentUnderstanding => {
@@ -1398,7 +1384,7 @@ impl Tool for TodoTool {
                         &cancellations,
                     )?;
                 }
-                save_todos(&ctx.session_id, &todos)?;
+                write.save(&todos)?;
                 save_goals(&ctx.session_id, &goals)?;
                 save_plan(&ctx.session_id, &plan)?;
                 if let Err(err) = update_todo_review_cycle(&ctx.session_id, &previous, &todos) {
@@ -1413,6 +1399,7 @@ impl Tool for TodoTool {
                     session_id: ctx.session_id.clone(),
                     todos: todos.clone(),
                 }));
+                drop(write);
 
                 build_todo_output(
                     todos,
@@ -1424,16 +1411,13 @@ impl Tool for TodoTool {
                 )
             })()
         } else {
-            record_todo_write_mode(&write_mode_input);
-            (|| {
-                let todos = load_todos(&ctx.session_id)?;
-                let goals = load_goals(&ctx.session_id).unwrap_or_default();
-                let plan = load_plan(&ctx.session_id).unwrap_or_default();
-                record_todo_telemetry(&todos, &todos, &goals, &plan);
-                build_todo_output(todos, plan, goals, None, None, Vec::new())
-            })()
+            record_todo_write_mode(write_mode_input);
+            let goals = load_goals(&ctx.session_id).unwrap_or_default();
+            let plan = load_plan(&ctx.session_id).unwrap_or_default();
+            record_todo_telemetry(&previous, &previous, &goals, &plan);
+            build_todo_output(previous, plan, goals, None, None, Vec::new())
         };
-        result.map_err(|err| {
+        result.map(Some).map_err(|err| {
             crate::logging::warn(&format!(
                 "[tool:todo] operation failed operation={} session_id={} error={}",
                 operation, ctx.session_id, err
