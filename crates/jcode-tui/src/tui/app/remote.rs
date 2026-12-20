@@ -32,7 +32,7 @@ pub(super) use held_network::{sync_held_network_wait, wait_for_held_network};
 mod input_dispatch;
 mod key_handling;
 mod latency;
-mod queue_recovery;
+pub(super) mod queue_recovery;
 mod reconnect;
 mod server_event_handlers;
 mod server_events;
