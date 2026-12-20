@@ -16,24 +16,45 @@ impl MultiProvider {
             ActiveProvider::OpenAI => self.openai_provider(),
             _ => return Ok(()),
         };
-        let Some(runtime) =
-            runtime.filter(|runtime| runtime.credential_mode() == CredentialMode::Auto)
-        else {
+        let Some(runtime) = runtime else {
             return Ok(());
         };
-        let Some(label) = active_account_label_for_provider(target) else {
+        // A generic `*-oauth:model` pins the billing method, not the login.
+        // OpenAI can still hold a different login than today's global default.
+        // Never attribute an unidentified external credential to a saved user.
+        let implicit = match runtime.credential_mode() {
+            CredentialMode::Auto => false,
+            CredentialMode::OAuth if runtime.oauth_account_label().is_none() => true,
+            _ => return Ok(()),
+        };
+        let source = if implicit || target == ActiveProvider::Claude {
+            runtime.implicit_oauth_account_label()
+        } else {
+            active_account_label_for_provider(target)
+        };
+        let Some(label) = source else {
             return Ok(());
         };
-        let saved = match target {
+        let key = Self::provider_key(target);
+        let spent = models::provider_unavailability_detail_for_account_label(key, Some(&label))
+            .is_some()
+            || account_failover::multi_account_provider_kind(target)
+                .is_some_and(|kind| crate::usage::request_account_exhausted(kind, &label));
+        if implicit && !spent {
+            return Ok(());
+        }
+        let labels: Vec<_> = match target {
             ActiveProvider::Claude => crate::auth::claude::list_accounts()?
-                .iter()
-                .any(|account| account.label == label),
+                .into_iter()
+                .map(|a| a.label)
+                .collect(),
             ActiveProvider::OpenAI => crate::auth::codex::list_accounts()?
-                .iter()
-                .any(|account| account.label == label),
-            _ => false,
+                .into_iter()
+                .map(|a| a.label)
+                .collect(),
+            _ => unreachable!(),
         };
-        if !saved {
+        if !labels.contains(&label) {
             return Ok(());
         }
         // A freshly spawned session inherits the process-wide account. If that
@@ -41,46 +62,27 @@ impl MultiProvider {
         // IO), start on the next ready pool member instead of failing the first
         // request. Use the same exact-account usage check as the request guard:
         // usage reports can establish exhaustion before a request records 429.
-        let label = match models::provider_unavailability_detail_for_account_label(
-            Self::provider_key(target),
-            Some(&label),
-        )
-        .or_else(|| {
-            account_failover::multi_account_provider_kind(target)
-                .filter(|kind| crate::usage::request_account_exhausted(*kind, &label))
-                .map(|_| "OAuth usage exhausted".to_string())
-        }) {
-            Some(reason) if same_provider_account_failover_enabled() => {
-                match account_failover::same_provider_account_candidates(target)
+        let mut selected = label.clone();
+        if spent && same_provider_account_failover_enabled() {
+            let pool = crate::auth::account_pool::AccountPool::load();
+            let model = runtime.model();
+            if pool.is_member(
+                &crate::auth::account_pool::account_key(key, Some(&label)),
+                true,
+            ) && let Some(next) =
+                pool.rotation(key, Some(&label), &labels)
                     .into_iter()
-                    .next()
-                {
-                    Some(next) => {
-                        crate::logging::info(&format!(
-                            "{} account '{}' unavailable ({}), routing new request to '{}'",
-                            Self::provider_label(target),
-                            label,
-                            reason,
-                            next
-                        ));
-                        self.startup_notices
-                            .write()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .push(format!(
-                                "⚡ Routed {} account: **{}** -> **{}** (previous account unavailable)",
-                                Self::provider_label(target),
-                                crate::auth::account_store::provider_account_name(Self::provider_key(target), &label),
-                                crate::auth::account_store::provider_account_name(Self::provider_key(target), &next)
-                            ));
-                        next
-                    }
-                    None => label,
-                }
+                    .find(|next| {
+                        Self::is_failover_route_pool_approved(&format!(
+                            "{key}-oauth@{next}:{model}"
+                        ))
+                    })
+            {
+                selected = next;
             }
-            _ => label,
-        };
+        }
         let replacement = runtime.fork();
-        replacement.set_oauth_account(Some(&label))?;
+        replacement.set_oauth_account(Some(&selected))?;
         replacement.set_credential_mode(CredentialMode::OAuth)?;
         let slot = match target {
             ActiveProvider::Claude => &self.anthropic,
@@ -93,7 +95,19 @@ impl MultiProvider {
             .is_some_and(|current| Arc::ptr_eq(current, &runtime))
         {
             *current = Some(replacement);
+            drop(current);
             self.invalidate_routes_memo();
+            if selected != label {
+                self.startup_notices
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(format!(
+                        "⚡ Routed {} account: **{}** -> **{}** (previous account unavailable)",
+                        Self::provider_label(target),
+                        crate::auth::account_store::provider_account_name(key, &label),
+                        crate::auth::account_store::provider_account_name(key, &selected)
+                    ));
+            }
         }
         Ok(())
     }
