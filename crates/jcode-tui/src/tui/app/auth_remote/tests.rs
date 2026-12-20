@@ -38,7 +38,7 @@ pub(super) fn with_app(f: impl FnOnce(&mut App)) {
             "JCODE_SSH_SERVER_SOCKET",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     crate::env::set_var("JCODE_HOME", home.path());

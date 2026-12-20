@@ -306,10 +306,10 @@ fn apply_saved_account_status(
 
 fn qualify_saved_account_route(route: &mut ModelRoute, label: &str, email: Option<&str>) {
     route.api_method = format!("{}@{label}", route.api_method);
-    let identity = match email {
-        Some(email) => format!("account {label} · {email}"),
-        None => format!("account {label}"),
-    };
+    let identity = format!(
+        "account {}",
+        crate::auth::account_store::masked_account_name(email)
+    );
     route.detail = if route.detail.is_empty() {
         identity
     } else {
@@ -417,7 +417,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
     }
 
     let total_ms = routes_started.elapsed().as_millis();
-    if total_ms >= 250 || std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+    if total_ms >= 250 || jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
         crate::logging::info(&format!(
             "[TIMING] model_routes: routes={}, openrouter_configured={}, openrouter_models={}, openrouter_endpoint_cache_hits={}, openrouter_endpoint_routes={}, openrouter_scheduled_endpoint_refreshes={}, total={}ms",
             routes.len(),

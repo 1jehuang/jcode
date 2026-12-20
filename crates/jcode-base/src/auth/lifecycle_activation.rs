@@ -136,7 +136,7 @@ pub(super) fn sync_process_env_from_saved_credentials(
         else {
             continue;
         };
-        let env_value = match std::env::var(&env_key) {
+        let env_value = match jcode_env::var(&env_key) {
             Ok(value) => Some(value),
             Err(std::env::VarError::NotPresent) => None,
             Err(std::env::VarError::NotUnicode(_)) => {
