@@ -63,6 +63,57 @@ fn stored_refresh_token(label: &str) -> Option<String> {
 }
 
 #[tokio::test]
+async fn reused_external_refresh_is_redacted_and_never_retried_but_replacement_works() {
+    let _sandbox = sandbox();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = token_url(&listener);
+    let server = tokio::spawn(async move {
+        for (expected, response) in [
+            (
+                "rt_consumed",
+                http_response(
+                    401,
+                    r#"{"error":{"code":"refresh_token_reused","message":"private rt_consumed"}}"#,
+                ),
+            ),
+            (
+                "rt_replacement",
+                http_response(200, &success_body("at_new", "rt_new")),
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(read_request(&mut stream).await.contains(expected));
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let deadline = Duration::from_secs(2);
+    let first = refresh_openai_tokens_at(&url, deadline, "rt_consumed", None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(first.contains("refresh_token_reused") && first.contains("/login openai"));
+    let stored =
+        std::fs::read_to_string(crate::auth::refresh_state::status_path().unwrap()).unwrap();
+    for value in [first, stored] {
+        assert!(!value.contains("private") && !value.contains("rt_consumed"));
+    }
+    let again = refresh_openai_tokens_at(&url, deadline, "rt_consumed", None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(again.contains("previously rejected"));
+    let new = refresh_openai_tokens_at(&url, deadline, "rt_replacement", None)
+        .await
+        .unwrap();
+    assert_eq!(new.access_token, "at_new");
+    assert!(crate::auth::refresh_state::refresh_token_is_known_rejected(
+        "openai",
+        "rt_consumed"
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn rejected_cached_token_does_not_block_newly_imported_account() {
     let _sandbox = sandbox();
     let label = seed_account("newly-imported-refresh");

@@ -2,6 +2,27 @@
 
 The Accounts views show locally recorded ChatGPT OAuth token usage and its estimated equivalent API cost. These estimates are **not charges to the ChatGPT subscription**, invoices, or an account balance.
 
+## Monitor ChatGPT credits
+
+Run `/usage openai` or `jcode usage` to see the **Workspace credits** reported
+by ChatGPT for a workspace plan. Personal accounts show **Codex credits**.
+These are credits, not API dollars or banked resets. A shared balance can change
+because of other members, top-ups, or expirations. It cannot establish what
+one session spent. Reaching an included limit does not prove a debit.
+
+For a timestamped reading, use the same local account reports in JSON:
+
+```sh
+jcode usage --json | jq '.providers[] | select(.openai_credits.workspace == true) | {provider_name, openai_credits}'
+```
+
+`balance` is a number when supplied. A zero is distinct from `null`, which
+means the amount was not reported, even if `has_credits` is true. Missing
+reports have no `openai_credits` field. `observed_at` is the UTC time Jcode
+read the credit information, not the time of the last charge. Cached reads
+keep that timestamp. The monitor uses the existing OAuth usage check and
+does not change billing, routing, or spend controls.
+
 ## Time periods and scope
 
 - **Today** uses the machine's local calendar date, starting at local midnight, rather than a rolling 24-hour or UTC window.

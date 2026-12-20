@@ -6,6 +6,7 @@ struct SimpleFailureProvider {
     fail: bool,
     resolved_model: Option<String>,
     retry: bool,
+    refusal: bool,
     model_reads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -23,6 +24,7 @@ impl Provider for SimpleFailureProvider {
                 provider: "upstream".into(),
             }),
             Ok(StreamEvent::TextDelta("partial".into())),
+            Ok(StreamEvent::InputIncludesCache(true)),
             Ok(StreamEvent::TokenUsage {
                 input_tokens: Some(42),
                 output_tokens: None,
@@ -30,7 +32,23 @@ impl Provider for SimpleFailureProvider {
                 cache_creation_input_tokens: None,
             }),
         ];
+        if self.refusal {
+            events.insert(
+                2,
+                Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("refusal".into()),
+                }),
+            );
+        }
         if self.retry {
+            // A delayed older snapshot must not reclassify the cache or
+            // rewind the input count before this attempt is archived.
+            events.push(Ok(StreamEvent::TokenUsage {
+                input_tokens: Some(40),
+                output_tokens: None,
+                cache_read_input_tokens: Some(1),
+                cache_creation_input_tokens: Some(3),
+            }));
             events.push(Ok(StreamEvent::ResolvedModel {
                 model: "discarded-model".into(),
             }));
@@ -41,6 +59,12 @@ impl Provider for SimpleFailureProvider {
                 output_tokens: None,
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
+            }));
+            events.push(Ok(StreamEvent::TokenUsage {
+                input_tokens: Some(0),
+                output_tokens: None,
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: Some(2),
             }));
         }
         // Actual identity can arrive after usage.
@@ -86,6 +110,43 @@ impl Provider for SimpleFailureProvider {
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn simple_completion_refusal_drains_late_counts_but_does_not_poison_a_retry() {
+    for retry in [false, true] {
+        let provider = SimpleFailureProvider {
+            refusal: true,
+            retry,
+            resolved_model: Some("actual".into()),
+            ..Default::default()
+        };
+        let result = provider
+            .complete_simple_with_usage("prompt", "system")
+            .await;
+        if retry {
+            let (text, usage) = result.unwrap();
+            assert_eq!(text, "retried");
+            assert_eq!(usage.rolled_back_attempts[0].input_tokens, Some(42));
+            assert_eq!(usage.input_includes_cache, None);
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("guardrail (stop_reason=refusal)")
+            );
+            let failure = error.downcast_ref::<SimpleCompletionError>().unwrap();
+            let usage = &failure.usage;
+            assert_eq!(usage.request_provider.as_deref(), Some("route"));
+            assert_eq!(usage.resolved_model.as_deref(), Some("actual"));
+            assert_eq!(usage.input_includes_cache, Some(true));
+            assert_eq!(
+                (usage.input_tokens, usage.output_tokens),
+                (Some(42), Some(7))
+            );
+        }
     }
 }
 
@@ -186,22 +247,54 @@ async fn simple_completion_preserves_alias_and_late_actual_model_on_success_and_
 }
 
 #[tokio::test]
-async fn simple_completion_retry_resets_actual_model_and_usage() {
-    for resolved in [None, Some("retry-model".to_owned())] {
+async fn simple_completion_retry_keeps_measured_attempts_separate_on_success_and_failure() {
+    for (fail, error_event, resolved) in [
+        (false, false, None),
+        (false, false, Some("retry-model")),
+        (true, false, Some("retry-model")),
+        (true, true, None),
+    ] {
         let provider = SimpleFailureProvider {
             retry: true,
-            resolved_model: resolved.clone(),
+            fail,
+            error_event,
+            resolved_model: resolved.map(str::to_owned),
             ..Default::default()
         };
-        let (text, usage) = provider
+        let result = provider
             .complete_simple_with_usage("prompt", "system")
-            .await
-            .unwrap();
-        assert_eq!(text, "retried");
+            .await;
+        let usage = if fail {
+            let error = result.unwrap_err().context("caller context");
+            let failure = error.downcast_ref::<SimpleCompletionError>().unwrap();
+            assert_eq!(failure.provider, "route");
+            failure.usage.clone()
+        } else {
+            let (text, usage) = result.unwrap();
+            assert_eq!(text, "retried");
+            usage
+        };
         assert_eq!(usage.input_tokens, Some(9));
+        assert_eq!(usage.output_tokens, (!fail).then_some(7));
         assert_eq!(usage.cache_read_input_tokens, None);
+        assert_eq!(usage.cache_creation_input_tokens, Some(2));
+        assert_eq!(usage.request_provider.as_deref(), Some("route"));
+        assert_eq!(usage.input_includes_cache, None);
         assert_eq!(usage.requested_model.as_deref(), Some("requested-alias"));
-        assert_eq!(usage.resolved_model, resolved);
+        assert_eq!(usage.resolved_model.as_deref(), resolved);
+
+        let mut attempts = usage.measured_attempts();
+        let first = attempts.next().unwrap();
+        assert_eq!(first.input_tokens, Some(42));
+        assert_eq!(first.output_tokens, None);
+        assert_eq!(first.cache_read_input_tokens, Some(12));
+        assert_eq!(first.cache_creation_input_tokens, None);
+        assert_eq!(first.request_provider.as_deref(), Some("route"));
+        assert_eq!(first.input_includes_cache, Some(true));
+        assert_eq!(first.requested_model.as_deref(), Some("requested-alias"));
+        assert_eq!(first.resolved_model.as_deref(), Some("discarded-model"));
+        assert_eq!(attempts.next(), Some(&usage));
+        assert_eq!(attempts.next(), None);
     }
 }
 
@@ -613,5 +706,45 @@ fn antigravity_acp_switch_preserves_runtime_for_shared_model_names() {
     assert_ne!(
         RuntimeKey::from_api_method(&ModelRouteApiMethod::parse("acp"), "Other Agent"),
         RuntimeKey::Antigravity
+    );
+}
+
+/// #2543: every typed consumer of an Antigravity ACP route (catalog
+/// validation, session restore, fallback ranking) must see the Antigravity
+/// method, never `Other("acp")`, while a generic ACP agent stays generic.
+#[test]
+fn antigravity_acp_api_method_parses_as_antigravity_only_in_provider_context() {
+    for method in ["acp", "ACP", "cli", "https"] {
+        for provider in ["Antigravity", "antigravity"] {
+            assert_eq!(
+                ModelRouteApiMethod::parse_for_provider(method, provider),
+                ModelRouteApiMethod::Antigravity,
+                "{method} via {provider}"
+            );
+        }
+        let route = ModelRoute {
+            model: "gemini-4-carbon".into(),
+            provider: "Antigravity".into(),
+            api_method: method.into(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        };
+        assert_eq!(route.api_method_kind(), ModelRouteApiMethod::Antigravity);
+        assert_eq!(
+            crate::route_pool_key_for_provider(method, "Antigravity").as_deref(),
+            Some("antigravity")
+        );
+    }
+    for provider in ["Other Agent", "Gemini", ""] {
+        assert_eq!(
+            ModelRouteApiMethod::parse_for_provider("acp", provider),
+            ModelRouteApiMethod::Other("acp".into())
+        );
+    }
+    assert_eq!(
+        ModelRouteApiMethod::parse_for_provider("claude-oauth", "Antigravity"),
+        ModelRouteApiMethod::ClaudeOAuth
     );
 }

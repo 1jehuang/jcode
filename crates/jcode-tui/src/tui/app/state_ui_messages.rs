@@ -1,3 +1,4 @@
+use crate::tui::reload_notice::reload_notice_rank;
 #[path = "state_ui_messages_tool_durations.rs"]
 mod tool_durations;
 use tool_durations::carry_over_tool_durations;
@@ -44,7 +45,12 @@ fn display_message_from_stored_message(
             super::remote_notifications::typed_file_activity_display_message(&text)
                 .or_else(|| Some(DisplayMessage::system(text)))
         }
-        Some(crate::session::StoredDisplayRole::System) => Some(DisplayMessage::system(text)),
+        Some(crate::session::StoredDisplayRole::System) => {
+            let shown = crate::todo::auto_poke_display_summary(&text)
+                .map(str::to_owned)
+                .unwrap_or(text);
+            Some(DisplayMessage::system(shown))
+        }
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }
@@ -111,6 +117,9 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
             ContentBlock::Image { media_type, .. } => {
                 parts.push(format!("[image:{}]", media_type));
             }
+            ContentBlock::Video { media_type, .. } => {
+                parts.push(format!("[video:{media_type}]"));
+            }
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::ToolReference { .. }
             | ContentBlock::ProviderNative { .. } => {}
@@ -120,20 +129,23 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
 }
 
 impl App {
-    /// Keep explicit provider overload notices in chat, while transport details
+    /// Keep overload and effort downgrade notices in chat, while transport details
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        const OVERLOAD_PREFIX: &str = "OpenAI reported server overload";
-        if detail.starts_with(OVERLOAD_PREFIX)
+        let mut notices = [
+            "OpenAI reported server overload",
+            "Persistent unavailable:",
+            crate::message::video::PREVIEW,
+        ]
+        .into_iter();
+        if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages
                 .iter()
                 .rev()
                 .take_while(|message| message.role != "user")
-                .any(|message| {
-                    message.role == "system" && message.content.starts_with(OVERLOAD_PREFIX)
-                })
+                .any(|message| message.role == "system" && message.content.starts_with(prefix))
         {
             self.push_display_message(DisplayMessage::system(detail.clone()));
         }
@@ -571,6 +583,7 @@ impl App {
             .filter_map(display_message_from_stored_message)
             .collect();
         self.session = latest_session;
+        self.restore_local_usage();
         if appended.is_empty() {
             return false;
         }
@@ -1199,25 +1212,4 @@ impl App {
             compacted_info.hidden_user_prompts,
         );
     }
-}
-
-/// 1 = UI-only reconnect/reload notice, 2 = resume directive/summary.
-fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
-    if message.role != "system" || message.title.is_some() || !message.tool_calls.is_empty() {
-        return None;
-    }
-    let content = message.content.as_str();
-    if content.starts_with("✓ Reconnected successfully")
-        || content.starts_with("Reload complete - continuing")
-    {
-        return Some(1);
-    }
-    let stripped = content.strip_prefix("[auto] ").unwrap_or(content);
-    if content.starts_with("[auto] Your session was interrupted by a server reload")
-        || stripped.starts_with("Reload succeeded (")
-        || stripped.starts_with("Reload complete.")
-    {
-        return Some(2);
-    }
-    None
 }
