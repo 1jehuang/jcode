@@ -128,8 +128,9 @@ fn stalled_vsllm_real_sse_uses_endpoint_idle_cap_and_lower_timeout() {
         with_partial_sse(host, false, |client, base| {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 let (tx, mut rx) = mpsc::channel(64);
-                let request = serde_json::json!({"model":"fixture", "messages":[], "stream":true});
-                let work = stream_response(client, base, ProviderAuth::None { label: "fixture".into() }, false, "idle-fixture", &request, false, tx, Arc::new(Mutex::new(None)), "fixture".into(), false);
+                let mut request = serde_json::json!({"model":"fixture", "messages":[], "stream":true});
+                let mut spend = AttemptUsage::default();
+                let work = stream_response(client, base, ProviderAuth::None { label: "fixture".into() }, false, "idle-fixture", &mut request, false, false, tx, Arc::new(Mutex::new(None)), "fixture".into(), false, &mut spend);
                 tokio::pin!(work);
                 loop {
                     tokio::select! {
@@ -170,7 +171,7 @@ fn stalled_vsllm_real_partial_retry_uses_two_attempts_and_cancels_before_redial(
         with_partial_sse(host, true, |client, base| {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 let (tx, mut rx) = mpsc::channel(64);
-                let work = run_stream_with_retries(client, base, ProviderAuth::None { label: "fixture".into() }, false, "retry-fixture".into(), serde_json::json!({"model":"fixture", "messages":[], "stream":true}), false, tx, Arc::new(Mutex::new(None)), "fixture".into(), false);
+                let work = run_stream_with_retries(client, base, ProviderAuth::None { label: "fixture".into() }, false, "retry-fixture".into(), serde_json::json!({"model":"fixture", "messages":[], "stream":true}), false, tx, Arc::new(Mutex::new(None)), "fixture".into(), false, None);
                 tokio::pin!(work);
                 let mut partial = false;
                 loop {

@@ -233,6 +233,22 @@ impl Drop for FulfillProcessGroup {
 }
 
 impl App {
+    // A Jarvis mode change replaces the whole session overlay. Preserve a live
+    // resource grant without refreshing or extending it.
+    pub(super) fn active_cloud_tools(&self) -> SessionToolConfig {
+        let session = self.remote_session_id.as_deref();
+        if self
+            .cloud_environment
+            .grant
+            .as_ref()
+            .is_some_and(|g| g.allows(session, &g.session))
+        {
+            configuration()
+        } else {
+            SessionToolConfig::default()
+        }
+    }
+
     pub(super) fn cloud_environment_idle_clear_due(&self) -> bool {
         !self.is_processing
             && self.cloud_environment.grant.as_ref().is_some_and(|grant| {

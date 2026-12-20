@@ -1,9 +1,9 @@
 use super::*;
 
 fn store(root: &std::path::Path) -> Store {
-    Store {
-        root: root.to_path_buf(),
-    }
+    Store(
+        crate::TenantStore::for_tenant(root, crate::TenantId::remote("upgraded").unwrap()).unwrap(),
+    )
 }
 
 #[test]
@@ -80,12 +80,9 @@ fn reservations_stop_exactly_at_month_boundary() {
 async fn exhausted_meter_never_polls_executor() {
     let dir = tempfile::tempdir().unwrap();
     let tenant = crate::TenantId::remote("test").unwrap();
-    let ctx = TenantContext {
-        tenant_id: tenant.clone(),
-        store: crate::TenantStore::for_tenant(dir.path(), tenant).unwrap(),
-        transport: crate::CredentialTransport::Direct,
-    };
-    store(&ctx.store.root().join("serverless-usage"))
+    let ctx = TenantContext::remote(tenant, dir.path(), "test", crate::SecretString::new("test"))
+        .unwrap();
+    Store(ctx.store().clone())
         .transaction(now_ms().unwrap(), |s, limit, _| {
             s.used_ms = limit;
             Ok(())
@@ -104,11 +101,7 @@ async fn exhausted_meter_never_polls_executor() {
 #[tokio::test]
 async fn local_meter_never_creates_accounting_storage() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = TenantContext {
-        tenant_id: crate::TenantId::Local,
-        store: crate::TenantStore::local(dir.path().to_path_buf()),
-        transport: crate::CredentialTransport::Direct,
-    };
+    let ctx = TenantContext::local(dir.path().to_path_buf());
     assert_eq!(meter(&ctx, async { Ok(42) }).await.unwrap(), 42);
     assert!(!dir.path().join("serverless-usage").exists());
 }
@@ -164,7 +157,7 @@ async fn running_turn_is_dropped_at_remaining_allowance_and_cancel_refunds() {
         crate::SecretString::new("test"),
     )
     .unwrap();
-    let ledger = store(&ctx.store.root().join("serverless-usage"));
+    let ledger = Store(ctx.store().clone());
     ledger
         .transaction(now_ms().unwrap(), |s, limit, _| {
             s.used_ms = limit - 25;
@@ -215,7 +208,7 @@ async fn running_turn_is_dropped_at_remaining_allowance_and_cancel_refunds() {
 #[test]
 fn trusted_operator_override_allows_higher_tenant_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("upgraded/serverless-usage");
+    let path = dir.path().to_owned();
     store(&path)
         .transaction(1_706_745_600_000, |s, _, _| {
             s.used_ms = DEFAULT_LIMIT_MS;
@@ -258,32 +251,32 @@ fn verified_allowance_persists_upgrades_and_downgrades_without_resetting_usage()
     let tenant_store = crate::TenantStore::for_tenant(dir.path(), tenant.clone()).unwrap();
     let ledger_path = tenant_store.root().join("serverless-usage");
     let now = 1_706_745_600_000;
-    store(&ledger_path)
+    Store(tenant_store.clone())
         .transaction(now, |s, _, _| {
             s.used_ms = DEFAULT_LIMIT_MS;
             Ok(())
         })
         .unwrap();
-    assert!(store(&ledger_path).reserve(now).is_err());
+    assert!(Store(tenant_store.clone()).reserve(now).is_err());
     set_verified_allowance(&tenant_store, Some(100 * 3600)).unwrap();
     // A fresh store instance, as on another process or restart, sees the upgrade.
     let reloaded = crate::TenantStore::for_tenant(dir.path(), tenant).unwrap();
-    store(&reloaded.root().join("serverless-usage"))
+    Store(reloaded.clone())
         .transaction(now, |s, limit, _| {
             assert_eq!(limit, 100 * 3_600_000);
             assert_eq!(s.used_ms, DEFAULT_LIMIT_MS);
             Ok(())
         })
         .unwrap();
-    assert!(store(&ledger_path).reserve(now).is_ok());
+    assert!(Store(tenant_store.clone()).reserve(now).is_ok());
     set_verified_allowance(&reloaded, Some(50 * 3600)).unwrap();
-    let error = store(&ledger_path).reserve(now).unwrap_err();
+    let error = Store(tenant_store.clone()).reserve(now).unwrap_err();
     let exhausted = error.downcast_ref::<Exhausted>().unwrap();
     assert_eq!(exhausted.limit_seconds, 180_000.0);
     assert_eq!(exhausted.used_seconds, 180_001.0);
     set_verified_allowance(&reloaded, None).unwrap();
     assert!(!ledger_path.join("verified_allowance.json").exists());
-    assert!(store(&ledger_path).reserve(now).is_err());
+    assert!(Store(tenant_store.clone()).reserve(now).is_err());
     set_verified_allowance(&reloaded, None).unwrap(); // idempotent removal
 }
 
@@ -296,7 +289,7 @@ fn verified_allowance_floor_tenant_isolation_and_local_exclusion() {
         crate::TenantStore::for_tenant(dir.path(), crate::TenantId::remote("b").unwrap()).unwrap();
     set_verified_allowance(&a, Some(100 * 3600)).unwrap();
     for (tenant, expected) in [(&a, 100), (&b, 50)] {
-        store(&tenant.root().join("serverless-usage"))
+        Store(tenant.clone())
             .transaction(0, |_, limit, _| {
                 assert_eq!(limit, expected * 3_600_000);
                 Ok(())
@@ -304,7 +297,7 @@ fn verified_allowance_floor_tenant_isolation_and_local_exclusion() {
             .unwrap();
     }
     set_verified_allowance(&a, Some(0)).unwrap();
-    store(&a.root().join("serverless-usage"))
+    Store(a.clone())
         .transaction(0, |_, limit, _| {
             assert_eq!(limit, DEFAULT_LIMIT_MS);
             Ok(())
@@ -326,10 +319,33 @@ fn malformed_verified_allowance_fails_closed() {
     let ledger_path = tenant.root().join("serverless-usage");
     std::fs::write(ledger_path.join("verified_allowance.json"), b"corrupt").unwrap();
     assert!(
-        store(&ledger_path)
+        Store(tenant.clone())
             .reserve(0)
             .unwrap_err()
             .to_string()
             .contains("trusted verified allowance")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn foreign_ledger_directory_cannot_receive_allowance_or_debit() {
+    let root = tempfile::tempdir().unwrap();
+    let store = |id| {
+        crate::TenantStore::for_tenant(root.path(), crate::TenantId::remote(id).unwrap()).unwrap()
+    };
+    let a = store("a");
+    let b = store("b");
+    set_verified_allowance(&b, Some(360000)).unwrap();
+    let original = b.read_scoped(ALLOWANCE).unwrap();
+    std::fs::create_dir(a.root()).unwrap();
+    std::os::unix::fs::symlink(
+        b.root().join("serverless-usage"),
+        a.root().join("serverless-usage"),
+    )
+    .unwrap();
+    assert!(set_verified_allowance(&a, None).is_err());
+    assert!(Store(a).reserve(0).is_err());
+    assert_eq!(b.read_scoped(ALLOWANCE).unwrap(), original);
+    assert!(b.read_optional(LEDGER).unwrap().is_none());
 }

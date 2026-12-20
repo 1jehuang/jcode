@@ -9,6 +9,12 @@ use crate::tui::connection_type_icon;
 use ratatui::prelude::*;
 #[path = "ui_header/account_router.rs"]
 mod account_router;
+#[path = "ui_header/replay.rs"]
+mod replay;
+pub(in crate::tui) use account_router::limits as startup_limits;
+pub(in crate::tui) use account_router::poll_openai_key_budget;
+#[cfg(test)]
+pub(crate) use account_router::set_test_logins;
 
 /// UI chrome is single-line. Budget the same trailing cell as the transcript
 /// preparer so even an exactly-full header cannot acquire a continuation row.
@@ -27,7 +33,6 @@ fn fit_header_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>>
                         .into();
                 }
             }
-            line = account_router::fit_account_row(line, budget);
             let mut fitted = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, budget);
             fitted.style = line.style;
             fitted.alignment = line.alignment;
@@ -60,6 +65,36 @@ fn client_header_text(name: &str, icon: &str, connection: Option<&str>) -> Strin
     }
 }
 
+/// Versions belong to their respective endpoints, not necessarily this build.
+fn endpoint_line(
+    text: String,
+    version: Option<&str>,
+    peer: Option<&str>,
+    width: u16,
+) -> Line<'static> {
+    let dim = Style::default().fg(dim_color());
+    let mut line = Line::from(Span::styled(text, dim)).alignment(Alignment::Left);
+    if let Some(version) = version {
+        let mismatch = peer.is_some_and(|other| other.trim() != version.trim());
+        let include_hash = mismatch
+            && peer.is_some_and(|other| {
+                compact_version_label(other) == compact_version_label(version)
+            });
+        let suffix = Span::styled(
+            format!(" · {}", header_version_label(version, include_hash)),
+            if mismatch {
+                dim.fg(rgb(255, 200, 100))
+            } else {
+                dim
+            },
+        );
+        if line.width() + suffix.width() < usize::from(width) {
+            line.spans.push(suffix);
+        }
+    }
+    line
+}
+
 fn model_header_span(model: String) -> Span<'static> {
     Span::styled(model, Style::default().fg(rgb(255, 150, 200)).bold())
 }
@@ -72,26 +107,26 @@ fn model_is_placeholder(model: &str) -> bool {
         || trimmed.starts_with("connecting")
 }
 
-/// Shared live/preview model chrome. Measure terminal cells, not scalar values.
+/// Shared model chrome. Read-only replays show the route but cannot switch it.
 fn model_header_line(
     nice_model: &str,
     provider_label: &str,
     upstream: Option<&str>,
     width: usize,
-    placeholder: bool,
+    switchable: bool,
 ) -> Line<'static> {
     use unicode_width::UnicodeWidthStr;
     let mut spans = Vec::new();
     let mut used = nice_model.width();
     let budget = width.saturating_sub(4);
-    if !placeholder && !nice_model.is_empty() {
+    if switchable && !nice_model.is_empty() {
         let hint = "/model to switch · ";
         if used + hint.width() <= budget {
             used += hint.width();
             spans.push(Span::styled(hint, Style::default().fg(dim_color())));
         }
     }
-    if !provider_label.is_empty() && !placeholder {
+    if !provider_label.is_empty() {
         let prefix = format!("{provider_label} · ");
         if used + prefix.width() <= budget {
             used += prefix.width();
@@ -99,7 +134,7 @@ fn model_header_line(
         }
     }
     spans.push(model_header_span(nice_model.to_owned()));
-    if let Some(upstream) = upstream.filter(|_| !placeholder) {
+    if let Some(upstream) = upstream {
         let suffix = format!(" via {upstream}");
         if used + suffix.width() <= budget {
             spans.push(Span::styled(suffix, Style::default().fg(dim_color())));
@@ -152,14 +187,14 @@ pub(crate) fn build_preview_header(
         )));
     }
     if let Some(model) = session.model.as_deref().filter(|model| !model.is_empty()) {
-        let nice_model =
-            header_model_display_name(model, session.provider_key.as_deref().unwrap_or(""));
+        let provider = session.provider_key.as_deref().unwrap_or("");
+        let placeholder = model_is_placeholder(model);
         lines.push(model_header_line(
-            &nice_model,
-            session.provider_key.as_deref().unwrap_or(""),
+            &header_model_display_name(model, provider),
+            if placeholder { "" } else { provider },
             None,
             width as usize,
-            model_is_placeholder(model),
+            !placeholder,
         ));
     }
     // Resuming a local transcript runs in this client, so its version belongs
@@ -225,12 +260,7 @@ impl Drop for ChangelogEntriesOverrideGuard {
     }
 }
 
-pub(super) fn account_router_generation() -> u64 {
-    if crate::tui::is_ssh_remote() {
-        return 0;
-    }
-    account_router::generation()
-}
+pub(super) use account_router::generation as account_router_generation;
 
 pub(crate) fn capitalize(s: &str) -> String {
     let mut chars = s.chars();
@@ -750,27 +780,6 @@ fn build_persistent_header_with_auth(
     let client_version_full = server_name
         .as_ref()
         .map(|_| jcode_build_meta::version().to_string());
-    let version_mismatch = matches!(
-        (&server_version_full, &client_version_full),
-        (Some(server), Some(client)) if server.trim() != client.trim()
-    );
-    let include_hash = version_mismatch
-        && matches!(
-            (&server_version_full, &client_version_full),
-            (Some(server), Some(client))
-                if compact_version_label(server) == compact_version_label(client)
-        );
-    let version_style = if version_mismatch {
-        Style::default().fg(rgb(255, 200, 100))
-    } else {
-        Style::default().fg(dim_color())
-    };
-    let server_version_label = server_version_full
-        .as_deref()
-        .map(|version| header_version_label(version, include_hash));
-    let client_version_label = client_version_full
-        .as_deref()
-        .map(|version| header_version_label(version, include_hash));
 
     // First line: `jcode` (+ `self-dev` when running a dev/canary build),
     // followed by any remaining status badges rendered dimly.
@@ -785,32 +794,21 @@ fn build_persistent_header_with_auth(
         } else {
             format!("server: {} {}", capitalize(server_name), server_icon)
         };
-        let mut spans = vec![Span::styled(
-            server_text.clone(),
-            Style::default().fg(dim_color()),
-        )];
-        if let Some(version) = server_version_label.as_deref() {
-            let suffix = format!(" · {}", version);
-            if server_text.chars().count() + suffix.chars().count() <= w {
-                spans.push(Span::styled(suffix, version_style));
-            }
-        }
-        lines.push(Line::from(spans).alignment(align));
+        lines.push(endpoint_line(
+            server_text,
+            server_version_full.as_deref(),
+            client_version_full.as_deref(),
+            width,
+        ));
     }
 
     if !session_name.is_empty() {
-        let client_text = client_header_text(&session_name, icon, connection_icon);
-        let mut spans = vec![Span::styled(
-            client_text.clone(),
-            Style::default().fg(dim_color()),
-        )];
-        if let Some(version) = client_version_label.as_deref() {
-            let suffix = format!(" · {}", version);
-            if client_text.chars().count() + suffix.chars().count() <= w {
-                spans.push(Span::styled(suffix, version_style));
-            }
-        }
-        lines.push(Line::from(spans).alignment(align));
+        lines.push(endpoint_line(
+            client_header_text(&session_name, icon, connection_icon),
+            client_version_full.as_deref(),
+            server_version_full.as_deref(),
+            width,
+        ));
     } else if is_remote && server_name.is_some() && app.remote_startup_phase_active() {
         // The session name arrives with the server's History event. Hold the
         // row now so the header does not grow by a line (and shove the whole
@@ -862,13 +860,13 @@ fn build_persistent_header_with_auth(
             &provider_label,
             upstream.as_deref(),
             w,
-            model_is_placeholder,
+            !model_is_placeholder,
         ));
     }
 
     // When there is no server/client version labeling (standalone mode),
     // still surface the running version on the jcode line's own row.
-    if client_version_label.is_none() {
+    if client_version_full.is_none() {
         lines.push(standalone_version_line());
     }
 
@@ -911,12 +909,22 @@ fn router_provider_name(app: &dyn TuiState) -> String {
         .unwrap_or(name)
 }
 
-pub(super) fn inline_account_router_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
+pub(super) fn inline_account_router_lines(
+    app: &dyn TuiState,
+    width: u16,
+    destination: Option<&str>,
+) -> Vec<Line<'static>> {
+    // Historical notices are not permission to load the viewer's inventory.
+    if app.is_replay() {
+        return Vec::new();
+    }
     fit_header_lines(
         account_router_lines(
             app,
             &app.auth_status(),
             ActiveCredentialOverrides::from_app(app),
+            destination,
+            width,
         ),
         width,
     )
@@ -926,9 +934,24 @@ fn account_router_lines(
     app: &dyn TuiState,
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
+    destination: Option<&str>,
+    width: u16,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    let budget = usize::from(width.saturating_sub(1));
     let align = Alignment::Left;
+    let current = app.confirmed_serverless_account_key();
+    let serving_key = destination.or(current.as_deref());
+    let provider = router_provider_name(app);
+    let label = app.startup_oauth_account_label();
+    let (provider, label) = match serving_key {
+        Some("openai-api") => ("openai", None),
+        Some("anthropic-api") => ("claude", None),
+        key => key
+            .and_then(|key| key.split_once(':'))
+            .map(|(family, label)| (family, Some(label)))
+            .unwrap_or((provider.as_str(), label.as_deref())),
+    };
     // Local startup inventory uses saved metadata only. SSH must never present
     // this machine's credentials as the remote server's inventory.
     let (login_heading, auth_lines) = if let Some(host) = crate::tui::ssh_remote_host() {
@@ -936,10 +959,7 @@ fn account_router_lines(
         // credential inventory. Do not render the laptop's (or an empty)
         // inventory as if it described providers configured on the server.
         // Only the daemon's credential-free OAuth account report is shown.
-        match account_router::remote_lines(
-            &router_provider_name(app),
-            app.startup_oauth_account_label().as_deref(),
-        ) {
+        match account_router::remote_lines(provider, label, serving_key, budget) {
             Some(lines) if !lines.is_empty() => (
                 format!("Account router on {host} · /account to manage · /login to add"),
                 lines,
@@ -949,12 +969,7 @@ fn account_router_lines(
     } else {
         (
             "Account router · /account to manage · /login to add credential".to_string(),
-            account_router::lines(
-                auth,
-                active,
-                &router_provider_name(app),
-                app.startup_oauth_account_label().as_deref(),
-            ),
+            account_router::lines(auth, active, provider, label, serving_key, budget),
         )
     };
     lines.push(
@@ -981,7 +996,7 @@ fn build_header_lines_with_auth(
     let align = ratatui::layout::Alignment::Left;
     let w = width as usize;
 
-    lines.extend(account_router_lines(app, auth, active));
+    lines.extend(account_router_lines(app, auth, active, None, width));
 
     let mcps = app.mcp_servers();
     if !mcps.is_empty() {
@@ -1119,10 +1134,13 @@ pub(in crate::tui) fn build_header_sections(
     app: &dyn TuiState,
     width: u16,
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
-    // No historical startup/account-router snapshot was recorded. Do not
-    // manufacture one using today's version, authentication and update state.
+    // Only dashboard snapshots have startup facts. Never consult the viewer's
+    // credentials, local tools, version or environment to fill missing fields.
     if app.is_replay() {
-        return (Vec::new(), Vec::new());
+        return match app.replay_snapshot() {
+            Some(facts) if !facts.background => replay::sections(app, facts, width),
+            _ => Default::default(),
+        };
     }
     let start = std::time::Instant::now();
     let auth = app.auth_status();
@@ -1153,70 +1171,5 @@ pub(in crate::tui) fn build_header_sections(
 mod header_tests;
 
 #[cfg(test)]
-mod changelog_borrow_tests {
-    use super::*;
-
-    #[test]
-    fn changelog_borrow_matches_owned_snapshot_and_refreshes_override() {
-        let _lock = crate::tui::ui::render_state_test_lock();
-        for count in [0, 1, 2, 7, 8, 9, 100] {
-            let entries: Vec<String> = (0..count)
-                .map(|i| format!("Update {i}: 界 👩‍💻 {}", "long subject ".repeat(12)))
-                .collect();
-            let snapshot = entries.clone();
-            let _override = scoped_unseen_changelog_entries_override_for_tests(entries);
-            for width in [0, 20, 21, 40, 80, 240] {
-                for height in [0, 2, 3, 4, 9, 10, 20] {
-                    let expected = if width <= 20 || height < 3 {
-                        Vec::new()
-                    } else {
-                        updates_box_lines_from_entries(width as usize, height, &snapshot)
-                    };
-                    assert_eq!(build_updates_box_lines(width, height), expected);
-                }
-            }
-        }
-        // A previously rendered result owns its text and survives replacement.
-        let _override = scoped_unseen_changelog_entries_override_for_tests(vec!["first".into()]);
-        let first = build_updates_box_lines(80, 10);
-        set_unseen_changelog_entries_override_for_tests(Some(vec!["second".into()]));
-        let second = build_updates_box_lines(80, 10);
-        assert_ne!(first, second);
-        assert!(first.iter().any(|line| line.to_string().contains("first")));
-        assert!(
-            second
-                .iter()
-                .any(|line| line.to_string().contains("second"))
-        );
-    }
-
-    #[test]
-    fn changelog_borrow_eliminates_snapshot_allocations() {
-        let _lock = crate::tui::ui::render_state_test_lock();
-        let entries: Vec<String> = (0..100).map(|i| format!("entry {i}")).collect();
-        let vector_pointer = entries.as_ptr();
-        let string_pointers: Vec<_> = entries.iter().map(|entry| entry.as_ptr()).collect();
-        let _override = scoped_unseen_changelog_entries_override_for_tests(entries);
-        with_unseen_changelog_entries(|borrowed| {
-            assert_eq!(borrowed.as_ptr(), vector_pointer);
-            for (entry, pointer) in borrowed.iter().zip(&string_pointers) {
-                assert_eq!(entry.as_ptr(), *pointer);
-            }
-            // Count the allocations specifically removed, not the unchanged
-            // output allocations: Vec::clone allocates one buffer plus one for
-            // each nonempty String. Pointer identity proves none is copied now.
-            let old_snapshot = borrowed.to_vec();
-            let old_allocations = usize::from(!old_snapshot.is_empty())
-                + old_snapshot
-                    .iter()
-                    .filter(|entry| !entry.is_empty())
-                    .count();
-            assert_ne!(old_snapshot.as_ptr(), vector_pointer);
-            assert_eq!(old_allocations, 101);
-            assert_eq!(old_snapshot, borrowed);
-            eprintln!(
-                "changelog snapshot allocations: old={old_allocations}, borrowed=0 (100 entries)"
-            );
-        });
-    }
-}
+#[path = "ui_header/changelog_borrow_tests.rs"]
+mod changelog_borrow_tests;

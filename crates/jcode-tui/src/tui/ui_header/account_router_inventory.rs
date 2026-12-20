@@ -2,12 +2,107 @@
 
 use super::*;
 
+pub(super) fn reset_countdown(at: &str) -> Option<String> {
+    let wait = crate::usage::format_reset_time(at);
+    // The shared formatter echoes malformed input and returns "now" for a
+    // past reset. Neither is a remaining duration, especially on cached rows.
+    (wait != at && wait != "now").then_some(wait)
+}
+
+pub(super) struct Quota {
+    bar: Line<'static>,
+    used_pct: u8,
+    display_used: bool,
+    reset: Option<Span<'static>>,
+}
+
+impl Quota {
+    fn new(label: &str, used_pct: u8, resets_at: Option<&str>, display_used: bool) -> Self {
+        let mut bar = crate::tui::info_widget::render_usage_limit_bar(
+            label,
+            used_pct,
+            100 - used_pct,
+            None,
+            22,
+            display_used,
+        );
+        // Inline quotas do not need the info widget's fixed-width label column.
+        bar.spans[0].content = format!("{label} ").into();
+        let reset = resets_at.and_then(reset_countdown).map(|wait| {
+            if used_pct == 100 {
+                Span::styled(format!(" · resets in {wait}"), bar.spans[3].style)
+            } else {
+                Span::styled(format!(" ↻ {wait}"), bar.spans[0].style)
+            }
+        });
+        Self {
+            bar,
+            used_pct,
+            display_used,
+            reset,
+        }
+    }
+
+    fn shrink_bar(&mut self) {
+        self.bar.spans.truncate(1);
+        self.bar
+            .spans
+            .extend(crate::tui::info_widget::render_inline_limit_bar(
+                100 - self.used_pct,
+                3,
+                self.display_used,
+            ));
+    }
+
+    fn fit_reset(&mut self, spare: &mut usize) {
+        self.reset = self.reset.take().filter(|reset| reserve(spare, reset));
+    }
+
+    pub(super) fn into_spans(self) -> impl Iterator<Item = Span<'static>> {
+        self.bar.spans.into_iter().chain(self.reset)
+    }
+}
+
+fn reserve(spare: &mut usize, span: &Span<'_>) -> bool {
+    let Some(remaining) = spare.checked_sub(span.width()) else {
+        return false;
+    };
+    *spare = remaining;
+    true
+}
+
+pub(super) fn priority_row(mut row: Line<'static>, priority: u32, tiers: &[u32]) -> Line<'static> {
+    let rank = tiers.binary_search(&priority).unwrap_or(0);
+    let dimming = if tiers.len() < 2 {
+        0
+    } else {
+        rank * 40 / (tiers.len() - 1)
+    };
+    // Only decorate the identity span. Arrows, status dots and the info widget's
+    // usage-limit bars retain their established glyphs and colors.
+    if let Some(identity) = row.spans.get_mut(2)
+        && dimming > 0
+        && let Some(base) = identity.style.fg
+    {
+        let (r, g, b) = match base {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::Indexed(index) => jcode_tui_style::indexed_to_rgb(index),
+            _ => return row,
+        };
+        let scale = |value: u8| (usize::from(value) * (100 - dimming) / 100) as u8;
+        identity.style = identity.style.fg(Color::Rgb(scale(r), scale(g), scale(b)));
+    }
+    row
+}
+
 pub(super) fn inventory_lines(
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
     inventory: &Inventory,
     provider_name: &str,
     selected_label: Option<&str>,
+    serving_key: Option<&str>,
+    budget: usize,
 ) -> Vec<Line<'static>> {
     use crate::auth::{ActiveCredential, resolve_dual_credential_auth};
     use jcode_provider_core::ActiveProvider;
@@ -44,44 +139,56 @@ pub(super) fn inventory_lines(
             .iter()
             .any(|(p, label)| *p == account.provider && label == &account.label)
             || (selected && bound.is_none() && oauth_state == AuthState::Expired);
-        let is_current = current_provider == Some(provider)
-            && selected
-            && credential == Some(ActiveCredential::OAuth);
+        let key = account_key(account.provider, Some(&account.label));
+        let is_current = serving_key.map_or(
+            current_provider == Some(provider)
+                && selected
+                && credential == Some(ActiveCredential::OAuth),
+            |serving| serving == key,
+        );
         let usage =
             crate::usage::cached_account_usage_status_snapshot(usage_provider, &account.label);
-        let quotas = match usage.as_ref() {
+        let display_usage = usage
+            .as_ref()
+            .or_else(|| inventory.pending_limits(account.provider, &account.label));
+        // An expired login cannot serve (and is not uploaded to serverless),
+        // so old cached quota bars would wrongly suggest it is usable.
+        let quotas = match display_usage {
+            _ if expired => Vec::new(),
             Some(usage) => {
                 remaining_bars(usage, crate::config::config().display.usage_display_used())
             }
             // Accounts without cached usage have no quota rows yet.
             None => Vec::new(),
         };
-        let mut row = detail(
-            oauth_credential_status(expired, usage.as_ref()),
+        let mut row = oauth_row(
+            expired,
+            usage.as_ref(),
             format!("{name:<9} {}", masked_identity(account.email.as_deref())),
             is_current,
+            serving_key.is_some(),
         );
-        if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
+        if expired {
             row.spans
                 .push(Span::styled(" · ", Style::default().fg(dim_color())));
             row.spans.push(Span::styled(
-                usage_status_label(usage.as_ref()),
+                format!("login expired, /login {}", account.provider),
+                Style::default().fg(auth_dot_color(AuthState::Expired)),
+            ));
+        } else if usage.is_none() && !quotas.is_empty() {
+            row.spans
+                .push(Span::styled(" · cached", Style::default().fg(dim_color())));
+        } else if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
+            row.spans.push(Span::styled(
+                format!(" · {}", usage_status_label(usage.as_ref())),
                 Style::default().fg(dim_color()),
             ));
         }
-        if let Some(banked) = header_account_banked_resets(usage_provider, &account.label)
-            .and_then(|banked| banked_resets_span(&banked))
-        {
-            row.spans
-                .push(Span::styled(" · ", Style::default().fg(dim_color())));
-            row.spans.push(banked);
+        if let Some(banked) = header_account_banked_resets(usage_provider, &account.label) {
+            append_banked_resets(&mut row, &banked);
         }
-        quota_rows.insert(account_key(account.provider, Some(&account.label)), quotas);
-        entries.push((
-            account_key(account.provider, Some(&account.label)),
-            true,
-            row,
-        ));
+        quota_rows.insert(key.clone(), quotas);
+        entries.push((key, true, row));
     }
     for (name, key, provider) in [
         ("anthropic", "anthropic-api", ActiveProvider::Claude),
@@ -91,17 +198,24 @@ pub(super) fn inventory_lines(
             && resolved.has_api_key
         {
             let credential = active.get(provider).unwrap_or(resolved.active);
-            let is_current =
-                current_provider == Some(provider) && credential == ActiveCredential::ApiKey;
-            entries.push((
-                key.into(),
-                false,
-                detail(
-                    AuthState::Available,
-                    format!("{name:<9} API key"),
-                    is_current,
-                ),
-            ));
+            let is_current = serving_key.map_or(
+                current_provider == Some(provider) && credential == ActiveCredential::ApiKey,
+                |serving| serving == key,
+            );
+            let mut row = detail(
+                AuthState::Available,
+                format!("{name:<9} API key"),
+                is_current,
+            );
+            if provider == ActiveProvider::OpenAI
+                && let Some(remaining) = inventory.openai_remaining_usd
+            {
+                row.spans.push(Span::styled(
+                    format!(" · monthly cap: ~${remaining:.2} left"),
+                    Style::default().fg(dim_color()),
+                ));
+            }
+            entries.push((key.into(), false, row));
         }
     }
     for (name, key, state, api_key) in [
@@ -175,20 +289,9 @@ pub(super) fn inventory_lines(
         let quotas = quota
             .pools
             .iter()
-            .map(|(label, used_milli, _)| {
+            .map(|(label, used_milli, reset)| {
                 let used_pct = ((*used_milli as u32 + 5) / 10).min(100) as u8;
-                let mut bar = crate::tui::info_widget::render_usage_limit_bar(
-                    label,
-                    used_pct,
-                    100u8.saturating_sub(used_pct),
-                    None,
-                    22,
-                    display_used,
-                );
-                if let Some(label_span) = bar.spans.first_mut() {
-                    label_span.content = format!("{label} ").into();
-                }
-                bar
+                Quota::new(label, used_pct, reset.as_deref(), display_used)
             })
             .collect::<Vec<_>>();
         quota_rows.insert(key.to_string(), quotas);
@@ -202,7 +305,11 @@ pub(super) fn inventory_lines(
         .iter()
         .map(|(key, default, _)| (key.clone(), *default))
         .collect();
-    let (ordered, _) = inventory.pool.partition(&keys);
+    let (mut ordered, others) = inventory.pool.partition(&keys);
+    // Showing a serving credential does not enroll it in automatic routing.
+    if let Some(key) = serving_key.filter(|key| others.contains(key)) {
+        ordered.push(key);
+    }
     let mut tiers: Vec<_> = ordered
         .iter()
         .map(|key| inventory.pool.priority(key))
@@ -219,7 +326,8 @@ pub(super) fn inventory_lines(
                 .map(|(_, _, line)| {
                     let mut line = line.clone();
                     if let Some(vault) = vault.as_ref() {
-                        let location = if vault.iter().any(|k| k == key) {
+                        let location = if serving_key == Some(key) || vault.iter().any(|k| k == key)
+                        {
                             Location::Both
                         } else {
                             Location::LocalOnly
@@ -228,16 +336,21 @@ pub(super) fn inventory_lines(
                     }
                     let row = priority_row(line, inventory.pool.priority(key), &tiers);
                     match quota_rows.remove(key) {
-                        Some(quotas) => inline_account_row(row, quotas),
+                        Some(quotas) => inline_account_row(row, quotas, budget),
                         None => row,
                     }
                 })
         })
         .collect();
-    // Vault credentials with no matching local row live only on the runtime.
+    // The successful inference outranks a missing or stale vault inventory.
+    if let Some(key) = serving_key.filter(|key| !entries.iter().any(|(local, _, _)| local == key)) {
+        lines.push(hosted_only_row(key));
+    }
     if let Some(vault) = vault.as_ref() {
         for key in vault {
-            if entries.iter().any(|(candidate, _, _)| candidate == key) {
+            if serving_key == Some(key.as_str())
+                || entries.iter().any(|(candidate, _, _)| candidate == key)
+            {
                 continue;
             }
             let mut line = detail(AuthState::Available, vault_key_label(key), false);
@@ -273,82 +386,136 @@ pub(super) fn inventory_lines(
     lines
 }
 
-/// Account rows remain one logical row at every width. Drop decoration before
-/// quota labels/percentages, then truncate by terminal cells, never bytes.
-pub(in super::super) fn fit_account_row(mut row: Line<'static>, budget: usize) -> Line<'static> {
-    if row.width() <= budget
-        || row
-            .spans
-            .get(3)
-            .is_none_or(|s| s.content != QUOTA_SEPARATOR)
-    {
+/// Fit while we still know which window owns each countdown. Never trade
+/// another window's label or percentage for a reset, or show half a countdown.
+pub(super) fn inline_account_row(
+    mut row: Line<'static>,
+    mut quotas: Vec<Quota>,
+    budget: usize,
+) -> Line<'static> {
+    use unicode_width::UnicodeWidthStr;
+    if quotas.is_empty() {
         return row;
     }
-    let mut end = 3;
-    while row
-        .spans
-        .get(end)
-        .is_some_and(|s| s.content == QUOTA_SEPARATOR)
-        && row.spans.len() >= end + 5
-    {
-        end += 5;
-    }
-    let suffix = row.spans.split_off(end);
-    let original_identity = row.spans[2].clone();
-    // Prefer a short identity over losing any limit, retaining the provider.
-    let provider = original_identity
-        .content
-        .split_whitespace()
-        .next()
-        .unwrap_or("");
-    row.spans[2].content = format!(" {provider}").into();
-    if row.width() > budget {
-        for quota in row.spans[3..].as_chunks_mut::<5>().0 {
-            // These are the shared renderer's filled and empty spans. Preserve
-            // its colors and convention, shrinking only their cell counts.
-            for span in &mut quota[2..4] {
-                span.content = span.content.chars().take(1).collect::<String>().into();
-            }
-        }
-    }
-    if row.width() > budget {
-        for (index, quota) in row.spans[3..].as_chunks_mut::<5>().0.iter_mut().enumerate() {
-            quota[0].content = " ".into();
-            quota[2].content = "".into();
-            quota[3].content = "".into();
-            // One explicit convention applies to the whole compact row.
-            if index == 0 {
-                continue;
-            }
-            let percent = quota[4]
-                .content
-                .trim()
-                .split(' ')
-                .next()
-                .unwrap_or("")
-                .to_owned();
-            quota[4].content = percent.into();
-        }
-    }
-    // Restore as much identity as the quotas permit, using cell-aware ellipsis.
-    let identity_budget = budget.saturating_sub(row.width() - row.spans[2].width());
-    let fitted_identity = jcode_tui_render::truncate_line_with_ellipsis_to_width(
-        &Line::from(vec![original_identity.clone()]),
-        identity_budget,
-    );
-    row.spans[2] = Span::styled(
-        fitted_identity
-            .spans
+    let mut suffix = row.spans.split_off(3);
+    let provider = row.spans[2].content.split_whitespace().next().unwrap_or("");
+    let min_identity = row.width() - row.spans[2].width() + 1 + provider.width();
+    let mut separator = "  ";
+    let bars_width = |quotas: &[Quota], gap: &str| {
+        quotas
             .iter()
-            .map(|s| s.content.as_ref())
-            .collect::<String>(),
-        original_identity.style,
-    );
-    let with_suffix = Line::from(row.spans.iter().cloned().chain(suffix).collect::<Vec<_>>());
-    if with_suffix.width() <= budget {
-        row = with_suffix;
+            .map(|q| gap.width() + q.bar.width())
+            .sum::<usize>()
+    };
+    let exhausted_width: usize = quotas
+        .iter()
+        .filter(|q| q.used_pct == 100)
+        .filter_map(|q| q.reset.as_ref())
+        .map(Span::width)
+        .sum();
+    // Shorten the bars before dropping the first useful time or banked count.
+    let preferred = if exhausted_width > 0 {
+        exhausted_width + suffix.first().map_or(0, Span::width)
+    } else {
+        quotas
+            .iter()
+            .find_map(|q| q.reset.as_ref())
+            .map_or(0, Span::width)
+    };
+    let mut width = bars_width(&quotas, separator);
+    if min_identity + width > budget || (preferred > 0 && row.width() + width + preferred > budget)
+    {
+        for quota in &mut quotas {
+            quota.shrink_bar();
+        }
+        width = bars_width(&quotas, separator);
     }
-    jcode_tui_render::truncate_line_with_ellipsis_to_width(&row, budget)
+    if min_identity + width + exhausted_width > budget {
+        separator = " ";
+        for (index, quota) in quotas.iter_mut().enumerate() {
+            let spans = &mut quota.bar.spans;
+            spans[1].content = "".into();
+            spans[2].content = "".into();
+            // One explicit convention applies to the whole compact row.
+            if index > 0 {
+                let percent = spans[3].content.split_whitespace().next().unwrap_or("");
+                spans[3].content = percent.to_owned().into();
+            }
+        }
+        width = bars_width(&quotas, separator);
+    }
+
+    // An exhausted window can shorten the masked email. Other times use
+    // spare space only, after status and banked-reset details.
+    let mut spare = budget.saturating_sub(min_identity + width);
+    for quota in quotas.iter_mut().filter(|q| q.used_pct == 100) {
+        quota.fit_reset(&mut spare);
+        width += quota.reset.as_ref().map_or(0, Span::width);
+    }
+    if row.width() + width > budget {
+        let identity_budget = budget.saturating_sub(width + row.width() - row.spans[2].width());
+        let identity = &mut row.spans[2];
+        identity.content = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+            &Line::from(identity.clone()),
+            identity_budget,
+        )
+        .to_string()
+        .into();
+    }
+    spare = budget.saturating_sub(row.width() + width);
+    let keep = suffix
+        .iter()
+        .take_while(|span| reserve(&mut spare, span))
+        .count();
+    suffix.truncate(keep);
+    for mut quota in quotas {
+        if quota.used_pct < 100 {
+            quota.fit_reset(&mut spare);
+        }
+        row.spans
+            .push(Span::styled(separator, Style::default().fg(dim_color())));
+        row.spans.extend(quota.into_spans());
+    }
+    row.spans.extend(suffix);
+    row
+}
+
+/// Test-only fixture: render the router from these `(provider, label, email)`
+/// logins, in priority order, instead of the saved auth files.
+#[cfg(test)]
+pub(crate) fn set_test_logins(logins: &[(&'static str, &str, &str)]) {
+    if logins.is_empty() {
+        *TEST_INVENTORY.lock().unwrap() = None;
+        return;
+    }
+    let mut inventory = Inventory {
+        logins: logins
+            .iter()
+            .map(|(provider, label, email)| OAuthLogin {
+                provider,
+                label: (*label).into(),
+                email: Some((*email).into()),
+                active: true,
+            })
+            .collect(),
+        pool: AccountPool {
+            members: logins
+                .iter()
+                .map(|(provider, label, _)| account_key(provider, Some(label)))
+                .collect(),
+            priorities: logins
+                .iter()
+                .zip(1..)
+                .map(|((provider, label, _), priority)| {
+                    (account_key(provider, Some(label)), priority)
+                })
+                .collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    inventory.startup_limits = limits::load(&inventory.logins);
+    *TEST_INVENTORY.lock().unwrap() = Some(Arc::new(inventory));
 }
 
 pub(super) fn load_inventory() -> Inventory {
@@ -404,6 +571,9 @@ pub(super) fn load_inventory() -> Inventory {
         pool.priorities.insert(key, priority);
     }
     Inventory {
+        startup_limits: limits::load(&logins),
+        openai_key: openai_key_budget::Scope::configured(),
+        openai_remaining_usd: None,
         logins,
         pool,
         expired,
@@ -486,27 +656,35 @@ pub(super) fn antigravity_quota_pools(
 pub(super) fn remaining_bars(
     usage: &crate::usage::AccountUsageSnapshot,
     display_used: bool,
-) -> Vec<Line<'static>> {
+) -> Vec<Quota> {
+    // Older daemons sent only one timestamp. As in the startup cache, it
+    // identifies a window only when exactly one of the two slots is present.
+    let legacy = (usage.five_hour_ratio.is_some() != usage.seven_day_ratio.is_some())
+        .then_some(usage.resets_at.as_deref())
+        .flatten();
     let windows = [
         (
             usage.five_hour_ratio,
             usage.primary_label.as_deref().unwrap_or("5h"),
+            usage.five_hour_resets_at.as_deref().or(legacy),
         ),
         (
             usage.seven_day_ratio,
             usage.secondary_label.as_deref().unwrap_or("7d"),
+            usage.seven_day_resets_at.as_deref().or(legacy),
         ),
     ]
     .into_iter()
-    .filter_map(|(ratio, label)| ratio.map(|ratio| (ratio, label)))
-    .chain(
-        usage
-            .additional_windows
-            .iter()
-            .map(|window| (window.usage_ratio, window.label.as_str())),
-    );
+    .filter_map(|(ratio, label, reset)| Some((ratio?, label, reset)))
+    .chain(usage.additional_windows.iter().map(|window| {
+        (
+            window.usage_ratio,
+            window.label.as_str(),
+            window.resets_at.as_deref(),
+        )
+    }));
     let mut rows = Vec::new();
-    for (used, window) in windows {
+    for (used, window, reset) in windows {
         if !used.is_finite() || !(0.0..=1.0).contains(&used) {
             continue;
         }
@@ -516,26 +694,41 @@ pub(super) fn remaining_bars(
             label => label,
         };
         let used_pct = (used * 100.0).round() as u8;
-        let mut bar = crate::tui::info_widget::render_usage_limit_bar(
-            label,
-            used_pct,
-            100u8.saturating_sub(used_pct),
-            None,
-            22,
-            display_used,
-        );
-        // Inline quotas do not need the info widget's fixed-width label column.
-        if let Some(label_span) = bar.spans.first_mut() {
-            label_span.content = format!(
-                "{}{} ",
-                label,
-                if usage.error.is_some() { " stale" } else { "" }
-            )
-            .into();
+        let mut quota = Quota::new(label, used_pct, reset, display_used);
+        if usage.error.is_some() {
+            quota.bar.spans[0].content = format!("{label} stale ").into();
         }
-        rows.push(bar);
+        rows.push(quota);
     }
     rows
+}
+
+fn oauth_row(
+    expired: bool,
+    usage: Option<&crate::usage::AccountUsageSnapshot>,
+    label: String,
+    current: bool,
+    confirmed: bool,
+) -> Line<'static> {
+    let status = oauth_credential_status(expired, usage);
+    let mut row = detail(status, label, current);
+    if current
+        && confirmed
+        && status == CredentialStatus::Blocked
+        && usage.is_some_and(|u| u.error.is_none())
+    {
+        row.spans.push(Span::styled(
+            " · still serving via OAuth",
+            Style::default().fg(dim_color()),
+        ));
+    }
+    row
+}
+
+fn hosted_only_row(key: &str) -> Line<'static> {
+    let mut row = detail(AuthState::Available, vault_key_label(key), true);
+    insert_location_glyph(&mut row, Location::ServerlessOnly);
+    row
 }
 
 pub(super) fn remote_inventory_lines(
@@ -543,11 +736,14 @@ pub(super) fn remote_inventory_lines(
     openai: &[crate::usage::AccountUsageSnapshot],
     provider_name: &str,
     selected_label: Option<&str>,
+    serving_key: Option<&str>,
+    budget: usize,
 ) -> Vec<Line<'static>> {
     use jcode_provider_core::ActiveProvider;
     let current_provider = jcode_provider_core::parse_provider_hint(provider_name);
     let display_used = crate::config::config().display.usage_display_used();
     let mut lines = Vec::new();
+    let mut found_current = false;
     for (name, provider, accounts) in [
         ("openai", ActiveProvider::OpenAI, openai),
         ("anthropic", ActiveProvider::Claude, anthropic),
@@ -556,17 +752,18 @@ pub(super) fn remote_inventory_lines(
             let account = usage;
             let is_current = current_provider == Some(provider)
                 && selected_label.is_some_and(|label| label == account.label);
-            let mut row = detail(
-                oauth_credential_status(false, Some(usage)),
+            found_current |= is_current;
+            let mut row = oauth_row(
+                false,
+                Some(usage),
                 format!("{name:<9} {}", masked_identity(account.email.as_deref())),
                 is_current,
+                serving_key.is_some(),
             );
             let quotas = remaining_bars(usage, display_used);
             if quotas.is_empty() || usage.error.is_some() {
-                row.spans
-                    .push(Span::styled(" · ", Style::default().fg(dim_color())));
                 row.spans.push(Span::styled(
-                    usage_status_label(Some(usage)),
+                    format!(" · {}", usage_status_label(Some(usage))),
                     Style::default().fg(dim_color()),
                 ));
             }
@@ -577,14 +774,14 @@ pub(super) fn remote_inventory_lines(
             };
             if let Some(banked) =
                 crate::usage::remote_account_banked_resets(provider_kind, &account.label)
-                    .and_then(|banked| banked_resets_span(&banked))
             {
-                row.spans
-                    .push(Span::styled(" · ", Style::default().fg(dim_color())));
-                row.spans.push(banked);
+                append_banked_resets(&mut row, &banked);
             }
-            lines.push(inline_account_row(row, quotas));
+            lines.push(inline_account_row(row, quotas, budget));
         }
+    }
+    if let Some(key) = serving_key.filter(|_| !found_current) {
+        lines.push(hosted_only_row(key));
     }
     lines
 }
@@ -661,19 +858,14 @@ fn vault_key_label(key: &str) -> String {
     }
 }
 
-/// Put the location glyph right after the status dot, keeping its color so
-/// the dot still carries health and the glyph only carries location.
+/// Replace the status dot with the location glyph, keeping the dot's color so
+/// the glyph carries health (color) and location (shape).
 pub(super) fn insert_location_glyph(line: &mut Line<'static>, location: Location) {
-    let color = line
-        .spans
-        .get(1)
-        .and_then(|span| span.style.fg)
-        .unwrap_or_else(dim_color);
-    let index = line.spans.len().min(2);
-    line.spans.insert(
-        index,
-        Span::styled(format!(" {}", location.glyph()), Style::default().fg(color)),
-    );
+    // Fold the glyph into the dot span (same color) so the identity stays at
+    // span index 2, which priority dimming, quota inlining and fitting rely on.
+    if let Some(dot) = line.spans.get_mut(1) {
+        dot.content = location.glyph().into();
+    }
 }
 
 #[cfg(test)]
@@ -702,12 +894,13 @@ mod location_tests {
     }
 
     #[test]
-    fn location_glyph_follows_dot_and_keeps_color() {
+    fn location_glyph_replaces_dot_and_keeps_color() {
         let mut line = detail(AuthState::Available, "anthropic API key".into(), false);
         let dot_color = line.spans[1].style.fg;
         insert_location_glyph(&mut line, Location::Both);
-        assert_eq!(line.spans[2].content, " ⇅");
-        assert_eq!(line.spans[2].style.fg, dot_color);
+        assert_eq!(line.spans[1].content, "⇅");
+        assert_eq!(line.spans[1].style.fg, dot_color);
+        assert!(line.spans[2].content.contains("anthropic"));
         assert_eq!(vault_key_label("claude:work"), "anthropic work");
         assert_eq!(vault_key_label("openai-api"), "openai    API key");
     }
