@@ -13,7 +13,8 @@ fn compaction_usage(body: &Value) -> Option<jcode_provider_core::SimpleCompletio
         return None;
     };
     Some(jcode_provider_core::SimpleCompletionUsage {
-        requested_model: None,
+        // Background compaction can outlive the active MultiProvider route.
+        request_provider: Some("openai".into()),
         resolved_model: jcode_provider_core::nonempty_response_model(
             body.get("model").and_then(Value::as_str),
         )
@@ -22,6 +23,7 @@ fn compaction_usage(body: &Value) -> Option<jcode_provider_core::SimpleCompletio
         output_tokens,
         cache_read_input_tokens,
         cache_creation_input_tokens,
+        ..Default::default()
     })
 }
 
@@ -39,10 +41,17 @@ impl OpenAIProvider {
             );
         }
 
+        let requested_model = self.model.read().await.clone();
+        let model = self.model_id().await;
         let access_token =
             openai_access_token(self.refresh_account_label(), &self.credentials).await?;
         let creds = self.credentials.read().await;
+        anyhow::ensure!(
+            access_token == creds.access_token,
+            "OpenAI credentials changed before compaction"
+        );
         let is_chatgpt_mode = Self::is_chatgpt_mode(&creds);
+        let mut recorder = openai_stream_runtime::UsageRecorder::new(&creds, model.clone(), None);
         let account_id = creds.account_id.clone();
         let url = Self::responses_compact_url(&creds);
         drop(creds);
@@ -90,14 +99,8 @@ impl OpenAIProvider {
             }
         }
 
-        // Preserve the caller's configured alias before model_id can select a fallback.
-        let requested_model = self.model.read().await.clone();
         let response = builder
-            .json(&serde_json::json!({
-                "model": self.model_id().await,
-                "input": input,
-                "store": false,
-            }))
+            .json(&serde_json::json!({"model":model, "input":input, "store":false}))
             .send()
             .await
             .context("Failed to send OpenAI compact request")?;
@@ -112,6 +115,7 @@ impl OpenAIProvider {
             .json()
             .await
             .context("Failed to parse OpenAI compact response")?;
+        recorder.observe_response(&body).await;
         let mut result = parse_compaction_response(&body)?;
         if let Some(usage) = result.usage.as_mut() {
             usage.requested_model = Some(requested_model);
@@ -220,6 +224,11 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(8));
         assert_eq!(usage.cache_read_input_tokens, Some(100));
         assert_eq!(usage.cache_creation_input_tokens, Some(5));
+        assert_eq!(usage.request_provider.as_deref(), Some("openai"));
+        assert_eq!(
+            usage.prompt("anthropic").unwrap().checked_tokens(),
+            Some(120)
+        );
         let sparse = compaction_usage(&serde_json::json!({"usage": {
             "input_tokens_details": {"cached_tokens": 0}
         }}))

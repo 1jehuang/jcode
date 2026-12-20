@@ -1,0 +1,14 @@
+{
+  "version": "1.11.5",
+  "date": "2026-12-19",
+  "highlights": [
+    "Settle TUI usage from observed requests and restore only covered session receipts",
+    "Replace stale usage on a silent final attempt and publish late cache TTLs",
+    "Share the terminal CLI receipt shape and document pricing coverage across wrappers",
+    "Replace stale SDK usage after silent legacy provider attempts",
+    "Normalize ACP prompts at request boundaries and require full coverage for turn usage",
+    "Report measured simple completion retries separately",
+    "Preserve prompt coverage and exact response estimates in harness and SDK snapshots",
+    "Sum normalized prompts and recorded estimates only for covered history turns"
+  ]
+}
