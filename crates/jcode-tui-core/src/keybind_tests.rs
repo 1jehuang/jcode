@@ -75,6 +75,10 @@ fn ctrl_shift_letter_matches_uppercase_and_lowercase_encodings() {
 
 fn test_scroll_keys() -> ScrollKeys {
     ScrollKeys {
+        to_bottom: vec![KeyBinding {
+            code: KeyCode::End,
+            modifiers: KeyModifiers::CONTROL,
+        }],
         up: KeyBinding {
             code: KeyCode::Char('k'),
             modifiers: KeyModifiers::ALT,
