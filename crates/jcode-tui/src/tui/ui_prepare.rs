@@ -426,7 +426,7 @@ fn prepare_active_batch_progress(
         if app.centered_mode() {
             super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
-        return wrap_lines_with_map(lines, &[], &[], &[], &[], &[], width, &[], &[], &[]);
+        return wrap_lines_with_map(lines, Vec::new(), &[], &[], &[], &[], width, &[], &[], &[]);
     }
     let Some(progress) = active_batch_progress(app) else {
         return empty_prepared_messages();
@@ -502,7 +502,7 @@ fn prepare_active_batch_progress(
         super::left_pad_lines_to_block_width(&mut lines, width, block_width);
     }
 
-    wrap_lines_with_map(lines, &[], &[], &[], &[], &[], width, &[], &[], &[])
+    wrap_lines_with_map(lines, Vec::new(), &[], &[], &[], &[], width, &[], &[], &[])
 }
 
 pub(super) fn prepare_messages(
@@ -1386,7 +1386,7 @@ impl BodyAcc {
     fn wrap(self, width: u16) -> PreparedMessages {
         wrap_lines_with_map(
             self.lines,
-            &self.raw_plain_lines,
+            self.raw_plain_lines,
             &self.line_raw_overrides,
             &self.line_copy_offsets,
             &self.user_line_indices,
@@ -2363,7 +2363,7 @@ fn shrink_wrapped_lines(wrapped_lines: &mut Vec<Line<'static>>) {
 )]
 fn wrap_lines_with_map(
     lines: Vec<Line<'static>>,
-    seeded_raw_plain_lines: &[String],
+    mut raw_plain_lines: Vec<String>,
     line_raw_overrides: &[Option<WrappedLineMap>],
     line_copy_offsets: &[usize],
     user_line_indices: &[usize],
@@ -2378,7 +2378,6 @@ fn wrap_lines_with_map(
     let mut wrapped_user_indices: Vec<usize> = Vec::new();
     let mut wrapped_user_prompt_starts: Vec<usize> = Vec::new();
     let mut wrapped_user_prompt_ends: Vec<usize> = Vec::new();
-    let mut raw_plain_lines: Vec<String> = seeded_raw_plain_lines.to_vec();
     let mut wrapped_line_map: Vec<WrappedLineMap> = Vec::new();
     let mut wrapped_copy_offsets: Vec<usize> = Vec::new();
     let mut user_line_mask = vec![false; lines.len()];
@@ -2454,6 +2453,15 @@ fn wrap_lines_with_map(
         wrapped_idx += count;
     }
     raw_to_wrapped.push(wrapped_idx);
+
+    // BodyAcc transfers the existing raw strings instead of cloning the full
+    // transcript. Do not retain growth slack in the cached selection data.
+    for row in &mut raw_plain_lines {
+        row.shrink_to_fit();
+    }
+    raw_plain_lines.shrink_to_fit();
+    wrapped_line_map.shrink_to_fit();
+    wrapped_copy_offsets.shrink_to_fit();
 
     let image_regions = compute_image_regions(&wrapped_lines);
 

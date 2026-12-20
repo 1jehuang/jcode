@@ -125,8 +125,12 @@ pub(super) fn render_message_into(
                 // tool-summary lines (idx >= content_line_count) and any line
                 // the mapping could not cover fall back to self-raws via
                 // `push_auto`, keeping `raw_plain_lines` message-contiguous.
-                acc.raw_plain_lines
-                    .extend(logical_plain_lines.iter().cloned());
+                match Arc::try_unwrap(aux) {
+                    Ok(data) => acc.raw_plain_lines.extend(data.logical_plain_lines),
+                    Err(shared) => acc
+                        .raw_plain_lines
+                        .extend(shared.logical_plain_lines.iter().cloned()),
+                }
                 for (idx, line) in cached.into_iter().enumerate() {
                     let line = align_if_unset(line, align);
                     if let Some(map) = maps.get(idx).copied() {

@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn body_wrap_moves_selection_text_without_flattening_or_copying_it() {
+    let text = "wide 界 selection with combining e\u{301} "
+        .repeat(512)
+        .into_boxed_str()
+        .into_string();
+    let ptr = text.as_ptr();
+    let map = WrappedLineMap {
+        raw_line: 0,
+        start_col: 0,
+        end_col: 4,
+    };
+    let prepared = wrap_lines_with_map(
+        vec![Line::raw("wide")],
+        vec![text],
+        &[Some(map)],
+        &[],
+        &[],
+        &[],
+        80,
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(prepared.raw_plain_lines[0].as_ptr(), ptr);
+    assert!(prepared.raw_plain_lines[0].contains("界 selection"));
+    assert_eq!(prepared.wrapped_line_map[0].end_col, 4);
+}
+
+#[test]
 fn header_invalidation_discards_composed_account_quota_frames() {
     let prepared = Arc::new(PreparedChatFrame::from_single(Arc::new(
         empty_prepared_messages(),
@@ -115,7 +144,18 @@ fn wrapped_row_map_tiles_raw_line_and_skips_repeated_prefix() {
             .unwrap_or_else(|| panic!("case should render a line wider than 40: {case:?}"));
         let raw_width = unicode_width::UnicodeWidthStr::width(ui::line_plain_text(&line).as_str());
 
-        let prepared = wrap_lines_with_map(vec![line], &[], &[], &[], &[], &[], 40, &[], &[], &[]);
+        let prepared = wrap_lines_with_map(
+            vec![line],
+            Vec::new(),
+            &[],
+            &[],
+            &[],
+            &[],
+            40,
+            &[],
+            &[],
+            &[],
+        );
         let maps = prepared.wrapped_line_map.as_ref();
 
         assert!(maps.len() > 1, "case should wrap at width 40: {case:?}");
@@ -212,7 +252,7 @@ fn wrapped_copy_rows_match_visible_content_at_reported_widths() {
             check(wrap_lines(vec![line.clone()], &[], &[], &[], width));
             check(wrap_lines_with_map(
                 vec![line],
-                &[],
+                Vec::new(),
                 &[],
                 &[],
                 &[],
@@ -242,7 +282,7 @@ fn wrapped_copy_rows_match_visible_content_at_reported_widths() {
         );
         check(wrap_lines_with_map(
             lines,
-            &raws,
+            raws,
             &maps,
             &offsets,
             &users,
