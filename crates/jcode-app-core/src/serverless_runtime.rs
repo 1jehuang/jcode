@@ -1199,6 +1199,7 @@ async fn start_gateway_with(
             turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
+            mobile_device: None,
             account_verifier: Some(account_verifier),
             reload_handler,
             admin_token,
