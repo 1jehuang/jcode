@@ -108,10 +108,7 @@ impl RoutingState {
     }
 
     pub fn healthy(&self, route: &VaultAccountRoute, now: u64) -> bool {
-        !route.known_exhausted
-            && route
-                .unavailable_until_unix_ms
-                .is_none_or(|until| until <= now)
+        route.available_at(now)
             && self
                 .unavailable_until
                 .get(&(route.provider.clone(), route.account_key.clone()))

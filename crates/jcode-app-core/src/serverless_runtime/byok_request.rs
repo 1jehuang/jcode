@@ -177,7 +177,10 @@ impl ByokTenantProvider {
         request: &Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
         let request_started_at = routing::now_unix_ms();
-        anyhow::ensure!(!route.known_exhausted, VaultRouteError::Exhausted);
+        anyhow::ensure!(
+            !route.quota_exhausted_at(request_started_at),
+            VaultRouteError::Exhausted
+        );
         anyhow::ensure!(
             self.routing_state
                 .lock()
@@ -206,11 +209,7 @@ impl ByokTenantProvider {
             Ok(_) => self.record_success(route, request_started_at)?,
             Err(error) if byok_error_should_rotate(error) => {
                 let observed_at = routing::now_unix_ms();
-                let until = observed_at.saturating_add(
-                    byok_failure_cooldown(error)
-                        .as_millis()
-                        .min(u128::from(u64::MAX)) as u64,
-                );
+                let until = byok_failure_deadline(error, observed_at);
                 self.record_failure(route, until, observed_at)?;
             }
             Err(_) => {}
