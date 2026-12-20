@@ -399,7 +399,25 @@ async fn stream_one(
         } else {
             format!("OpenAI API error {}: {}", status, body)
         };
-        let error = jcode_provider_core::retry_after::error_with_retry_after(msg, retry_after);
+        let reset = if status == StatusCode::TOO_MANY_REQUESTS && is_chatgpt_mode {
+            openai_rate_limit_format::quota_reset_unix_ms(
+                &body,
+                &request_model,
+                chrono::Utc::now().timestamp_millis() as u64,
+            )
+        } else {
+            None
+        };
+        if !tenant && let (Some(reset), Some(label)) = (reset, account_label) {
+            // Make the denial visible to the very next session. Disk locking
+            // and the atomic write belong on the blocking pool.
+            let _ = tokio::task::spawn_blocking(move || {
+                jcode_base::usage::record_openai_quota_denial(&label, reset, stream_started_at);
+            })
+            .await;
+        }
+        let error =
+            jcode_provider_core::retry_after::error_with_provider_timing(msg, retry_after, reset);
         if tenant
             && is_chatgpt_mode
             && matches!(status.as_u16(), 400 | 404 | 422)
