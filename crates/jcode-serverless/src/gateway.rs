@@ -201,12 +201,13 @@ pub const SERVING_MODEL_HEADER: &str = "x-jcode-serving-model";
 
 mod capabilities;
 pub use capabilities::{
-    CAP_ACCOUNT_ROUTING_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1,
-    CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1,
-    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
-    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
-    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_ACCOUNT_ROUTING_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1,
+    CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1,
+    CAP_MOBILE_CLOUD_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
+    CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1,
+    CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1,
+    CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
+    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -312,7 +313,7 @@ pub struct GatewayHandlers {
     pub turn_admission: Option<TurnAdmission>,
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,
-    /// Verifies a Jcode account token and returns the canonical `TenantId` for `POST /v1/auth/exchange`.
+    /// Verifies a Jcode account token for grant exchange and live sandbox access.
     pub account_verifier: Option<AccountVerifier>,
     /// Triggered by authenticated `POST /v1/admin/reload` (e.g. from a GitHub Release webhook).
     pub reload_handler: Option<ReloadHandler>,
@@ -544,7 +545,7 @@ async fn handle_request(
     let path = parts.next().unwrap_or("");
 
     let mut grant_token: Option<String> = None;
-    let mut mobile_account = None;
+    let mut turn_account = None;
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
     let mut workdir_header: Option<String> = None;
@@ -594,9 +595,21 @@ async fn handle_request(
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
-            if path == "/v1/mobile/turn" && key == "authorization" {
+            if key == "authorization" {
+                if method != "POST"
+                    || !(path == "/v1/mobile/turn"
+                        || (path.starts_with("/v1/sessions/") && path.ends_with("/turn")))
+                {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"unexpected authorization",
+                    )
+                    .await;
+                }
                 let Some(value) = val.strip_prefix("Bearer ").filter(|s| {
-                    mobile_account.is_none()
+                    turn_account.is_none()
                         && !s.is_empty()
                         && s.len() <= 4096
                         && s.bytes().all(|b| b.is_ascii_graphic())
@@ -609,7 +622,7 @@ async fn handle_request(
                     )
                     .await;
                 };
-                mobile_account = Some(SecretString::new(value));
+                turn_account = Some(SecretString::new(value));
             } else if key == GRANT_HEADER {
                 grant_token = Some(val.to_string());
             } else if key == ADMIN_TOKEN_HEADER {
@@ -710,13 +723,13 @@ async fn handle_request(
     drop(reader);
 
     if method == "GET" && path == "/health" {
+        let sandbox = handlers.turn_executor.is_some() && handlers.account_verifier.is_some();
         let capabilities = SERVER_SUPPORTED_CAPABILITIES
             .iter()
-            .filter(|&&cap| {
-                cap != CAP_MOBILE_CLOUD_V1
-                    || (handlers.mobile_models.is_some()
-                        && handlers.turn_executor.is_some()
-                        && handlers.account_verifier.is_some())
+            .filter(|&&cap| match cap {
+                CAP_ENV_SANDBOX_V1 => sandbox,
+                CAP_MOBILE_CLOUD_V1 => sandbox && handlers.mobile_models.is_some(),
+                _ => true,
             })
             .collect::<Vec<_>>();
         let body = serde_json::json!({
@@ -1272,7 +1285,7 @@ async fn handle_request(
             handlers,
             metrics,
             (path == "/v1/mobile/turn").then_some(mobile_http::Submission {
-                account: mobile_account,
+                account: turn_account,
                 inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
                 turn_id: turn_id_header,
                 stream: stream_turn,
@@ -1549,6 +1562,43 @@ async fn handle_request(
                     )
                     .await;
             }
+            // Unlike check_capabilities, a missing header never opts a legacy
+            // client in. Handoff resumes cannot acquire new workspace authority.
+            let sandbox_requested = migration.resume.is_none()
+                && capabilities_header.as_deref().is_some_and(|caps| {
+                    caps.split(',').any(|cap| cap.trim() == CAP_ENV_SANDBOX_V1)
+                });
+            // The request is the sole owner. Cloned contexts and cached tools
+            // carry only a Weak, including while awaiting admission or streaming.
+            let owner = turn_account.map(Arc::new);
+            let sandbox = match (sandbox_requested, owner.as_ref()) {
+                (false, None) => None,
+                (false, Some(_)) => {
+                    return errors
+                        .plain(&mut stream, "400 Bad Request", "unexpected authorization")
+                        .await;
+                }
+                (true, None) => {
+                    return errors
+                        .plain(&mut stream, "401 Unauthorized", "account required")
+                        .await;
+                }
+                (true, Some(account)) => {
+                    let Some(verify) = handlers
+                        .account_verifier
+                        .filter(|_| handlers.turn_executor.is_some())
+                    else {
+                        return errors
+                            .plain(&mut stream, "501 Not Implemented", "sandbox unavailable")
+                            .await;
+                    };
+                    Some(turns::SandboxAuth {
+                        account,
+                        verify,
+                        grant_provider: &grant_provider,
+                    })
+                }
+            };
             migration.grant_expires = grant_expires;
             return handle_live_turn(
                 &mut stream,
@@ -1567,6 +1617,7 @@ async fn handle_request(
                 }),
                 receipts.include_usage(),
                 migration,
+                sandbox,
                 metrics,
             )
             .await;
