@@ -29,7 +29,29 @@ pub(crate) fn selected(session: &str) -> bool {
 
 /// Only the live authenticated turn owns this permit. Retaining a session
 /// selection across reconnects does not grant a legacy caller access to it.
-pub(crate) fn enter(session: &str, selected: bool, authorized: bool) -> Arc<()> {
+#[must_use]
+pub(crate) struct Turn {
+    session: String,
+    permit: Arc<()>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // Chat-only turns need an entry while running to reject cold workspace
+        // calls immediately. Don't accumulate one record per idle conversation.
+        let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = envs.get_mut(&self.session)
+            && entry.sandbox_turn.ptr_eq(&Arc::downgrade(&self.permit))
+        {
+            entry.sandbox_turn = Default::default();
+            if entry.envs.is_empty() && entry.active.is_none() {
+                envs.remove(&self.session);
+            }
+        }
+    }
+}
+
+pub(crate) fn enter(session: &str, selected: bool, authorized: bool) -> Turn {
     let permit = Arc::new(());
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = envs.entry(session.to_owned()).or_default();
@@ -43,7 +65,10 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool) -> Arc<()> 
     } else if entry.active.as_deref() == Some(SLOT) {
         entry.active = None;
     }
-    permit
+    Turn {
+        session: session.to_owned(),
+        permit,
+    }
 }
 
 pub(crate) fn select(session: &str) {

@@ -33,7 +33,7 @@ impl Pool {
         registry: &Registry,
         ctx: &TenantContext,
         id: &str,
-    ) -> Result<Option<Arc<()>>> {
+    ) -> Result<Option<worker::Turn>> {
         let session = ctx.execution_scope(id);
         let workspace = ctx.sandbox_workspace(id).cloned();
         let (selection, permit) = if ctx.mobile_workspace(id).is_some() {
@@ -181,7 +181,7 @@ impl Tool for CloudEnv {
         if self.selection.is_none() {
             return "Serverless chat needs no sandbox. action=list checks this chat without starting anything. Only when workspace access is needed, use action=sandbox alone to connect or reuse the account sandbox before running workspace tools. Idle connections close automatically.";
         }
-        "List, switch or wait for execution devices. Serverless chat needs no workspace. Use action=list to check. Keep using a connected device unless isolation is requested. If workspace access is needed and no suitable device is available, call action=sandbox alone to connect or reuse the managed sandbox. No checkout is copied. Use action=switch with a device name to switch back."
+        "List, switch or wait for execution devices. Serverless chat needs no workspace. Use action=list to check. Keep the current selection. Use a connected device unless isolation is requested. Do not switch back automatically. If workspace access is needed and no suitable device is available, call action=sandbox alone to connect or reuse the managed sandbox. No checkout is copied. Use action=switch with a device name to switch back."
     }
 
     fn parameters_schema(&self) -> Value {

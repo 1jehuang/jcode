@@ -82,6 +82,40 @@ async fn selection_is_private_and_swarm_children_stay_pinned() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn cold_turn_cleanup_does_not_revoke_a_newer_turn() {
+    let session = "sandbox-routing::cold";
+    let first = enter(session, false, true);
+    let second = enter(session, false, true);
+    drop(first);
+    assert!(
+        check(session, "bash")
+            .unwrap_err()
+            .to_string()
+            .contains("action=sandbox")
+    );
+    drop(second);
+    assert!(!SESSION_ENVS.lock().unwrap().contains_key(session));
+}
+
+#[tokio::test]
+async fn release_only_closes_the_requesting_chat() -> Result<()> {
+    let first = "sandbox-routing::first";
+    let other = "sandbox-routing::other";
+    let _a = enter(first, false, true);
+    let _b = enter(other, false, true);
+    let _one = guest(first, Duration::from_secs(30)).await?;
+    let _two = guest(other, Duration::from_secs(30)).await?;
+    assert!(release(first)?);
+    assert!(client_for(first).await.is_err());
+    assert!(reuse(other));
+    assert_eq!(client_for(other).await?.1, Some("/guest".into()));
+    assert!(release(other)?);
+    unregister_session_worker(first).await;
+    unregister_session_worker(other).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn release_refuses_pending_work_and_idle_does_not_fail_over() -> Result<()> {
     let session = "sandbox-routing::busy";
