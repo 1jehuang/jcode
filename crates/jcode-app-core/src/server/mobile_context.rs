@@ -151,6 +151,11 @@ impl Source {
             auth,
             masked,
         )?;
+        if runtime == Some(MobileRuntime::Serverless)
+            && let Some(rows) = provider.and_then(|p| p.execution_environments(&self.id))
+        {
+            context.include_execution_environments(rows);
+        }
         // A remote worker can even have the same display name as this host.
         // Without a hosted provider handle we cannot check its active worker.
         if !remote_worker
