@@ -28,7 +28,13 @@ const env = { DB: {
     return { values: [], bind(...values) { this.values = values; return this; },
       async first() { return db.prepare(sql).get(...this.values) ?? null; },
       async all() { return { results: db.prepare(sql).all(...this.values) }; },
-      async run() { return { meta: { changes: Number(db.prepare(sql).run(...this.values).changes) } }; },
+      async run() {
+        // D1 batches also return SELECT and RETURNING rows. SQLite's run()
+        // discards them, and replaying the statement could claim twice.
+        const results = db.prepare(sql).all(...this.values);
+        const { changes } = db.prepare('SELECT changes() AS changes').get();
+        return { results, meta: { changes: Number(changes) } };
+      },
     };
   },
   async batch(statements) {
