@@ -61,6 +61,7 @@ fn deterministic_failures_are_never_retried() {
         "400 Bad Request: invalid_request_error: prompt is too long",
         "model_not_found: the model does not exist",
         "Context limit exceeded after 5 compaction retries",
+        "turn failed (502 Bad Gateway): turn execution or persistence failed: invalid_request (cyber_policy): rejected",
         "content_policy_violation",
         "Interrupted by user",
         // Unknown failures are not retried: guessing could loop forever.
@@ -72,6 +73,31 @@ fn deterministic_failures_are_never_retried() {
             "{message}"
         );
     }
+}
+
+#[test]
+fn temporary_model_access_check_is_retryable_without_overriding_stops() {
+    let check = "Unable to verify model access right now. Please retry.";
+    let failure = format!("OpenAI API error 403 Forbidden: {check}");
+    assert_eq!(classify_failure(check, None), FailureKind::Transient);
+    assert_eq!(classify_failure(&failure, None), FailureKind::Transient);
+    for message in [
+        format!("hosted turn not replayable: {failure}"),
+        format!("[jcode-provider-failover]{failure}"),
+        format!("401 Unauthorized: {check}"),
+        format!("Interrupted by user: {failure}"),
+        "403 Forbidden: model access denied. Please try again.".into(),
+    ] {
+        assert_eq!(
+            classify_failure(&message, None),
+            FailureKind::Permanent,
+            "{message}"
+        );
+    }
+    assert!(matches!(
+        classify_failure(&format!("HTTP 429: {check}"), None),
+        FailureKind::RateLimited { .. }
+    ));
 }
 
 #[test]
@@ -203,6 +229,22 @@ fn cancellation_and_other_clients_drop_a_pending_retry() {
         session_id: "s".into(),
     };
     assert_eq!(retry.observe(&accepted, now), RetryDecision::Cancelled);
+    assert!(!retry.take_due(now + Duration::from_secs(60)));
+}
+
+#[test]
+fn peer_prompt_supersedes_a_failed_turn_without_a_local_ack() {
+    let now = Instant::now();
+    let mut retry = TurnRetry::default();
+    assert!(scheduled(&retry.observe(&error("timed out"), now)).is_some());
+    retry.observe(&done(), now);
+    let peer = ApiEvent::PeerUserMessage {
+        session_id: "s".into(),
+        content: "a new question".into(),
+    };
+    assert_eq!(retry.observe(&peer, now), RetryDecision::Cancelled);
+    assert_eq!(retry.attempts(), 0);
+    retry.observe(&done(), now);
     assert!(!retry.take_due(now + Duration::from_secs(60)));
 }
 
@@ -353,6 +395,54 @@ fn failover_consent_and_invalid_requests_override_transient_words() {
             FailureKind::Permanent,
             "{message}"
         );
+    }
+}
+
+#[test]
+fn terminal_receipts_cancel_continuations_even_when_only_one_bridge_event_has_the_marker() {
+    use jcode_tool_types::{UnknownToolOutcome, recovery::*};
+    let now = Instant::now();
+    for marker in [
+        UnknownToolOutcome::MARKER,
+        INFERENCE_NO_REPLAY,
+        HOSTED_NO_REPLAY,
+        HOSTED_RETRIES_EXHAUSTED,
+        HOSTED_UNKNOWN,
+        CANCELLED,
+        "turn failed (409 Conflict): session already has an active turn",
+    ] {
+        let message = format!("{marker} 502 Bad Gateway: 429 rate limit, connection closed");
+        assert_eq!(
+            classify_failure(&message, Some(Duration::from_secs(1))),
+            FailureKind::Permanent
+        );
+        for receipt in [
+            ApiEvent::TurnStopped {
+                session_id: "s".into(),
+                reason: TurnStopReason::Failure,
+                message: message.clone(),
+                provider_stop_reason: None,
+            },
+            error(&message),
+        ] {
+            let mut retry = TurnRetry::default();
+            assert!(scheduled(&retry.observe(&error("503 overloaded"), now)).is_some());
+            retry.observe(&receipt, now);
+            assert_eq!(retry.pending(), None);
+            retry.observe(&done(), now);
+            retry.send_failed(now);
+            assert_eq!(retry.pending(), None);
+            assert!(matches!(
+                retry.observe(&error("timed out"), now),
+                RetryDecision::GaveUp {
+                    exhausted: false,
+                    ..
+                }
+            ));
+            assert!(!retry.take_due(now + Duration::from_secs(120)));
+            retry.user_sent();
+            assert!(scheduled(&retry.observe(&error("timed out"), now)).is_some());
+        }
     }
 }
 

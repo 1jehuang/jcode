@@ -4,8 +4,10 @@ use picker_memory::estimate_picker_entry_bytes;
 
 pub mod account_picker;
 pub(crate) mod app;
+mod attachment;
 pub mod jarvis;
 pub mod justrust_status;
+mod reload_notice;
 pub(crate) mod screen_context;
 pub mod sync_wait_ratio;
 
@@ -97,7 +99,7 @@ pub use crate::generated_image::{
     generated_image_side_panel_markdown, generated_image_side_panel_page_id,
     write_generated_image_side_panel_page,
 };
-pub use app::{App, CloudHandoff, CopyBadgeUiState, ProcessingStatus, RunResult};
+pub use app::{App, CloudHandoff, CopyBadgeUiState, ProcessingStatus, ReplayFacts, RunResult};
 
 use crate::message::ToolCall;
 use ratatui::prelude::Frame;
@@ -768,12 +770,20 @@ pub trait TuiState {
     fn pinned_todos_payload(&self) -> Option<&str> {
         None
     }
+    /// Hosted workers do not appear in the local swarm roster.
+    fn has_live_todo_worker(&self) -> bool {
+        false
+    }
     /// Whether the pinned todo band is temporarily expanded to show every row.
     fn pinned_todos_expanded(&self) -> bool {
         false
     }
     /// Live build telemetry displayed below the pinned todo band.
     fn justrust_status(&self) -> Option<&justrust_status::StatusRow> {
+        None
+    }
+    /// Lane bottleneck summary shown at the top of the pinned todo band.
+    fn plan_balance_row(&self) -> Option<&str> {
         None
     }
     /// Synchronous wait-to-think/edit warning displayed below the pinned todo band when high.
@@ -799,6 +809,9 @@ pub trait TuiState {
     /// This does not acknowledge delivery to a provider.
     fn input_image_attached(&self, _number: usize) -> bool {
         false
+    }
+    fn input_has_attachment(&self, kind: &str, number: usize) -> bool {
+        kind == "image" && self.input_image_attached(number)
     }
     fn cursor_pos(&self) -> usize;
     fn is_processing(&self) -> bool;
@@ -879,6 +892,16 @@ pub trait TuiState {
         None
     }
 
+    /// Display-only pool key from a successful hosted inference, never a requested route.
+    fn confirmed_serverless_account_key(&self) -> Option<String> {
+        None
+    }
+
+    /// Display-only provider and response model, independent of route selection.
+    fn serving_route(&self) -> Option<(&str, &str, Option<jcode_provider_core::ServingAuth>)> {
+        None
+    }
+
     // ---- Stream / status ----
     fn streaming_tokens(&self) -> (u64, u64);
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>);
@@ -946,6 +969,10 @@ pub trait TuiState {
     fn is_canary(&self) -> bool;
     /// Whether running in replay mode
     fn is_replay(&self) -> bool;
+    /// Only dashboard exports replace the composer with read-only client facts.
+    fn replay_snapshot(&self) -> Option<&ReplayFacts> {
+        None
+    }
     /// Diff display mode (off/inline/full-inline/file)
     fn diff_mode(&self) -> crate::config::DiffDisplayMode;
     /// Current session ID (if available)
@@ -1612,40 +1639,12 @@ pub struct LoginImportPrompt {
     /// on the pill rather than a login row, so Enter commits the import.
     pub continue_focused: bool,
     /// `false` = the default summary screen (detected logins listed read-only,
-    /// with Continue / Choose pills). `true` = the per-login checkbox list.
+    /// with Continue / Import less pills). `true` = the per-login checkbox list.
     pub choosing: bool,
-    /// Which summary pill is focused (only meaningful when `choosing` is false).
-    pub summary_pill: ImportSummaryPill,
-    /// `Some` while the telemetry settings sub-page is open, holding the
-    /// highlighted choice.
-    pub telemetry: Option<TelemetryPage>,
-    /// Whether the environment (JCODE_NO_TELEMETRY / DO_NOT_TRACK) already
-    /// forces telemetry off, so the sub-page should say so.
-    pub telemetry_env_forced_off: bool,
     /// How many rows are currently checked for import.
     pub checked_count: usize,
     /// Seconds left before the screen auto-imports all checked logins.
     pub seconds_left: u64,
-}
-
-/// The actions on the import summary screen, left to right.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImportSummaryPill {
-    /// Import everything we detected (default).
-    Continue,
-    /// Open the per-login checkbox list to import fewer logins.
-    ImportLess,
-    /// Open the telemetry settings sub-page.
-    Telemetry,
-}
-
-/// The telemetry settings sub-page: a Continue button (row 0) followed by one
-/// checkbox per [`crate::telemetry::TelemetryCategory`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TelemetryPage {
-    /// 0 = Continue, 1.. = category rows.
-    pub cursor: usize,
-    pub checked: [bool; 6],
 }
 
 /// One row in the login-import checkbox list.
@@ -1852,9 +1851,7 @@ impl InlineInteractiveState {
             "total_estimate_bytes": entries_bytes + filtered_bytes + filter_bytes,
         })
     }
-}
 
-impl InlineInteractiveState {
     pub fn schema(&self) -> InlineInteractiveSchema {
         if self.is_agent_target_picker() {
             InlineInteractiveSchema {
@@ -2113,11 +2110,7 @@ pub(crate) fn serverless_runtime_label() -> Option<String> {
         }
     }
 
-    if has_serverless_flag {
-        return Some("serverless".to_string());
-    }
-
-    None
+    has_serverless_flag.then(|| "serverless".to_string())
 }
 
 // A submitted prompt is an explicit retry request, not an automatic retry.
@@ -2207,23 +2200,7 @@ pub fn display_messages_from_session(session: &crate::session::Session) -> Vec<D
     messages
 }
 
-pub fn transcript_memory_profile(
-    session: &crate::session::Session,
-    resident_provider_messages: &[crate::message::Message],
-    materialized_provider_messages: &[crate::message::Message],
-    provider_view_source: &str,
-    display_messages: &[DisplayMessage],
-    side_panel: &crate::side_panel::SidePanelSnapshot,
-) -> serde_json::Value {
-    memory_profile::build_transcript_memory_profile(
-        session,
-        resident_provider_messages,
-        materialized_provider_messages,
-        provider_view_source,
-        display_messages,
-        side_panel,
-    )
-}
+pub use memory_profile::build_transcript_memory_profile as transcript_memory_profile;
 
 pub fn side_panel_debug_stats() -> SidePanelDebugStats {
     ui::side_panel_debug_stats()

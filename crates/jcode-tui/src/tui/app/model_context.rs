@@ -12,29 +12,6 @@ use super::*;
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
 impl App {
-    /// Keep the actionable cause visible without dumping nested transport errors
-    /// or repeated request/configuration advice into the transcript.
-    pub(super) fn compact_provider_failure(reason: &str) -> String {
-        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-        let compact = reason.find('{').and_then(|start| {
-            let mut values = serde_json::Deserializer::from_str(&reason[start..])
-                .into_iter::<serde_json::Value>();
-            let value = match values.next()? {
-                Ok(value) => value,
-                Err(error) => {
-                    crate::logging::debug(&format!("Provider failure body is not JSON: {error}"));
-                    return None;
-                }
-            };
-            let message = value
-                .pointer("/error/message")
-                .or_else(|| value.get("message"))
-                .and_then(serde_json::Value::as_str)?;
-            Some(format!("{}{}", &reason[..start], message))
-        });
-        crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
-    }
-
     /// Shared post-switch bookkeeping for every local model/provider switch
     /// path (/model, model cycling, failover, post-login activation).
     ///
@@ -51,31 +28,13 @@ impl App {
         self.provider_session_id = None;
         self.session.provider_session_id = None;
         self.upstream_provider = None;
+        self.serving_route = None;
         self.status_detail = None;
         self.invalidate_model_picker_cache();
         let active_model = self.provider.model();
         self.update_context_limit_for_model(&active_model, None);
-        self.session.provider_key =
-            crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                model_request,
-                self.provider.name(),
-                self.session.provider_key.as_deref(),
-            );
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            self.session.route_api_method = Some(format!("{method}@{label}"));
-        } else if self
-            .session
-            .route_api_method
-            .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
-        {
-            self.session.route_api_method = None;
-        }
+        self.session
+            .record_model_switch(self.provider.as_ref(), model_request);
         self.session.model = Some(active_model.clone());
         if let Err(error) = self.session.save() {
             self.push_display_message(DisplayMessage::error(format!(
@@ -271,6 +230,11 @@ impl App {
     }
 
     pub(super) fn restore_failover_payload(&mut self, payload: super::FallbackResendPayload) {
+        // Both a denied ModelChanged and a route request Error restore the
+        // held payload. Keep the actionable error, not a promise to retry.
+        if self.is_serverless_session() && !self.automatic_failover_targets.is_empty() {
+            self.remove_failover_switching_message();
+        }
         self.log_recovery_event(
             crate::logging::LogLevel::Info,
             "RECOVERY_DRAFT_RESTORE",
@@ -298,24 +262,12 @@ impl App {
         if self.input.is_empty() {
             // The composer may already have attachment slots. Remap markers
             // in the recovered prompt once, so swaps and collisions cannot
-            // associate its text with a different image.
-            static IMAGE_MARKER: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
-                std::sync::LazyLock::new(|| regex::Regex::new(r"\[image (\d+)\]"));
-            self.input = if let Ok(marker) = &*IMAGE_MARKER {
-                marker
-                    .replace_all(&restored, |captures: &regex::Captures<'_>| {
-                        captures[1]
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|number| number.checked_sub(1))
-                            .and_then(|index| image_indices.get(index).copied().flatten())
-                            .map(|index| format!("[image {index}]"))
-                            .unwrap_or_else(|| captures[0].to_string())
-                    })
-                    .into_owned()
-            } else {
-                restored.clone()
-            };
+            // associate its text with a different attachment.
+            self.input = crate::tui::attachment::remap(&restored, |kind, slot| {
+                let number = image_indices.get(slot).copied().flatten()?;
+                (crate::tui::attachment::kind(&self.pending_images[number - 1].0) == kind)
+                    .then_some(number)
+            });
             self.cursor_pos = self.input.len();
         } else if !restored.is_empty() && self.input != restored {
             // Do not turn a partially typed command or prompt into a different
@@ -325,10 +277,10 @@ impl App {
             )));
         }
         // Attachment synchronization intentionally drops payloads without a
-        // marker. Keep recovered images attached even for image-only prompts
+        // marker. Keep recovered media attached even for attachment-only prompts
         // or when a newer draft was already present.
         for index in image_indices.into_iter().flatten() {
-            let marker = format!("[image {index}]");
+            let marker = crate::tui::attachment::marker(&self.pending_images[index - 1].0, index);
             if !self.input.contains(&marker) {
                 if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
                     self.input.push(' ');
@@ -389,6 +341,9 @@ impl App {
                 true
             }
             KeyCode::Enter => {
+                if self.intercept_login_or_chat_key() {
+                    return true;
+                }
                 let trimmed = self.input.trim();
                 if trimmed.is_empty() {
                     return true;
@@ -411,58 +366,6 @@ impl App {
                 true
             }
             _ => false,
-        }
-    }
-
-    fn failover_countdown_message(to_label: &str) -> String {
-        format!("↪ Switching to {to_label} in 3s. Esc to cancel.")
-    }
-
-    fn failover_switching_message(to_label: &str) -> String {
-        format!("↪ Switching to {to_label} and retrying.")
-    }
-
-    /// The in-flight switch line is superseded by the confirmed
-    /// "Switched to model" notice, which names the model and account.
-    fn remove_failover_switching_message(&mut self) {
-        if let Some(idx) = self.display_messages.iter().rposition(|message| {
-            message.role == "system"
-                && message.content.starts_with("↪ Switching to ")
-                && message.content.ends_with(" and retrying.")
-        }) {
-            self.remove_display_message(idx);
-        }
-    }
-
-    /// The whole outcome of an automatic failover on one line. A spent
-    /// account's error says nothing the notice does not, so it is folded in
-    /// as the cause. Any other error stays visible above the notice.
-    pub(super) fn confirmed_failover_message(&mut self, model: &str, suffix: &str) -> String {
-        self.remove_failover_switching_message();
-        let usage_exhausted = self.display_messages.last().is_some_and(|message| {
-            message.role == "error"
-                && jcode_provider_core::is_definitive_usage_exhaustion(&message.content)
-        });
-        let cause = if usage_exhausted {
-            self.remove_display_message(self.display_messages.len() - 1);
-            "Usage limit reached. "
-        } else {
-            ""
-        };
-        format!("✓ {cause}Switched to model: {model}{suffix}. Retrying.")
-    }
-
-    /// The countdown line is only meaningful while the countdown runs. Once the
-    /// switch happens (or is canceled), drop it so the transcript keeps just the
-    /// outcome rather than how long we waited.
-    fn remove_failover_countdown_message(&mut self, to_label: &str) {
-        let countdown = Self::failover_countdown_message(to_label);
-        if let Some(idx) = self
-            .display_messages
-            .iter()
-            .rposition(|message| message.role == "system" && message.content == countdown)
-        {
-            self.remove_display_message(idx);
         }
     }
 
@@ -716,8 +619,8 @@ impl App {
 
     /// The pool identity is independent of model availability. A failed source
     /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str) -> Option<(String, bool)> {
-        let key = jcode_provider_core::route_pool_key(api_method)?;
+    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
         let api_key = if key.ends_with("-api") {
             true
         } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
@@ -888,7 +791,7 @@ impl App {
                         self.session.provider_key.as_deref(),
                     );
                 self.session.model = Some(active_model.clone());
-                self.session.route_api_method = Some(offer.selection.api_method.clone());
+                self.session.pin_route(offer.selection.api_method.clone());
                 if let Err(error) = self.session.save() {
                     self.push_display_message(DisplayMessage::error(format!(
                 "Model switched for this session, but the saved route could not be persisted: {error}"
@@ -1135,16 +1038,10 @@ impl App {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     ) -> u64 {
-        let provider_name = if self.is_remote {
-            self.remote_provider_name.clone().unwrap_or_default()
-        } else {
-            self.provider.name().to_string()
-        };
-
         // Shared heuristic (jcode-compaction-core): keeps the sidebar figure
         // consistent with the compaction manager's observed-token feed.
         crate::compaction::effective_context_tokens_from_usage(
-            &provider_name,
+            &self.kv_cache_provider_name(),
             input_tokens,
             cache_read_input_tokens,
             cache_creation_input_tokens,
@@ -1152,20 +1049,20 @@ impl App {
     }
 
     pub(super) fn current_stream_context_tokens(&self) -> Option<u64> {
-        if self.streaming.streaming_input_tokens == 0 {
-            return None;
-        }
         // After a compaction event the last usage report describes the old,
         // pre-compaction message list; report "unknown" so the UI falls back
         // to the local estimate over the new active messages (issue #441).
-        if self.streaming.streaming_context_stale {
+        if self.streaming.streaming_context_stale || self.cost.remote_call.prompt_invalidated {
             return None;
         }
-        Some(self.effective_context_tokens_from_usage(
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens,
-            self.streaming.streaming_cache_creation_tokens,
-        ))
+        if !self.is_replay
+            && self.streaming.streaming_usage_call_reset_pending
+            && let Some(prompt) = self.last_turn_input_tokens
+        {
+            return Some(prompt);
+        }
+        let prompt = self.stream_prompt_tokens();
+        (prompt > 0 || self.cost.remote_call.prompt_tokens == Some(0)).then_some(prompt)
     }
 
     /// Apply a provider usage report's input/cache counters to the streaming
@@ -1191,6 +1088,7 @@ impl App {
             || cache_creation_input_tokens.is_some();
         if self.streaming.streaming_usage_call_reset_pending && has_any_report {
             self.streaming.streaming_usage_call_reset_pending = false;
+            self.streaming.streaming_input_tokens = 0;
             self.streaming.streaming_cache_read_tokens = None;
             self.streaming.streaming_cache_creation_tokens = None;
             usage_changed = true;
@@ -1208,31 +1106,28 @@ impl App {
             usage_changed = true;
         }
         if usage_changed {
-            // Fresh provider usage describes the current active message list
-            // again, so the stream-derived context figure is trustworthy.
-            self.streaming.streaming_context_stale = false;
+            // A late frame can still describe the pre-compaction request.
+            self.streaming.streaming_context_stale = self.cost.remote_call.prompt_invalidated;
         }
         usage_changed
     }
 
-    /// Mark the start of a new provider API call for usage accounting: the
-    /// next usage report replaces (rather than merges into) the cache
-    /// counters. See [`Self::apply_stream_usage_input_report`].
-    pub(super) fn mark_stream_usage_call_boundary(&mut self) {
-        self.streaming.streaming_usage_call_reset_pending = true;
-    }
-
-    pub(super) fn update_compaction_usage_from_stream(&mut self) {
-        if self.is_remote || !self.provider.uses_jcode_compaction() {
+    pub(super) async fn update_compaction_usage_from_stream(&self) {
+        if self.is_remote {
             return;
         }
-        let Some(tokens) = self.current_stream_context_tokens() else {
-            return;
-        };
         let compaction = self.registry.compaction();
-        if let Ok(mut manager) = compaction.try_write() {
+        let mut manager = compaction.write().await;
+        if (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
+            && let Some(tokens) = self.current_stream_context_tokens()
+        {
             manager.update_observed_input_tokens(tokens);
-        };
+            if tokens > 0 {
+                manager.push_token_snapshot(tokens);
+            }
+        } else {
+            manager.clear_observed_input_tokens();
+        }
     }
 
     /// Recover the complete user payload before a terminal retry path clears it.
@@ -1315,7 +1210,7 @@ impl App {
                 .iter()
                 .rev()
                 .take_while(|m| m.role != "user")
-                .any(|m| m.title.as_deref() == Some("Account router"))
+                .any(|m| m.role != "account_router" && m.title.as_deref() == Some("Account router"))
         {
             notice.title = Some("Account router".into());
         }
@@ -1324,8 +1219,15 @@ impl App {
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
         let error = error.into();
-        self.refresh_openai_usage_after_quota_error(&error);
         self.last_stream_error = Some(error.clone());
+        if let Some(stop) = crate::network_retry::hosted_turn_stop(&error) {
+            self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
+                &error,
+            )));
+            self.stop_hosted_resend(Some(stop), &error);
+            return;
+        }
+        self.refresh_openai_usage_after_quota_error(&error);
 
         if let Some(prompt) = crate::provider::parse_failover_prompt_message(&error) {
             self.handle_provider_failover_prompt(prompt);
@@ -1415,6 +1317,7 @@ impl App {
             let recovery = manager.recover_within_budget(&mut provider_messages);
             if recovery.did_anything() {
                 self.messages = provider_messages.clone();
+                self.invalidate_kv_cache_after_compaction();
                 self.sync_session_compaction_state_from_manager(&manager);
                 return Some(format!(
                     "{} You can continue.",
@@ -1439,6 +1342,7 @@ impl App {
                 ));
                 match manager.hard_compact_with(&provider_messages) {
                     Ok(dropped) => {
+                        self.invalidate_kv_cache_after_compaction();
                         self.sync_session_compaction_state_from_manager(&manager);
                         Some(format!(
                             "⚡ Emergency compaction: dropped {} old messages. You can continue.",
@@ -1449,6 +1353,7 @@ impl App {
                         let truncated = manager.emergency_truncate_with(&mut provider_messages);
                         if truncated > 0 {
                             self.messages = provider_messages;
+                            self.invalidate_kv_cache_after_compaction();
                             Some(format!(
                                 "⚡ Emergency truncation: shortened {} large tool result(s) to fit context. You can continue.",
                                 truncated
@@ -1504,22 +1409,17 @@ impl App {
     /// Reset session and streaming state so a turn can be safely retried after
     /// an emergency compaction or truncation changed the context.
     ///
-    /// Every auto-recovery path used to inline this same ~15-line block; keeping
-    /// it in one place means they can no longer drift apart (e.g. one path
-    /// forgetting to clear `streaming_cache_creation_tokens`). Callers that hold
-    /// the compaction manager lock must `drop` it before calling this.
+    /// Synchronous recovery and payload trimming can bypass the regular
+    /// compaction event. Do not reuse the old context if the retry fails.
     fn reset_state_for_compaction_retry(&mut self) {
-        self.provider_session_id = None;
-        self.session.provider_session_id = None;
-        self.context_warning_shown = false;
+        if !self.cost.remote_call.prompt_invalidated {
+            self.invalidate_kv_cache_after_compaction();
+        }
+        self.mark_stream_usage_call_boundary();
+        self.withdraw_stream_prompt();
         self.clear_streaming_render_state();
         self.stream_buffer.clear();
         self.streaming_tool_calls.clear();
-        self.streaming.streaming_input_tokens = 0;
-        self.streaming.streaming_output_tokens = 0;
-        self.streaming.streaming_cache_read_tokens = None;
-        self.streaming.streaming_cache_creation_tokens = None;
-        self.kv_cache.current_api_usage_recorded = false;
         self.thought_line_inserted = false;
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();
@@ -1553,6 +1453,9 @@ impl App {
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
         self.usage_report_refreshing = false;
         crate::tui::ui::prepare::invalidate_header_prep_cache();
+        if self.update_reset_usage_card(&results) {
+            return;
+        }
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);
@@ -1569,6 +1472,9 @@ impl App {
         progress: crate::usage::ProviderUsageProgress,
     ) {
         self.usage_report_refreshing = !progress.done;
+        if self.update_reset_usage_card(&progress.results) {
+            return;
+        }
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&progress.results);
         let cards = self.usage_cards(
@@ -1601,11 +1507,47 @@ impl App {
 
     pub(super) fn push_usage_loading_card(&mut self) {
         self.clear_usage_transient_ui();
+        if self.usage_reset.display_source_key.is_some() {
+            self.push_display_message(DisplayMessage::usage(
+                "*busy\trefreshing\n- Checking this account's limits…",
+            ));
+            self.set_status_notice("Usage → refreshing");
+            return;
+        }
         for (title, content) in self.usage_cards(&[], true, 0, 0, false) {
             let mut message = DisplayMessage::usage(content);
             message.title = Some(title);
             self.push_display_message(message);
         }
+    }
+
+    /// A reset owns one card. Ignore other logins, including their progress
+    /// and errors, even if a previous `/usage` request is still in flight.
+    fn update_reset_usage_card(&mut self, reports: &[crate::usage::ProviderUsage]) -> bool {
+        let Some(key) = &self.usage_reset.display_source_key else {
+            return false;
+        };
+        let report = reports
+            .iter()
+            .find(|r| r.oauth_source_key.as_ref() == Some(key));
+        let card = match report {
+            Some(report) => (
+                report.provider_name.clone(),
+                Self::format_usage_provider_card(report),
+            ),
+            None if self.usage_report_refreshing => return true,
+            None => (
+                "Usage".into(),
+                "*none\tunavailable\n- Usage is unavailable for this account.".into(),
+            ),
+        };
+        self.replace_usage_cards(vec![card]);
+        self.set_status_notice(if report.is_some_and(|r| r.error.is_none()) {
+            "Usage → updated"
+        } else {
+            "Usage → unavailable"
+        });
+        true
     }
 
     fn clear_usage_transient_ui(&mut self) {
@@ -1635,6 +1577,10 @@ impl App {
                         .is_some_and(|title| title == "Usage" || title.starts_with("Usage · ")))
         };
         let Some(end) = self.display_messages.iter().rposition(is_report) else {
+            // A cleared transcript or a new session no longer owns this reset.
+            if self.usage_reset.display_source_key.is_some() {
+                return;
+            }
             for (title, content) in cards {
                 let mut message = DisplayMessage::usage(content);
                 message.title = Some(title);
@@ -1733,16 +1679,29 @@ impl App {
     /// (`*%\tpeak` for utilization), `= label\tpct\treset` gauges,
     /// `: key\tvalue` details (`+` highlights the value), `! alert`, `- note`,
     /// and blank spacer rows.
-    fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
+    pub(super) fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
         let one_line = |text: &str| text.replace(['\t', '\n'], " ");
         let mut lines = vec![Self::format_usage_provider_summary(provider)];
 
         if let Some(error) = &provider.error {
             lines.push(format!("! {}", one_line(error)));
+            // Local estimates do not depend on the provider's quota endpoint.
+            for (key, value) in &provider.extra_info {
+                if crate::usage::is_local_usage_detail(key) {
+                    lines.push(format!(": {}\t{}", one_line(key), one_line(value)));
+                }
+            }
             return lines.join("\n");
         }
         if provider.hard_limit_reached {
-            lines.push("! Hard limit reached".to_string());
+            lines.push(
+                if provider.openai_credits.is_some() {
+                    "! Included limit reached"
+                } else {
+                    "! Hard limit reached"
+                }
+                .to_string(),
+            );
         }
 
         for limit in &provider.limits {
@@ -1760,6 +1719,13 @@ impl App {
         }
 
         let mut details = Vec::new();
+        if let Some(credits) = &provider.openai_credits {
+            details.push(format!(
+                ": {}\t{}",
+                credits.label(),
+                credits.display_value()
+            ));
+        }
         if let Some(credits) = &provider.openai_reset_credits {
             let marker = if credits.available_count > 0 {
                 '+'
@@ -1810,6 +1776,9 @@ impl App {
             return "*crit\terror".to_string();
         }
         if provider.hard_limit_reached {
+            if provider.openai_credits.is_some() {
+                return "*crit\tincluded limit".to_string();
+            }
             return "*crit\thard limit".to_string();
         }
         if let Some(peak) = provider
@@ -1819,11 +1788,38 @@ impl App {
             .reduce(f32::max)
         {
             format!("*%\t{:.0}", peak.clamp(0.0, 100.0))
-        } else if provider.extra_info.is_empty()
+        } else if let Some((_, status)) =
+            provider.extra_info.iter().find(|(k, _)| k == "Key status")
+        {
+            // Key probes report failures as details rather than provider errors.
+            match status.as_str() {
+                "valid" | "valid (balance available)" => "*ok\tconnected",
+                s if s.starts_with("invalid") => "*crit\tkey error",
+                "balance exhausted" => "*crit\texhausted",
+                s if s.starts_with("rate limited") => "*warn\trate limited",
+                _ => "*warn\tunverified",
+            }
+            .to_string()
+        } else if provider
+            .extra_info
+            .iter()
+            .any(|(_, value)| value.starts_with("unavailable") || value.starts_with("Unavailable"))
+        {
+            "*warn\tunavailable".to_string()
+        } else if provider
+            .extra_info
+            .iter()
+            .all(|(key, _)| crate::usage::is_local_usage_detail(key))
+            && provider.openai_credits.is_none()
             && provider.openai_reset_credits.is_none()
             && provider.anthropic_limit_reset.is_none()
         {
-            "*none\tno data".to_string()
+            // The local ledger outlives a credential. It is not a live probe.
+            if provider.extra_info.is_empty() {
+                "*none\tno data".to_string()
+            } else {
+                "*none\tlocal only".to_string()
+            }
         } else {
             "*ok\tconnected".to_string()
         }

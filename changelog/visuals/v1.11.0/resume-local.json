@@ -1,0 +1,69 @@
+{
+  "before": "v1.10.1",
+  "after": "v1.11.0",
+  "title": "Resume locally with F2",
+  "caption": "F2 now continues the unfinished work without sending your draft.",
+  "alt_before": "After a hosted turn fails, F2 offers to resume the session locally without resending.",
+  "alt_after": "F2 offers to continue the unfinished work locally. The draft “Check the docs too” will not be sent.",
+  "size": [
+    127,
+    28
+  ],
+  "history": {
+    "provider_name": "serverless",
+    "server_name": "hosted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Fix the parser and run the tests."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the parser first."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "keys": "Check the docs too"
+    },
+    {
+      "wait": "Check the docs"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "error",
+          "id": 0,
+          "message": "The hosted turn was cancelled."
+        }
+      }
+    }
+  ],
+  "ready": "Fix the parser and run the tests",
+  "expect": {
+    "before": "resume this session locally without resending",
+    "after": "Your draft won't be sent"
+  },
+  "crop": {
+    "first": "hosted turn was cancelled",
+    "last": "Check the docs too"
+  }
+}

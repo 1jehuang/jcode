@@ -27,25 +27,23 @@ fn rate(
 }
 
 /// Partial allocation of the bundled compute rate, never an additional CPU charge.
-pub(super) fn tenant_compute_usd_per_hour(
-    snapshot: &super::GatewayStatusSnapshot,
+pub(super) fn allocation<'a>(
+    snapshot: &'a super::GatewayStatusSnapshot,
     host: Option<&AwsHostStatus>,
-    tenant: &str,
-) -> Option<f64> {
+) -> Option<impl Fn(&str) -> f64 + use<'a>> {
     tenant_allocation(
         snapshot.tenant_hardware.as_ref()?,
         host?,
-        tenant,
         jcode_env::var_os(RATE_ENV).as_deref(),
     )
 }
 
-fn tenant_allocation(
-    hw: &jcode_serverless::gateway::TenantHardwareSnapshot,
+// Validate the shared host measurements once, not once for every visible row.
+fn tenant_allocation<'a>(
+    hw: &'a jcode_serverless::gateway::TenantHardwareSnapshot,
     host: &AwsHostStatus,
-    tenant: &str,
     configured: Option<&std::ffi::OsStr>,
-) -> Option<f64> {
+) -> Option<impl Fn(&str) -> f64 + use<'a>> {
     if hw.turn_cpu_window_secs? == 0
         || host.state != "running"
         || hw.instance_id.as_ref()? != host.instance_id.as_ref()?
@@ -60,13 +58,13 @@ fn tenant_allocation(
     if sum > 1.0 + 1e-12 {
         return None;
     }
-    Some(
+    Some(move |tenant: &str| {
         usd * hw
             .turn_cpu_host_shares
             .get(tenant)
             .copied()
-            .unwrap_or_default(),
-    )
+            .unwrap_or_default()
+    })
 }
 
 pub(super) fn summary(host: &AwsHostStatus) -> Option<String> {
@@ -146,17 +144,23 @@ mod tests {
             ..Default::default()
         };
         let rate = Some("r:t:2".as_ref());
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), Some(0.2));
-        assert_eq!(tenant_allocation(&hw, &host, "idle", rate), Some(0.));
-        assert_eq!(tenant_allocation(&hw, &host, "a", None), None);
+        assert_eq!(
+            tenant_allocation(&hw, &host, rate).map(|f| f("a")),
+            Some(0.2)
+        );
+        assert_eq!(
+            tenant_allocation(&hw, &host, rate).map(|f| f("idle")),
+            Some(0.)
+        );
+        assert_eq!(tenant_allocation(&hw, &host, None).map(|f| f("a")), None);
         host.instance_id = Some("different".into());
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        assert_eq!(tenant_allocation(&hw, &host, rate).map(|f| f("a")), None);
         host.instance_id = hw.instance_id.clone();
         host.state = "stopped".into();
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        assert_eq!(tenant_allocation(&hw, &host, rate).map(|f| f("a")), None);
         host.state = "running".into();
         hw.turn_cpu_host_shares.insert("b".into(), 0.95);
-        assert_eq!(tenant_allocation(&hw, &host, "a", rate), None);
+        assert_eq!(tenant_allocation(&hw, &host, rate).map(|f| f("a")), None);
     }
     #[test]
     fn invalid_overrides_never_fall_back_silently() {

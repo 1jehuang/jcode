@@ -12,9 +12,14 @@ use std::{
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TurnUsage {
+    /// Final native response only. Never carry it into a handoff or turn totals.
+    #[serde(skip)]
+    pub response_usage: Option<super::ResponseUsage>,
     /// Executor-only metadata, never serialized in a tenant-facing turn.
     #[serde(skip)]
     pub execution_env: Option<String>,
+    #[serde(skip)]
+    pub execution_env_local: Option<bool>,
     pub model: String,
     pub tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +46,9 @@ pub struct SessionUsageSnapshot {
     /// Admin only. Not an attachment inventory or proof a tool ran there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_env: Option<String>,
+    /// Whether this target matched the submitting client when observed. Admin only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_env_local: Option<bool>,
     /// Admin-only accepted submissions, including turns that later failed.
     /// None when the complete submission history is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,7 +122,9 @@ fn preview(input: &str, max: usize) -> Option<String> {
             separator = !out.is_empty();
             continue;
         }
-        if out.len() + usize::from(separator) + c.len_utf8() > max {
+        // Look past the cutoff so clipping never exposes the first few bytes
+        // of a credential. Keep work bounded under the live metrics lock.
+        if out.len() + usize::from(separator) + c.len_utf8() > max + 32 {
             break;
         }
         if separator {
@@ -122,6 +132,11 @@ fn preview(input: &str, max: usize) -> Option<String> {
             separator = false;
         }
         out.push(c);
+    }
+    let mut out = jcode_provider_metadata::redact_key_tokens(&out).into_owned();
+    out.truncate(out.floor_char_boundary(max));
+    if out.ends_with(' ') {
+        out.pop();
     }
     (!out.is_empty()).then_some(out)
 }
@@ -137,13 +152,20 @@ impl UsageRecords {
                 {
                     continue;
                 }
-                let Some(record) = fs::File::open(entry.path())
+                let Some(mut record) = fs::File::open(entry.path())
                     .ok()
                     .and_then(|f| serde_json::from_reader::<_, Record>(f).ok())
                 else {
                     continue;
                 };
-                let row = &record.row;
+                let row = &mut record.row;
+                // Existing records bypass the normal write-side preview path.
+                row.last_prompt = row.last_prompt.as_deref().and_then(|s| preview(s, 160));
+                row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
+                if let Some(error) = &mut row.last_error {
+                    error.message =
+                        jcode_provider_metadata::redact_key_tokens(&error.message).into_owned();
+                }
                 if valid_session_id(&row.tenant_id)
                     && valid_session_id(&row.session_id)
                     && entry.file_name().to_str()
@@ -173,6 +195,7 @@ impl UsageRecords {
                     row.last_prompt = None;
                     row.prompt_count = None;
                     row.execution_env = None;
+                    row.execution_env_local = None;
                     row.plan_title = None;
                 }
                 row
@@ -198,6 +221,7 @@ impl UsageRecords {
                 last_prompt: None,
                 last_error: None,
                 execution_env: None,
+                execution_env_local: None,
                 runtime_version: None,
                 stable_version_at_use: None,
                 plan_title: None,
@@ -253,11 +277,28 @@ impl UsageRecords {
             _ => (None, None, None, None), // Legacy history or missing observations.
         };
         let usage = turn.usage.as_ref();
+        let (execution_env, execution_env_local) = usage
+            .and_then(|u| {
+                let env = u.execution_env.clone()?;
+                // A turn submitted without a client identity cannot prove
+                // locality; keep what earlier turns on the same env proved.
+                let local = u.execution_env_local.or_else(|| {
+                    let row = &previous?.row;
+                    (row.execution_env.as_deref() == Some(env.as_str()))
+                        .then_some(row.execution_env_local)
+                        .flatten()
+                });
+                Some((env, local))
+            })
+            .or_else(|| {
+                let row = &previous?.row;
+                Some((row.execution_env.clone()?, row.execution_env_local))
+            })
+            .map_or((None, None), |(env, local)| (Some(env), local));
         let row = SessionUsageSnapshot {
             prompt_count: previous.and_then(|p| p.row.prompt_count),
-            execution_env: usage
-                .and_then(|u| u.execution_env.clone())
-                .or_else(|| previous.and_then(|p| p.row.execution_env.clone())),
+            execution_env,
+            execution_env_local,
             stable_version_at_use: previous.and_then(|p| p.row.stable_version_at_use.clone()),
             runtime_version: previous.and_then(|p| p.row.runtime_version.clone()),
             plan_title: previous.and_then(|p| p.row.plan_title.clone()),
@@ -295,7 +336,7 @@ impl UsageRecords {
             Ok(())
         };
         if let Err(e) = persist() {
-            eprintln!("gateway session usage write failed: {e:#}");
+            crate::gateway::oplog::log(format!("gateway session usage write failed: {e:#}"));
         }
         self.rows.insert(key, record);
     }
@@ -304,6 +345,23 @@ impl UsageRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn key_previews_are_masked_before_clipping_and_on_legacy_load() {
+        let key = "hf_0123456789abcdefghijklmnop";
+        let cropped = preview(&format!("hello {key}"), 12).unwrap();
+        assert_eq!(cropped, "hello hf_[re");
+        let root = tempfile::tempdir().unwrap();
+        let mut records = UsageRecords::load(root.path());
+        records.submitted("a", "s", key, None, None, Some(key));
+        let file = records.dir.join(record_name("a", "s"));
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains(key));
+        fs::write(&file, saved.replace("hf_[redacted]", key)).unwrap();
+        let rows = UsageRecords::load(root.path()).snapshot(true);
+        assert_eq!(rows[0].last_prompt.as_deref(), Some("hf_[redacted]"));
+        assert_eq!(rows[0].plan_title.as_deref(), Some("hf_[redacted]"));
+    }
+
     #[test]
     fn previews_are_scoped_bounded_and_visible_before_completion() {
         let legacy: SessionUsageSnapshot =
@@ -381,7 +439,9 @@ mod tests {
             provider: "anthropic".into(),
             count,
             usage: Some(TurnUsage {
+                response_usage: None,
                 execution_env: (tenant == "a" && count == 1).then(|| "station".into()),
+                execution_env_local: Some(count == 1),
                 model: "model".into(),
                 tokens,
                 input_tokens: Some(u64::MAX),
@@ -410,7 +470,23 @@ mod tests {
             Some("station")
         );
         assert_eq!(restored.snapshot(true)[1].execution_env, None);
+        assert_eq!(restored.snapshot(true)[0].execution_env_local, Some(true));
+        assert_eq!(restored.snapshot(true)[1].execution_env_local, None);
         let rows = restored.snapshot(false);
+        assert!(
+            serde_json::to_value(&rows[0])
+                .unwrap()
+                .get("execution_env_local")
+                .is_none()
+        );
+        let mut changed = turn("a", 3, None, None);
+        let usage = changed.usage.as_mut().unwrap();
+        usage.execution_env = Some("different".into());
+        usage.execution_env_local = None;
+        restored.record(changed);
+        let row = &restored.snapshot(true)[0];
+        assert_eq!(row.execution_env.as_deref(), Some("different"));
+        assert_eq!(row.execution_env_local, None);
         assert_eq!(rows[0].execution_env, None);
         assert_eq!(
             (rows[0].input_tokens, rows[0].output_tokens),
