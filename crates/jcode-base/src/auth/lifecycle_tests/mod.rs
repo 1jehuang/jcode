@@ -13,7 +13,7 @@ impl EnvGuard {
         let lock = crate::storage::lock_test_env();
         let saved = keys
             .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
+            .map(|key| (*key, jcode_env::var(key).ok()))
             .collect();
         for key in keys {
             crate::env::remove_var(key);
@@ -89,7 +89,7 @@ fn api_key_login_replaces_stale_process_env_with_saved_file_key() {
     let _ = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
 
     assert_eq!(
-        std::env::var("ANTHROPIC_API_KEY").as_deref(),
+        jcode_env::var("ANTHROPIC_API_KEY").as_deref(),
         Ok("fresh-login-key")
     );
     assert_eq!(
@@ -140,7 +140,7 @@ fn legacy_hint_only_auth_change_still_syncs_saved_file_key() {
     ));
 
     assert_eq!(
-        std::env::var("ANTHROPIC_API_KEY").as_deref(),
+        jcode_env::var("ANTHROPIC_API_KEY").as_deref(),
         Ok("fresh-login-key")
     );
 }
@@ -159,7 +159,7 @@ fn oauth_auth_change_does_not_touch_api_key_process_env() {
     let _ = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
 
     assert_eq!(
-        std::env::var("ANTHROPIC_API_KEY").as_deref(),
+        jcode_env::var("ANTHROPIC_API_KEY").as_deref(),
         Ok("env-key-left-alone")
     );
 }
@@ -335,11 +335,11 @@ fn login_does_not_override_configured_default_provider_for_new_sessions() {
 
     assert_eq!(activation.provider_id.as_deref(), Some("openai"));
     assert_eq!(
-        std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
         Ok("claude"),
         "logging into OpenAI must not retarget the daemon-wide initial provider"
     );
-    assert!(std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").is_err());
+    assert!(jcode_env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").is_err());
 
     std::fs::remove_file(sandbox.root().join("config.toml")).ok();
     crate::config::invalidate_config_cache();
@@ -377,15 +377,15 @@ fn direct_login_provider_activation_sets_runtime_identity_and_active_provider() 
 
         assert_eq!(activation.provider_id.as_deref(), Some(provider));
         assert_eq!(
-            std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
             Ok(runtime)
         );
         assert_eq!(
-            std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
             Ok(active)
         );
         assert_eq!(
-            std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").as_deref(),
+            jcode_env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").as_deref(),
             Ok("1")
         );
     }
@@ -478,15 +478,15 @@ fn direct_login_provider_descriptor_matrix_has_full_lifecycle_parity() {
             Some(provider.display_name)
         );
         assert_eq!(
-            std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
             Ok(runtime)
         );
         assert_eq!(
-            std::env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
+            jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
             Ok(active)
         );
         assert_eq!(
-            std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").as_deref(),
+            jcode_env::var("JCODE_INITIAL_PROVIDER_EXPLICIT").as_deref(),
             Ok("1")
         );
         let expected_switch = if switch_prefix.is_empty() {

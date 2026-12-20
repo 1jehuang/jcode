@@ -1,0 +1,2 @@
+# Install in /etc/cron.d without the .cron extension. Run as the log owner.
+17 3 * * * ubuntu /usr/bin/ionice -c3 /usr/bin/nice -n 19 /usr/local/libexec/jcode-serverless-compact-logs /var/lib/jcode-serverless-parity/runtime-home/logs

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 fn fixture_context() -> ToolContext {
     assert!(
-        std::env::var("BROWSER_SESSION").is_ok_and(|value| !value.trim().is_empty()),
+        jcode_env::var("BROWSER_SESSION").is_ok_and(|value| !value.trim().is_empty()),
         "Set BROWSER_SESSION to the existing dedicated fixture session. Without it the bridge could create a window."
     );
     ToolContext {
@@ -35,7 +35,7 @@ async fn local_fixture_tab_at_path(
     ctx: &ToolContext,
     expected_path: Option<&str>,
 ) -> i64 {
-    let tab_id: i64 = std::env::var(variable)
+    let tab_id: i64 = jcode_env::var(variable)
         .unwrap_or_else(|_| panic!("Set {variable} to a caller-owned disposable local fixture tab"))
         .parse()
         .expect("Fixture tab ID must be an integer");

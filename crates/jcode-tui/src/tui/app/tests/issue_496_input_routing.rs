@@ -169,7 +169,7 @@ fn test_menu_number_rejected_as_api_key() {
         "API key prompt must remain pending after rejecting menu-number input"
     );
     // Nothing was persisted.
-    assert!(std::env::var("OPENROUTER_API_KEY").map_or(true, |v| v != "1"));
+    assert!(jcode_env::var("OPENROUTER_API_KEY").map_or(true, |v| v != "1"));
 }
 
 #[test]

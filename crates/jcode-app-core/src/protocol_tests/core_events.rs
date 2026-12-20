@@ -99,11 +99,12 @@ fn test_interrupted_event_decodes_from_json() -> Result<()> {
 #[test]
 fn test_connection_type_event_roundtrip() -> Result<()> {
     let event = ServerEvent::ConnectionType {
+        cache: None,
         connection: "websocket".to_string(),
     };
     let json = encode_event(&event);
     let decoded = parse_event_json(json.trim())?;
-    let ServerEvent::ConnectionType { connection } = decoded else {
+    let ServerEvent::ConnectionType { connection, .. } = decoded else {
         return Err(anyhow!("wrong event type"));
     };
     assert_eq!(connection, "websocket");
@@ -142,7 +143,8 @@ fn test_generated_image_event_roundtrip() -> Result<()> {
         metadata_path,
         output_format,
         revised_prompt,
-    } = decoded else {
+    } = decoded
+    else {
         return Err(anyhow!("wrong event type"));
     };
     assert_eq!(id, "ig_123");
@@ -223,6 +225,8 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         token_usage_totals: Some(TokenUsageTotals {
             cache_prompt_tokens: Some(130),
             messages_with_token_usage: 2,
+            metered_cost_nanos: Some(123_456),
+            partial: false,
             input_tokens: 123,
             output_tokens: 45,
             cache_reported_input_tokens: 100,

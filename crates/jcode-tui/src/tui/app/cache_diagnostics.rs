@@ -64,6 +64,7 @@ impl App {
             }
             _ if generation_matches == Some(false) => "cache_generation_changed",
             _ if route_matches == Some(false) => "route_metadata_changed",
+            _ if request.wire().changed().is_some() => "wire_prefix_changed",
             _ if static_prefix_matches == Some(false)
                 || request.baseline_messages_prefix_matches == Some(false) =>
             {
@@ -81,7 +82,7 @@ impl App {
              cache_generation={} baseline_cache_generation={:?} prompt_tokens={} \
              cache_read_reported={} cache_write_reported={} prefix_shortfall_tokens={:?} prefix_shortfall_pct={:?} \
              idle_before_request_secs={:?} request_elapsed_ms={:?} request_timing_source={} ttl_state={} requested_ttl_secs={:?} \
-             route_metadata_matches={:?} upstream_matches={:?} static_prefix_matches={:?} loss_evidence={} eviction_confirmed=false",
+             route_metadata_matches={:?} upstream_matches={:?} static_prefix_matches={:?} loss_evidence={} wire={:?} eviction_confirmed=false",
             self.kv_cache_session_id(),
             baseline.map(|b| b.provider.as_str()),
             baseline.map(|b| b.model.as_str()),
@@ -102,6 +103,7 @@ impl App {
             upstream_matches,
             static_prefix_matches,
             loss_evidence,
+            request.wire(),
         )
     }
 }

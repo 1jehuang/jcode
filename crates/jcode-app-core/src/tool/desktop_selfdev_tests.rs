@@ -327,3 +327,75 @@ async fn screenshot_execution_never_discovers_live_instances() {
             .to_string()]
     );
 }
+
+#[test]
+fn screenshot_forwards_only_fixture_flags() {
+    let root = checkout();
+    let mut params = input("screenshot");
+    params.screenshot_args = Some(vec!["--accounts".into(), "--release-status=newer".into()]);
+    let spec = command_spec(root.path(), &params, "debug", None).unwrap();
+    assert_eq!(&spec.args[2..], ["--accounts", "--release-status=newer"]);
+    for bad in ["rm", "--binary=/bin/sh", "--x;y", "-a"] {
+        params.screenshot_args = Some(vec![bad.into()]);
+        assert!(
+            command_spec(root.path(), &params, "debug", None).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn release_slug_is_filename_safe() {
+    assert_eq!(release_slug("Sidebar: pill rows!"), "sidebar-pill-rows");
+    assert_eq!(release_slug("../.."), "ui-change");
+}
+
+#[tokio::test]
+async fn before_after_requires_baseline_under_target() {
+    let root = checkout();
+    for before in [
+        None,
+        Some("../secret.png"),
+        Some("/etc/passwd"),
+        Some("missing.png"),
+    ] {
+        let mut params = json!({"action":"before-after"});
+        if let Some(before) = before {
+            params["before"] = json!(before);
+        }
+        let error = DesktopSelfDevTool::new()
+            .execute(params, context(Some(root.path().to_path_buf())))
+            .await
+            .unwrap_err();
+        assert!(!error.to_string().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn before_after_composes_into_release_attachment() {
+    let root = checkout();
+    let target = root.path().join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("b.png"), "b").unwrap();
+    std::fs::write(target.join("a.png"), "a").unwrap();
+    std::fs::create_dir_all(root.path().join("scripts")).unwrap();
+    // Fake composer records its arguments and writes the output file.
+    std::fs::write(
+        root.path().join("scripts/compose_before_after.py"),
+        "import sys,pathlib\nargs=sys.argv[1:]\np=pathlib.Path(args[args.index('--output')+1])\np.write_text(' '.join(args))\n",
+    )
+    .unwrap();
+    let out = DesktopSelfDevTool::new()
+        .execute(
+            json!({"action":"before-after","before":"b.png","after":"a.png","title":"New Sidebar","attach_to_release":true,"auto_crop":true}),
+            context(Some(root.path().to_path_buf())),
+        )
+        .await
+        .unwrap();
+    let png = root
+        .path()
+        .join("changelog/discord/desktop-new-sidebar.png");
+    let recorded = std::fs::read_to_string(&png).unwrap();
+    assert!(recorded.contains("--auto-crop") && recorded.contains("New Sidebar"));
+    assert!(out.output.contains("desktop-new-sidebar.png"));
+}

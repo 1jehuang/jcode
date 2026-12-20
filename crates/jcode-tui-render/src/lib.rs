@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 pub mod chrome;
 pub mod layout;
 pub mod memory_tiles;

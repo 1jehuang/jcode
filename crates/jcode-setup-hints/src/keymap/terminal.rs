@@ -135,14 +135,12 @@ pub fn parse_ghostty_keybinds(output: &str) -> Vec<DiscoveredBinding> {
 /// any failure. Tries the bundled macOS binary first, then `ghostty` on PATH.
 #[cfg(target_os = "macos")]
 pub fn read_ghostty_keybinds() -> Vec<DiscoveredBinding> {
-    use std::process::Command;
-
     const CANDIDATES: [&str; 2] = [
         "/Applications/Ghostty.app/Contents/MacOS/ghostty",
         "ghostty",
     ];
     for bin in CANDIDATES {
-        let Ok(output) = Command::new(bin).arg("+list-keybinds").output() else {
+        let Ok(output) = jcode_env::command(bin).arg("+list-keybinds").output() else {
             continue;
         };
         if output.status.success() && !output.stdout.is_empty() {
@@ -155,8 +153,7 @@ pub fn read_ghostty_keybinds() -> Vec<DiscoveredBinding> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn read_ghostty_keybinds() -> Vec<DiscoveredBinding> {
-    use std::process::Command;
-    let Ok(output) = Command::new("ghostty").arg("+list-keybinds").output() else {
+    let Ok(output) = jcode_env::command("ghostty").arg("+list-keybinds").output() else {
         return Vec::new();
     };
     if output.status.success() && !output.stdout.is_empty() {

@@ -204,6 +204,7 @@ impl App {
             return false;
         }
 
+        self.note_picker_command();
         if let Some(ref mut picker) = self.inline_interactive_state {
             picker.preview = false;
         }

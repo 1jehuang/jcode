@@ -219,14 +219,13 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
             let mut work_meta = Vec::new();
             if let (Some(recent), Some(window)) =
                 (member.recent_total_tokens, member.recent_window_secs)
-                && recent > 0
             {
                 work_meta.push(format!("{} tok/{}s", format_count(recent), window));
             }
             if let Some(turns) = member.turn_count.filter(|turns| *turns > 0) {
                 work_meta.push(format!("{} turns", turns));
             }
-            if let Some(total) = member.cumulative_total_tokens.filter(|total| *total > 0) {
+            if let Some(total) = member.cumulative_total_tokens {
                 work_meta.push(format!("{} tok total", format_count(total)));
             }
             let work_suffix = if work_meta.is_empty() {
@@ -648,6 +647,25 @@ pub fn format_comm_channels(channels: &[SwarmChannelInfo]) -> String {
 #[cfg(test)]
 mod truncation_tests {
     use super::*;
+
+    #[test]
+    fn roster_distinguishes_zero_tokens_from_missing_totals() {
+        let mut worker = AgentInfo {
+            session_id: "worker".to_string(),
+            recent_window_secs: Some(10),
+            recent_output_tokens: Some(0),
+            ..Default::default()
+        };
+        let roster = format_comm_members("coordinator", std::slice::from_ref(&worker));
+        assert!(!roster.contains(" tok/"));
+        assert!(!roster.contains(" tok total"));
+
+        worker.recent_total_tokens = Some(0);
+        worker.cumulative_total_tokens = Some(0);
+        let roster = format_comm_members("coordinator", &[worker]);
+        assert!(roster.contains("0 tok/10s"));
+        assert!(roster.contains("0 tok total"));
+    }
 
     #[test]
     fn worker_output_uses_recent_output_headings() {
