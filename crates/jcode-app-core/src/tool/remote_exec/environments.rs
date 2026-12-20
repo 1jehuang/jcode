@@ -18,7 +18,7 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
         };
         return list_envs(&target.parent)
             .into_iter()
-            .filter(|env| env.name == target.name)
+            .filter(|env| env.name == sandbox::display_name(&target.name))
             .map(|env| EnvStatus {
                 active: true,
                 ..env
@@ -29,11 +29,16 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
     let Some(entry) = envs.get(session_id) else {
         return Vec::new();
     };
-    entry
+    let mut statuses = entry
         .envs
         .iter()
+        .filter(|(name, _)| {
+            name.as_str() != sandbox::SLOT
+                || sandbox::managed(session_id)
+                || entry.sandbox_turn.upgrade().is_some()
+        })
         .map(|(name, slot)| EnvStatus {
-            name: name.clone(),
+            name: sandbox::display_name(name).to_owned(),
             online: slot.online(),
             active: entry.active.as_deref() == Some(name),
             working_dir: slot.config.working_dir.clone(),
@@ -41,7 +46,17 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
                 .connected_at
                 .map(|t| t.elapsed().map_or(0, |d| d.as_secs())),
         })
-        .collect()
+        .collect::<Vec<_>>();
+    if entry.active.as_deref() == Some(sandbox::SLOT) && !statuses.iter().any(|slot| slot.active) {
+        statuses.push(EnvStatus {
+            name: sandbox::NAME.into(),
+            online: false,
+            active: true,
+            working_dir: None,
+            connected_secs_ago: None,
+        });
+    }
+    statuses
 }
 
 /// Make `name` the active execution environment for `session_id`.
@@ -49,6 +64,10 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
     anyhow::ensure!(
         !session_id.starts_with(SWARM_CHILD_PREFIX) && !sandbox::managed(session_id),
         "this session is pinned to its attached worker"
+    );
+    anyhow::ensure!(
+        name != sandbox::SLOT && name != sandbox::NAME,
+        "Use env action=sandbox to select a sandbox."
     );
     let (config, client) = {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
@@ -58,7 +77,13 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
         let slot = entry.envs.get(name).with_context(|| {
             format!(
                 "unknown execution environment `{name}`. Known: {}",
-                entry.envs.keys().cloned().collect::<Vec<_>>().join(", ")
+                entry
+                    .envs
+                    .keys()
+                    .filter(|key| key.as_str() != sandbox::SLOT)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         })?;
         if !slot.online() {

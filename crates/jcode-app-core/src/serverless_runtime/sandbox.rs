@@ -1,5 +1,5 @@
-//! A capability carried by one verified phone turn, not a tool on the generic
-//! gateway registry. Only an explicit env start can reach the execution broker.
+//! The agent runs on the gateway with or without a workspace. Only an explicit
+//! env sandbox call on a verified turn may contact the execution broker.
 use super::*;
 use crate::tool::{Tool, ToolContext, ToolOutput, remote_exec::sandbox as worker};
 use anyhow::{bail, ensure};
@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, sleep, timeout};
 
+mod env;
 mod ssh;
 
 // Release the transport one minute after the last completed call. The guest
@@ -25,9 +26,9 @@ const RETAIN_KEY: Duration = Duration::from_secs(360);
 /// instructions, never the gateway's project files, overlays or skill list.
 pub(super) fn system_prompt(child: bool) -> String {
     let workspace = if child {
-        "You share the coordinator's sandbox. If it disconnects, ask the coordinator to use the env tool with action=start."
+        "You share the coordinator's sandbox. If it disconnects, ask the coordinator to use the env tool with action=sandbox."
     } else {
-        "Answer ordinary messages without starting a sandbox. Only when workspace access is necessary, explicitly call the env tool with action=start to start or reuse a sandbox before using files, shell, code search or workspace workers. Use action=list to check status without starting anything. Idle connections close automatically."
+        "Answer ordinary messages without starting a sandbox. Only when workspace access is necessary, explicitly call the env tool with action=sandbox to connect a sandbox before using files, shell, code search or workspace workers. Use action=list to check status without starting anything. Idle connections close automatically."
     };
     format!(
         "{}\n\n## Mobile Cloud\n\n{workspace}",
@@ -128,12 +129,20 @@ impl Pool {
     }
 
     async fn start(self: &Arc<Self>, workspace: &MobileWorkspace) -> Result<()> {
+        ensure!(
+            workspace.is_live(),
+            "Sandbox authorization expired. Start a new turn."
+        );
         if worker::reuse(workspace.session()) {
             return Ok(());
         }
         let lease = self.lease(workspace.tenant())?;
         let account = lease.0.clone();
         let _start = account.startup.lock().await;
+        ensure!(
+            workspace.is_live(),
+            "Sandbox authorization expired. Start a new turn."
+        );
         if worker::reuse(workspace.session()) {
             return Ok(());
         }
@@ -151,77 +160,6 @@ impl Pool {
         )
         .await
         .map_err(|_| anyhow::anyhow!("Sandbox worker did not become ready. No command was run."))
-    }
-
-    pub(super) async fn install(
-        self: &Arc<Self>,
-        registry: &Registry,
-        workspace: &MobileWorkspace,
-    ) {
-        for name in registry.tool_names().await {
-            if !worker::allowed(&name) {
-                registry.unregister(&name).await;
-            }
-        }
-        registry
-            .register(
-                "env".into(),
-                Arc::new(CloudEnv {
-                    pool: self.clone(),
-                    workspace: workspace.clone(),
-                }),
-            )
-            .await;
-    }
-}
-
-struct CloudEnv {
-    pool: Arc<Pool>,
-    workspace: MobileWorkspace,
-}
-
-#[async_trait]
-impl Tool for CloudEnv {
-    fn name(&self) -> &str {
-        "env"
-    }
-    fn description(&self) -> &str {
-        "Cloud chat starts without a sandbox. list checks status without launching. Only when shell, files, code search or workspace workers are needed, explicitly use action=start to create or reuse the account sandbox. It disconnects automatically when idle. Never start one for ordinary conversation."
-    }
-    fn parameters_schema(&self) -> Value {
-        json!({"type":"object", "required":["action","intent"], "additionalProperties":false,
-            "properties": { "action":{"type":"string", "enum":["list","start"]},
-                "intent": crate::tool::intent_schema_property() }})
-    }
-    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
-        let session = self.workspace.session();
-        ensure!(session == ctx.session_id, "Cloud session changed");
-        match input["action"].as_str() {
-            Some("start") => {
-                ensure!(
-                    input.as_object().is_some_and(|o| o
-                        .keys()
-                        .all(|k| matches!(k.as_str(), "action" | "intent" | "name")))
-                        && input
-                            .get("name")
-                            .is_none_or(|v| v.is_null() || v == "sandbox"),
-                    "Use env action=start for the managed sandbox only."
-                );
-                timeout(START_LIMIT, self.pool.start(&self.workspace))
-                    .await
-                    .context("Sandbox startup timed out. Use env action=start to retry.")??;
-            }
-            Some("list") => {}
-            _ => bail!("Use env action=list or action=start."),
-        }
-        if remote_exec::list_envs(session).iter().any(|e| e.online) {
-            Ok(ToolOutput::new(format!(
-                "Sandbox online (active). Workspace tools run there, cwd {}. Idle connections close automatically.",
-                self.workspace.directory()
-            )))
-        } else {
-            Ok(ToolOutput::new(worker::NO_ENV))
-        }
     }
 }
 
