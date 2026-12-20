@@ -184,7 +184,12 @@ impl Job {
             .accepted
             .as_ref()
             .map_or(0, |a| a.offset(&self.progress, &messages));
-        let mut chunks = message_chunks(&messages[offset..]);
+        let row_limit = if first_local_phone_upload {
+            MAX_INITIAL_PHONE_MESSAGES_PER_UPLOAD
+        } else {
+            MAX_MESSAGES_PER_UPLOAD
+        };
+        let mut chunks = message_chunks(&messages[offset..], row_limit);
         // Preserve title, todos (including []), updated_at and other metadata
         // even when there are no new visible messages.
         if chunks.is_empty() {

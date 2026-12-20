@@ -331,7 +331,7 @@ fn image_upload_chunks_obey_byte_budget() {
         created_at: None,
     };
     let messages = vec![message; 10];
-    let chunks = message_chunks(&messages);
+    let chunks = message_chunks(&messages, MAX_MESSAGES_PER_UPLOAD);
     assert!(chunks.len() > 1);
     assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), 10);
     for chunk in chunks {
