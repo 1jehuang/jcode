@@ -10,9 +10,10 @@ design below give historical context and the direction for the managed service.
 
 The agent runs on the serverless gateway, with or without a workspace. Opening
 a chat, reading history, listing environments, or attempting a workspace tool
-**never provisions a sandbox**. Keep using the connected laptop unless the
-user asks for isolation. If a task needs a workspace and no suitable device
-is available, the agent can choose a sandbox in the same authorized chat.
+**never provisions a sandbox**. In a native session, keep using the connected
+laptop unless the user asks for isolation. In a standalone mobile Cloud chat,
+use a sandbox for workspace tasks unless the user asks to use their computer.
+If the requested computer is unavailable, say so. Do not substitute a guest.
 
 | `env` tool arguments | Effect |
 | --- | --- |
@@ -20,14 +21,16 @@ is available, the agent can choose a sandbox in the same authorized chat.
 | `action=sandbox operation=status` | Check this chat's sandbox without starting it or extending its idle timer. |
 | `action=sandbox` | Connect or reuse the account sandbox and select it. `operation=connect` is the default. |
 | `action=sandbox operation=release` | Disconnect this chat's idle channel. Refuse while work is pending. Other chats keep their channels. |
-| `action=switch name=laptop` | Return to a connected device by its listed name. Device sessions also support `action=wait`. |
+| `action=switch name=xps14` | Select a connected computer by its listed name. |
+| `action=wait name=xps14` | Wait for a connection. This does not change the selection. |
 
 Call `env` separately to change environments, then check the result before
-running workspace tools. No files or checkout are copied. A selected sandbox
-stays selected across turns and reconnects, even if admission fails, access
-expires, or the channel closes. Workspace tools then fail without running on
-the laptop or gateway. Explicitly reconnect or switch to a device. Retry only
-calls known not to have run, never a command with an unknown outcome.
+running workspace tools. No files or checkout are copied. In a native chat,
+a selected sandbox stays selected across turns and reconnects, even if
+admission fails, access expires, or the channel closes. Workspace tools then
+fail without running on the laptop or gateway. Explicitly reconnect or switch
+to a device. Retry only calls known not to have run, never a command with an
+unknown outcome.
 
 ### Native serverless chats
 
@@ -52,9 +55,59 @@ and a new turn UUID. The gateway restores committed history under the session
 lease and streams the native turn. The bearer is not saved in the transcript,
 forwarded to an execution guest, or reused for another turn.
 
-Direct Cloud offers `list` and `sandbox` only. Cold workspace calls, including
-nested batches and background Bash, report that no environment is attached.
-There is no fallback to a local command pool or a reverse-attached device.
+An awake computer, a native session, a synced chat or a regular reverse
+worker does **not** give Cloud access to the computer. On a gateway with
+`mobile.device.v1`, an owner can explicitly share a computer:
+
+1. Ask the Cloud chat to list environments. If none are shared, the tool
+   includes a command with this chat's exact `session_exec-...` ID.
+2. Sign in to the same account on the laptop (`jcode account login`). From
+   the desired starting directory run, substituting the full ID:
+
+   ```sh
+   jcode server share --session session_exec-REPLACE_ME --name xps14
+   ```
+
+   **This grants full local shell and file access as your user.** Neither
+   the current directory nor `--workdir` is a sandbox. Only share with a
+   trusted chat. Omitting `--name` uses the hostname. Use `--all-chats`
+   *instead* of `--session` only to authorize every current and future
+   direct Cloud chat on the account while this command runs.
+3. Leave the command running and ask the chat to use xps14. The agent must
+   call `env action=switch name=xps14` separately for each turn that needs
+   it. Listing and waiting never select a computer. To revoke, press Ctrl-C
+   on the laptop. Stopping access cannot undo already executed commands.
+
+The foreground client connects outbound over HTTPS. The dedicated
+`POST /v1/mobile/device` upgrade requires a signed worker grant and a matching
+account bearer. Each connection expires with the grant (at most one hour).
+The client obtains a fresh grant when reconnecting and stops if the saved
+login is removed or changes. Device names are unique per account (up to
+8 simultaneous shares). A replacement connection needs a new explicit switch.
+Both ends enforce the account and allowed chat. The laptop only accepts
+`bash`, `read`, `write`, `edit`, `apply_patch` and `agentgrep` in the agreed
+starting directory. It cannot act as a callback or inference worker. Swarm
+children cannot inherit the shared laptop. A warm guest can be reused with
+`action=sandbox` but must also be selected on a new direct phone turn.
+A missing selection or lost device
+never routes tools to a warm sandbox, native worker or gateway command pool.
+
+### Environment activity on mobile
+
+The row beneath the composer shows **visited** workspaces, not inventory.
+A successful selection or a dispatched workspace tool counts. Listing,
+waiting, connecting a share, model output and failed switches do not. Each
+chat keeps up to 32 entries in visit order. Sandbox numbers follow verified
+guest identities, not SSH connections. The same guest keeps its number
+on reconnect. The current broker leases one live guest per account.
+
+Each entry shows a guest or computer icon and a busy, idle or offline cue.
+Overlapping calls stay busy until the last finishes. An idle or historical
+entry does not imply selection or permission. Display snapshots contain
+only `kind`, `name` and `state`. They travel on progress updates, attachment,
+history and terminal replies. A terminal `/result` lookup must send
+`X-Jcode-Execution-Environments: 1` to request the stored receipt. Clearing
+Cloud history clears its visit list. No snapshot restores workspace access.
 
 ### Sandbox lifetime and acceptance test
 
