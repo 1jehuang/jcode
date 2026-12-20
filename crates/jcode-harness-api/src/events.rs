@@ -168,10 +168,20 @@ pub enum ApiEvent {
         input: u64,
         #[serde(alias = "output_tokens")]
         output: u64,
+        /// Full prompt size including cache hits and writes, normalized by the
+        /// daemon. Do not infer this by adding provider-specific counters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_creation_input: Option<u64>,
+        /// Breakdown of `cache_creation_input`. Absent when the split is unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write_ttls: Option<CacheWriteTtls>,
+        /// Replaces the previous response's estimate. Absence is unknown, not free.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pricing: Option<UsagePricingStatus>,
         /// Authoritative effective context budget, when supplied by the daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
@@ -243,6 +253,11 @@ pub enum ApiEvent {
     /// before the first output of the response that sees the messages.
     SoftInterruptInjected {
         session_id: String,
+        /// Delivered human input, including steers from another attachment.
+        /// Absent on older bridges and for daemon-originated context. Check
+        /// `client_ids`, not text equality, before settling a local preview.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
         /// Ids from `soft_interrupt.client_id`, in queue order. Several queued
         /// messages are delivered as one user message. Empty when none of the
         /// delivered messages carried an id.
@@ -320,6 +335,11 @@ pub enum ApiEvent {
     /// without it the only proof a message landed is the reply, which can be
     /// minutes away.
     MessageAccepted { session_id: String },
+
+    /// A prompt that started a turn from another client attached to this
+    /// session. The daemon excludes the sender, which gets `MessageAccepted`
+    /// instead. Display this as user input, not assistant output.
+    PeerUserMessage { session_id: String, content: String },
 
     /// The harness needs a permission decision from the user.
     PermissionRequest {
@@ -578,11 +598,69 @@ pub struct TextMatch {
     pub preview: String,
 }
 
+/// Provider-reported portions of the cache write total, not additional tokens.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheWriteTtls {
+    pub five_minutes: u64,
+    pub one_hour: u64,
+}
+
+/// Price coverage of one provider response, never a turn total or a bill.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum UsagePricingStatus {
+    /// API-equivalent estimate in billionths of a US dollar. Zero is explicit.
+    Metered {
+        /// Decimal string on the public wire to preserve all 64 bits in JavaScript.
+        #[serde(with = "decimal_nanos")]
+        nanos: u64,
+    },
+    /// Counters are complete but the daemon could not price the response.
+    Unpriced,
+    /// Incomplete or ambiguous coverage. A zero counter may be a placeholder.
+    #[serde(other)]
+    Partial,
+}
+
+mod decimal_nanos {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(nanos: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(nanos)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+
+    pub mod optional {
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        #[derive(Serialize, Deserialize)]
+        struct Nanos(#[serde(with = "super")] u64);
+
+        pub fn serialize<S: Serializer>(
+            value: &Option<u64>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            value.map(Nanos).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<u64>, D::Error> {
+            Ok(Option::<Nanos>::deserialize(deserializer)?.map(|nanos| nanos.0))
+        }
+    }
+}
+
 /// Durable usage for one user turn, summed across its assistant/tool rounds.
 /// Input is the raw provider-reported count, not normalized across providers.
 /// Cache reads may be included in input (OpenAI) or separate (Anthropic).
 /// Missing telemetry is unknown, not zero. Counts are absent if any assistant
-/// round lacks that metric. This is not a session total or a billing estimate.
+/// round lacks that metric. This is not a session total or a bill.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ResponseStats {
     /// Whole-turn wall-clock seconds, including tools. Currently not persisted,
@@ -593,6 +671,17 @@ pub struct ResponseStats {
     pub input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
+    /// Complete sum of normalized prompts, already including cache reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// Complete sum of stored API-equivalent estimates in billionths of a US
+    /// dollar. A decimal string on the public wire. Missing is not zero.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal_nanos::optional"
+    )]
+    pub metered_cost_nanos: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -605,7 +694,7 @@ pub struct HistoryMessage {
     /// user turn. Tool-only intermediate rounds contribute to these totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<ResponseStats>,
-    /// "user" | "assistant" | "tool".
+    /// Daemon display role (not provider role). Use `transcript::history_role` for older servers.
     pub role: String,
     pub content: String,
     /// On "tool" rows: the call this result answers, so clients can rebuild
@@ -691,7 +780,22 @@ mod response_stats_tests {
         let new = serde_json::json!({"role":"assistant","content":"answer",
             "response_stats":{"input_tokens":0,"output_tokens":12,"cache_read_tokens":0}});
         let message: HistoryMessage = serde_json::from_value(new.clone()).unwrap();
-        assert_eq!(message.response_stats.as_ref().unwrap().duration_secs, None);
+        let stats = message.response_stats.as_ref().unwrap();
+        assert_eq!(stats.duration_secs, None);
+        assert_eq!(stats.prompt_tokens, None);
+        assert_eq!(stats.metered_cost_nanos, None);
         assert_eq!(serde_json::to_value(message).unwrap(), new);
+    }
+
+    #[test]
+    fn history_response_stats_roundtrip_prompt_and_decimal_estimates() {
+        for nanos in [0, u64::MAX] {
+            let wire = serde_json::json!({"input_tokens":0,"output_tokens":0,
+                "prompt_tokens":0,"metered_cost_nanos":nanos.to_string()});
+            let stats: ResponseStats = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(stats.prompt_tokens, Some(0));
+            assert_eq!(stats.metered_cost_nanos, Some(nanos));
+            assert_eq!(serde_json::to_value(stats).unwrap(), wire);
+        }
     }
 }
