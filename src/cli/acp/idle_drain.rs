@@ -76,9 +76,15 @@ impl AcpRuntime {
     }
 
     pub(super) fn event_mapper(&self, session: &DaemonSession) -> EventMapper {
-        EventMapper::new(session.session_id.clone(), self.profile)
-            .with_client_capabilities(self.client_capabilities())
-            .with_activity(session.idle.activity.clone())
+        let caps = self.client_capabilities();
+        EventMapper::new(
+            session.session_id.clone(),
+            self.profile,
+            caps.notices,
+            caps.subagents,
+        )
+        .with_client_capabilities(caps)
+        .with_activity(session.idle.activity.clone())
     }
 
     /// Register a session with the runtime and start draining its socket.

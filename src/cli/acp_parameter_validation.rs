@@ -1,5 +1,11 @@
 use super::*;
 
+/// Upstream name for the required-cwd check: `session/new` and
+/// `session/load`/`session/resume` call sites in `acp.rs`.
+pub(super) fn cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
+    required_cwd_from_params(params)
+}
+
 /// `session/new`, `session/load` and `session/resume` require an absolute
 /// `cwd`; jcode must not substitute its own process directory silently.
 pub(super) fn required_cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
@@ -51,13 +57,9 @@ pub(super) fn required_session_id(params: &Value) -> std::result::Result<String,
 pub(super) fn validate_acp_mcp_servers(params: &Value) -> std::result::Result<(), String> {
     match params.get("mcpServers") {
         None | Some(Value::Null) => Ok(()),
-        Some(Value::Array(servers)) if servers.is_empty() => Ok(()),
-        // Session-scoped MCP has no path into the daemon's tool registry yet;
-        // accepting servers would report success while the agent cannot use
-        // them, so reject the parameter cleanly.
-        Some(Value::Array(_)) => {
-            Err("ACP session-scoped MCP servers are not supported".to_string())
-        }
+        // Session-scoped MCP is not supported yet, but rejecting this required
+        // ACP field prevents hosts with MCP servers from creating a session.
+        Some(Value::Array(_)) => Ok(()),
         Some(_) => Err("ACP mcpServers must be an array".to_string()),
     }
 }

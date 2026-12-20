@@ -310,7 +310,7 @@ fn initialize_full_advertises_jcode_extension_meta() {
 
 #[test]
 fn event_mapper_maps_tool_lifecycle() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
     let start = mapper.map_event(ServerEvent::ToolStart {
         id: "tool1".to_string(),
         name: "bash".to_string(),
@@ -336,7 +336,7 @@ fn event_mapper_maps_tool_lifecycle() {
 
 #[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
     for id in ["a", "b"] {
         mapper.map_event(ServerEvent::ToolStart {
             id: id.to_string(),
@@ -379,7 +379,7 @@ fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {
 
 #[test]
 fn event_mapper_suppresses_incomplete_legacy_tool_input() {
-    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("session1".to_string(), AcpProfile::Standard, false, false);
     assert!(
         mapper
             .map_event(ServerEvent::ToolInput {

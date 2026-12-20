@@ -4,7 +4,7 @@ use crate::protocol::{Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -450,6 +450,7 @@ impl AcpRuntime {
                 }
             }
             "session/new" => self.handle_session_new(message).await?,
+            "session/list" => self.handle_session_list(message).await?,
             "session/load" => self.handle_session_load(message, true).await?,
             "session/resume" => self.handle_session_load(message, false).await?,
             "session/prompt" => self.handle_session_prompt(message).await?,
@@ -535,6 +536,20 @@ impl AcpRuntime {
                     format!("Failed to create Jcode session: {err:#}"),
                 )
                 .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_session_list(&self, message: JsonRpcMessage) -> Result<()> {
+        let Some(id) = message.id else {
+            return Ok(());
+        };
+        match session_list::session_list_result(&message.params) {
+            Ok(result) => self.write_result(id, result).await?,
+            Err(err) => {
+                self.write_error_value(id, JSONRPC_INVALID_PARAMS, format!("{err}"))
+                    .await?;
             }
         }
         Ok(())
@@ -1818,12 +1833,48 @@ struct EventMapper {
     session_id: String,
     profile: AcpProfile,
     client: AcpClientCapabilities,
+    /// Whether the client advertised `session.notices`, so daemon
+    /// notifications map to `session/update` notices instead of conversation
+    /// text.
+    notices_enabled: bool,
+    /// Whether the client advertised `session.compaction`, gating the
+    /// `compaction_update` / `compaction_summary_chunk` variants.
+    compaction_enabled: bool,
+    /// Daemon compaction sequence -> opaque ACP compactionId, so a
+    /// compaction's in-progress and terminal updates share one stable id.
+    compaction_ids: HashMap<u64, String>,
+    last_memory_state: Option<&'static str>,
+    /// Last consecutive notification identity (sender, type tag, message), so
+    /// identical repeats (progress spam) are dropped instead of
+    /// re-notifying. Any other event clears it: only an unbroken run of the
+    /// same notification is treated as a repeat.
+    last_notification: Option<(String, Option<String>, String, String)>,
     /// Cross-prompt session state, shared with the idle drain.
     activity: Arc<std::sync::Mutex<SessionActivity>>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
     /// Last content sent per tool call, so later images keep its text.
     tool_contents: HashMap<String, Vec<Value>>,
+    /// Tool ids started this turn but not yet reported done, in start order.
+    /// Turn-end cleanup closes them so aborted tools cannot stay
+    /// `in_progress` in the client forever.
+    open_tools: Vec<String>,
+    /// Whether the ACP client advertised the `subagents` capability, gating
+    /// `subagent_update` notifications per the ACP v1 spec.
+    subagents_supported: bool,
+    /// Whether the ACP client advertised the unstable `plan` capability,
+    /// switching todo snapshots from the baseline `plan` update to the
+    /// identified `plan_update` form.
+    plan_supported: bool,
+    /// Child session IDs already announced with a `subagent_update`, so the
+    /// announcement (title/description) is sent once before state patches.
+    announced_subagents: HashSet<String>,
+    /// Last full state snapshot per child, so repeated broadcasts of the
+    /// same lifecycle state do not spam identical patch updates.
+    subagent_states: HashMap<String, String>,
+    /// Session working directory reported by the ACP client, announced as
+    /// the `cwd` of spawned subagents (they inherit the parent's root).
+    working_dir: Option<String>,
 }
 
 mod event_mapper;
@@ -1832,6 +1883,7 @@ use idle_drain::*;
 mod notices;
 mod subagents;
 use subagents::*;
+mod session_list;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;

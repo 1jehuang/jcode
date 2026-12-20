@@ -1,4 +1,6 @@
 use super::*;
+use crate::protocol::{MemoryStateSnapshot, NotificationType};
+use std::collections::HashSet;
 
 fn memory_state_key(state: &MemoryStateSnapshot) -> &'static str {
     match state {
@@ -36,11 +38,13 @@ impl EventMapper {
         Self {
             session_id,
             profile,
+            client: AcpClientCapabilities::default(),
             notices_enabled,
             compaction_enabled: false,
             compaction_ids: HashMap::new(),
             last_memory_state: None,
             last_notification: None,
+            activity: Arc::default(),
             current_tool_id: None,
             tool_inputs: HashMap::new(),
             tool_contents: HashMap::new(),
@@ -231,7 +235,11 @@ impl EventMapper {
                     "text": content,
                 }
             })],
-            ServerEvent::Todos { payload, .. } => self.todos_plan_update(&payload),
+            ServerEvent::Todos {
+                session_id,
+                payload,
+                ..
+            } if session_id == self.session_id => self.todos_plan_update(&payload),
             ServerEvent::Compaction { trigger, .. } => self.map_compaction(&trigger),
             ServerEvent::SessionRenamed { display_title, .. } => vec![json!({
                 "sessionUpdate": "session_info_update",
@@ -355,7 +363,7 @@ impl EventMapper {
                 let identity = (
                     from_session.clone(),
                     from_name.clone(),
-                    Some(type_tag),
+                    type_tag,
                     message.clone(),
                 );
                 if self.last_notification.as_ref() == Some(&identity) {
@@ -397,7 +405,17 @@ impl EventMapper {
                     }
                     vec![notice]
                 } else {
-                    vec![agent_message_chunk(format!("\n[Jcode: {message}]\n"))]
+                    let title = super::notices::notification_title(
+                        &from_session,
+                        from_name.as_deref(),
+                        &notification_type,
+                    );
+                    let body = super::notices::strip_repeated_heading(&message, &title);
+                    vec![agent_message_chunk(if body.is_empty() {
+                        format!("\n[Jcode: {title}]\n")
+                    } else {
+                        format!("\n[Jcode: {title}] {body}\n")
+                    })]
                 }
             }
             _ => Vec::new(),
@@ -622,10 +640,15 @@ impl EventMapper {
                     "in_progress" => "in_progress",
                     _ => "pending",
                 };
+                let priority = todo
+                    .get("priority")
+                    .and_then(Value::as_str)
+                    .filter(|p| matches!(*p, "high" | "medium" | "low"))
+                    .unwrap_or("medium");
                 json!({
                     "content": todo.get("content").and_then(Value::as_str).unwrap_or(""),
                     "status": status,
-                    "priority": todo.get("priority").and_then(Value::as_str).unwrap_or("medium"),
+                    "priority": priority,
                 })
             })
             .collect();

@@ -1,6 +1,5 @@
 use super::*;
 use crate::protocol::TurnIdentity;
-use session::wait_for_done;
 
 fn envelope(event: ServerEvent) -> ServerEvent {
     ServerEvent::TurnEvent {
