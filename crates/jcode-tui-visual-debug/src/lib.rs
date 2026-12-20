@@ -3,6 +3,7 @@
 //! Captures TUI frame state for autonomous debugging by AI agents.
 //! When enabled, writes detailed render information to a debug file
 //! that can be read to understand visual bugs without seeing the terminal.
+#![deny(unsafe_code)]
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -331,7 +332,7 @@ pub fn record_frame(frame: FrameCapture) {
 
 /// Get the debug output path
 fn debug_path() -> PathBuf {
-    dirs::config_dir()
+    jcode_env::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("jcode")
         .join("visual-debug.txt")

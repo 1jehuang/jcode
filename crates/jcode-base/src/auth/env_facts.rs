@@ -191,7 +191,7 @@ fn probe_tty() -> Tri {
 
 fn probe_browser() -> Tri {
     // Explicit override wins: users in odd setups tell us directly.
-    if std::env::var("BROWSER").is_ok_and(|value| !value.trim().is_empty()) {
+    if jcode_env::var("BROWSER").is_ok_and(|value| !value.trim().is_empty()) {
         return Tri::Yes;
     }
     if cfg!(target_os = "macos") || cfg!(target_os = "windows") {
@@ -201,7 +201,7 @@ fn probe_browser() -> Tri {
     // On Linux a launcher without a display server cannot show anything.
     let has_display = ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()
-        .any(|key| std::env::var(key).is_ok_and(|value| !value.trim().is_empty()));
+        .any(|key| jcode_env::var(key).is_ok_and(|value| !value.trim().is_empty()));
     if !has_display {
         return Tri::No;
     }
@@ -241,7 +241,7 @@ fn probe_config_writable() -> Tri {
 fn probe_container() -> Tri {
     // An SSH session is the most common "the browser opens on the wrong
     // machine" case, and it is unambiguous.
-    if std::env::var("SSH_CONNECTION").is_ok() || std::env::var("SSH_TTY").is_ok() {
+    if jcode_env::var("SSH_CONNECTION").is_ok() || jcode_env::var("SSH_TTY").is_ok() {
         return Tri::Yes;
     }
     for key in [
@@ -250,7 +250,7 @@ fn probe_container() -> Tri {
         "DEVCONTAINER",
         "REMOTE_CONTAINERS",
     ] {
-        if std::env::var(key).is_ok_and(|value| !value.trim().is_empty()) {
+        if jcode_env::var(key).is_ok_and(|value| !value.trim().is_empty()) {
             return Tri::Yes;
         }
     }
@@ -272,12 +272,12 @@ fn probe_proxy() -> Tri {
         "all_proxy",
     ]
     .iter()
-    .any(|key| std::env::var(key).is_ok_and(|value| !value.trim().is_empty()));
+    .any(|key| jcode_env::var(key).is_ok_and(|value| !value.trim().is_empty()));
     Tri::from_bool(configured)
 }
 
 fn binary_on_path(name: &str) -> bool {
-    let Ok(path) = std::env::var("PATH") else {
+    let Ok(path) = jcode_env::var("PATH") else {
         return false;
     };
     std::env::split_paths(&path).any(|dir| dir.join(name).is_file())

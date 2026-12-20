@@ -47,7 +47,9 @@ pub(super) fn history_provider_name_from_session(
 
 /// The provider name a `History` payload reports.
 ///
-/// The persisted session key wins when there is one. Otherwise ask for the
+/// A confirmed hosted route must keep the serverless wrapper identity even
+/// when a resumed session was originally saved under its upstream provider.
+/// Otherwise the persisted session key wins when there is one. Ask for the
 /// profile-aware label: `Provider::name()` is the stable machine id for the
 /// provider *class* (`OpenRouter` for the multiplexing slot, `openrouter` for
 /// a concrete runtime instance), and that slot also serves every direct
@@ -57,5 +59,24 @@ pub(super) fn history_provider_name(
     session: &crate::session::Session,
     provider: &dyn Provider,
 ) -> Option<String> {
+    if provider.name() == "serverless" && provider.serving_account_key().is_some() {
+        return Some(provider.display_name());
+    }
+    if provider.name() != "serverless"
+        && let Some(key) = session.provider_key.as_deref()
+    {
+        use jcode_provider_core::ModelRouteApiMethod::*;
+        // The first History can race the deferred save of a local resume.
+        // After that save, the key can include an OAuth account, which is
+        // reported separately and is not part of the display name.
+        if key == "serverless" {
+            return Some(provider.display_name());
+        }
+        match jcode_provider_core::ModelRouteApiMethod::parse(key) {
+            OpenAIOAuth | OpenAIApiKey => return Some("OpenAI".into()),
+            ClaudeOAuth | AnthropicApiKey => return Some("Anthropic".into()),
+            _ => {}
+        }
+    }
     history_provider_name_from_session(session).or_else(|| Some(provider.display_name()))
 }

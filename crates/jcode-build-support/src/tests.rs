@@ -11,7 +11,7 @@ fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
 fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _guard = test_env_lock();
     let temp_home = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     jcode_core::env::set_var("JCODE_HOME", temp_home.path());
     let result = f();
     if let Some(prev_home) = prev_home {
@@ -30,27 +30,27 @@ fn create_git_repo_fixture() -> tempfile::TempDir {
         "[package]\nname = \"jcode\"\nversion = \"0.0.0\"\n",
     )
     .expect("write Cargo.toml");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["init"])
         .current_dir(temp.path())
         .output()
         .expect("git init");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["config", "user.email", "test@example.com"])
         .current_dir(temp.path())
         .output()
         .expect("git config email");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["config", "user.name", "Test User"])
         .current_dir(temp.path())
         .output()
         .expect("git config name");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["add", "Cargo.toml"])
         .current_dir(temp.path())
         .output()
         .expect("git add");
-    std::process::Command::new("git")
+    jcode_env::command("git")
         .args(["commit", "-m", "init"])
         .current_dir(temp.path())
         .output()
@@ -192,7 +192,7 @@ fn test_find_repo_in_ancestors_walks_upward() {
 fn test_client_update_candidate_prefers_dev_binary_for_selfdev() {
     let _guard = test_env_lock();
     let temp_home = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     jcode_core::env::set_var("JCODE_HOME", temp_home.path());
 
     let version = "test-current";

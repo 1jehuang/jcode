@@ -1,0 +1,16 @@
+[package]
+name = "jcode-gpui-components"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Keep GPUI out of the CLI/server workspace. Each client already patches
+# crates.io GPUI to the exact revision used by its own native window.
+[workspace]
+
+[dependencies]
+gpui = { version = "0.2.2", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

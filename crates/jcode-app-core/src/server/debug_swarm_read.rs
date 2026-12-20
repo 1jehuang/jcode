@@ -800,7 +800,7 @@ pub(super) async fn maybe_handle_swarm_read_command(
             return Err(anyhow::anyhow!("swarm:id requires a path"));
         }
         let path = PathBuf::from(path_str);
-        let env_override = std::env::var("JCODE_SWARM_ID")
+        let env_override = jcode_env::var("JCODE_SWARM_ID")
             .ok()
             .filter(|s| !s.trim().is_empty());
         let git_common = git_common_dir_for(&path);
