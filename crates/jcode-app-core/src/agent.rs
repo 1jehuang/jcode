@@ -19,6 +19,9 @@ mod status;
 mod streaming;
 #[cfg(test)]
 mod swarm_reminder_tests;
+mod tool_snapshot;
+use tool_snapshot::ToolSnapshot;
+pub use tool_snapshot::enable_daemon_tool_sharing;
 mod tools;
 mod turn_execution;
 mod turn_loops;
@@ -155,7 +158,7 @@ pub struct Agent {
     /// Locked tool list: once the first API request is sent, freeze the tool list
     /// to avoid cache invalidation when MCP tools arrive asynchronously.
     /// Cleared on compaction/reset.
-    locked_tools: Option<Vec<ToolDefinition>>,
+    locked_tools: Option<ToolSnapshot>,
     /// One-shot guard for the async MCP-registration race (#206).
     ///
     /// MCP servers connect on a background task and register `mcp__*` tools

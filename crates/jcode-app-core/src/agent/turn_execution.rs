@@ -578,23 +578,23 @@ impl Agent {
         }
         let tools = match &self.locked_tools {
             Some(tools) => tools.clone(),
-            None => self.build_filtered_tool_definitions().await,
+            None => Arc::new(self.build_filtered_tool_definitions().await),
         };
         let prompt = self.build_system_prompt_split(None);
         self.provider.prewarm(&tools, &prompt.static_part).await;
     }
 
-    pub(in crate::agent) fn add_inline_html(&self, tools: &mut Vec<ToolDefinition>) {
+    pub(in crate::agent) fn add_inline_html(&self, tools: &mut ToolSnapshot) {
         use crate::tool::{Tool, inline_html};
         if inline_html::enabled(&self.session.id)
             && self.validate_tool_allowed(inline_html::NAME).is_ok()
             && !tools.iter().any(|tool| tool.name == inline_html::NAME)
         {
-            tools.push(inline_html::InlineHtml.to_definition());
+            Arc::make_mut(tools).push(inline_html::InlineHtml.to_definition());
         }
     }
 
-    pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+    pub(super) async fn tool_definitions(&mut self) -> ToolSnapshot {
         use crate::tool::Tool;
         let mut tools = self.cached_tool_definitions().await;
         // Apply after the locked snapshot so another client resuming this
@@ -608,12 +608,12 @@ impl Agent {
             && self.validate_tool_allowed("clock").is_ok()
             && !tools.iter().any(|tool| tool.name == "clock")
         {
-            tools.push(crate::tool::clock::Clock.to_definition());
+            Arc::make_mut(&mut tools).push(crate::tool::clock::Clock.to_definition());
         }
         tools
     }
 
-    async fn cached_tool_definitions(&mut self) -> Vec<ToolDefinition> {
+    async fn cached_tool_definitions(&mut self) -> ToolSnapshot {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
@@ -705,7 +705,8 @@ impl Agent {
             "Locking tool list at {} tools for cache stability",
             tools.len()
         ));
-        self.locked_tools = Some(tools.clone());
+        let tools = tool_snapshot::freeze(tools);
+        self.locked_tools = Some(Arc::clone(&tools));
         self.locked_tools_native_deferred = false;
         // Per-server definitions in the snapshot itself (eager mode) are
         // already described to the model; never announce them again.
@@ -736,33 +737,37 @@ impl Agent {
     /// definitions are appended as deferred on every turn from the live
     /// registry. They never enter the cached prefix, so adding, removing, or
     /// reconnecting servers costs no prompt-cache miss.
-    async fn native_deferred_tool_definitions(&mut self) -> Vec<ToolDefinition> {
-        let current = self.build_filtered_tool_definitions().await;
-        let eager = match &self.locked_tools {
+    async fn native_deferred_tool_definitions(&mut self) -> ToolSnapshot {
+        let mut current = self.build_filtered_tool_definitions().await;
+        let mut eager = match &self.locked_tools {
             // A snapshot locked before switching to the native path may still
             // carry eager MCP definitions; keep them eager for cache stability
             // (they are still callable) but never duplicate them as deferred.
             Some(locked) => locked.clone(),
             None => {
-                let eager = ToolDefinition::eager(&current);
+                let (deferred, eager): (Vec<_>, Vec<_>) =
+                    current.into_iter().partition(|tool| tool.defer_loading);
+                current = deferred;
+                let eager = tool_snapshot::freeze(eager);
                 logging::info(&format!(
                     "Locking eager tool list at {} tools for cache stability (MCP tools deferred)",
                     eager.len()
                 ));
-                self.locked_tools = Some(eager.clone());
+                self.locked_tools = Some(Arc::clone(&eager));
                 self.locked_tools_native_deferred = true;
                 eager
             }
         };
         self.mcp_late_register_resolved = true;
-        let mut tools = eager;
-        let eager_names: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
-        tools.extend(
-            current
-                .into_iter()
-                .filter(|t| t.defer_loading && !eager_names.contains(&t.name)),
-        );
-        tools
+        current.retain(|tool| tool.defer_loading);
+        if !current.is_empty() {
+            let eager_names: HashSet<&str> = eager.iter().map(|t| t.name.as_str()).collect();
+            current.retain(|tool| !eager_names.contains(tool.name.as_str()));
+            if !current.is_empty() {
+                Arc::make_mut(&mut eager).extend(current);
+            }
+        }
+        eager
     }
 
     /// Build the agent's tool definitions from the registry, applying the

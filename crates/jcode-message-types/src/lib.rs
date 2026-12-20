@@ -44,6 +44,22 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    /// Match the exact provider-visible definition, including nested schema
+    /// order and signed zero, without serializing the schema a second time.
+    pub fn same_definition(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            description,
+            input_schema,
+            defer_loading,
+        } = self;
+        name == &other.name
+            && description == &other.description
+            && *defer_loading == other.defer_loading
+            && input_schema == &other.input_schema
+            && shared_content::same_json_representation(input_schema, &other.input_schema)
+    }
+
     /// Construct an eagerly loaded definition.
     pub fn new(
         name: impl Into<String>,
