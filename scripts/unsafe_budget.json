@@ -1,5 +1,5 @@
 {
-  "total": 124,
+  "total": 123,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
@@ -42,7 +42,6 @@
     "src/cli/cloud_group.rs": 1,
     "src/cli/cloud_session_ops.rs": 1,
     "src/cli/commands/menubar.rs": 12,
-    "src/cli/dispatch/server_lifecycle.rs": 1,
     "src/cli/macos_notification_broker.rs": 9,
     "src/cli/ssh_transport.rs": 1,
     "src/main.rs": 5
