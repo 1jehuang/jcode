@@ -28,10 +28,10 @@ else
   logs="$work"
 fi
 run() {
-  local config=$1 invariant=${2:-} action=${3:-} status=0
+  local config=$1 invariant=${2:-} action=${3:-} model=${4:-ReloadRecovery} status=0
   java -Xmx1g -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
     -workers 1 -seed 1 -fp 0 -config "$config.cfg" \
-    -metadir "$work/$config" ReloadRecovery.tla >"$logs/$config.log" 2>&1 || status=$?
+    -metadir "$work/$config" "$model.tla" >"$logs/$config.log" 2>&1 || status=$?
   cat -- "$logs/$config.log"
   if [[ -z $invariant ]]; then
     [[ $status == 0 ]] && grep -q 'Model checking completed. No error has been found.' "$logs/$config.log"
@@ -40,7 +40,7 @@ run() {
     [[ $status == 12 ]] &&
       grep -q "Invariant $invariant is violated" "$logs/$config.log" &&
       grep -q 'State 1: <Initial predicate>' "$logs/$config.log" &&
-      grep -q "last |-> \"$action\"" "$logs/$config.log"
+      { [[ -z $action ]] || grep -q "last |-> \"$action\"" "$logs/$config.log"; }
   fi
 }
 run fixed
@@ -57,3 +57,11 @@ run fail-open-account NoWrongAccountTurn RunTurn
 grep -q 'turnAccount |-> "personal"' "$logs/fail-open-account.log"
 grep -q 'expected |-> "work"' "$logs/fail-open-account.log"
 printf '\nPASS: corrected/recovered models and both scoped counterexamples checked.\n'
+run hosted-fixed '' '' HostedIsolation
+run hosted-worker NoForeignResult '' HostedIsolation
+run hosted-recovery NoForeignTurn '' HostedIsolation
+printf '\nPASS: hosted ownership and both isolation counterexamples checked.\n'
+run turn-fixed '' '' TurnIsolation
+run turn-cancel SameTurn '' TurnIsolation
+run turn-inject SameTurn '' TurnIsolation
+printf '\nPASS: solo/shared turn equivalence and both interference controls checked.\n'

@@ -18,11 +18,45 @@ def gh(*args):
     return subprocess.check_output(['gh', *args], text=True, timeout=45).strip()
 
 
-def probe(sha, run_id):
+SNAPSHOT_ARCHIVES = ('jcode-linux-x86_64.tar.gz', 'jcode-macos-aarch64.tar.gz')
+
+
+def snapshot_command(command):
+    return list(command[:4]) == ['gh', 'workflow', 'run', 'selfdev-snapshot.yml']
+
+
+def probe(sha, run_id, *, snapshot=False):
     if run_id:
         run = json.loads(gh('run', 'view', run_id, '--repo', REPO, '--json', 'status,conclusion'))
         if run['status'] == 'completed' and run['conclusion'] != 'success':
             return 'failed', f'Actions run {run_id}: {run["conclusion"]}'
+        if snapshot and run['status'] != 'completed':
+            return 'waiting', f'Linux and macOS snapshot run {run_id}: {run["status"]}'
+    if snapshot:
+        tag = f'selfdev-{sha}'
+        release = json.loads(gh('api', f'{API}/releases/tags/{tag}'))
+        if release['tag_name'] != tag or release['draft'] or not release['prerelease']:
+            return 'waiting', f'{tag} is not a public prerelease'
+        assets = {a['name']: a for a in release['assets'] if a['state'] == 'uploaded' and a['size'] > 0}
+        missing = {*SNAPSHOT_ARCHIVES, 'SHA256SUMS'} - assets.keys()
+        if missing:
+            return 'waiting', f'{tag} missing uploaded assets: {", ".join(sorted(missing))}'
+        if gh('api', f'{API}/commits/{tag}', '--jq', '.sha') != sha:
+            return 'waiting', f'{tag} does not resolve to {sha}'
+        sums_id = assets['SHA256SUMS']['id']
+        sums = gh('api', f'{API}/releases/assets/{sums_id}', '-H', 'Accept: application/octet-stream')
+        covered = {}
+        for digest, name in re.findall(r'^([0-9a-fA-F]{64}) [ *](?:\./)?([^\r\n]+)\r?$', sums, re.MULTILINE):
+            if name in SNAPSHOT_ARCHIVES:
+                if name in covered:
+                    return 'waiting', f'{tag}: duplicate checksum for {name}'
+                covered[name] = f'sha256:{digest.lower()}'
+        for name in SNAPSHOT_ARCHIVES:
+            digest = assets[name].get('digest')
+            if name not in covered or (digest and digest != covered[name]):
+                return 'waiting', f'{tag}: missing or mismatched checksum for {name}'
+        return 'published', f'{tag}: public tag, Linux and macOS downloads, and checksum entries confirmed'
+
     releases = json.loads(gh('api', f'{API}/releases?per_page=100'))
     for release in releases:
         tag = release['tag_name']
@@ -63,9 +97,10 @@ def main(sha, command):
             output = subprocess.check_output(command, text=True, timeout=8*3600, start_new_session=True)
             match = re.search(r'https://github\.com/1jehuang/jcode/actions/runs/(\d+)', output)
             run_id = match[1] if match else None
+            snapshot = snapshot_command(command)
             for _ in range(480):
                 try:
-                    state, detail = probe(sha, run_id)
+                    state, detail = probe(sha, run_id, snapshot=snapshot)
                 except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
                     state, detail = 'waiting', f'GitHub check unavailable: {type(error).__name__}'
                 save(state, detail)

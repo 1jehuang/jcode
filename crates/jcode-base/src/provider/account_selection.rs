@@ -47,7 +47,7 @@ impl MultiProvider {
         )
         .or_else(|| {
             account_failover::multi_account_provider_kind(target)
-                .filter(|kind| crate::usage::account_known_exhausted(*kind, &label))
+                .filter(|kind| crate::usage::request_account_exhausted(*kind, &label))
                 .map(|_| "OAuth usage exhausted".to_string())
         }) {
             Some(reason) if same_provider_account_failover_enabled() => {
@@ -69,8 +69,8 @@ impl MultiProvider {
                             .push(format!(
                                 "⚡ Routed {} account: **{}** -> **{}** (previous account unavailable)",
                                 Self::provider_label(target),
-                                label,
-                                next
+                                crate::auth::account_store::provider_account_name(Self::provider_key(target), &label),
+                                crate::auth::account_store::provider_account_name(Self::provider_key(target), &next)
                             ));
                         next
                     }

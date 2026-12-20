@@ -14,7 +14,7 @@
 //!   2. [`graph`]: the authored nodes and edges, including the failure and
 //!      recovery nodes that the flow really has but never modelled.
 //!   3. [`check_invariants`]: the properties every future edit must preserve
-//!      (no dead ends, every failure recovers, bounded work, escape hatches).
+//!      (no dead ends, every failure recovers, bounded work, forward actions).
 //!
 //! The graph is deliberately *descriptive*: the live `App` state machine remains
 //! the implementation, and `onboarding_eval.rs` drives the real app across
@@ -44,7 +44,7 @@ pub enum NodeId {
     LoginOpenAi,
     /// Detected external CLI logins, shown as a checkbox review.
     LoginImport,
-    /// Nothing importable and the default sign-in was declined or failed.
+    /// No usable imports or a failed login: choose a provider manually.
     LoginRecovery,
     /// A login attempt failed. Distinct from `LoginRecovery` because we know the
     /// classified reason here and can offer a targeted next method.
@@ -124,7 +124,7 @@ pub enum EdgeId {
     RouteCredRejected,
     /// User picked the default provider sign-in.
     ChooseSignIn,
-    /// User declined the sign-in and deferred to `/login`.
+    /// User chose the provider picker's explicit Skip option to defer to `/login`.
     DeclineSignIn,
     /// Import review committed (any number of candidates).
     ImportAccepted,
@@ -199,8 +199,7 @@ pub struct NodeProps {
     /// "restart jcode".
     pub is_failure: bool,
     /// The user never rests here: it auto-advances before a frame is drawn.
-    /// Transient nodes are exempt from the escape-hatch rule because there is
-    /// nothing to escape from, but they still must make progress.
+    /// Transient nodes need no user action, but they still must make progress.
     pub is_transient: bool,
     /// Retained only for replay/test fixtures; the live flow never enters it.
     /// Exempt from reachability so the checker does not force us to invent a
@@ -278,7 +277,7 @@ pub fn node_props(node: NodeId) -> NodeProps {
             is_transient: false,
             is_legacy: false,
         },
-        // Optional: defaults to the first email, Esc/Skip keeps sessions local.
+        // The account chooser requires an explicit selection.
         Serverless => NodeProps {
             is_decision: true,
             has_default: false,
@@ -347,8 +346,8 @@ pub struct Edge {
     pub edge: EdgeId,
     /// In-TUI keystrokes to traverse this edge on the default path.
     pub keystrokes: u32,
-    /// Whether this edge is an escape hatch (skip/defer/continue-degraded).
-    /// Every non-terminal node needs at least one, so nobody is ever trapped.
+    /// An explicit alternative to the primary action (defer, decline or
+    /// continue degraded), not a binding for the Esc key.
     pub is_escape: bool,
 }
 
@@ -452,13 +451,6 @@ pub fn graph() -> Vec<Edge> {
             keystrokes: 1,
             is_escape: false,
         },
-        Edge {
-            from: LoginImport,
-            to: Done,
-            edge: E::Skip,
-            keystrokes: 1,
-            is_escape: true,
-        },
         // ---- Manual recovery: pick a provider yourself ----
         Edge {
             from: LoginRecovery,
@@ -473,13 +465,6 @@ pub fn graph() -> Vec<Edge> {
             edge: E::LoginFail,
             keystrokes: 0,
             is_escape: false,
-        },
-        Edge {
-            from: LoginRecovery,
-            to: Done,
-            edge: E::Skip,
-            keystrokes: 1,
-            is_escape: true,
         },
         // ---- A login failed: every exit here must be actionable ----
         // Try the method the environment probe says can actually work.
@@ -497,13 +482,6 @@ pub fn graph() -> Vec<Edge> {
             edge: E::HandOffToAgent,
             keystrokes: 1,
             is_escape: false,
-        },
-        Edge {
-            from: LoginFailed,
-            to: Done,
-            edge: E::Skip,
-            keystrokes: 1,
-            is_escape: true,
         },
         // ---- Credential permanently rejected by the provider ----
         // Re-login mints a new token, which clears the terminal state.
@@ -550,13 +528,6 @@ pub fn graph() -> Vec<Edge> {
             edge: E::LoginOk,
             keystrokes: 2,
             is_escape: false,
-        },
-        Edge {
-            from: Serverless,
-            to: ModelSelect,
-            edge: E::Skip,
-            keystrokes: 1,
-            is_escape: true,
         },
         // ---- Transient / legacy ----
         Edge {
@@ -680,16 +651,26 @@ pub fn check_invariants() -> Vec<Violation> {
             }
         }
 
-        // 3. Escape hatch everywhere: from any node the user can sit on, there
-        //    is a way into a usable (possibly degraded) app.
+        // 3. Every interactive screen needs a real forward action. Neither a
+        //    bypass nor an automatic outcome like LoginFail counts.
         if !props.is_terminal
             && !props.is_transient
             && node != NodeId::Start
-            && !outs.iter().any(|e| e.is_escape)
+            && !outs.iter().any(|e| !e.is_escape && e.keystrokes > 0)
         {
             violations.push(Violation {
-                invariant: "escape_hatch",
-                detail: format!("{} has no escape edge", node.label()),
+                invariant: "forward_action",
+                detail: format!("{} has no non-skip forward action", node.label()),
+            });
+        }
+        // Only degraded routes can skip. The provider picker's explicit Skip
+        // is DeclineSignIn, not a silent bypass of a guided screen.
+        if !matches!(node, NodeId::EnvBlocked | NodeId::CredRejected)
+            && outs.iter().any(|e| e.edge == EdgeId::Skip)
+        {
+            violations.push(Violation {
+                invariant: "no_guided_skip",
+                detail: format!("{} has an implicit skip edge", node.label()),
             });
         }
 
@@ -773,8 +754,7 @@ pub fn check_invariants() -> Vec<Violation> {
     //    stops the flow until the user answers, so each one is real friction on
     //    the critical path. Failure nodes are exempt: after something went
     //    wrong, asking is correct, and auto-picking would be worse.
-    //    The serverless offer is the fourth: it is asked once per install and
-    //    never again after any answer, including Skip.
+    //    The serverless account chooser is the fourth, shown once per install.
     const MAX_FORCED_DECISIONS: usize = 4;
     let forced: Vec<&'static str> = NodeId::all()
         .into_iter()
@@ -904,7 +884,7 @@ mod tests {
         assert_eq!(
             transient,
             vec!["model_select"],
-            "only genuinely auto-advancing screens may skip the escape-hatch rule"
+            "only genuinely auto-advancing screens need no forward action"
         );
 
         let legacy: Vec<&str> = NodeId::all()

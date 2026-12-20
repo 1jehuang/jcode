@@ -215,12 +215,12 @@ fn oauth_login_progress_real_frame_has_clickable_link_and_expand_button() {
         Some(index)
     );
     let (col, row) = find(&terminal, "⊞");
-    assert!(app.try_toggle_swarm_expand_at(col + 2, row));
+    assert!(app.try_toggle_swarm_expand_at(col, row));
     let expanded = render_and_snap(&app, &mut terminal);
     assert!(expanded.contains("client_id=jcode-fixture"));
     println!("Observed expanded login frame:\n{expanded}");
     let (col, row) = find(&terminal, "⊟");
-    assert!(app.try_toggle_swarm_expand_at(col + 2, row));
+    assert!(app.try_toggle_swarm_expand_at(col, row));
     let collapsed = render_and_snap(&app, &mut terminal);
     assert!(!collapsed.contains("client_id=jcode-fixture"));
     app.handle_debug_command("login-progress-success-fixture");
@@ -410,12 +410,11 @@ fn import_continue_reaches_ready_quality_first_openai_model() {
         runtime.block_on(async {
             app.onboarding_flow = None;
             app.begin_onboarding_flow_at_login();
-            let mut review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
+            let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
                 "OpenAI/Codex",
                 "Codex auth.json",
             )])
             .unwrap();
-            review.focus_summary_pill(crate::tui::app::onboarding_flow::SummaryPill::Continue);
             if let Some(flow) = app.onboarding_flow.as_mut() {
                 flow.phase = OnboardingPhase::Login {
                     import: Some(review),

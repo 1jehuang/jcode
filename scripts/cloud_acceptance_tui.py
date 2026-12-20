@@ -281,7 +281,14 @@ LogLevel VERBOSE
             frame = self.frame()
             header = next((line.strip() for line in frame.splitlines()
                            if line.strip().startswith("server:")), "")
-            if not header or header.startswith("server: SSH ") != cloud:
+            if header:
+                on_cloud = header.startswith("server: SSH ")
+            else:
+                # A long transcript (e.g. repeated auto-poke notices) scrolls
+                # the header away. The status line still names the SSH host
+                # for a client attached through the cloud host.
+                on_cloud = "\u2601 cloud-acceptance:" in frame
+            if on_cloud != cloud:
                 return False
             state = self.state()
             return state.get("remote_session_id") == self.sid
