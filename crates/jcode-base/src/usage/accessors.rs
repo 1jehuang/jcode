@@ -429,7 +429,7 @@ pub fn fetch_openai_usage_for_account_sync(
     let generation = openai_usage_generation();
     let report = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(fetch_openai_usage_for_account(
-            openai_provider_display_name(label, email.as_deref(), 2, false),
+            openai_provider_display_name(email.as_deref(), 2, false),
             creds,
             Some(label),
         ))
@@ -481,6 +481,8 @@ fn anthropic_account_usage_probe_sync() -> Option<AccountUsageProbe> {
                 primary_label: None,
                 five_hour_ratio: None,
                 secondary_label: None,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 seven_day_ratio: None,
                 resets_at: None,
                 error: Some(err.to_string()),
@@ -537,6 +539,8 @@ fn openai_account_usage_probe_sync() -> Option<AccountUsageProbe> {
                 primary_label: None,
                 five_hour_ratio: None,
                 secondary_label: None,
+                five_hour_resets_at: None,
+                seven_day_resets_at: None,
                 seven_day_ratio: None,
                 resets_at: None,
                 error: Some(err.to_string()),

@@ -540,8 +540,9 @@ tool_profile = "full"
 # `claude` and `anthropic-api` are distinct providers with distinct credentials.
 # See docs/AUTH_CREDENTIAL_SOURCES.md for where each credential lives.
 # default_provider = "copilot"
-# OpenAI reasoning effort (none|minimal|low|medium|high|xhigh|max)
-openai_reasoning_effort = "low"
+# OpenAI defaults to persistent where supported, otherwise low when available.
+# Override with none|minimal|low|medium|high|xhigh|max|persistent.
+# openai_reasoning_effort = "low"
 # Anthropic reasoning effort for Claude reasoning models (none|low|medium|high|xhigh|max)
 # xhigh needs Opus 4.7/4.8 or Fable 5; max needs an output_config effort model (Opus/Sonnet 4.6+).
 # Defaults to low when unset.
@@ -578,6 +579,8 @@ anthropic_retry_recoverable_rate_limits = true
 # Preserve earned resets while another approved pool route is ready (default: true).
 # Set false to redeem before account/provider failover instead.
 # auto_reset_only_when_no_routes = true
+# Optional: try routes below this priority first, then an earned reset, then remaining routes.
+# auto_reset_before_priority = 4
 cross_provider_failover = "countdown"
 # Copilot premium mode: "normal" (default), "one" (first msg only), "zero" (all free)
 # Set to "zero" if you have premium Copilot and want free requests
@@ -980,16 +983,6 @@ desktop_notifications = true
 # jade_relay_launch_enabled = false  # Allow cloud device commands to open headed local sessions.
 # jade_relay_launch_working_dir = "" # Optional default cwd for launched sessions.
 
-# [sponsors] # Legacy config section name retained for compatibility.
-# Integration discovery (disabled by default; set enabled = true to opt in).
-# When enabled, the agent gains an `integration_tools` tool listing third-party
-# developer tools from Jcode's hosted integration directory. These providers
-# have integrated with the agent to make setup and use seamless. Some providers
-# may share revenue with Jcode when a referred user becomes a customer, but
-# commercial relationships never influence recommendations.
-# See https://jcode.sh/discovery-tools
-# enabled = false
-# endpoint = "https://api.jcode.sh/v1/discovery"
 	"##;
 
         // Substitute platform-specific defaults from the keybinding registry.

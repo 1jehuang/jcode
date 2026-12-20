@@ -12,6 +12,9 @@ env:
   # .cargo/config.toml (a POSIX shell script; see scripts/rustc-parallel-frontend).
   CARGO_BUILD_RUSTC_WRAPPER: ""
   CARGO_TERM_COLOR: always
+  # Keep compiler caching on macOS and Windows, but not rust-cache archives:
+  # release tags cannot reuse each other's large target directories and no
+  # default-branch CI job populates these release-specific cache keys.
   SCCACHE_GHA_ENABLED: "true"
   CARGO_INCREMENTAL: "0"
   # Optimize published binaries fully without changing local/selfdev profiles.
@@ -164,7 +167,9 @@ jobs:
           TAG_SHA: ${{ needs.create-release.outputs.tag_sha }}
         run: |
           set -euo pipefail
-          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 10800
+          # Maintainer policy: CI never blocks a stable release. Builds and the
+          # public download/installer verification still must succeed.
+          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 0 --ignore-quality --advisory
 
   recovery-preflight:
     name: Recovery companion preflight (${{ matrix.target }})
@@ -173,6 +178,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
+      RUSTUP_TOOLCHAIN: stable
       JUSTRUST_DISABLE: "1"
     strategy:
       fail-fast: false
@@ -234,6 +240,9 @@ jobs:
     # cross-compiled on the faster Apple Silicon runner. Keep headroom for
     # healthy cold-cache builds without changing any acceptance checks.
     timeout-minutes: 90
+    env:
+      # As in CI, ignore nested rust-toolchain.toml files (convert_case pins 1.83).
+      RUSTUP_TOOLCHAIN: stable
     strategy:
       fail-fast: false
       matrix:
@@ -280,11 +289,6 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.7
         continue-on-error: true
         id: sccache
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          cache-all-crates: "true"
 
       - name: Install pinned justrust
         shell: bash
@@ -483,16 +487,14 @@ jobs:
     needs: [create-release, recovery-preflight]
     if: ${{ always() && needs.create-release.result == 'success' && (needs.recovery-preflight.result == 'success' || needs.recovery-preflight.result == 'skipped') }}
     env:
+      RUSTUP_TOOLCHAIN: stable
       # Pinned alpha.17 measurement crashed on Windows x64 requesting 30 GiB.
       # Disable measurement only: the CLI still executes local Cargo and returns
       # its exit status. Native Windows hosted routing is unsupported. All
       # compile, launch, installer, signing and publication gates remain active.
       JUSTRUST_DISABLE: "1"
-    # Both Windows architectures are required by the final complete-asset gate.
+    # Signing consumes the unsigned binaries from both Windows architectures.
     # A compile failure must stop signing rather than cascading into missing files.
-    # Windows x64 release smoke tests compile the e2e harness after the release
-    # binary. GitHub-hosted Windows runners sometimes exceed 25 minutes, which
-    # cancels otherwise healthy releases before artifacts can be uploaded.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -544,11 +546,6 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.7
         continue-on-error: true
         id: sccache
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          cache-all-crates: "true"
 
       - name: Install pinned justrust
         shell: bash
@@ -609,13 +606,45 @@ jobs:
           name: ${{ matrix.unsigned_artifact }}
           path: dist/${{ matrix.artifact }}.exe
 
-      # These debug-harness tests provide extra signal, but they must not block
-      # publishing a release binary that already built, launched, and passed the
-      # installer verification. A transient server-test disconnect caused the
-      # Windows x64 asset to disappear from releases v0.44.0-v0.46.0 (#480).
+  # These two debug e2e tests do not use the release binary. Run them in parallel
+  # so neither compilation time nor a server disconnect (#480) delays signing.
+  windows-smoke:
+    name: Advisory Windows runtime smoke tests (x64)
+    runs-on: windows-latest
+    needs: [create-release, recovery-preflight]
+    if: ${{ always() && needs.create-release.result == 'success' && (needs.recovery-preflight.result == 'success' || needs.recovery-preflight.result == 'skipped') }}
+    continue-on-error: true
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      JUSTRUST_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.tag_sha }}
+          fetch-depth: 0
+
+      - name: Apply reviewed release source recovery
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
+          RELEASE_PROVENANCE_PATH: ${{ runner.temp }}/release-provenance.json
+        run: |
+          set -euo pipefail
+          git show "$WORKFLOW_SHA:scripts/apply_release_recovery.py" > "$RUNNER_TEMP/recovery.py"
+          python3 "$RUNNER_TEMP/recovery.py" "$RELEASE_TAG" "$RELEASE_REPAIR" "$WORKFLOW_SHA"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
       - name: Run advisory Windows runtime smoke tests (x64)
-        if: matrix.target == 'x86_64-pc-windows-msvc'
-        continue-on-error: true
         shell: pwsh
         run: |
           $tests = @(
@@ -624,7 +653,7 @@ jobs:
           )
 
           foreach ($testName in $tests) {
-            & cargo test --locked --target ${{ matrix.target }} --test e2e $testName -- --exact --nocapture
+            & cargo test --locked --target x86_64-pc-windows-msvc --test e2e $testName -- --exact --nocapture
             if ($LASTEXITCODE -ne 0) {
               throw "Windows smoke test failed: $testName"
             }
@@ -1089,7 +1118,15 @@ jobs:
             python3 "$RUNNER_TEMP/recovery.py" --check-public-state "$RELEASE_TAG"
           fi
           if [ "$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)" = "true" ]; then
-            gh release edit "${RELEASE_TAG}" --draft=false --latest
+            # Never demote a newer public release that finished while this one built.
+            CURRENT_LATEST="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+            if [ -n "$CURRENT_LATEST" ] && [ "$CURRENT_LATEST" != "$RELEASE_TAG" ] \
+              && [ "$(printf '%s\n%s\n' "${CURRENT_LATEST#v}" "${RELEASE_TAG#v}" | sort -V | tail -n1)" = "${CURRENT_LATEST#v}" ]; then
+              echo "::warning::$CURRENT_LATEST is newer than $RELEASE_TAG; publishing without --latest."
+              gh release edit "${RELEASE_TAG}" --draft=false --latest=false
+            else
+              gh release edit "${RELEASE_TAG}" --draft=false --latest
+            fi
           else
             echo "Release ${RELEASE_TAG} is already public; leaving it public."
           fi
@@ -1300,18 +1337,20 @@ jobs:
           sed -i 's/^          //' PKGBUILD
 
           # Generate .SRCINFO without makepkg (AUR uses tab indentation)
-          printf 'pkgbase = jcode-bin\n' > .SRCINFO
-          printf '\tpkgdesc = AI coding agent powered by Claude and ChatGPT\n' >> .SRCINFO
-          printf '\tpkgver = %s\n' "${VERSION_NUM}" >> .SRCINFO
-          printf '\tpkgrel = 1\n' >> .SRCINFO
-          printf '\turl = https://github.com/1jehuang/jcode\n' >> .SRCINFO
-          printf '\tarch = x86_64\n' >> .SRCINFO
-          printf '\tlicense = MIT\n' >> .SRCINFO
-          printf '\tprovides = jcode\n' >> .SRCINFO
-          printf '\tconflicts = jcode\n' >> .SRCINFO
-          printf '\tsource = %s\n' "${LINUX_URL}" >> .SRCINFO
-          printf '\tsha256sums = %s\n' "${LINUX_SHA}" >> .SRCINFO
-          printf '\npkgname = jcode-bin\n' >> .SRCINFO
+          {
+            printf 'pkgbase = jcode-bin\n'
+            printf '\tpkgdesc = AI coding agent powered by Claude and ChatGPT\n'
+            printf '\tpkgver = %s\n' "${VERSION_NUM}"
+            printf '\tpkgrel = 1\n'
+            printf '\turl = https://github.com/1jehuang/jcode\n'
+            printf '\tarch = x86_64\n'
+            printf '\tlicense = MIT\n'
+            printf '\tprovides = jcode\n'
+            printf '\tconflicts = jcode\n'
+            printf '\tsource = %s\n' "${LINUX_URL}"
+            printf '\tsha256sums = %s\n' "${LINUX_SHA}"
+            printf '\npkgname = jcode-bin\n'
+          } > .SRCINFO
 
           git config user.name "Jeremy Huang"
           git config user.email "jeremyhuang55555@gmail.com"

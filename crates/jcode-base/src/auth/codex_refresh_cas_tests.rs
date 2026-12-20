@@ -5,7 +5,7 @@ struct HomeGuard(Option<std::ffi::OsString>);
 
 impl HomeGuard {
     fn set(path: &std::path::Path) -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self(previous)
     }
@@ -138,7 +138,7 @@ fn refresh_cas_rejects_response_for_different_workspace_without_mutation() {
 // Runs only as a child of the next test, with a synthetic JCODE_HOME.
 #[test]
 fn refresh_cas_cross_process_writer_child() {
-    if std::env::var_os("JCODE_TEST_REFRESH_CAS_CHILD").is_none() {
+    if jcode_env::var_os("JCODE_TEST_REFRESH_CAS_CHILD").is_none() {
         return;
     }
     let path = jcode_auth_path()

@@ -4,7 +4,7 @@ struct HomeGuard(Option<std::ffi::OsString>);
 
 impl HomeGuard {
     fn set(path: &std::path::Path) -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self(previous)
     }
@@ -156,7 +156,7 @@ fn benchmark_exact_resume_resolution_real_corpus() -> anyhow::Result<()> {
     // Run alone with --local and --ignored --nocapture. Never save, restore,
     // clear caches, or call the full loader (which may recover a backup).
     // This measures resolution helpers only, NOT end-to-end TUI startup.
-    let ids = std::env::var("JCODE_RESUME_BENCH_IDS")?;
+    let ids = jcode_env::var("JCODE_RESUME_BENCH_IDS")?;
     for id in ids.split(',') {
         let path = session_path(id)?;
         let before = std::fs::metadata(&path)?;
@@ -244,7 +244,7 @@ fn short_resume_ignores_unrelated_snapshot_contents() -> anyhow::Result<()> {
 #[test]
 #[ignore = "local corpus benchmark, writes disposable lookup cache, requires JCODE_RESUME_BENCH_NAME"]
 fn benchmark_short_resume_resolution_real_corpus() -> anyhow::Result<()> {
-    let name = std::env::var("JCODE_RESUME_BENCH_NAME")?;
+    let name = jcode_env::var("JCODE_RESUME_BENCH_NAME")?;
     for _ in 0..5 {
         let start = std::time::Instant::now();
         let baseline = find_session_by_metadata_impl(&name, false)?;

@@ -262,11 +262,9 @@ mod tests {
             jcode_provider_openrouter::ModelsCache::default(),
         ));
         let tmp = tempfile::tempdir().unwrap();
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         // SAFETY: test-only env mutation, serialized by single-threaded test runner.
-        unsafe {
-            std::env::set_var("JCODE_HOME", tmp.path());
-        }
+        jcode_env::set_var("JCODE_HOME", tmp.path());
         let models = fetch_models_from_api(
             client,
             api_base.clone(),
@@ -280,12 +278,8 @@ mod tests {
         .await
         .expect("loopback fetch");
         match prev_home {
-            Some(value) => unsafe {
-                std::env::set_var("JCODE_HOME", value);
-            },
-            None => unsafe {
-                std::env::remove_var("JCODE_HOME");
-            },
+            Some(value) => jcode_env::set_var("JCODE_HOME", value),
+            None => jcode_env::remove_var("JCODE_HOME"),
         }
         assert_eq!(models[0].id, "muse-spark-1.3");
         // Loopback base is not the pinned official base, so it must not use the native route.

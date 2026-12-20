@@ -749,6 +749,7 @@ pub(super) use client_memory_extraction::handle_trigger_memory_extraction;
 
 #[path = "session_transfer_snapshot.rs"]
 mod session_transfer_snapshot;
+pub(super) use session_transfer_snapshot::fork_mobile_session;
 pub use session_transfer_snapshot::fork_session;
 use session_transfer_snapshot::*;
 

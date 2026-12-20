@@ -353,7 +353,7 @@ impl Config {
             return false;
         };
         let sessions_dir = jcode_dir.join("sessions");
-        let Some(home) = dirs::home_dir() else {
+        let Some(home) = jcode_env::home_dir() else {
             return false;
         };
 
@@ -669,7 +669,7 @@ impl Config {
         let key: TrustedExternalAuthKey = (
             path,
             Sha256::digest(content.as_bytes()).into(),
-            std::env::var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES").ok(),
+            jcode_env::var("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES").ok(),
         );
         if let Ok(guard) = TRUSTED_EXTERNAL_AUTH_MEMO.lock()
             && let Some((cached_key, lists)) = guard.as_ref()
@@ -824,7 +824,7 @@ mod issue_1056_tests {
 
     impl EnvGuard {
         fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, value);
             Self { key, previous }
         }

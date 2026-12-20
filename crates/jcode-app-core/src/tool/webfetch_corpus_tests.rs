@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use super::{html_to_markdown, html_to_text};
 
 fn corpus_dir() -> Option<PathBuf> {
-    let dir = std::env::var("WEBFETCH_CORPUS").ok()?;
+    let dir = jcode_env::var("WEBFETCH_CORPUS").ok()?;
     let path = PathBuf::from(dir);
     path.is_dir().then_some(path)
 }
@@ -324,7 +324,7 @@ fn corpus_script_matches_test_expectations() {
 #[test]
 #[ignore = "dump harness; run manually"]
 fn dump_outputs() {
-    let Some(out_dir) = std::env::var("WEBFETCH_DUMP").ok() else {
+    let Some(out_dir) = jcode_env::var("WEBFETCH_DUMP").ok() else {
         eprintln!("set WEBFETCH_DUMP");
         return;
     };

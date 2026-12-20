@@ -23,7 +23,7 @@ fn shared_grant_native_default_joins_the_matching_sibling_not_the_active_login()
             "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     let config_dir = sandbox._home.path().join("approved-external");
@@ -100,7 +100,7 @@ fn access_alias_canonical_admission_and_native_reload_reuse_the_fresh_saved_gran
             "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     let config_dir = sandbox._home.path().join("approved-external");

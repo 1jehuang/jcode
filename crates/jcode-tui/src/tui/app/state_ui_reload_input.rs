@@ -36,7 +36,7 @@ impl App {
             && !self.todo_confidence_spike_challenged
             && self.last_todo_ownership_fingerprint.is_none()
             && self.final_response_todo_fingerprint.is_none()
-            && self.last_auto_poke_fingerprint.is_none()
+            && self.peer_poke_fingerprint.is_none()
         {
             // Nothing to save, but a stale file from an earlier run could
             // still hold old queued messages/input. Leaving it behind would
@@ -90,30 +90,49 @@ impl App {
                 };
             let mut queued_messages = self.queued_messages.clone();
             let mut hidden_queued_system_messages = self.hidden_queued_system_messages.clone();
-            if let Some(pending) = inflight_continuation {
-                if !pending.content.trim().is_empty() {
-                    for queued in &mut queued_messages {
-                        input::offset_image_markers(
-                            queued,
-                            self.queued_images.len(),
-                            pending.images.len(),
-                        );
-                    }
-                    queued_messages.insert(0, pending.content.clone());
-                }
-                if let Some(reminder) = pending.system_reminder.clone() {
-                    hidden_queued_system_messages.insert(0, reminder);
-                }
+            // apply_restored_reload_input prepends the unsent interleave and
+            // unacknowledged interrupts to the normal queue, in that order.
+            // Store one parallel list of payloads in exactly that order too.
+            let mut queued_images = Vec::new();
+            if self
+                .interleave_message
+                .as_ref()
+                .is_some_and(|msg| !msg.trim().is_empty())
+            {
+                queued_images.extend(self.interleave_images.iter());
             }
+            let mut pending_soft_interrupt_resend = Vec::new();
+            for (id, content) in &self.pending_soft_interrupt_requests {
+                let mut text = content.clone();
+                if let Some((_, images)) = self
+                    .pending_soft_interrupt_images
+                    .iter()
+                    .find(|(request, _)| request == id)
+                {
+                    input::offset_image_markers(&mut text, images.len(), queued_images.len());
+                    queued_images.extend(images.iter());
+                }
+                pending_soft_interrupt_resend.push(text);
+            }
+            if let Some(reminder) = inflight_continuation.and_then(|p| p.system_reminder.clone()) {
+                hidden_queued_system_messages.insert(0, reminder);
+            }
+            let inflight = inflight_continuation.filter(|p| !p.content.trim().is_empty());
+            let offset = queued_images.len() + inflight.map_or(0, |p| p.images.len());
+            for queued in &mut queued_messages {
+                input::offset_image_markers(queued, self.queued_images.len(), offset);
+            }
+            if let Some(pending) = inflight {
+                let mut text = pending.content.clone();
+                input::offset_image_markers(&mut text, pending.images.len(), queued_images.len());
+                queued_images.extend(pending.images.iter());
+                queued_messages.insert(0, text);
+            }
+            queued_images.extend(self.queued_images.iter());
             let resume_input = resume_prompt.map(|pending| pending.content.as_str());
             let resume_images = resume_prompt.map(|pending| pending.images.as_slice());
             let rate_limit_reset_in_ms =
                 rate_limit_reset_in_ms.or_else(|| resume_prompt.map(|_| 0));
-            let pending_soft_interrupt_resend = self
-                .pending_soft_interrupt_requests
-                .iter()
-                .map(|(_, content)| content.clone())
-                .collect::<Vec<_>>();
             let data = serde_json::json!({
                 "cursor": resume_input.map(|input| input.len()).unwrap_or(self.cursor_pos),
                 "input": resume_input.unwrap_or(self.input.as_str()),
@@ -123,8 +142,9 @@ impl App {
                 })).collect::<Vec<_>>(),
                 "submit_on_restore": resume_prompt.is_some(),
                 "queued_messages": queued_messages,
-                "queued_images": inflight_continuation.into_iter().flat_map(|p| p.images.iter()).chain(self.queued_images.iter()).collect::<Vec<_>>(),
+                "queued_images": queued_images,
                 "queued_commands": self.queued_commands,
+                "queued_command_attachments": self.queued_command_attachments,
                 "hidden_queued_system_messages": hidden_queued_system_messages,
                 "interleave_message": self.interleave_message,
                 "pending_soft_interrupts": self.pending_soft_interrupts,
@@ -139,8 +159,7 @@ impl App {
                 "todo_confidence_spike_challenged": self.todo_confidence_spike_challenged,
                 "last_todo_ownership_fingerprint": self.last_todo_ownership_fingerprint,
                 "final_response_todo_fingerprint": self.final_response_todo_fingerprint,
-                "last_auto_poke_fingerprint": self.last_auto_poke_fingerprint,
-                "auto_poke_attempts": self.auto_poke_attempts,
+                "peer_poke_fingerprint": self.peer_poke_fingerprint,
             });
             let _ = std::fs::write(&path, data.to_string());
         }

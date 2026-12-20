@@ -10,7 +10,7 @@ impl TrustEnv {
         let home = tempfile::tempdir().unwrap();
         let previous = ["HOME", "JCODE_HOME", "JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES"]
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect();
         crate::env::set_var("HOME", home.path());
         crate::env::set_var("JCODE_HOME", home.path());

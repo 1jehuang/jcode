@@ -101,7 +101,7 @@ fn test_service_tier_old_protocol_response_is_single_configuration_confirmation(
 fn test_reload_handoff_active_when_server_reload_flag_set() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     let state = remote::RemoteRunState {
@@ -122,7 +122,7 @@ fn test_reload_handoff_active_when_server_reload_flag_set() {
 fn test_reload_handoff_inactive_without_flag_or_marker() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     let state = remote::RemoteRunState::default();
@@ -140,7 +140,7 @@ fn test_reload_handoff_inactive_without_flag_or_marker() {
 fn test_reload_handoff_active_when_reload_marker_present() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     crate::server::write_reload_state(
@@ -168,7 +168,7 @@ fn test_reload_handoff_active_when_reload_marker_present() {
 fn test_reload_handoff_active_when_socket_ready_marker_present() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
-    let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
 
     crate::server::write_reload_state(
@@ -569,7 +569,7 @@ fn test_reload_persisted_background_tasks_note_mentions_running_task() {
 
     assert!(note.contains(&info.task_id));
     assert!(note.contains("Do not rerun those commands"));
-    assert!(note.contains("wait for completion rather than repeatedly polling"));
+    assert!(note.contains("make progress on other useful work"));
 
     cleanup_background_task_files(&info.task_id);
 }
@@ -618,7 +618,7 @@ fn test_finalize_reload_reconnect_mentions_persisted_background_task() {
     assert!(continuation.contains("Persisted background task(s)"));
     assert!(continuation.contains(&info.task_id));
     assert!(continuation.contains("Do not rerun those commands"));
-    assert!(continuation.contains("wait for completion rather than repeatedly polling"));
+    assert!(continuation.contains("make progress on other useful work"));
 
     cleanup_background_task_files(&info.task_id);
     cleanup_reload_context_file(&session_id);
@@ -929,7 +929,7 @@ fn test_handle_server_event_side_panel_state_updates_snapshot() {
 fn test_remote_swarm_status_does_not_clobber_newer_session_history_on_disk() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_remote_preserve_history";

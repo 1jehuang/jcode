@@ -4,6 +4,22 @@ pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
 /// Quality-first default for OpenAI-capable routes.
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.1-sol";
 
+/// First alternative for a ChatGPT login whose plan excludes the bootstrap model.
+pub const CHATGPT_PLAN_ALTERNATIVE: &str = "gpt-6-luna";
+
+/// Only constructed by the tenant transport for a pre-stream HTTP rejection.
+/// Never use matching provider prose as permission to resubmit a turn.
+#[derive(Debug)]
+pub struct ChatGptModelUnavailable;
+
+impl std::fmt::Display for ChatGptModelUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This model isn't available on your ChatGPT account. Use /model to choose an available model, then resend.")
+    }
+}
+
+impl std::error::Error for ChatGptModelUnavailable {}
+
 /// Available Claude models used by model lists and provider routing.
 ///
 /// NOTE: The Mythos preview family was retired by Anthropic and 404s, so it is
@@ -69,6 +85,7 @@ pub const ALL_OPENAI_MODELS: &[&str] = &[
     // auto-promoter only accepts bare numeric ids and would skip the suffix.
     // GPT-6.1 Sol (2026-10-16): latest generation and the default.
     DEFAULT_OPENAI_MODEL,
+    "gpt-6.3-astra",
     "gpt-6-astra",
     "gpt-5.6-sol",
     "gpt-5.6-pro",
@@ -154,9 +171,46 @@ pub fn provider_key_from_hint(provider_hint: Option<&str>) -> Option<&'static st
     }
 }
 
+/// Transient rows from a loading picker are not upstream model identifiers.
+/// Match only the UI labels, not providers whose actual model IDs contain
+/// words like `loading` or `refreshing`.
+pub fn is_model_picker_placeholder(model: &str) -> bool {
+    let model = model.trim();
+    let Some(label) = model
+        .strip_suffix('…')
+        .or_else(|| model.strip_suffix("..."))
+    else {
+        return false;
+    };
+    [
+        "loading models",
+        "refreshing models",
+        "updating model list",
+        "refreshing model list",
+    ]
+    .iter()
+    .any(|name| label.trim_end().eq_ignore_ascii_case(name))
+}
+
 pub fn is_listable_model_name(model: &str) -> bool {
     let trimmed = model.trim();
-    !trimmed.is_empty() && !matches!(trimmed, "copilot models" | "openrouter models")
+    !trimmed.is_empty()
+        && !matches!(trimmed, "copilot models" | "openrouter models")
+        && !is_model_picker_placeholder(trimmed)
+}
+
+#[test]
+fn picker_placeholders_are_not_catalog_entries() {
+    for label in [
+        "Loading models…",
+        " loading models... ",
+        "Updating model list…",
+    ] {
+        assert!(!is_listable_model_name(label));
+    }
+    for model in ["gpt-future-2099", "loading-models", "loading models v2"] {
+        assert!(is_listable_model_name(model));
+    }
 }
 
 fn model_id_for_capability_lookup(model: &str, provider: Option<&str>) -> (String, bool) {
