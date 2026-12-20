@@ -134,3 +134,94 @@ async fn test_detached_promoted_command_reports_intermediate_progress() {
     let _ = tokio::fs::remove_file(output_file).await;
     let _ = tokio::fs::remove_file(status_file).await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_promoted_bash_stops_the_shell_and_its_child() {
+    assert_promoted_group_cancelled("sleep 60 & echo $$ $! > pids; wait").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_promoted_bash_stops_a_child_holding_the_output_pipes() {
+    assert_promoted_group_cancelled("sleep 60 & echo $$ $! > pids").await;
+}
+
+#[cfg(unix)]
+async fn assert_promoted_group_cancelled(command: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = make_ctx(None);
+    ctx.working_dir = Some(dir.path().to_owned());
+    let result = BashTool::new()
+        .execute(json!({"command": command, "timeout": 300}), ctx.clone())
+        .await
+        .expect("promote bash");
+    let metadata = result.metadata.unwrap();
+    assert_eq!(metadata["timeout_promoted"], true);
+
+    let (shell, child) = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(line) = tokio::fs::read_to_string(dir.path().join("pids")).await
+                && let Some((shell, child)) = line.trim().split_once(' ')
+            {
+                break (shell.parse::<u32>().unwrap(), child.parse::<u32>().unwrap());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("shell and child started");
+    let mut cleanup = ProcessGroupKillGuard::new(Some(shell));
+    assert!(crate::platform::is_process_running(child));
+
+    let cancelled = crate::tool::bg::BgTool::new()
+        .execute(
+            json!({
+                "action": "cancel",
+                "task_id": metadata["task_id"],
+                "intent": "Cancel the promoted test command",
+            }),
+            ctx,
+        )
+        .await
+        .expect("cancel promoted bash");
+    assert_eq!(cancelled.metadata.unwrap()["cancelled"], true);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while crate::platform::is_process_running(shell)
+            || crate::platform::is_process_running(child)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("bg cancel should stop the entire promoted process group");
+    cleanup.disarm();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn normal_bash_exit_leaves_redirected_background_work_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = make_ctx(None);
+    ctx.working_dir = Some(dir.path().to_owned());
+    let result = BashTool::new()
+        .execute(
+            json!({
+                "command": "(for i in {1..100}; do if [ -f resume ]; then touch finished; exit; fi; sleep 0.1; done) >/dev/null 2>&1 &",
+            }),
+            ctx,
+        )
+        .await
+        .expect("shell should exit normally");
+    assert!(result.metadata.is_none());
+    tokio::fs::write(dir.path().join("resume"), b"")
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !dir.path().join("finished").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("normal exit should leave the redirected job alone");
+}
