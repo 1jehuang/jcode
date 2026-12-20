@@ -90,6 +90,27 @@ fn picker_option(provider: &str) -> PickerOption {
     picker_option_with_method(provider, "test")
 }
 
+fn model_picker(entries: Vec<PickerEntry>) -> InlineInteractiveState {
+    InlineInteractiveState {
+        kind: PickerKind::Model,
+        filtered: Vec::new(),
+        entries,
+        selected: 0,
+        column: 0,
+        filter: String::new(),
+        preview: false,
+    }
+}
+
+fn effort_entry(model: &str, provider: &str, method: &str, effort: &str) -> PickerEntry {
+    let label = if effort == "medium" { "med" } else { effort };
+    PickerEntry {
+        options: vec![picker_option_with_method(provider, method)],
+        effort: Some(effort.to_string()),
+        ..picker_entry(&format!("{model} ({label})"), provider, 0)
+    }
+}
+
 #[test]
 fn saved_account_model_picker_current_and_default_are_account_specific() {
     let work = picker_option_with_method("OpenAI", "openai-oauth@work");
@@ -121,14 +142,26 @@ fn saved_account_model_picker_current_and_default_are_account_specific() {
         Some("openai-oauth")
     ));
     assert!(super::remote_catalog_api_method_is_safe(
-        "openai-oauth@work"
+        "openai-oauth@work",
+        "OpenAI"
     ));
     assert!(super::remote_catalog_api_method_is_safe(
-        "claude-oauth@personal"
+        "claude-oauth@personal",
+        "Anthropic"
     ));
     assert!(!super::remote_catalog_api_method_is_safe(
-        "claude-oauth@work:bad"
+        "claude-oauth@work:bad",
+        "Anthropic"
     ));
+    // #2543: Antigravity's official ACP transport is a known method only in
+    // Antigravity's context.
+    for method in ["acp", "cli", "https"] {
+        assert!(super::remote_catalog_api_method_is_safe(
+            method,
+            "Antigravity"
+        ));
+    }
+    assert!(!super::remote_catalog_api_method_is_safe("acp", "Unknown"));
 }
 
 #[test]
@@ -184,13 +217,8 @@ fn favorite_cycle_reaches_every_favorite_across_fresh_picker_sorts() {
         let mut entries: Vec<_> = favorite_specs
             .iter()
             .map(|(model, effort, usage_score)| {
-                let effort_label = if *effort == "medium" { "med" } else { effort };
-                let mut entry = picker_entry(
-                    &format!("{model} ({effort_label})"),
-                    "Anthropic",
-                    *usage_score,
-                );
-                entry.effort = Some((*effort).to_string());
+                let mut entry = effort_entry(model, "Anthropic", "claude-oauth", effort);
+                entry.usage_score = *usage_score;
                 entry.is_favorite = true;
                 entry.is_current = entry.name == current_name;
                 entry
@@ -203,15 +231,8 @@ fn favorite_cycle_reaches_every_favorite_across_fresh_picker_sorts() {
                 entry.name.clone(),
             )
         });
-        let picker = InlineInteractiveState {
-            kind: PickerKind::Model,
-            filtered: (0..entries.len()).collect(),
-            entries,
-            selected: 0,
-            column: 0,
-            filter: String::new(),
-            preview: false,
-        };
+        let mut picker = model_picker(entries);
+        App::apply_inline_interactive_filter(&mut picker);
 
         let next = next_model_favorite_after_current(&picker)
             .expect("a favorited model should be selectable");
@@ -231,14 +252,90 @@ fn favorite_cycle_reaches_every_favorite_across_fresh_picker_sorts() {
 }
 
 #[test]
-fn model_picker_fuzzy_filter_prefers_previously_selected_route() {
+fn model_picker_compacts_efforts_per_model_provider_and_account() {
+    let mut picker = model_picker(vec![
+        effort_entry("gpt-5", "OpenAI", "openai-oauth@work", "low"),
+        effort_entry("gpt-5", "OpenAI", "openai-oauth@work", "high"),
+        effort_entry("gpt-5", "OpenAI", "openai-oauth@work", "xhigh"),
+        effort_entry("gpt-5", "OpenAI", "openai-oauth@personal", "high"),
+        effort_entry("gpt-5", "OpenAI", "openai-oauth@personal", "low"),
+        effort_entry("gpt-5", "OpenAI", "openrouter", "low"),
+        effort_entry("gpt-5", "OpenAI", "openrouter", "high"),
+        effort_entry("gpt-5", "Azure", "openrouter", "high"),
+        effort_entry("gpt-5.5", "OpenAI", "openrouter", "high"),
+        picker_entry("gpt-5", "Cursor", 0),
+    ]);
+    picker.entries[0].is_current = true;
+    picker.entries[1].is_favorite = true;
+    picker.entries[4].is_default = true;
+
+    for query in ["", "gpt"] {
+        picker.filter = query.to_string();
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(picker.filtered, [0, 1, 4, 5, 7, 8, 9], "{query:?}");
+    }
+}
+
+#[test]
+fn model_picker_matches_exact_efforts_without_splitting_model_ids() {
+    let row = |model, effort| effort_entry(model, "OpenAI", "openai-oauth", effort);
+    let mut picker = model_picker(vec![
+        row("codex-max", "xhigh"),
+        row("codex-max", "high"),
+        row("codex-max", "medium"),
+        row("codex-max", "max"),
+        row("gpt-6.3-astra", "high"),
+        row("gpt-6.3-astra", "persistent"),
+    ]);
+
+    for (query, expected) in [
+        ("codex-max", &[0][..]),
+        ("high", &[1, 4]),
+        ("xhigh", &[0]),
+        ("HIGH codex-max", &[1]),
+        ("codex-max effort:high", &[1]),
+        ("med", &[2]),
+        ("medium", &[2]),
+        ("(med)", &[2]),
+        ("persistent", &[5]),
+        ("codex-max persistent", &[]),
+        ("effort:invalid", &[]),
+        ("high low", &[]),
+        ("codex-max effort:all", &[0, 1, 2, 3]),
+        ("effort:all", &[0, 1, 2, 3, 4, 5]),
+    ] {
+        picker.filter = query.to_string();
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(picker.filtered, expected, "{query:?}");
+    }
+}
+
+#[test]
+fn agent_model_picker_keeps_effort_rows_and_fuzzy_matches() {
+    let choice = |effort| PickerEntry {
+        action: PickerAction::AgentModelChoice {
+            target: AgentModelTarget::Swarm,
+            clear_override: false,
+        },
+        ..effort_entry("gpt-5", "OpenAI", "openai-oauth", effort)
+    };
+    let mut picker = model_picker(vec![choice("high"), choice("xhigh")]);
+    for query in ["", "high"] {
+        picker.filter = query.to_string();
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(picker.filtered.len(), 2, "{query:?}");
+    }
+}
+
+#[test]
+fn model_picker_fuzzy_filter_preserves_release_order_for_equal_matches() {
+    let mut older = picker_entry("claude-opus-4.5", "Anthropic", 150);
+    older.recommended = true;
+    older.recommendation_rank = 0;
     let mut picker = InlineInteractiveState {
         kind: PickerKind::Model,
-        filtered: vec![0, 1],
-        entries: vec![
-            picker_entry("claude-opus-4.6", "Cursor", 0),
-            picker_entry("claude-opus-4.5", "Anthropic", 150),
-        ],
+        filtered: vec![1, 0],
+        entries: vec![picker_entry("claude-opus-4.6", "Cursor", 0), older],
         selected: 0,
         column: 0,
         filter: "opus".to_string(),
@@ -247,7 +344,31 @@ fn model_picker_fuzzy_filter_prefers_previously_selected_route() {
 
     App::apply_inline_interactive_filter(&mut picker);
 
-    assert_eq!(picker.filtered, vec![1, 0]);
+    assert_eq!(picker.filtered, vec![0, 1]);
+}
+
+#[test]
+fn model_picker_exact_bare_id_promotes_effort_rows_in_route_order() {
+    let mut longer = picker_entry("gpt-5.5", "OpenAI", 5000);
+    // Give the longer ID the same exact token score via route metadata.
+    longer.options[0].detail = "upgrade from gpt-5".to_string();
+    let effort_row = |provider, usage| PickerEntry {
+        effort: Some("high".to_string()),
+        ..picker_entry("gpt-5 (high)", provider, usage)
+    };
+    let mut picker = InlineInteractiveState {
+        kind: PickerKind::Model,
+        filtered: vec![0, 1, 2],
+        entries: vec![longer, effort_row("OpenAI", 150), effort_row("Copilot", 0)],
+        selected: 0,
+        column: 0,
+        filter: "GPT-5".to_string(),
+        preview: false,
+    };
+
+    App::apply_inline_interactive_filter(&mut picker);
+
+    assert_eq!(picker.filtered, vec![1, 2, 0]);
 }
 
 #[test]

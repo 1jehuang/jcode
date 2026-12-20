@@ -8,6 +8,11 @@ use std::{
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TenantEntitlementSnapshot {
+    /// Cosmetic account email from `account.json`, recorded at login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub account_created_at_unix_s: Option<u64>,
     pub tenant_id: String,
     pub remaining_seconds: Option<u64>,
     pub limit_seconds: Option<u64>,
@@ -34,6 +39,21 @@ fn sample(root: &Path, month: u64) -> Result<Vec<TenantEntitlementSnapshot>> {
         let Ok(tenant) = openat(&tenants, id, directory, Mode::empty()) else {
             continue;
         };
+        let email = openat(
+            &tenant,
+            "account.json",
+            flags | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .ok()
+        .map(File::from)
+        .filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() <= CAP))
+        .and_then(|mut f| {
+            let mut raw = Vec::new();
+            f.read_to_end(&mut raw).ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            Some(v["email"].as_str()?.trim().to_owned()).filter(|e| !e.is_empty())
+        });
         let usage = match openat(tenant, "serverless-usage", directory, Mode::empty()) {
             Ok(fd) => Some(fd),
             Err(rustix::io::Errno::NOENT) => None,
@@ -64,6 +84,10 @@ fn sample(root: &Path, month: u64) -> Result<Vec<TenantEntitlementSnapshot>> {
             .as_ref()
             .ok()
             .map(|record| effective_limit(id, record.as_ref()));
+        let account_created_at_unix_s = allowance
+            .as_ref()
+            .ok()
+            .and_then(|a| a.as_ref()?.account_created_at_unix_s);
         let plan = allowance.ok().flatten().and_then(|a| {
             match (known_plan(a.plan.as_deref()?), a.active) {
                 (Some("none"), Some(_)) => Some("free".to_owned()),
@@ -83,9 +107,11 @@ fn sample(root: &Path, month: u64) -> Result<Vec<TenantEntitlementSnapshot>> {
             .ok();
         out.push(TenantEntitlementSnapshot {
             tenant_id: id.to_owned(),
+            email,
             limit_seconds: limit.map(|l| l / 1000),
             remaining_seconds: limit.zip(used).map(|(l, u)| l.saturating_sub(u) / 1000),
             plan,
+            account_created_at_unix_s,
         });
     }
     out.sort_unstable_by(|a, b| a.tenant_id.cmp(&b.tenant_id));
@@ -160,15 +186,19 @@ mod tests {
             crate::TenantStore::for_tenant(root.path(), TenantId::remote("a").unwrap()).unwrap();
         let b = root.path().join("tenants/b");
         fs::create_dir_all(&b).unwrap();
-        set_verified_account(&a, Some(360000), "plus", true).unwrap();
+        set_verified_account(&a, Some(360000), "plus", true, Some(123)).unwrap();
         let dir = a.root().join("serverless-usage");
         let path = dir.join("usage.json");
-        Store { root: dir.clone() }
+        Store(a.clone())
             .transaction(0, |s, limit, _| {
                 s.used_ms = limit;
                 Ok(())
             })
             .unwrap();
+        assert_eq!(
+            sample(root.path(), 0).unwrap()[0].account_created_at_unix_s,
+            Some(123)
+        );
         let before = fs::read(&path).unwrap();
         let rows = sample(root.path(), 0).unwrap();
         assert_eq!(
@@ -190,7 +220,7 @@ mod tests {
         assert_eq!(before, fs::read(path).unwrap());
         assert_eq!(fs::read_dir(b).unwrap().count(), 0);
         for (tier, active) in [("pro", false), ("secret-canary", true)] {
-            set_verified_account(&a, Some(999999), tier, active).unwrap();
+            set_verified_account(&a, Some(999999), tier, active, None).unwrap();
             assert!(sample(root.path(), 0).unwrap()[0].plan.is_none());
             assert!(
                 !fs::read_to_string(dir.join("verified_allowance.json"))

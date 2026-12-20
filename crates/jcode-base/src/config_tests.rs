@@ -1,7 +1,7 @@
 use super::{
     AmbientConfig, Config, DiffDisplayMode, DisplayConfig, HookCommands, LatexRenderingMode,
-    McpToolsMode, ProviderConfig, SessionPickerResumeAction, SwarmSpawnMode, ToolConfig,
-    config_env_fingerprint, populate_context_limits_from_config_ref,
+    ProviderConfig, SessionPickerResumeAction, SwarmSpawnMode, config_env_fingerprint,
+    populate_context_limits_from_config_ref,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -85,25 +85,8 @@ impl Drop for GeminiConfigEnv {
     }
 }
 
-#[test]
-fn swarm_stall_watchdog_defaults_and_parses() {
-    let defaults = Config::default().agents;
-    assert_eq!(defaults.swarm_stall_after_secs, 600);
-    assert!(!defaults.swarm_stall_nudge);
-
-    let cfg: Config =
-        toml::from_str("[agents]\nswarm_stall_after_secs = 0\nswarm_stall_nudge = true\n")
-            .expect("stall watchdog settings should parse");
-    assert_eq!(cfg.agents.swarm_stall_after_secs, 0);
-    assert!(cfg.agents.swarm_stall_nudge);
-}
-
-#[test]
-fn swarm_max_concurrent_agents_defaults_to_safe_live_worker_budget() {
-    // Keep enough parallelism for deep fan-out without allowing recursive ad hoc
-    // spawns to grow until the 1000-member hard cap exhausts machine memory.
-    assert_eq!(Config::default().agents.swarm_max_concurrent_agents, 32);
-}
+#[path = "config_tests/swarm.rs"]
+mod swarm;
 
 #[test]
 fn mermaid_feature_defaults_on_and_parses_false() {
@@ -193,186 +176,6 @@ fn auto_poke_environment_override_uses_standard_boolean_values() {
 
 #[path = "config_latex_tests.rs"]
 mod latex;
-
-#[test]
-fn swarm_max_concurrent_agents_parses_and_allows_zero_for_unbounded() {
-    let cfg: Config = toml::from_str("[agents]\nswarm_max_concurrent_agents = 64\n")
-        .expect("swarm_max_concurrent_agents should parse");
-    assert_eq!(cfg.agents.swarm_max_concurrent_agents, 64);
-
-    let cfg: Config = toml::from_str("[agents]\nswarm_max_concurrent_agents = 0\n")
-        .expect("zero should parse (disables the configurable live-agent guard)");
-    assert_eq!(cfg.agents.swarm_max_concurrent_agents, 0);
-}
-
-#[test]
-fn swarm_spawn_mode_parses_supported_values() {
-    let cfg: Config = toml::from_str("[agents]\nswarm_spawn_mode = \"headless\"\n")
-        .expect("headless swarm_spawn_mode should parse");
-    assert_eq!(cfg.agents.swarm_spawn_mode, SwarmSpawnMode::Headless);
-
-    let cfg: Config = toml::from_str("[agents]\nswarm_spawn_mode = \"auto\"\n")
-        .expect("auto swarm_spawn_mode should parse");
-    assert_eq!(cfg.agents.swarm_spawn_mode, SwarmSpawnMode::Auto);
-
-    let cfg: Config = toml::from_str("[agents]\nswarm_spawn_mode = \"visible\"\n")
-        .expect("visible swarm_spawn_mode should parse");
-    assert_eq!(cfg.agents.swarm_spawn_mode, SwarmSpawnMode::Visible);
-}
-
-#[test]
-fn retired_swarm_strip_settings_are_ignored() {
-    for layout in ["vertical", "horizontal", "obsolete"] {
-        let cfg: Config = toml::from_str(&format!(
-            "[agents]\nswarm_strip_layout = {layout:?}\nswarm_gallery_max_pct = 40\nswarm_spawn_mode = \"headless\"\n"
-        ))
-        .expect("retired swarm settings should be ignored in existing configs");
-        assert_eq!(cfg.agents.swarm_spawn_mode, SwarmSpawnMode::Headless);
-
-        let serialized = toml::to_string(&cfg).expect("config should serialize");
-        assert!(!serialized.contains("swarm_strip_layout"));
-        assert!(!serialized.contains("swarm_gallery_max_pct"));
-    }
-}
-
-#[test]
-fn swarm_spawn_mode_rejects_invalid_values() {
-    let result = toml::from_str::<Config>("[agents]\nswarm_spawn_mode = \"background\"\n");
-    assert!(result.is_err());
-}
-
-#[test]
-fn swarm_spawn_mode_as_str_round_trips() {
-    for mode in [
-        SwarmSpawnMode::Visible,
-        SwarmSpawnMode::Headless,
-        SwarmSpawnMode::Auto,
-    ] {
-        assert_eq!(SwarmSpawnMode::parse(mode.as_str()), Some(mode));
-    }
-}
-
-#[test]
-fn test_env_override_swarm_spawn_mode() {
-    let _guard = crate::storage::lock_test_env();
-    let prev = jcode_env::var_os("JCODE_SWARM_SPAWN_MODE");
-    crate::env::set_var("JCODE_SWARM_SPAWN_MODE", "headless");
-
-    let mut cfg = Config::default();
-    cfg.apply_env_overrides();
-
-    assert_eq!(cfg.agents.swarm_spawn_mode, SwarmSpawnMode::Headless);
-
-    restore_env_var("JCODE_SWARM_SPAWN_MODE", prev);
-}
-
-#[test]
-fn test_env_override_swarm_model() {
-    let _guard = crate::storage::lock_test_env();
-    let prev = jcode_env::var_os("JCODE_SWARM_MODEL");
-    crate::env::set_var("JCODE_SWARM_MODEL", "claude-opus-4-6");
-
-    let mut cfg = Config::default();
-    cfg.apply_env_overrides();
-
-    assert_eq!(cfg.agents.swarm_model.as_deref(), Some("claude-opus-4-6"));
-
-    // Empty value clears the override back to "inherit".
-    crate::env::set_var("JCODE_SWARM_MODEL", "  ");
-    let mut cfg = Config::default();
-    cfg.agents.swarm_model = Some("preset".to_string());
-    cfg.apply_env_overrides();
-    assert_eq!(cfg.agents.swarm_model, None);
-
-    restore_env_var("JCODE_SWARM_MODEL", prev);
-}
-
-#[test]
-fn swarm_model_selection_defaults_off_even_with_an_allowlist() {
-    let agents = Config::default().agents;
-    assert!(!agents.swarm_model_selection);
-    assert!(agents.swarm_model_allowlist.is_empty());
-    assert!(agents.validate_swarm_model_request(None).is_ok());
-    for model in [
-        "inherit",
-        "coordinator",
-        "",
-        "  ",
-        "claude-api:claude-opus-4-8",
-    ] {
-        assert!(agents.validate_swarm_model_request(Some(model)).is_err());
-    }
-    let cfg: Config =
-        toml::from_str("[agents]\nswarm_model_allowlist = [\"claude-api:claude-opus-4-8\"]\n")
-            .unwrap();
-    assert!(
-        cfg.agents
-            .validate_swarm_model_request(Some("claude-api:claude-opus-4-8"))
-            .is_err()
-    );
-}
-
-#[test]
-fn swarm_model_selection_requires_opt_in_and_exact_route_match() {
-    let cfg: Config = toml::from_str(
-        "[agents]\nswarm_model_selection = true\nswarm_model_allowlist = [\"claude:claude-opus-4-8\"]\n"
-    ).unwrap();
-    assert!(cfg.agents.validate_swarm_model_request(None).is_ok());
-    assert!(
-        cfg.agents
-            .validate_swarm_model_request(Some("claude:claude-opus-4-8"))
-            .is_ok()
-    );
-    for model in [
-        "claude-api:claude-opus-4-8",
-        "claude-opus-4-8",
-        "Claude:claude-opus-4-8",
-        "claude:claude-opus-4-8 ",
-        "inherit",
-        "",
-        "  ",
-    ] {
-        assert!(
-            cfg.agents
-                .validate_swarm_model_request(Some(model))
-                .is_err(),
-            "{model:?}"
-        );
-    }
-    let cfg: Config = toml::from_str("[agents]\nswarm_model_selection = true\n").unwrap();
-    assert!(
-        cfg.agents
-            .validate_swarm_model_request(Some("claude:claude-opus-4-8"))
-            .is_err()
-    );
-}
-
-#[test]
-fn swarm_effort_parses_from_toml_and_env_override() {
-    let _guard = crate::storage::lock_test_env();
-    let prev = jcode_env::var_os("JCODE_SWARM_EFFORT");
-    restore_env_var("JCODE_SWARM_EFFORT", None);
-
-    // Public config-file interface (#1165).
-    let cfg: Config =
-        toml::from_str("[agents]\nswarm_model = \"claude-opus-5\"\nswarm_effort = \"medium\"\n")
-            .expect("config with swarm_effort parses");
-    assert_eq!(cfg.agents.swarm_effort.as_deref(), Some("medium"));
-    assert_eq!(Config::default().agents.swarm_effort, None);
-
-    crate::env::set_var("JCODE_SWARM_EFFORT", "low");
-    let mut cfg = Config::default();
-    cfg.apply_env_overrides();
-    assert_eq!(cfg.agents.swarm_effort.as_deref(), Some("low"));
-
-    crate::env::set_var("JCODE_SWARM_EFFORT", " ");
-    let mut cfg = Config::default();
-    cfg.agents.swarm_effort = Some("preset".to_string());
-    cfg.apply_env_overrides();
-    assert_eq!(cfg.agents.swarm_effort, None);
-
-    restore_env_var("JCODE_SWARM_EFFORT", prev);
-}
 
 #[test]
 fn wake_mode_defaults_parses_and_env_overrides() {
@@ -576,182 +379,8 @@ fn test_env_override_memory_sidecar() {
     restore_env_var("JCODE_MEMORY_SIDECAR_ENABLED", prev_enabled);
 }
 
-#[test]
-fn tool_config_defaults_to_full_toolset() {
-    let config = ToolConfig::default();
-    let selection = config.selection();
-    assert!(selection.allowed_tools.is_none());
-    assert!(selection.disabled_tools.is_empty());
-    assert_eq!(config.mcp_tools, McpToolsMode::Auto);
-    assert_eq!(config.mcp_tools_token_threshold, 8_000);
-}
-
-#[test]
-fn tool_config_mcp_exposure_env_overrides() {
-    let _guard = crate::storage::lock_test_env();
-    let previous_mode = jcode_env::var_os("JCODE_MCP_TOOLS");
-    let previous_threshold = jcode_env::var_os("JCODE_MCP_TOOLS_TOKEN_THRESHOLD");
-    crate::env::set_var("JCODE_MCP_TOOLS", "deferred");
-    crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", "4321");
-
-    let mut config = Config::default();
-    config.apply_env_overrides();
-
-    assert_eq!(config.tools.mcp_tools, McpToolsMode::Deferred);
-    assert_eq!(config.tools.mcp_tools_token_threshold, 4_321);
-    restore_env_var("JCODE_MCP_TOOLS", previous_mode);
-    restore_env_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", previous_threshold);
-}
-
-#[test]
-fn tool_config_explicit_enabled_uses_allow_list() {
-    let cfg = ToolConfig {
-        enabled: vec!["gmail".to_string()],
-        ..ToolConfig::default()
-    };
-    let selection = cfg.selection();
-    let allowed = selection
-        .allowed_tools
-        .expect("explicit enabled is an allow-list");
-
-    assert!(allowed.contains("gmail"));
-    assert!(!selection.disabled_tools.contains("gmail"));
-}
-
-#[test]
-fn tool_config_all_enabled_sentinel_keeps_unrestricted_toolset() {
-    let cfg = ToolConfig {
-        enabled: vec!["*".to_string()],
-        ..ToolConfig::default()
-    };
-    let selection = cfg.selection();
-
-    assert!(selection.allowed_tools.is_none());
-    assert!(!selection.disabled_tools.contains("gmail"));
-}
-
-#[test]
-fn tool_config_explicit_disabled_overrides_all_enabled_sentinel() {
-    let cfg = ToolConfig {
-        enabled: vec!["*".to_string()],
-        disabled: vec!["gmail".to_string()],
-        ..ToolConfig::default()
-    };
-    let selection = cfg.selection();
-
-    assert!(selection.allowed_tools.is_none());
-    assert!(selection.disabled_tools.contains("gmail"));
-}
-
-#[test]
-fn tool_config_acp_profile_is_the_full_toolset() {
-    // Configs written before ACP parity still say `tool_profile = "acp"`.
-    // That name must not restrict tools: ACP clients get everything the TUI
-    // gets (todo, bg, swarm, skill_manage, web search, memory, ...).
-    for profile in ["acp", "ACP", "full", ""] {
-        let cfg = ToolConfig {
-            profile: profile.to_string(),
-            ..ToolConfig::default()
-        };
-        let selection = cfg.selection();
-        assert!(
-            selection.allowed_tools.is_none(),
-            "profile {profile:?} must not be an allow-list"
-        );
-        assert!(selection.disabled_tools.is_empty());
-    }
-}
-
-#[test]
-fn tool_config_acp_profile_still_honors_explicit_lists() {
-    let cfg = ToolConfig {
-        profile: "acp".to_string(),
-        disabled: vec!["swarm".to_string()],
-        ..ToolConfig::default()
-    };
-    let selection = cfg.selection();
-    assert!(selection.allowed_tools.is_none());
-    assert!(selection.disabled_tools.contains("swarm"));
-}
-
-#[test]
-fn acp_config_defaults_to_standard_profile_and_full_tools() {
-    let cfg = Config::default();
-    assert_eq!(cfg.acp.profile, "standard");
-    assert_eq!(cfg.acp.tool_profile, "full");
-}
-
-#[test]
-fn tool_config_minimal_profile_allows_core_coding_tools() {
-    let cfg = ToolConfig {
-        profile: "minimal".to_string(),
-        ..ToolConfig::default()
-    };
-    let allowed = cfg
-        .allowed_tools()
-        .expect("minimal profile is an allow-list");
-
-    assert!(allowed.contains("bash"));
-    assert!(allowed.contains("read"));
-    assert!(allowed.contains("write"));
-    assert!(allowed.contains("apply_patch"));
-    assert!(allowed.contains("agentgrep"));
-    assert!(!allowed.contains("browser"));
-    assert!(allowed.contains("edit"));
-    assert!(!allowed.contains("replace"));
-    assert!(!allowed.contains("swarm"));
-}
-
-#[test]
-fn tool_config_explicit_enabled_and_disabled_lists_compose() {
-    let cfg = ToolConfig {
-        enabled: vec![
-            "shell".to_string(),
-            "read_file".to_string(),
-            "browser".to_string(),
-        ],
-        disabled: vec!["browser".to_string()],
-        ..ToolConfig::default()
-    };
-    let selection = cfg.selection();
-    let allowed = selection
-        .allowed_tools
-        .expect("explicit enabled is an allow-list");
-
-    assert!(allowed.contains("bash"));
-    assert!(allowed.contains("read"));
-    assert!(!allowed.contains("shell"));
-    assert!(!allowed.contains("read_file"));
-    assert!(!allowed.contains("browser"));
-    assert!(selection.disabled_tools.contains("browser"));
-}
-
-#[test]
-fn tool_config_none_profile_disables_all_tools() {
-    let cfg = ToolConfig {
-        profile: "none".to_string(),
-        ..ToolConfig::default()
-    };
-    assert!(
-        cfg.allowed_tools()
-            .expect("none profile is empty")
-            .is_empty()
-    );
-}
-
-#[test]
-fn tool_config_disabled_only_keeps_full_profile_with_deny_list() {
-    let cfg = ToolConfig {
-        disabled: vec!["browser".to_string(), "swarm".to_string()],
-        ..ToolConfig::default()
-    };
-    let selection = cfg.selection();
-
-    assert!(selection.allowed_tools.is_none());
-    assert!(selection.disabled_tools.contains("browser"));
-    assert!(selection.disabled_tools.contains("swarm"));
-    assert!(!selection.disabled_tools.contains("gmail"));
-}
+#[path = "config_tests/tools.rs"]
+mod tools;
 
 #[test]
 fn test_generated_default_config_has_expected_user_defaults() {
@@ -764,8 +393,12 @@ fn test_generated_default_config_has_expected_user_defaults() {
     let content = std::fs::read_to_string(path).expect("read default config file");
 
     assert!(
-        content.contains("openai_reasoning_effort = \"low\""),
-        "generated default config should use low OpenAI reasoning effort"
+        toml::from_str::<Config>(&content)
+            .unwrap()
+            .provider
+            .openai_reasoning_effort
+            .is_none(),
+        "generated config must not override per-model defaults"
     );
     assert!(
         content.contains("openai_service_tier = \"priority\""),
@@ -1314,76 +947,6 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
 }
 
 #[test]
-fn migrate_legacy_swarm_spawn_mode_flips_visible_to_inline_once() {
-    let _guard = crate::storage::lock_test_env();
-    let prev_home = jcode_env::var_os("JCODE_HOME");
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", dir.path());
-
-    let config_path = dir.path().join("config.toml");
-    let original = "[display]\ncentered = true\n\n[agents]\nswarm_spawn_mode = \"visible\"\nswarm_max_concurrent_agents = 32\n";
-    std::fs::write(&config_path, original).expect("write config");
-
-    assert!(
-        Config::migrate_legacy_swarm_spawn_mode_once(),
-        "migration should rewrite a legacy visible spawn mode"
-    );
-    let migrated = std::fs::read_to_string(&config_path).expect("read config");
-    assert!(
-        migrated.contains("swarm_spawn_mode = \"inline\""),
-        "spawn mode should be flipped to inline: {migrated}"
-    );
-    // The rest of the file is untouched.
-    assert!(migrated.contains("centered = true"));
-    assert!(migrated.contains("swarm_max_concurrent_agents = 32"));
-    let parsed: Config = toml::from_str(&migrated).expect("migrated config parses");
-    assert_eq!(parsed.agents.swarm_spawn_mode, SwarmSpawnMode::Inline);
-
-    // Marker written: a later explicit "visible" survives future launches.
-    std::fs::write(&config_path, "[agents]\nswarm_spawn_mode = \"visible\"\n")
-        .expect("write config");
-    assert!(
-        !Config::migrate_legacy_swarm_spawn_mode_once(),
-        "migration must run at most once"
-    );
-    let content = std::fs::read_to_string(&config_path).expect("read config");
-    assert!(content.contains("swarm_spawn_mode = \"visible\""));
-
-    restore_env_var("JCODE_HOME", prev_home);
-}
-
-#[test]
-fn migrate_legacy_swarm_spawn_mode_noops_without_visible_value() {
-    let _guard = crate::storage::lock_test_env();
-    let prev_home = jcode_env::var_os("JCODE_HOME");
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", dir.path());
-
-    // No config file at all: no migration, but the marker is written.
-    assert!(!Config::migrate_legacy_swarm_spawn_mode_once());
-    assert!(
-        dir.path()
-            .join("migrations")
-            .join("swarm-spawn-mode-inline")
-            .exists(),
-        "marker should be written even when there is nothing to migrate"
-    );
-
-    // Explicit non-visible values are never rewritten (marker already set,
-    // but check the matcher too with a fresh home).
-    let dir2 = tempfile::TempDir::new().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", dir2.path());
-    let config_path = dir2.path().join("config.toml");
-    std::fs::write(&config_path, "[agents]\nswarm_spawn_mode = \"headless\"\n")
-        .expect("write config");
-    assert!(!Config::migrate_legacy_swarm_spawn_mode_once());
-    let content = std::fs::read_to_string(&config_path).expect("read config");
-    assert!(content.contains("swarm_spawn_mode = \"headless\""));
-
-    restore_env_var("JCODE_HOME", prev_home);
-}
-
-#[test]
 fn migrate_idle_animation_off_flips_true_to_false_once() {
     let _guard = crate::storage::lock_test_env();
     let prev_home = jcode_env::var_os("JCODE_HOME");
@@ -1462,66 +1025,6 @@ fn config_reload_generation_increments_on_cache_invalidation() {
         after > before,
         "invalidate_config_cache must bump the reload generation ({before} -> {after})"
     );
-}
-
-#[test]
-fn swarm_root_effort_config_defaults_and_validation() {
-    let defaults = Config::default();
-    assert_eq!(defaults.agents.root_effort_for_swarm(), "low");
-    let cfg: Config =
-        toml::from_str("[agents]\nswarm_root_effort = ' High '\nswarm_effort = 'medium'\n")
-            .unwrap();
-    assert_eq!(cfg.agents.root_effort_for_swarm(), "high");
-    assert_eq!(cfg.agents.swarm_effort.as_deref(), Some("medium"));
-    assert!(cfg.display_string().contains("Swarm root effort: high"));
-    assert!(!cfg.display_string().contains("Deep swarm"));
-    let serialized = toml::to_string(&cfg).unwrap();
-    let round_trip: Config = toml::from_str(&serialized).unwrap();
-    assert_eq!(round_trip.agents.root_effort_for_swarm(), "high");
-
-    for level in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
-        let cfg: Config =
-            toml::from_str(&format!("[agents]\nswarm_root_effort = '{level}'")).unwrap();
-        assert_eq!(cfg.agents.root_effort_for_swarm(), level);
-    }
-    for invalid in ["", "swarm", "swarm-deep", "turbo"] {
-        let cfg: Config = toml::from_str(&format!(
-            "[agents]\nswarm_root_effort = '{invalid}'\nswarm_effort = 'low'"
-        ))
-        .unwrap();
-        assert_eq!(cfg.agents.root_effort_for_swarm(), "low");
-        assert_eq!(cfg.agents.swarm_effort.as_deref(), Some("low"));
-    }
-    // Legacy configs that still set the removed deep key keep parsing.
-    let legacy: Config = toml::from_str("[agents]\nswarm_deep_root_effort = 'high'\n").unwrap();
-    assert_eq!(legacy.agents.root_effort_for_swarm(), "low");
-}
-
-#[test]
-fn swarm_root_effort_env_overrides_and_shared_resolution() {
-    let _guard = crate::storage::lock_test_env();
-    let key = "JCODE_SWARM_ROOT_EFFORT";
-    let previous = jcode_env::var_os(key);
-    let fingerprint = config_env_fingerprint();
-    crate::env::set_var(key, "high");
-    assert_ne!(config_env_fingerprint(), fingerprint);
-    let mut cfg = Config::default();
-    cfg.apply_env_overrides();
-    assert_eq!(cfg.agents.root_effort_for_swarm(), "high");
-    assert_eq!(crate::prompt::swarm_root_reasoning_effort("low"), None);
-    assert_eq!(
-        crate::prompt::swarm_root_reasoning_effort("swarm-deep"),
-        None
-    );
-    crate::env::set_var(key, "none");
-    assert_eq!(
-        crate::prompt::swarm_root_reasoning_effort("swarm"),
-        Some("none")
-    );
-    crate::env::set_var(key, " ");
-    cfg.apply_env_overrides();
-    assert_eq!(cfg.agents.swarm_root_effort, None);
-    restore_env_var(key, previous);
 }
 
 #[test]
@@ -1630,45 +1133,6 @@ fn removed_overscroll_status_key_still_loads_config() {
     .expect("legacy key must not break config");
     assert!(config.display.centered);
     assert_eq!(config.display.usage_display, "used");
-}
-#[test]
-fn tool_auto_background_timeout_configuration() {
-    assert_eq!(ToolConfig::default().auto_background_timeout_ms, 3_000);
-    for contents in ["", "[tools]\n"] {
-        let config: Config = toml::from_str(contents).unwrap();
-        assert_eq!(config.tools.auto_background_timeout_ms, 3_000);
-    }
-    for timeout in [0_u64, 1, 1250, 60_000, u64::MAX / 2] {
-        let config: Config = toml::from_str(&format!(
-            "[tools]\nauto_background_timeout_ms = {timeout}\n"
-        ))
-        .unwrap();
-        assert_eq!(config.tools.auto_background_timeout_ms, timeout);
-        let roundtrip: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
-        assert_eq!(roundtrip.tools.auto_background_timeout_ms, timeout);
-    }
-    for invalid in ["-1", "1.5", "\"3000\"", "true"] {
-        assert!(
-            toml::from_str::<Config>(&format!(
-                "[tools]\nauto_background_timeout_ms = {invalid}\n"
-            ))
-            .is_err()
-        );
-    }
-}
-#[test]
-fn browser_handoff_defaults_off_and_roundtrips() {
-    for contents in ["", "[tools]\n"] {
-        let config: Config = toml::from_str(contents).unwrap();
-        assert!(!config.tools.browser_handoff);
-    }
-    for enabled in [false, true] {
-        let config: Config =
-            toml::from_str(&format!("[tools]\nbrowser_handoff = {enabled}\n")).unwrap();
-        assert_eq!(config.tools.browser_handoff, enabled);
-        let restored: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
-        assert_eq!(restored.tools.browser_handoff, enabled);
-    }
 }
 
 #[path = "config_tests_additional_tests.rs"]
