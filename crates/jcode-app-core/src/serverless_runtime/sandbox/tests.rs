@@ -1,5 +1,6 @@
 use super::*;
 
+mod continuity;
 mod devices;
 mod native;
 use crate::message::{Message, StreamEvent, ToolDefinition};

@@ -111,6 +111,8 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
     use crate::{agent::Agent, message::Role, protocol::ServerEvent, tool::Registry};
     use jcode_provider_core::ResolvedCredential;
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    // The legacy fixture below has a bare test grant, not a desktop tenant.
+    let _provider = jcode_env::EnvVarGuard::remove(SERVERLESS_PROVIDER_ENV);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let provider = Arc::new(ServerlessGatewayProvider {
         inference: None,
@@ -433,6 +435,7 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
         execution.set_session_id(session);
         let (progress, _events) = live_relay::progress_channel();
         let native = NativeTurn {
+            local_input: None,
             execution: &execution,
             generation: execution.generation(),
             grant_lifecycle: Some(&lifecycle),

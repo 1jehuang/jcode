@@ -2330,6 +2330,11 @@ pub(super) async fn handle_client(
 
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
+                    if command == "acknowledge_turn" {
+                        anyhow::ensure!(supports_turn_identity && current_client_instance_id.is_some() && !client_is_processing,
+                            "Use the original idle desktop window to acknowledge the tool outcome.");
+                        return super::client_session::acknowledge_hosted_turn(&agent, &client_session_id, &args).await;
+                    }
                     let loop_busy = super::runtime_ssh_loops::handles(&command)
                         && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id));
                     if let Some(result) = super::runtime_ssh_loops::control_for_turn(&client_session_id, &command, &args, loop_busy)? {

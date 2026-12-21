@@ -246,7 +246,11 @@ impl Agent {
     }
 
     pub(crate) fn claim_server_turn(&self) -> Result<TurnLease> {
-        self.turn_ownership.claim()
+        let hosted =
+            crate::serverless_client::continuity::admit(&self.session, self.provider.name())?;
+        let mut lease = self.turn_ownership.claim()?;
+        lease.hosted = hosted;
+        Ok(lease)
     }
 
     pub(crate) fn validate_server_turn(&self, lease: &TurnLease) -> Result<()> {

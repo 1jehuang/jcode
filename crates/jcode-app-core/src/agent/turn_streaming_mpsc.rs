@@ -273,16 +273,21 @@ impl Agent {
             drop(ephemeral_signature_messages);
             let mut usage = AttemptUsage::for_agent(self);
             let mut keepalive = stream_keepalive_ticker();
+            let hosted = crate::serverless_client::continuity::Tracking::new(
+                &self.session,
+                provider.name(),
+                lease.hosted.as_ref(),
+            )?;
             let mut stream = {
                 provider.set_session_id(&self.session.id);
                 provider.set_soft_interrupt_queue(self.soft_interrupt_queue());
-                let mut complete_future = std::pin::pin!(provider.complete_split(
+                let mut complete_future = std::pin::pin!(hosted.bind(provider.complete_split(
                     send_messages,
                     &tools,
                     &split_prompt.static_part,
                     &split_prompt.dynamic_part,
                     resume_session_id.as_deref(),
-                ));
+                )));
                 loop {
                     tokio::select! {
                         _ = keepalive.tick() => {
@@ -1360,11 +1365,13 @@ impl Agent {
                 content_blocks.push(tc.to_tool_use_block());
             }
 
+            let hosted_reply = hosted.reply_id(&self.session)?;
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
                 let token_usage = self.stored_token_usage(&usage, api_elapsed);
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
+                let message_id = hosted.bind_reply(&mut self.session, message_id, hosted_reply);
                 self.push_embedding_snapshot_if_semantic(&text_content);
                 self.session.save()?;
                 self.record_model_turn_usage(&usage_turn_id);
@@ -1373,6 +1380,7 @@ impl Agent {
                 self.session.record_omitted_response()?;
                 None
             };
+            hosted.delivered(&self.session);
 
             if let Some((encrypted_content, compacted_count, native_pre_tokens, native_trigger)) =
                 openai_native_compaction.take()

@@ -29,6 +29,10 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::SessionAgents;
 
+#[path = "hosted_reopen.rs"]
+mod hosted_reopen;
+pub(super) use hosted_reopen::acknowledge_hosted_turn;
+
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
@@ -1538,6 +1542,7 @@ pub(super) async fn handle_resume_session(
 
         switch_client_session(client_session_id, client_connection_id, &session_id);
 
+        let hosted = hosted_reopen::Reopen::start(live_target_agent, false).await;
         send_resume_todos(&session_id, writer).await?;
         handle_get_history(
             id,
@@ -1558,6 +1563,13 @@ pub(super) async fn handle_resume_session(
             history_base,
         )
         .await?;
+        hosted.after_history(
+            &session_id,
+            live_target_agent,
+            sessions,
+            swarm_members,
+            client_event_tx,
+        );
         let _ = client_event_tx.send(ServerEvent::Done { id });
         // Resolve project-local MCP config against the resumed session's
         // working dir, not the server process cwd (issue #420).
@@ -2001,6 +2013,7 @@ pub(super) async fn handle_resume_session(
                 ));
             }
             let pre_history_ms = resume_start.elapsed().as_millis();
+            let hosted = hosted_reopen::Reopen::start(agent, was_interrupted).await;
             let history_result = async {
                 send_resume_todos(&session_id, writer).await?;
                 handle_get_history(
@@ -2032,6 +2045,7 @@ pub(super) async fn handle_resume_session(
                 super::run_blocking_io(|| guard.persist_restored_session());
             });
             history_result?;
+            hosted.after_history(&session_id, agent, sessions, swarm_members, client_event_tx);
             let history_sent_ms = resume_start.elapsed().as_millis();
             let _ = client_event_tx.send(ServerEvent::Done { id });
             // Re-send the swarm plan AFTER the History payload: the client

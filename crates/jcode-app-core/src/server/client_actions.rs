@@ -941,6 +941,12 @@ mod tests;
 /// model-visible message is a user/tool turn the assistant never answered
 /// (e.g. the turn errored or the process was interrupted mid-generation).
 fn live_session_owes_continuation(agent: &Agent) -> bool {
+    // A local interruption does not permit a second hosted model turn.
+    if agent.session_for_history().has_serverless_route()
+        || agent.provider_handle().name() == "serverless"
+    {
+        return false;
+    }
     // Never continue an empty/fresh session.
     if agent.visible_conversation_message_count() == 0 {
         return false;
