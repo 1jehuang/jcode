@@ -79,7 +79,7 @@ async fn byok_openai_retries_pre_header_503_on_same_account() {
 pub(super) fn openai_overload_after(frames: impl IntoIterator<Item = serde_json::Value>) -> String {
     let error = serde_json::json!({"type":"error", "error":{
         "type":"service_unavailable_error", "code":"server_is_overloaded",
-        "message":"Our servers are currently overloaded. Please try again later."
+        "message":"Our servers are currently overloaded. Upstream connection reset."
     }});
     frames
         .into_iter()
@@ -179,6 +179,41 @@ async fn byok_openai_overload_retries_after_reasoning_start_with_prior_tool_hist
 }
 
 #[tokio::test]
+async fn byok_openai_overload_keeps_one_retry_budget_and_one_login() -> Result<()> {
+    // A duration in the provider diagnostic is not an HTTP authentication error.
+    let error = serde_json::json!({"type":"response.failed", "response":{"error":{
+        "type":"server_error", "code":"server_is_overloaded", "retry_after":0,
+        "message":"Upstream connection reset after 401ms [server_is_overloaded]"
+    }}});
+    let attempt = (PRIMARY_SECRET, 200, format!("data: {error}\n\n"));
+    let routing = ("get /v1/vault/routing ", 200, openai_routing_response());
+    let (provider, server) = openai_mock(vec![
+        routing.clone(),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        attempt.clone(),
+        attempt.clone(),
+        attempt,
+        routing,
+    ])
+    .await;
+    let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        crate::network_retry::HOSTED_RETRIES_EXHAUSTED
+    );
+    assert!(format!("{error:#}").contains("401ms"));
+    assert!(!byok_error_should_rotate(&error));
+    assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+    provider.fetch_routing().await?;
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_openai_overload_never_replays_visible_summary_text_or_tool_start() -> Result<()> {
     use futures::StreamExt;
     use serde_json::json;
@@ -242,6 +277,12 @@ async fn byok_openai_overload_never_replays_visible_summary_text_or_tool_start()
             other => panic!("expected overload after {expected}, got {other:?}"),
         };
         assert!(error.contains("server_is_overloaded"), "{error}");
+        // The outer agent must not undo the provider's post-output boundary.
+        assert!(error.contains("connection reset"), "{error}");
+        assert!(
+            crate::network_retry::classify_message(&error).is_none(),
+            "{error}"
+        );
         assert!(stream.next().await.is_none());
         provider.fetch_routing().await?;
         server.await?;
@@ -341,7 +382,7 @@ async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
     let body = format!(
         "event: content_block_delta\ndata: {}\n\nevent: error\ndata: {}\n\n",
         serde_json::json!({"index":0,"delta":{"type":"text_delta","text":"partial output"}}),
-        serde_json::json!({"type":"overloaded_error","message":format!("429 overloaded {PRIMARY_SECRET} {TEST_GRANT}")}),
+        serde_json::json!({"type":"overloaded_error","message":format!("429 overloaded connection reset {PRIMARY_SECRET} {TEST_GRANT}")}),
     );
     let (provider, server) = byok_mock(vec![
         ("get /v1/vault/routing ", 200, routing_response()),
@@ -364,7 +405,11 @@ async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
             .count(),
         1
     );
-    assert!(events.iter().any(Result::is_err));
+    let error = events.iter().find_map(|e| e.as_ref().err()).unwrap();
+    assert!(
+        crate::network_retry::classify_network_interruption(error.as_ref()).is_none(),
+        "{error}"
+    );
     assert!(
         !events
             .iter()
