@@ -614,7 +614,6 @@ async fn aborting_serverless_terminal_bootstrap_drops_the_exchange() {
     assert!(tokio::time::timeout(limit, dropped).await.unwrap().is_err());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn serverless_api_startup_waits_for_owned_daemon() {
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -629,7 +628,6 @@ async fn serverless_api_startup_waits_for_owned_daemon() {
     assert!(ready.load(std::sync::atomic::Ordering::SeqCst));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn serverless_api_startup_propagates_exchange_and_spawn_errors() {
     for message in ["grant exchange failed", "owned daemon startup failed"] {
@@ -640,7 +638,6 @@ async fn serverless_api_startup_propagates_exchange_and_spawn_errors() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn serverless_api_requires_existing_daemon_instead_of_local_fallback() {
     for ready in [true, false] {
@@ -659,7 +656,6 @@ async fn serverless_api_requires_existing_daemon_instead_of_local_fallback() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn local_api_still_starts_its_daemon() {
     let error = prepare_api_daemon(
@@ -672,7 +668,6 @@ async fn local_api_still_starts_its_daemon() {
     assert_eq!(error.to_string(), "local spawn called");
 }
 
-#[cfg(unix)]
 #[inline(never)]
 fn parse_serverless_mobile_guard(argv: &[&str]) -> Result<(bool, bool, bool), clap::Error> {
     let argv: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
@@ -695,7 +690,6 @@ fn parse_serverless_mobile_guard(argv: &[&str]) -> Result<(bool, bool, bool), cl
         .unwrap()
 }
 
-#[cfg(unix)]
 #[test]
 fn serverless_mobile_guard_accepts_exact_production_launcher() {
     for command in ["api", "api-bridge"] {
@@ -713,7 +707,6 @@ fn serverless_mobile_guard_accepts_exact_production_launcher() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn serverless_mobile_guard_rejects_local_api_launch() {
     let (serverless, _, required) =
@@ -724,7 +717,6 @@ fn serverless_mobile_guard_rejects_local_api_launch() {
     assert!(validate_serverless_context_guard(false, false).is_ok());
 }
 
-#[cfg(unix)]
 #[test]
 fn serverless_mobile_guard_is_discoverable_without_starting_runtime() {
     let help =

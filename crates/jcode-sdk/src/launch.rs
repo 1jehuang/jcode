@@ -471,17 +471,16 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
 }
 
 /// Whether the `jcode` CLI on this platform has the `api-bridge` subcommand.
-/// It is compiled for Unix only, so elsewhere `jcode api-bridge` exits on an
-/// unknown subcommand and no API socket ever appears.
-const CLI_SERVES_API_BRIDGE: bool = cfg!(unix);
+/// Both Unix and Windows builds include it; Windows listens on a named pipe.
+const CLI_SERVES_API_BRIDGE: bool = true;
 
 /// Keep the bridge aligned with the selected runtime. An old standalone left
 /// beside Desktop must not silently disable newer routing and identity support.
 /// Standalone-only bundles remain supported when no CLI companion was selected.
 ///
-/// Where the CLI cannot serve the bridge (Windows), the packaged standalone is
-/// the only bridge there is, so it wins whenever it exists. Preferring the CLI
-/// there left Desktop waiting for a socket that nothing was going to create.
+/// Older CLI builds without the subcommand still fall back to a packaged
+/// standalone bridge whenever it exists, so Desktop does not wait for a socket
+/// that nothing is going to create.
 fn shared_bridge_launch<'a>(
     jcode: &'a Path,
     standalone: &'a Path,
@@ -787,6 +786,11 @@ mod executable_tests {
             shared_bridge_launch(&runtime, &standalone, false, true),
             (runtime.as_path(), &["api-bridge"][..])
         );
+    }
+
+    #[test]
+    fn cli_binary_serves_api_bridge_on_every_platform() {
+        assert!(CLI_SERVES_API_BRIDGE);
     }
 
     /// Regression: Desktop 0.6.6-beta.12 on Windows launched `jcode.exe
