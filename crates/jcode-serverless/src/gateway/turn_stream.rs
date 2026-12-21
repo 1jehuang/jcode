@@ -249,7 +249,7 @@ impl Emitter {
         }
         if stream.write_all(bytes).await.is_err() || stream.flush().await.is_err() {
             self.dead = true;
-            self.progress.snapshot().delivery_lost = true;
+            self.progress.response_failed();
         }
     }
 }
@@ -378,6 +378,8 @@ mod tests {
 
     #[tokio::test]
     async fn failed_stream_write_marks_only_local_delivery_state() {
+        use crate::gateway::LiveTurnProgress;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let _reader = TcpStream::connect(listener.local_addr().unwrap())
             .await
@@ -385,8 +387,19 @@ mod tests {
         let (mut stream, _) = listener.accept().await.unwrap();
         let p = Arc::new(LiveProgress::default());
         let mut emitter = Emitter::new(p.clone());
+        let losses = Arc::new(AtomicUsize::new(0));
+        with_live_progress(p.clone(), async {
+            let lost = losses.clone();
+            LiveTurnProgress::on_delivery_loss(move || {
+                lost.fetch_add(1, Ordering::SeqCst);
+            });
+        })
+        .await;
+        assert_eq!(losses.load(Ordering::SeqCst), 0);
         stream.shutdown().await.unwrap();
         emitter.write(&mut stream, b": keepalive\n\n").await;
+        emitter.write(&mut stream, b": keepalive\n\n").await;
+        assert_eq!(losses.load(Ordering::SeqCst), 1);
         let progress = p.snapshot();
         assert!(progress.delivery_lost);
         assert!(!progress.observed_work());
@@ -394,6 +407,23 @@ mod tests {
             serde_json::to_value(&*progress).unwrap(),
             serde_json::json!({"seq": 0})
         );
+    }
+
+    #[tokio::test]
+    async fn failed_initial_flush_is_visible_to_a_late_executor() {
+        let p = Arc::new(LiveProgress::default());
+        p.response_failed();
+        let progress = Arc::downgrade(&p);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        with_live_progress(p.clone(), async {
+            crate::gateway::LiveTurnProgress::on_delivery_loss(move || {
+                let lost = progress.upgrade().unwrap().snapshot().delivery_lost;
+                tx.send(lost).unwrap();
+            });
+        })
+        .await;
+        assert!(rx.try_recv().unwrap());
+        assert!(!p.snapshot().observed_work());
     }
 
     #[tokio::test]
