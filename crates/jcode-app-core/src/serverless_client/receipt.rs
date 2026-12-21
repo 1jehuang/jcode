@@ -39,8 +39,17 @@ enum Lookup {
     Finished(Receipt),
 }
 
-async fn read_result(request: reqwest::RequestBuilder) -> Result<Lookup> {
+async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) -> Result<Lookup> {
+    // A long tool call or network outage can outlast the submission grant.
+    // Renew only the GET via the original tenant and provider's read-only
+    // exchange. The reverse socket stays pinned to its original attachment.
+    let grant = match turn.native.and_then(|native| native.grant_lifecycle) {
+        Some(lifecycle) => lifecycle.grant(&turn.request.provider).await?,
+        None => turn.grant.to_owned(),
+    };
+    turn.check_cancelled()?;
     let response = request
+        .header(GRANT_HEADER, grant)
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await?
@@ -64,12 +73,24 @@ async fn read_result(request: reqwest::RequestBuilder) -> Result<Lookup> {
     }
 }
 
+fn lookup_transport_failure(error: &anyhow::Error) -> bool {
+    if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+        return !http.is_builder() && http.status().is_none();
+    }
+    // The grant cache retains only this typed signal for offline renewal.
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotConnected)
+}
+
 fn retryable_get(error: &anyhow::Error) -> bool {
     // Only failures of this read are safe to retry, including a severed body.
     // A protocol or identity mismatch is not a transient delivery failure.
-    error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
-        !e.is_builder() && e.status().is_none_or(|status| status.is_server_error())
-    })
+    lookup_transport_failure(error)
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .and_then(reqwest::Error::status)
+            .is_some_and(|status| status.is_server_error())
 }
 
 async fn notify(progress: Option<&ProgressSender>, phase: ConnectionPhase, detail: &'static str) {
@@ -178,9 +199,9 @@ impl Submission<'_> {
         loop {
             self.check_cancelled()?;
             let result = read_result(
+                self,
                 client
                     .get(&url)
-                    .header(GRANT_HEADER, self.grant)
                     .header(SERVING_MODEL_HEADER, "1")
                     .header(SESSION_API_COST_HEADER, "1")
                     .header(RESPONSE_USAGE_HEADER, "1"),
@@ -237,11 +258,7 @@ impl Submission<'_> {
                 }
                 Err(error) if retryable_get(&error) => {
                     connected = false;
-                    if error
-                        .downcast_ref::<reqwest::Error>()
-                        .is_some_and(|e| e.status().is_none())
-                        && wait_if_offline(progress).await
-                    {
+                    if lookup_transport_failure(&error) && wait_if_offline(progress).await {
                         misses = 0;
                         continue;
                     }
