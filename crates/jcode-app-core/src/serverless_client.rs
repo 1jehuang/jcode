@@ -19,6 +19,7 @@ use std::time::Duration;
 mod cancellation;
 pub mod client_view;
 pub(crate) mod continuity;
+pub use continuity::notice::known_reopen_status;
 pub use continuity::{unknown_turn_code, unknown_turn_warning, verified_history_refresh};
 pub mod conversation;
 mod credential_lifecycle;

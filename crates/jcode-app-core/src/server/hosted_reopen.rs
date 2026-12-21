@@ -2,11 +2,10 @@
 //! daemon turn already has a receipt reader: never wait behind its agent lock,
 //! replace its worker, or start a competing observer.
 use super::*;
-use crate::serverless_client::continuity::{Outcome, Recovery, Warning};
-
-const PENDING: &str = "The original serverless turn is still running. Checking its result without resending anything.";
-const VERIFY: &str = "The serverless result could not be confirmed. Nothing was resent. Check the original workspace and any tool effects before repeating work.";
-const RECOVERED: &str = "Restored confirmed serverless replies in this chat. Nothing was resent.";
+use crate::serverless_client::continuity::{
+    Outcome, Recovery, Warning,
+    notice::{CHECKING, IDLE, VERIFY, describe},
+};
 
 pub(in crate::server) async fn acknowledge_hosted_turn(
     agent: &Arc<Mutex<Agent>>,
@@ -46,7 +45,7 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
     })
     .map_err(|_| anyhow::anyhow!(DENIED))?;
     Ok((
-        serde_json::Value::Null,
+        serde_json::json!({"acknowledged": true}),
         "Acknowledged. You can send a new message. Nothing was verified, undone or replayed."
             .into(),
     ))
@@ -68,24 +67,6 @@ fn notice(message: &'static str, channel: Option<String>) -> ServerEvent {
             tldr: None,
         },
         message: message.into(),
-    }
-}
-
-fn describe(outcome: &Outcome) -> Option<&'static str> {
-    match outcome.warning {
-        Some(Warning::Failed) => Some(
-            "The original serverless turn failed. Nothing was resent. Check any tool effects before sending a new message.",
-        ),
-        Some(Warning::Interrupted) => Some(
-            "The serverless turn was interrupted. Its result is not confirmed. Nothing was resent.",
-        ),
-        Some(Warning::Unknown) => Some(
-            "A tool's outcome is unknown. Check its effects in the original workspace before continuing.",
-        ),
-        Some(Warning::Unverified) => Some(VERIFY),
-        None if outcome.active => Some(PENDING),
-        None if outcome.changed => Some(RECOVERED),
-        None => None,
     }
 }
 
@@ -141,7 +122,7 @@ impl Reopen {
             _ => {
                 return Self {
                     watch: Some(recovery),
-                    notice: Some("Checking the original serverless turn. Nothing was resent."),
+                    notice: Some(CHECKING),
                 };
             }
         };
@@ -234,14 +215,11 @@ impl Reopen {
                 if outcome.changed || !outcome.active {
                     // Only ask connected viewers to reload their own history.
                     // Never send a late snapshot on a now-unrelated socket.
-                    let channel = outcome
-                        .changed
+                    let channel = (outcome.changed || outcome.warning == Some(Warning::Unknown))
                         .then(|| recovery.refresh_witness())
                         .flatten()
                         .map(|token| format!("hosted-history/{session}/{token}"));
-                    let text = describe(&outcome).unwrap_or(
-                        "The original serverless turn is no longer active. Nothing was resent.",
-                    );
+                    let text = describe(&outcome).unwrap_or(IDLE);
                     let channel = channel.or_else(|| Some(format!("hosted-status/{session}")));
                     fanout_live_client_event(&members, &session, notice(text, channel)).await;
                 }

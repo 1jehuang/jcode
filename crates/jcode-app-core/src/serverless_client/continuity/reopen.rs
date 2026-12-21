@@ -298,6 +298,7 @@ impl Recovery {
     }
 
     pub(crate) async fn check(&self) -> Result<Check> {
+        ensure!(self.cursor.in_current_scope(&self.session), UNVERIFIED);
         let grant = self.credentials.grant(&self.provider).await?;
         let (status, bytes) = self.get("/continuity", &grant).await?;
         if status == StatusCode::OK {
@@ -360,6 +361,7 @@ impl Recovery {
         }
         ensure!(
             session.id == self.session
+                && self.cursor.in_current_scope(&self.session)
                 && session.has_serverless_route()
                 && writable(session)
                 && self.cursor == check.cursor
@@ -457,7 +459,12 @@ impl Recovery {
                     outcome.warning = Some(Warning::Unknown);
                     let code = match old {
                         Some(Fence::Unknown { code, .. }) => code.clone(),
-                        _ => uuid::Uuid::new_v4().simple().to_string()[..12].to_owned(),
+                        _ => {
+                            // A delayed terminal warning also needs a verified
+                            // refresh. The notification never carries its code.
+                            next.refresh = Some(uuid::Uuid::new_v4().to_string());
+                            uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+                        }
                     };
                     Some(Fence::Unknown { turn_id, code })
                 }
@@ -505,6 +512,7 @@ impl Recovery {
         }
         self.advance(Cursor {
             pending: None,
+            refresh: None,
             fence: Some(Fence::Acknowledged {
                 turn_id: turn_id.clone(),
             }),
