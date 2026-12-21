@@ -296,48 +296,12 @@ impl ByokTenantProvider {
         state.persist()
     }
 
-    async fn fetch_routing(&self) -> Result<Option<RoutingSnapshot>> {
-        let response = self
-            .client
-            .get(format!(
-                "{}/v1/vault/routing",
-                self.proxy_endpoint.trim_end_matches('/')
-            ))
-            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
-            .send()
-            .await
-            .map_err(|_| anyhow::anyhow!("auth proxy routing unavailable"))?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None); // Legacy proxy: primary only, never guess slots.
-        }
-        if !response.status().is_success() {
-            anyhow::bail!("auth proxy routing unavailable ({})", response.status());
-        }
-        response
-            .json()
-            .await
-            .map(Some)
-            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))
-    }
-
-    #[cfg(test)]
-    async fn fetch_secret_slot(
-        &self,
-        slot: &str,
-        revision: Option<u64>,
-    ) -> Result<TenantCredential> {
-        self.fetch_secret_slot_with(slot, revision, None, None)
-            .await
-    }
-
     async fn complete_on_snapshot(
         &self,
         snapshot: Option<&RoutingSnapshot>,
         exact: Option<exact_route::ExactRoute>,
         revision_pin: &mut Option<String>,
-        messages: &[crate::message::Message],
-        tools: &[crate::message::ToolDefinition],
-        system: &str,
+        request: &mut byok_request::Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
         let allow_model_fallback = exact
             .as_ref()
@@ -348,16 +312,6 @@ impl ByokTenantProvider {
                 && r.label.is_some()
                 && r.model == jcode_provider_core::DEFAULT_OPENAI_MODEL
         });
-        let model = exact
-            .as_ref()
-            .map(|route| route.model.clone())
-            .unwrap_or_else(|| self.model());
-        let request = byok_request::Completion {
-            model: &model,
-            messages,
-            tools,
-            system,
-        };
         let revision = snapshot.map(|snapshot| snapshot.routing_revision);
         let manifest = snapshot.and_then(|snapshot| snapshot.routing.as_ref());
         let automatic_source = if self
@@ -405,7 +359,7 @@ impl ByokTenantProvider {
             );
             *revision_pin = Some(route.account_key.clone());
             return self
-                .complete_single_route(route, revision, Some(exact), &request)
+                .complete_single_route(route, revision, Some(exact), request)
                 .await;
         }
         let candidates = automatic_candidates.or_else(|| {
@@ -432,7 +386,7 @@ impl ByokTenantProvider {
             anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
             if let Some(route) = primary.first() {
                 return self
-                    .complete_single_route(route, revision, None, &request)
+                    .complete_single_route(route, revision, None, request)
                     .await;
             }
             // Legacy snapshots have no stable identity for health or rotation.
@@ -444,7 +398,7 @@ impl ByokTenantProvider {
                 read.reserve(None)?;
                 secret
             };
-            let accepted = self.complete_with_secret(&secret, true, &request).await?;
+            let accepted = self.complete_with_secret(secret, true, request).await?;
             return Ok(turn_usage::observe(request.model, None, accepted));
         };
         // Pool consent depends on the named source or implicit primary,
@@ -461,6 +415,7 @@ impl ByokTenantProvider {
         // A concurrent upload may also reorder the preferred pool or add a
         // metered key. Revalidate consent on the new snapshot, but resume the
         // interrupted credential lookup only for its original identity.
+        let resuming = revision_pin.is_some();
         if let Some(key) = revision_pin.as_ref() {
             candidates.retain(|route| &route.account_key == key);
             anyhow::ensure!(!candidates.is_empty(), VaultRouteError::RevisionChanged);
@@ -484,7 +439,7 @@ impl ByokTenantProvider {
                 Err(error) => return Err(last_error.unwrap_or(error)),
             };
             match self
-                .complete_with_secret(&secret, allow_model_fallback, &request)
+                .complete_with_secret(secret, allow_model_fallback, request)
                 .await
             {
                 Ok(accepted) => {
@@ -497,11 +452,12 @@ impl ByokTenantProvider {
                         && automatic_source
                             .as_ref()
                             .is_some_and(|r| r.account_key == route.account_key)
-                        && !messages
+                        && !request
+                            .messages
                             .iter()
                             .any(|m| m.role == crate::message::Role::Assistant) =>
                 {
-                    return Err(byok_request::legacy_plan_offer(&route, messages));
+                    return Err(byok_request::legacy_plan_offer(&route, request.messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
                     let observed_at = routing::now_unix_ms();
@@ -509,6 +465,11 @@ impl ByokTenantProvider {
                     let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
                     state.mark_unavailable(&route, until, observed_at);
                     state.persist()?;
+                    // A changed manifest may have enrolled new billing identities.
+                    // Do not undo the revision pin by rebuilding its pool on error.
+                    if resuming {
+                        return Err(error);
+                    }
                     // Shared rank-aware rotation, never numeric slot guessing.
                     if let Some(manifest) = manifest {
                         let mut ordered: Vec<_> = manifest
@@ -520,17 +481,9 @@ impl ByokTenantProvider {
                         let ready = state.candidates_for_source(
                             manifest,
                             &self.provider_name,
-                            automatic_source
-                                .as_ref()
+                            source
                                 .map(|source| source.account_key.as_str())
-                                .unwrap_or_else(|| {
-                                    manifest
-                                        .routes
-                                        .iter()
-                                        .find(|route| route.slot == self.provider_name)
-                                        .map(|route| route.account_key.as_str())
-                                        .unwrap_or("")
-                                }),
+                                .unwrap_or(""),
                             routing::now_unix_ms(),
                         );
                         candidates = ordered
@@ -580,8 +533,19 @@ impl Provider for ByokTenantProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         // A tenant upload replaces the entire manifest. Re-resolve the stable
-        // identity, never the old slot, before the *next inference*. Nothing
-        // below catches an upstream error, an exposed stream or a tool result.
+        // identity, never the old slot. Keep the same inference and its one
+        // OAuth renewal budget across revisions, never an exposed stream.
+        let model = exact
+            .as_ref()
+            .map(|route| route.model.clone())
+            .unwrap_or_else(|| self.model());
+        let mut request = byok_request::Completion {
+            model: &model,
+            messages,
+            tools,
+            system,
+            rejected: None,
+        };
         let mut snapshot = self.fetch_routing().await?;
         let mut revision_pin = None;
         let mut revisions_left = 2;
@@ -592,9 +556,7 @@ impl Provider for ByokTenantProvider {
                     snapshot.as_ref(),
                     exact.clone(),
                     &mut revision_pin,
-                    messages,
-                    tools,
-                    system,
+                    &mut request,
                 )
                 .await
             {
@@ -610,6 +572,13 @@ impl Provider for ByokTenantProvider {
                 Some(VaultRouteError::RevisionChanged) if revisions_left > 0 => {
                     revisions_left -= 1;
                     false
+                }
+                // A rejected login is not a missing-account preflight. Do not
+                // request a relay upload or return the repostable Missing error.
+                Some(VaultRouteError::Missing | VaultRouteError::RenewalUnavailable)
+                    if request.rejected.is_some() =>
+                {
+                    return Err(VaultRouteError::RenewalUnavailable.into());
                 }
                 Some(VaultRouteError::RenewalUnavailable) => {
                     // The selected login still exists, so the ordinary missing-

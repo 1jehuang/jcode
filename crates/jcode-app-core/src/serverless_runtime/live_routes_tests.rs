@@ -209,7 +209,7 @@ async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<
     if !isolated_gateway_test("byok_gateway_renews_claude_in_place_before_first_inference")? {
         return Ok(());
     }
-    for repaired in [true, false] {
+    for (repaired, rejected_before_upload) in [(true, false), (false, false), (false, true)] {
         let storage = tempfile::tempdir()?;
         let mut fresh: Value = serde_json::from_str(&routing_response())?;
         fresh["routing_revision"] = 2.into();
@@ -217,19 +217,33 @@ async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<
         // selection must resume the interrupted lookup by stable identity.
         fresh["routing"]["routes"][0]["account_key"] = "claude:b".into();
         fresh["routing"]["routes"][1]["account_key"] = "claude:a".into();
-        let mut steps = vec![
-            ("get /v1/vault/routing ", 200, routing_response()),
-            (
-                "x-jcode-provider: anthropic\r\n",
-                503,
-                "credential refresh unavailable".into(),
-            ),
-            // Confirm this slot still belongs to the requested login, then
-            // simulate one poll before the client's sync is visible.
-            ("get /v1/vault/routing ", 200, routing_response()),
-            ("get /v1/vault/routing ", 200, routing_response()),
-            ("get /v1/vault/routing ", 200, fresh.to_string()),
-        ];
+        let mut steps = vec![("get /v1/vault/routing ", 200, routing_response())];
+        if rejected_before_upload {
+            // Another session reordered the vault during the first model call.
+            // A failed GET on the moved login must not ask for a new upload.
+            steps.extend([
+                ("get /v1/vault/credential |slot|anthropic", 200, credential(PRIMARY_SECRET)),
+                (PRIMARY_SECRET, 401, "token expired".into()),
+                (
+                    "post /v1/vault/credential/refresh |rejected|sk-primary-regression-secret|slot|anthropic",
+                    200,
+                    json!({"secret": ALTERNATE_SECRET, "routing_revision": 2}).to_string(),
+                ),
+            ]);
+        } else {
+            steps.extend([
+                (
+                    "x-jcode-provider: anthropic\r\n",
+                    503,
+                    "credential refresh unavailable".into(),
+                ),
+                // Confirm this slot still belongs to the requested login, then
+                // simulate one poll before the client's sync is visible.
+                ("get /v1/vault/routing ", 200, routing_response()),
+                ("get /v1/vault/routing ", 200, routing_response()),
+            ]);
+        }
+        steps.push(("get /v1/vault/routing ", 200, fresh.to_string()));
         if repaired {
             steps.extend([
                 (
@@ -301,8 +315,12 @@ async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<
             .iter()
             .filter(|e| e["vault_sync_requested"] == true)
             .collect();
-        assert_eq!(syncs.len(), 1, "{reply}");
-        assert_eq!(syncs[0]["committed"], true);
+        if rejected_before_upload {
+            assert!(syncs.is_empty(), "{reply}");
+        } else {
+            assert_eq!(syncs.len(), 1, "{reply}");
+            assert_eq!(syncs[0]["committed"], true);
+        }
         let end = events.last().unwrap();
         let body = end["body"].as_str().unwrap();
         if repaired {
@@ -312,12 +330,14 @@ async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<
             assert_eq!(result["response"], "continued");
         } else {
             assert_eq!(end["status"], "409 Conflict", "{reply}");
-            assert!(
-                body.contains("hosted turn not replayable") && body.contains("/login"),
-                "{body}"
-            );
+            assert!(body.contains("/login"), "{body}");
+            assert!(!body.contains(&VaultRouteError::Missing.to_string()));
+            if !rejected_before_upload {
+                assert!(body.contains("hosted turn not replayable"), "{body}");
+            }
         }
         assert!(!reply.contains(PRIMARY_SECRET));
+        assert!(!reply.contains(ALTERNATE_SECRET));
         server.await?;
     }
     Ok(())
