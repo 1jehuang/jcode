@@ -404,3 +404,42 @@ async fn pairing_retry_keeps_fresh_code_reusing_revoked_value() {
     assert!(reloaded.pending_codes.is_empty());
     assert_eq!(reloaded.failed_pairing_attempts, 0);
 }
+
+#[test]
+fn websocket_reload_preserves_unsaved_pairing_lockout() {
+    let _home = TestHome::new();
+    let mut registry = DeviceRegistry::default();
+    registry.generate_pairing_code();
+    let token = registry.pair_device(
+        "existing-device".to_string(),
+        "Existing Device".to_string(),
+        None,
+    );
+    let code = registry.generate_pairing_code();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..4 {
+        assert!(!registry.validate_code(wrong));
+    }
+
+    let path = crate::storage::jcode_dir()
+        .expect("temp jcode home")
+        .join("devices.json");
+    let saved = std::fs::read(&path).expect("read devices file");
+    std::fs::remove_file(&path).expect("remove devices file");
+    std::fs::create_dir(&path).expect("create blocking directory");
+    assert!(!registry.validate_code(wrong));
+    assert!(registry.unsaved_changes);
+    std::fs::remove_dir(&path).expect("remove blocking directory");
+    std::fs::write(&path, saved).expect("restore devices file");
+
+    // A paired device reconnecting through WebSocket reloads the shared
+    // registry. That reload must not discard the failed lockout write.
+    registry.reload_preserving_unsaved_lockout();
+    registry.touch_device(&token);
+
+    let reloaded = DeviceRegistry::load();
+    assert!(reloaded.pending_codes.is_empty());
+    assert_eq!(reloaded.failed_pairing_attempts, 0);
+    assert_eq!(reloaded.devices.len(), 1);
+    assert_eq!(reloaded.devices[0].id, "existing-device");
+}

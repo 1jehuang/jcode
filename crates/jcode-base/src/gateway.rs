@@ -199,7 +199,11 @@ async fn handle_ws_connection(
     {
         let mut reg = registry.write().await;
         // Reload from disk so the shared registry matches what we validated.
-        *reg = DeviceRegistry::load();
+        if reg.unsaved_changes {
+            reg.reload_preserving_unsaved_lockout();
+        } else {
+            *reg = DeviceRegistry::load();
+        }
         reg.touch_device(&token);
     }
 

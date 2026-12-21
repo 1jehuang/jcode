@@ -144,6 +144,25 @@ impl DeviceRegistry {
         }
     }
 
+    pub(crate) fn reload_preserving_unsaved_lockout(&mut self) {
+        let lockout = self.unsaved_pairing_lockout.take();
+        match Self::try_load() {
+            Ok(loaded) => {
+                let mut latest = loaded.unwrap_or_default();
+                if let Some(lockout) = lockout {
+                    latest.apply_unsaved_pairing_lockout(&lockout);
+                    latest.unsaved_pairing_lockout = Some(lockout);
+                }
+                latest.unsaved_changes = true;
+                *self = latest;
+            }
+            Err(_) => {
+                self.unsaved_changes = true;
+                self.unsaved_pairing_lockout = lockout;
+            }
+        }
+    }
+
     /// Generate a 6-digit pairing code, valid for 5 minutes
     pub fn generate_pairing_code(&mut self) -> String {
         use rand::Rng;
