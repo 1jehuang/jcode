@@ -518,8 +518,10 @@ pub fn set_usage_telemetry_enabled(enabled: bool) -> bool {
     };
     if enabled {
         #[cfg(not(test))]
-        if path.exists() || opt_out_forced_by_env() {
-            usage_outbox::clear_pending();
+        if (path.exists() || opt_out_forced_by_env()) && !usage_outbox::clear_pending() {
+            // A long delivery can outlast both bounded lock waits. Never
+            // re-enable replay until the opted-out backlog has been cleared.
+            return false;
         }
         match std::fs::remove_file(&path) {
             Ok(()) => true,
@@ -1088,7 +1090,7 @@ pub fn record_command_family(command: &str) {
 
 #[cfg(not(test))]
 fn post_payload(payload: serde_json::Value, timeout: Duration) -> bool {
-    if payload["event"] == "usage_report" && !is_enabled() {
+    if payload["event"] == "usage_report" && !usage_outbox::may_attempt(&payload) {
         return false;
     }
     // Spend delivery must survive an unrelated activity event tripping the
