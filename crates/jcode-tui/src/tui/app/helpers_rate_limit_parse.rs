@@ -229,6 +229,18 @@ mod rate_limit_parse_tests {
     }
 
     #[test]
+    fn retry_after_header_in_rate_limit_error_is_parsed() {
+        let err = "chat request failed\n  status: 429 Too Many Requests\n  headers: cf-ray: ray-abc, retry-after: 7, x-ratelimit-remaining: 0\n  response: {\"error\":{\"message\":\"Provider rate limited\"}}\nHint: the provider rate limited the request. Wait before trying again or switch models with /model.";
+        assert_eq!(parse_rate_limit_error(err), Some(Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn sse_rate_limit_payload_retry_after_seconds_is_parsed() {
+        let err = "Provider returned error\n  payload: {\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"provider_name\":\"Google\",\"retry_after_seconds\":12}},\"provider\":\"Google AI Studio\"}";
+        assert_eq!(parse_rate_limit_error(err), Some(Duration::from_secs(12)));
+    }
+
+    #[test]
     fn compact_unit_duration_and_model_name_digits_are_handled_correctly() {
         let compact = "429 Too Many Requests: Rate limit reached. Resets in 2h16m14s. \
                        {\"metadata\": {\"model\": \"gemini-4-neon-low\"}}";

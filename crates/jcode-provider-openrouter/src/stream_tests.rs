@@ -37,6 +37,29 @@ fn only_error_frames_promote_nested_terminal_causes() {
 }
 
 #[test]
+fn rate_limit_sse_error_keeps_full_payload_and_retry_after() {
+    let mut stream = test_stream();
+    let payload = r#"{"error":{"message":"Provider returned error","code":429,"metadata":{"provider_name":"Google","raw":"quota exceeded","retry_after_seconds":12}},"provider":"Google AI Studio"}"#;
+    stream.buffer = format!("data: {payload}\n\n");
+    let Some(StreamEvent::Error {
+        message,
+        retry_after_secs,
+    }) = stream.parse_next_event()
+    else {
+        panic!("expected a rate limit error event");
+    };
+    assert!(message.contains("Provider returned error"), "{message}");
+    assert!(message.contains("payload:"), "{message}");
+    assert!(
+        message.contains("\"provider_name\":\"Google\""),
+        "{message}"
+    );
+    assert!(message.contains("\"raw\":\"quota exceeded\""), "{message}");
+    assert!(message.contains("Google AI Studio"), "{message}");
+    assert_eq!(retry_after_secs, Some(12));
+}
+
+#[test]
 fn resolved_model_reports_actual_alias_target_once_per_attempt() {
     for _attempt in 0..2 {
         let mut stream = test_stream();

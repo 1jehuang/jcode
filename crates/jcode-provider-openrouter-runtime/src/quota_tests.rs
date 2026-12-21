@@ -151,6 +151,29 @@ async fn mock_chat_with_headers(
 }
 
 #[tokio::test]
+async fn http_429_includes_rate_limit_headers_and_body() {
+    let body = r#"{"error":{"message":"Provider rate limited","code":429}}"#;
+    let (requests, events) = mock_chat_with_headers(
+        DEFAULT_API_BASE,
+        chat(),
+        &[(429, body)],
+        "Retry-After: 7\r\nX-RateLimit-Remaining: 0\r\nX-Request-Id: req-123\r\nCf-Ray: ray-abc\r\n",
+    )
+    .await;
+    assert_eq!(requests, [chat()]);
+    let error = events.last().unwrap().as_ref().unwrap_err().to_string();
+    assert!(
+        error.contains(
+            "headers: cf-ray: ray-abc, retry-after: 7, x-ratelimit-remaining: 0, x-request-id: req-123"
+        ),
+        "{error}"
+    );
+    assert!(error.contains("status: 429"), "{error}");
+    assert!(error.contains(body), "{error}");
+    assert!(error.contains("rate limited"), "{error}");
+}
+
+#[tokio::test]
 async fn quota_beats_auth_and_rate_limit_without_retrying() {
     for (status, body) in [
         (
