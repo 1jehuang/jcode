@@ -222,14 +222,49 @@ fn test_binary_fallback_home(home: Option<&Path>) -> Option<PathBuf> {
     Some(
         FALLBACK
             .get_or_init(|| {
+                let temp = std::env::temp_dir();
+                prune_stale_test_homes(&temp);
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|duration| duration.as_nanos())
                     .unwrap_or(0);
-                std::env::temp_dir().join(format!("jcode-test-home-{}-{stamp}", std::process::id()))
+                temp.join(format!("jcode-test-home-{}-{stamp}", std::process::id()))
             })
             .clone(),
     )
+}
+
+const TEST_HOME_PREFIX: &str = "jcode-test-home-";
+const STALE_TEST_HOME_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+fn prune_stale_test_homes(temp: &Path) {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(TEST_HOME_PREFIX) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= STALE_TEST_HOME_AGE);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Whether `JCODE_HOME` redirects this process away from the user's real
@@ -274,6 +309,28 @@ mod jcode_dir_tests {
         let fallback = test_binary_fallback_home(Some(&real_home)).expect("fallback home");
         assert!(fallback.starts_with(std::env::temp_dir()));
         assert_ne!(fallback, real_home.join(".jcode"));
+    }
+
+    #[test]
+    fn prune_stale_test_homes_removes_only_old_fallback_dirs() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let stale = temp.path().join("jcode-test-home-1-1");
+        let fresh = temp.path().join("jcode-test-home-2-2");
+        let unrelated = temp.path().join("unrelated");
+        for dir in [&stale, &fresh, &unrelated] {
+            std::fs::create_dir(dir).expect("create dir");
+        }
+        let old = std::time::SystemTime::now() - STALE_TEST_HOME_AGE * 2;
+        std::fs::File::open(&stale)
+            .expect("open stale")
+            .set_modified(old)
+            .expect("set mtime");
+
+        prune_stale_test_homes(temp.path());
+
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        assert!(unrelated.exists());
     }
 }
 
