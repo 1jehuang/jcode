@@ -201,15 +201,17 @@ pub fn classify_target(
     if (raw.contains('*') || raw.contains('?'))
         && !expand_known_prefix(raw, ctx).contains(['$', '`'])
     {
-        // A bare `/*` or `~/*` is catastrophic in effect even though no single
-        // resolved path is protected.
-        if let Some(parent_of_glob) = expanded.parent()
-            && is_catastrophic_target(parent_of_glob, ctx)
-            && expanded.file_name().is_some_and(|n| n == "*")
+        // A glob under a protected directory is catastrophic in effect even
+        // when it does not resolve to a single protected path: `~/*`, `~/.*`,
+        // `~/.ssh/id_*`, and `/etc/*.conf` all destroy protected content.
+        if is_catastrophic_target(expanded, ctx)
+            || expanded
+                .parent()
+                .is_some_and(|parent_of_glob| is_catastrophic_target(parent_of_glob, ctx))
         {
             return Some(RiskFinding {
                 level: RiskLevel::Catastrophic,
-                reason: "would destroy the entire contents of a protected directory".to_string(),
+                reason: "glob would destroy protected directory contents".to_string(),
                 target: Some(raw.to_string()),
             });
         }

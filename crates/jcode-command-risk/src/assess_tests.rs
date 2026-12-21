@@ -723,3 +723,19 @@ fn issue_1753_inert_text_stays_safe() {
         assert!(level(command).runs_immediately(), "{command:?}");
     }
 }
+
+#[test]
+fn wildcard_targets_inside_protected_paths_are_blocked_outright() {
+    for command in [
+        "rm -rf ~/.ssh/id_*",
+        "rm -rf ~/.aws/credentials*",
+        "rm -rf /etc/*.conf",
+        "rm -rf ~/.*",
+    ] {
+        assert_eq!(
+            level(command),
+            RiskLevel::Catastrophic,
+            "{command:?} must be denied outright"
+        );
+    }
+}

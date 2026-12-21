@@ -280,3 +280,42 @@ fn known_variables_do_not_bypass_protected_paths() {
         RiskLevel::Catastrophic
     );
 }
+
+#[test]
+fn globs_inside_protected_paths_are_catastrophic() {
+    let ctx = ctx();
+    for raw in [
+        "~/.ssh/id_*",
+        "~/.ssh/id_?",
+        "~/.aws/credentials*",
+        "~/.*",
+        "/etc/*.conf",
+        "/usr/lib/*.so",
+    ] {
+        let expanded = expand(raw, &ctx);
+        let finding = classify_target(&expanded, raw, true, &ctx)
+            .unwrap_or_else(|| panic!("{raw} produced no finding"));
+        assert_eq!(
+            finding.level,
+            RiskLevel::Catastrophic,
+            "{raw} resolved to {expanded:?}"
+        );
+    }
+}
+
+#[test]
+fn globs_outside_protected_paths_are_not_catastrophic() {
+    let ctx = ctx();
+    for raw in [
+        "build-2026-*.json",
+        "~/.config/app/*.toml",
+        "/tmp/jcode-*.json",
+    ] {
+        let expanded = expand(raw, &ctx);
+        let finding = classify_target(&expanded, raw, true, &ctx);
+        assert!(
+            finding.is_none_or(|f| f.level < RiskLevel::Catastrophic),
+            "{raw} resolved to {expanded:?}"
+        );
+    }
+}
