@@ -1,7 +1,7 @@
 //! Non-network Cloud session operations. A verified grant identifies a tenant
 //! and a default provider. Only `prepare_turn` constructs an executor request.
 
-mod history;
+pub(super) mod history;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -329,7 +329,7 @@ fn valid_media(kind: &str, data: &str) -> bool {
     }
 }
 
-fn turn_context() -> TurnContext {
+pub(super) fn turn_context() -> TurnContext {
     TurnContext {
         tool_scope: None,
         jarvis: None,

@@ -81,6 +81,10 @@ pub struct TurnCheckpoint {
     /// executor. Legacy in-flight records cannot prove tools haven't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_dispatch: Option<String>,
+    /// A receipt, never a dispatch token. Old checkpoints lack proof that the
+    /// last attempt committed rather than failing after a side effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) continuity: Option<super::continuity::Seal>,
     pub updated_at_unix_s: u64,
 }
 

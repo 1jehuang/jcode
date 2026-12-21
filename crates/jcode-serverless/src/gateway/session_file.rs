@@ -4,7 +4,11 @@ use anyhow::Result;
 use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 
-const RECEIPTS: [&str; 2] = ["last_response_usage", "last_session_api_cost"];
+const RECEIPTS: [&str; 3] = [
+    "last_response_usage",
+    "last_session_api_cost",
+    "native_commits",
+];
 
 pub(super) fn remove_receipts(object: &mut serde_json::Map<String, serde_json::Value>) {
     for key in RECEIPTS {
@@ -75,6 +79,7 @@ fn opaque_uploads_round_trip_but_only_the_gateway_can_write_receipts() -> Result
         br#"{"turns":[],"last_response_usage":{"input_tokens":2}}"#,
         br#"{"turns":[],"last_session_api_cost":{"nanos":"45","partial":false}}"#,
         br#"{"last_session_api_cost":{},"last_response_usage":{}}"#,
+        br#"{"native_commits":[{"turn_id":"forged","mobile":true}]}"#,
     ] {
         assert!(has_receipt(bytes)?);
         let view: serde_json::Value = serde_json::from_slice(&export(bytes.to_vec())?)?;
@@ -108,6 +113,36 @@ pub(super) async fn handle(
         .await;
     }
     let rel = format!("sessions/{session_id}.json");
+    // An older file-sync client must not erase an execution receipt, even
+    // if its PUT races the first hosted POST. Unmanaged blobs still round trip.
+    let _lease = if method == "PUT" && super::continuity::native_id(session_id) {
+        let Some(lease) = super::handoff::Lease::acquire(ctx, session_id)? else {
+            return respond(stream, "409 Conflict", "text/plain", b"session is busy").await;
+        };
+        match ctx
+            .store()
+            .scoped_reader(format!("sessions/{session_id}.checkpoint.json"))
+        {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                ()
+            }
+            _ => {
+                return respond(
+                    stream,
+                    "409 Conflict",
+                    "text/plain",
+                    b"hosted session is managed by the gateway",
+                )
+                .await;
+            }
+        }
+        Some(lease)
+    } else {
+        None
+    };
     match method {
         "PUT" if !matches!(has_receipt(body), Ok(false)) => {
             respond(
