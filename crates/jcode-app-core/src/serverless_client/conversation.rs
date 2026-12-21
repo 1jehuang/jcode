@@ -393,7 +393,9 @@ mod tests {
 
     #[tokio::test]
     async fn provider_complete_forwards_native_context() {
-        let _lock = crate::storage::lock_test_env();
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let _policy =
+            crate::tool::register_session_tool_policy("native-session", None, Default::default());
         for (automatic, enabled, renderer, permitted) in [
             (false, true, false, true),
             (true, true, true, true),
