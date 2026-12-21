@@ -693,7 +693,9 @@ async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Res
                 if capable {
                     assert_eq!(result.unwrap().response, "ok");
                 } else {
-                    assert!(result.err().unwrap().to_string().contains("tool_scope.v1"));
+                    let error = result.err().unwrap();
+                    assert!(error.to_string().contains("tool_scope.v1"));
+                    assert!(error.to_string().contains("No inference request was sent"));
                 }
                 return;
             }
@@ -720,13 +722,19 @@ async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Res
             if capable {
                 assert!(matches!(result, Ok(TurnOutcome::Finished(_))));
             } else {
-                assert!(
-                    result
-                        .err()
-                        .unwrap()
-                        .to_string()
-                        .contains("could not verify tool restrictions")
+                let error = result.err().unwrap();
+                let message = format!("{error:#}");
+                assert!(message.contains("could not verify tool restrictions"));
+                assert_eq!(
+                    crate::network_retry::hosted_turn_stop(&message),
+                    Some(crate::network_retry::HostedTurnStop::Unknown)
                 );
+                assert!(
+                    !message.contains("No inference request was sent"),
+                    "{message}"
+                );
+                assert!(!message.contains("before retrying"), "{message}");
+                assert!(error.to_string().contains("Review your workspace"));
             }
         };
         tokio::time::timeout(Duration::from_secs(5), async {

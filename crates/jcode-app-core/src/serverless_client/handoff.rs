@@ -331,13 +331,20 @@ impl Submission<'_> {
         // the original gateway understood. Never send it the continuation.
         let scoped = self.request.tool_scope().is_some();
         if resume.is_some() && scoped {
+            // The initial preflight error can say nothing was sent. Do not
+            // chain that advice after a gateway has already run the turn.
             conversation::require_context_support(
                 self.gateway_url,
                 self.request.context.as_ref(),
                 self.request.provider == "worker",
             )
             .await
-            .context("hosted turn outcome unknown: could not verify tool restrictions on the replacement gateway. Check the runtime version before continuing.")?;
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "hosted turn outcome unknown: could not verify tool restrictions on the replacement gateway. \
+                     Tools may already have run. Review your workspace and check the runtime version before continuing."
+                )
+            })?;
         }
         let enrollment = prepared.and_then(|p| p.sandbox);
         let mut offline = prepared.is_some_and(|p| p.device_offline);
