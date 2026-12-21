@@ -697,6 +697,11 @@ export default {
   // database inside its paid-plan storage budget. Aggregate signal is preserved
   // in the daily_active_users rollup and in long-retention lifecycle events.
   async scheduled(event, env, ctx) {
+    // Never fan a receipt tick out to pricing, event retention or DB_BULK.
+    if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(pruneUsageReceipts(env.DB));
+      return;
+    }
     ctx.waitUntil(
       (async () => {
         if (event.cron === "17 4 * * *") {
@@ -713,20 +718,7 @@ export default {
             console.warn("private OAuth account retention failed");
           }
           // Price recently seen labels so new models are not silently valued at $0.
-          // Runs before the ledger retention loop: pricing is three small reads
-          // and a few batches, and it stopped on 2026-11-03, the first night the
-          // ledger had rows past its 8-day window, because it sat behind that loop.
           await syncModelPricesWithRetry(env);
-          try {
-            for (let batch = 0; batch < 100; batch++) {
-              const result = await env.DB.prepare(`DELETE FROM usage_report_ledger WHERE receipt_key IN (
-                SELECT receipt_key FROM usage_report_ledger WHERE created_at < unixepoch('now', '-8 days') LIMIT 10000
-              )`).run();
-              if ((result.meta?.changes || 0) < 10000) break;
-            }
-          } catch (err) {
-            console.warn("usage ledger retention failed", err?.message || err);
-          }
           await repairDailyActivityYesterday(env);
         }
         await pruneOldEvents(env);
@@ -1057,6 +1049,25 @@ async function runRetentionStatement(statement) {
     // this idempotent retention statement, once, after that window clears.
     await new Promise((resolve) => setTimeout(resolve, 11000));
     return statement.run();
+  }
+}
+
+// Deduplication keys are scattered across the primary index. A single 10k
+// delete could overload D1 and stall expiry for a full day. Seek the oldest
+// keys, yield to incoming reports, and finish before the next five-minute tick.
+// Keep eight full days even under pressure: clients can replay for seven.
+async function pruneUsageReceipts(db) {
+  const limit = 500;
+  const deadline = Date.now() + 4 * 60_000;
+  const statement = db.prepare(`DELETE FROM usage_report_ledger WHERE receipt_key IN (
+    SELECT receipt_key FROM usage_report_ledger INDEXED BY idx_usage_report_ledger_created
+    WHERE created_at < unixepoch('now', '-8 days') ORDER BY created_at LIMIT ?
+  )`).bind(limit);
+  for (let batch = 0; batch < 60; batch++) {
+    if (batch) await new Promise((resolve) => setTimeout(resolve, 3000));
+    if (Date.now() >= deadline) break;
+    const result = await runRetentionStatement(statement);
+    if ((result.meta?.changes ?? 0) < limit) break;
   }
 }
 
