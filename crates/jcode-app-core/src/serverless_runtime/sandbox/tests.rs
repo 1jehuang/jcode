@@ -103,6 +103,11 @@ impl Provider for Fixture {
             "unexpected Cloud prompt"
         );
         let step = self.calls.fetch_add(1, Ordering::SeqCst);
+        if step <= 4 {
+            // No environment, even after the denied tool, batch and list.
+            // Only step 4's explicit sandbox call may start a connection.
+            assert_eq!(self.opens.load(Ordering::SeqCst), 0);
+        }
         self.messages
             .lock()
             .unwrap()
@@ -290,7 +295,7 @@ async fn exercise(docker: bool) -> Result<()> {
     let seen = fixture.messages.lock().unwrap().clone();
     assert_eq!(seen.len(), 8);
     assert!(seen[1].contains("cold answer"));
-    assert!(seen[2].contains("action=sandbox"));
+    assert!(seen[2].contains("The tool was not run.") && seen[2].contains("action=sandbox"));
     assert!(
         seen[3].matches("action=sandbox").count() >= 3,
         "{}",

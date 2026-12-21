@@ -4,6 +4,8 @@
 Real agent loops, tool execution and (with --interactive) terminals. Only model
 responses are scripted. No external network access, account or competitor benchmark.
 Uses the same namespace requirements as bench_session_pss.py. JSON on stdout.
+For serverless, pass --fixture-gateway PATH to the loopback-only test build
+in docs/benchmarks/session-pss-2026-12-21.md, not the normal jcode binary.
 """
 
 import argparse
@@ -15,11 +17,13 @@ import sys
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_session_pss as bench
+import bench_workload_gateway as gateway
 from bench_headless_memory import TURNS, debug_cmd
 
 
@@ -96,30 +100,59 @@ def validate_history(history):
     assert results[0]["content"].strip() in ("2", "2\n\n--- Command finished with exit code: 0 ---")
 
 
-def command(cmd, session=None):
-    return debug_cmd(DEBUG_SOCKET, cmd, session, timeout=25)
-
-
-def sample(binary, n, interactive):
-    client, digest = bench.prepare_client(binary)
-    (bench.WORK / "README.md").write_text("# PSS fixture\n")
-    (bench.WORK / "main.rs").write_text('fn main() { println!("Hello"); }\n')
-    base, _, env = bench.start_fixture(Model)
-    env.update(ANTHROPIC_BASE_URL=base + "/v1", JCODE_TEMP_SERVER="1", JCODE_SERVER_OWNER_PID="1")
-    argv = [client, "--no-update", "--no-selfdev"]
+def sample(binary, n, interactive, fixture_gateway=None):
+    # Open before prepare_client hides /tmp. Both binaries may live there.
     roles = {}
+    extra = {}
+    gateway_source = fixture_gateway.open("rb") if fixture_gateway else nullcontext()
+    with gateway_source as source:
+        client, digest = bench.prepare_client(binary)
+        (bench.WORK / "README.md").write_text("# PSS fixture\n")
+        (bench.WORK / "main.rs").write_text('fn main() { println!("Hello"); }\n')
+        if source is not None:
+            env, gw, url, gateway_digest = gateway.start(source, digest, Model)
+            roles[gw.pid] = "gateway"
+            extra["gateway_sha256"] = gateway_digest
+        else:
+            base, _, env = bench.start_fixture(Model)
+            env["ANTHROPIC_BASE_URL"] = base + "/v1"
+
+    argv = [client, "--no-update", "--no-selfdev"]
     if interactive:
         companion = bench.start([*argv, "companion"], env)
         assert bench.cli.wait_for_socket(str(bench.pool.RUNTIME / "jcode-companion.sock"), 10)
         roles[companion.pid] = "companion"
-    server = bench.start([*argv, "serve", "--socket", bench.LOCAL_SOCKET], env)
-    assert bench.cli.wait_for_socket(DEBUG_SOCKET, 12)
-    roles[server.pid] = "daemon"
+
+    debug_socket = DEBUG_SOCKET
+    daemon_pid = None
+    if fixture_gateway and interactive:
+        # The first real terminal must bootstrap the pooled daemon, not us.
+        argv += ["--serverless", "--serverless-url", url]
+    else:
+        if fixture_gateway:
+            gateway.headless_env(env, url)
+        env.update(JCODE_TEMP_SERVER="1", JCODE_SERVER_OWNER_PID="1")
+        server = bench.start([*argv, "serve", "--socket", bench.LOCAL_SOCKET], env)
+        argv += ["--socket", bench.LOCAL_SOCKET]
+        assert bench.cli.wait_for_socket(debug_socket, 12)
+        daemon_pid = server.pid
+        roles[daemon_pid] = "daemon"
+
+    def command(cmd, session=None):
+        return debug_cmd(debug_socket, cmd, session, timeout=25)
+
     sessions = {}
     for _ in range(n):
         if interactive:
-            terminal = bench.Terminal([*argv, "--socket", bench.LOCAL_SOCKET, "--model", bench.pool.SONNET], env)
-            assert terminal.probe()["pid"] == server.pid
+            terminal = bench.Terminal([*argv, "--model", bench.pool.SONNET], env)
+            attached = terminal.probe()
+            if daemon_pid is None:
+                assert attached["scope"] == "temporary" and attached["owner_pid"] is None
+                assert Path(terminal.socket).parent == bench.pool.RUNTIME
+                debug_socket = attached["debug_socket_path"]
+                daemon_pid = attached["pid"]
+                roles[daemon_pid] = "daemon"
+            assert attached["pid"] == daemon_pid and attached["debug_socket_path"] == str(debug_socket)
             os.write(terminal.master, b"\x15")  # Clear the readiness probe.
             roles[terminal.proc.pid] = "tui"
             sessions[terminal.session] = terminal
@@ -160,15 +193,31 @@ def sample(binary, n, interactive):
     assert info["live_count"] == n
     rows = info["top_by_json_bytes"]
     assert {r["session_id"] for r in rows} == sessions.keys()
-    assert all(r["provider"] == "Claude" and r["model"] == bench.pool.SONNET for r in rows), rows[:1]
+    provider = "serverless" if fixture_gateway else "Claude"
+    if fixture_gateway:
+        assert gateway.Vault.account_seen.is_set() and gateway.Vault.imported.is_set()
+        assert not gateway.Vault.unexpected_post.is_set()
+        assert os.path.samefile(f"/proc/{gw.pid}/exe", "/tmp/gateway/jcode")
+    assert all(r["provider"] == provider and r["model"] == bench.pool.SONNET for r in rows), rows[:1]
     for sid in sessions:
         validate_history(json.loads(command("history", sid)))
-    return result | dict(sha256=digest, sessions=n, tool_results=len(TOOLS) * n)
+    return result | extra | dict(sha256=digest, provider=provider, sessions=n,
+                                 tool_results=len(TOOLS) * n, verified_answers=len(ANSWERS) * n)
+
+
+def trial_identity(trial, hosted):
+    if trial["provider"] != ("serverless" if hosted else "Claude"):
+        raise RuntimeError("unexpected provider or local fallback")
+    gateway_digest = trial.get("gateway_sha256")
+    if bool(gateway_digest) != hosted or gateway_digest == trial["sha256"]:
+        raise RuntimeError("unexpected or non-distinct fixture gateway")
+    return trial["sha256"], gateway_digest
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--fixture-gateway", type=Path, help="separate test gateway built for 127.0.0.1:8124")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--_count", type=int, choices=(1, 10), help=argparse.SUPPRESS)
@@ -176,11 +225,13 @@ def main():
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     if args._count:
-        print(json.dumps(sample(args.binary, args._count, args.interactive)))
+        print(json.dumps(sample(args.binary, args._count, args.interactive, args.fixture_gateway)))
         return
     argv = [sys.executable, "-I", __file__, str(args.binary)]
     if args.interactive:
         argv.append("--interactive")
+    if args.fixture_gateway:
+        argv += ["--fixture-gateway", str(args.fixture_gateway)]
     runs = []
     digest = None
     for i in range(args.repeats):
@@ -188,9 +239,10 @@ def main():
         for n in ((1, 10) if i % 2 == 0 else (10, 1)):
             trial = json.loads(subprocess.check_output([*argv, "--_count", str(n)],
                                                         env={"PATH": os.defpath}, timeout=180))
-            if digest and digest != trial["sha256"]:
-                raise RuntimeError("binary changed during benchmark")
-            digest = trial["sha256"]
+            pair = trial_identity(trial, args.fixture_gateway is not None)
+            if digest and digest != pair:
+                raise RuntimeError("client or gateway changed during benchmark")
+            digest = pair
             run[f"p{n}"] = trial
         p1, p10 = run["p1"]["total_mib"], run["p10"]["total_mib"]
         run["marginal_mib"] = (p10 - p1) / 9

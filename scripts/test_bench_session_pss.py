@@ -80,6 +80,19 @@ class SessionPssTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             workload.validate_history(rows)
 
+    def test_workload_requires_expected_provider_and_distinct_fixture_gateway(self):
+        local = dict(provider="Claude", sha256="client")
+        hosted = dict(provider="serverless", sha256="client", gateway_sha256="fixture")
+        self.assertEqual(workload.trial_identity(local, False), ("client", None))
+        self.assertEqual(workload.trial_identity(hosted, True), ("client", "fixture"))
+        for trial, expect_hosted in [
+            (local, True), (hosted, False), (hosted | {"provider": "Claude"}, True),
+            (hosted | {"gateway_sha256": "client"}, True), (hosted | {"gateway_sha256": None}, True),
+            (local | {"gateway_sha256": "fixture"}, False),
+        ]:
+            with self.subTest(trial=trial), self.assertRaises(RuntimeError):
+                workload.trial_identity(trial, expect_hosted)
+
     def test_counts_detached_processes_but_not_harness_or_gateway(self):
         roles = {2: "tui", 3: "daemon", 4: "companion", 5: "gateway"}
         paths = [Path(f"/proc/{pid}") for pid in range(1, 7)]
