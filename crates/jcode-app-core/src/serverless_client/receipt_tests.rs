@@ -420,7 +420,14 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
             progress_mode: conversation::ProgressMode::Stream,
             vault_sync: Default::default(),
             supersede_stale: None,
-            cancel: cancellation::register(&client, &gateway, session, expired, &id),
+            cancel: cancellation::register(
+                &client,
+                &gateway,
+                session,
+                expired,
+                &id,
+                Some((&lifecycle, "worker")),
+            ),
         };
         let server = async {
             let (mut socket, headers) = next_request(&listener).await;
