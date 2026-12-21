@@ -53,7 +53,7 @@
     "crates/jcode-provider-doctor/src/lifecycle_driver.rs": 1817,
     "crates/jcode-provider-doctor/src/live_provider_probes.rs": 1879,
     "crates/jcode-provider-doctor/src/provider_e2e.rs": 2554,
-    "crates/jcode-provider-metadata/src/catalog.rs": 1350,
+    "crates/jcode-provider-metadata/src/catalog.rs": 1353,
     "crates/jcode-provider-openai-runtime/src/lib.rs": 1468,
     "crates/jcode-provider-openai-runtime/src/openai_provider_impl.rs": 1239,
     "crates/jcode-provider-openai-runtime/src/openai_stream_runtime.rs": 1931,
