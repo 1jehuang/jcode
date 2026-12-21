@@ -269,7 +269,7 @@ fn affordable_output_limit(body: &str) -> Option<u32> {
     {
         return None;
     }
-    if metadata.reason.is_some() || metadata.limit_source.is_some() {
+    if metadata.reason.is_some() {
         // This version gives no affordable count. Bound the otherwise uncapped
         // output at our existing minimum, not an inferred account allowance.
         // OpenRouter still enforces the full input cost and spending limits.
@@ -278,6 +278,14 @@ fn affordable_output_limit(body: &str) -> Option<u32> {
             && metadata.reason.as_deref() == Some("weight_exceeds_budget")
             && metadata.limit_source.as_deref() == Some("openrouter_credits"))
         .then_some(MIN_USEFUL_OUTPUT);
+    }
+    // Numeric quotes can also carry the router's credit source and a list of
+    // identical prior refusals. A different source is not an output quote.
+    if !matches!(
+        metadata.limit_source.as_deref(),
+        None | Some("openrouter_credits")
+    ) {
+        return None;
     }
     if let Some(code) = error.code
         && code != 402
