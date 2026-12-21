@@ -45,7 +45,9 @@ pub use onboarding::{
 };
 mod response_usage;
 mod serving;
-pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage};
+mod session_cost;
+pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage, SESSION_API_COST_HEADER};
+pub use session_cost::live_api_cost_reporter;
 mod session_file;
 pub mod session_index;
 mod session_usage;
@@ -118,7 +120,7 @@ fn admin_transcript_view(
         None => serde_json::json!({ "turns": [] }),
     };
     if let Some(obj) = saved.as_object_mut() {
-        obj.remove(session_file::RESPONSE_USAGE_KEY);
+        session_file::remove_receipts(obj);
         // A user-supplied session file cannot stand in for a client report.
         obj.remove("client_view");
         if let Some(view) = &view {
@@ -702,6 +704,8 @@ async fn handle_request(
                 receipts.set_execution_environments(val);
             } else if key == RESPONSE_USAGE_HEADER {
                 receipts.set_response_usage(val);
+            } else if key == SESSION_API_COST_HEADER {
+                receipts.set_session_api_cost(val);
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }

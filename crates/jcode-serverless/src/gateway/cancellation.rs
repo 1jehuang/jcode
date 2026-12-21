@@ -59,6 +59,13 @@ pub struct LiveTurnProgress {
     /// Model of the same accepted native inference, not the submitted route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_model: Option<String>,
+    /// Full session estimate, never a delta or evidence of work on this turn.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
+    )]
+    pub session_api_cost: Option<jcode_provider_core::SessionApiCost>,
     /// In-process SSE buffering and ordering, never replayable agent activity.
     #[doc(hidden)]
     #[serde(skip)]
@@ -555,6 +562,7 @@ impl TurnCancellations {
         Some(LiveTurnProgress {
             served_account: None,
             served_model: None,
+            session_api_cost: None,
             serving_updates: Default::default(),
             execution_machine: None,
             execution_environments: None,
@@ -597,7 +605,12 @@ impl TurnCancellations {
         Some(p.clone())
     }
 
-    fn live_progress(&self, tenant: &str, session: &str, token: &str) -> Option<Arc<LiveProgress>> {
+    pub(super) fn live_progress(
+        &self,
+        tenant: &str,
+        session: &str,
+        token: &str,
+    ) -> Option<Arc<LiveProgress>> {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let key = crate::isolation::turn_key(tenant, session, token);
         state

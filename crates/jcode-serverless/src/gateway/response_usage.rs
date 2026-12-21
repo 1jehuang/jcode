@@ -4,6 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 /// Opt into the final native inference counters for this POST or result lookup.
 pub const RESPONSE_USAGE_HEADER: &str = "x-jcode-response-usage";
+/// Old relays reject unknown fields on a successful GET /result receipt.
+pub const SESSION_API_COST_HEADER: &str = "x-jcode-session-api-cost";
 
 /// Measurements from the response that produced the assistant's final reply.
 /// Unknown counters stay absent. A measured zero is distinct from unknown.
@@ -63,10 +65,19 @@ impl<'de> Deserialize<'de> for ResponseUsage {
 pub(super) struct ReceiptHeaders {
     pub(super) serving_model: bool,
     response_usage: Option<bool>,
+    session_api_cost: Option<bool>,
     execution_environments: Option<bool>,
 }
 
 impl ReceiptHeaders {
+    pub(super) fn set_session_api_cost(&mut self, value: &str) {
+        self.session_api_cost = Some(self.session_api_cost.is_none() && value == "1");
+    }
+
+    pub(super) fn include_session_api_cost(&self) -> bool {
+        self.session_api_cost == Some(true)
+    }
+
     pub(super) fn set_execution_environments(&mut self, value: &str) {
         self.execution_environments = Some(self.execution_environments.is_none() && value == "1");
     }

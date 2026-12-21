@@ -245,6 +245,7 @@ impl Settings {
         ensure!(!cp.as_ref().is_some_and(|cp| cp.unfinished), BUSY);
         let saved = transcript_file(store, id)?.is_some();
         super::super::environments::clear_mobile(ctx, id).map_err(|_| anyhow!(UNAVAILABLE))?;
+        super::super::session_cost::clear(ctx, id).map_err(|_| anyhow!(UNAVAILABLE))?;
         // Retain routing and the directory even for a pre-mobile conversation.
         self.save(ctx, id)?;
         if cp.is_some() {

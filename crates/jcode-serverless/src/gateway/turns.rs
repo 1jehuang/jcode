@@ -32,6 +32,13 @@ pub(super) struct StoredTranscript {
         deserialize_with = "jcode_provider_core::deserialize_execution_environments"
     )]
     last_execution_environments: Option<Vec<jcode_provider_core::ExecutionEnvironment>>,
+    /// Snapshot at this exact reply, not the cost of any later failed attempt.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
+    )]
+    pub(super) last_session_api_cost: Option<jcode_provider_core::SessionApiCost>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -57,6 +64,7 @@ fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTransc
             if !bytes.trim_ascii_start().starts_with(b"{") {
                 transcript.last_response_usage = None;
                 transcript.last_execution_environments = None;
+                transcript.last_session_api_cost = None;
             }
             Ok(transcript)
         }
@@ -137,6 +145,11 @@ pub(super) async fn handle_result(
             && let Some(rows) = transcript.last_execution_environments
         {
             result["execution_environments"] = serde_json::json!(rows);
+        }
+        if receipts.include_session_api_cost()
+            && let Some(cost) = transcript.last_session_api_cost
+        {
+            result["session_api_cost"] = serde_json::json!(cost);
         }
         ("200 OK", serde_json::to_vec(&result)?)
     };
@@ -289,7 +302,7 @@ pub(super) async fn resume_checkpoint(
         bail!(warning);
     }
     lease.admit(token, None).await?;
-    let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
+    let mut transcript = load_transcript(&ctx, &checkpoint.session_id)?;
     // Register the original cancellation identity before waiting for admission.
     let mut active = {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
@@ -300,6 +313,9 @@ pub(super) async fn resume_checkpoint(
         m.total_turns += 1;
         active
     };
+    active
+        .progress
+        .begin_session_cost(&ctx, &checkpoint, &transcript, false);
     let result = tokio::select! {
         biased;
         _ = active.signal.wait_for(|cancelled| *cancelled) => Err(anyhow::anyhow!("turn explicitly cancelled")),
@@ -322,10 +338,18 @@ pub(super) async fn resume_checkpoint(
         m.failed_turns += u64::from(result.is_err());
     }
     if result.is_err() {
+        active
+            .progress
+            .save_session_cost(&ctx, &checkpoint.session_id, false, false);
         seal_dispatch(&ctx, &checkpoint, false)?;
     }
     let result = result.context("resume checkpoint execution")?;
-    store_result(&ctx, &checkpoint, transcript, result).map(|(turn, _)| turn)
+    transcript.last_session_api_cost = active.progress.snapshot().session_api_cost;
+    let outcome = store_result(&ctx, &checkpoint, transcript, result);
+    active
+        .progress
+        .save_session_cost(&ctx, &checkpoint.session_id, outcome.is_ok(), false);
+    outcome.map(|(turn, _)| turn)
 }
 
 async fn execute_turn(
@@ -655,9 +679,16 @@ pub(super) async fn handle_live_turn(
     // Return precisely the receipt written to disk even if a background tool
     // changes state between storing the turn and flushing the terminal frame.
     let mut final_environments = None;
+    let mut final_cost = None;
     let outcome_future = async {
         let mut transcript = load_transcript(ctx, session_id)
             .map_err(|error| ("500 Internal Server Error", error))?;
+        active.progress.begin_session_cost(
+            ctx,
+            &checkpoint,
+            &transcript,
+            migration.resume.is_some(),
+        );
         // A phone never sends prior messages or a system prompt. Read the latest
         // committed history *under the turn lease* rather than at attach time.
         // Never inherit an older relay's worker binding, route or system policy.
@@ -743,6 +774,8 @@ pub(super) async fn handle_live_turn(
                 .last_execution_environments
                 .clone_from(&final_environments);
         }
+        final_cost = active.progress.snapshot().session_api_cost;
+        transcript.last_session_api_cost = final_cost;
         let (turn, response_usage) = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;
         let count = turn.count;
@@ -763,6 +796,12 @@ pub(super) async fn handle_live_turn(
         Some(emitter) => emitter.drive(stream, outcome_future).await,
         None => outcome_future.await,
     };
+    active.progress.save_session_cost(
+        ctx,
+        session_id,
+        outcome.is_ok() && receipt.is_none(),
+        receipt.is_some(),
+    );
     if let Some(token) = receipt {
         {
             let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
@@ -882,6 +921,9 @@ pub(super) async fn handle_live_turn(
             }
             if let Some(rows) = final_environments {
                 out["execution_environments"] = serde_json::json!(rows);
+            }
+            if let Some(cost) = final_cost {
+                out["session_api_cost"] = serde_json::json!(cost);
             }
             let out = out.to_string();
             if let Some(emitter) = events.as_mut() {

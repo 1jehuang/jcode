@@ -25,6 +25,7 @@ pub(super) struct Emitter {
     sent_text: usize,
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
+    session_api_cost: Option<jcode_provider_core::SessionApiCost>,
     execution_machine: Option<String>,
     environments: Option<Vec<jcode_provider_core::ExecutionEnvironment>>,
     worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
@@ -44,6 +45,7 @@ impl Emitter {
             sent_text: 0,
             sent_events: 0,
             tokens: (None, None),
+            session_api_cost: None,
             execution_machine: None,
             environments: None,
             worker_live: BTreeMap::new(),
@@ -110,6 +112,7 @@ impl Emitter {
             delta,
             events,
             tokens,
+            session_api_cost,
             workers_changed,
             sync,
             committed,
@@ -149,6 +152,7 @@ impl Emitter {
                 delta,
                 events,
                 (p.input_tokens, p.output_tokens),
+                p.session_api_cost,
                 changed,
                 sync,
                 p.committed && !self.sent_commit,
@@ -159,9 +163,12 @@ impl Emitter {
             )
         };
         let tokens_changed = tokens != self.tokens;
+        let changed_cost = session_api_cost.filter(|_| self.session_api_cost != session_api_cost);
+        self.session_api_cost = session_api_cost;
         if delta.is_empty()
             && events.is_empty()
             && !tokens_changed
+            && changed_cost.is_none()
             && !workers_changed
             && !sync
             && !committed
@@ -189,6 +196,10 @@ impl Emitter {
             serde_json::json!({})
         };
         event["type"] = "progress".into();
+        if let Some(cost) = changed_cost {
+            event["session_api_cost"] = serde_json::json!(cost);
+            event["seq"] = self.seq.into();
+        }
         if environments_changed {
             event["execution_environments"] = serde_json::json!(&self.environments);
             event["seq"] = self.seq.into();

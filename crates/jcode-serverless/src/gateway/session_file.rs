@@ -4,7 +4,13 @@ use anyhow::Result;
 use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 
-pub(super) const RESPONSE_USAGE_KEY: &str = "last_response_usage";
+const RECEIPTS: [&str; 2] = ["last_response_usage", "last_session_api_cost"];
+
+pub(super) fn remove_receipts(object: &mut serde_json::Map<String, serde_json::Value>) {
+    for key in RECEIPTS {
+        object.remove(key);
+    }
+}
 
 // Inspect only top-level names, not the contents of user-supplied messages.
 // Mark the field before visiting its value so null, malformed or duplicate
@@ -19,10 +25,11 @@ impl<'de> Visitor<'de> for ReceiptProbe<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut seen = [false; RECEIPTS.len()];
         while let Some(key) = map.next_key::<String>()? {
-            if key == RESPONSE_USAGE_KEY {
-                if *self.0 {
-                    return Err(serde::de::Error::duplicate_field(RESPONSE_USAGE_KEY));
+            if let Some(index) = RECEIPTS.iter().position(|name| *name == key) {
+                if std::mem::replace(&mut seen[index], true) {
+                    return Err(serde::de::Error::duplicate_field(RECEIPTS[index]));
                 }
                 *self.0 = true;
             }
@@ -48,7 +55,7 @@ fn export(bytes: Vec<u8>) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
     let mut object: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
-    object.remove(RESPONSE_USAGE_KEY);
+    remove_receipts(&mut object);
     Ok(serde_json::to_vec(&object)?)
 }
 
@@ -66,14 +73,17 @@ fn opaque_uploads_round_trip_but_only_the_gateway_can_write_receipts() -> Result
         &br#"{"last_response_usage":null}"#[..],
         br#"{"last_\u0072esponse_usage":[1,2,3,4,true]}"#,
         br#"{"turns":[],"last_response_usage":{"input_tokens":2}}"#,
+        br#"{"turns":[],"last_session_api_cost":{"nanos":"45","partial":false}}"#,
+        br#"{"last_session_api_cost":{},"last_response_usage":{}}"#,
     ] {
         assert!(has_receipt(bytes)?);
         let view: serde_json::Value = serde_json::from_slice(&export(bytes.to_vec())?)?;
-        assert!(view.get(RESPONSE_USAGE_KEY).is_none());
+        assert!(RECEIPTS.iter().all(|key| view.get(key).is_none()));
     }
     for bytes in [
         &br#"{"last_response_usage":{},"last_\u0072esponse_usage":null}"#[..],
         br#"{"last_response_usage": {"#,
+        br#"{"last_session_api_cost":{},"last_session_api_c\u006fst":null}"#,
     ] {
         assert!(has_receipt(bytes).is_err());
         assert!(export(bytes.to_vec()).is_err());
