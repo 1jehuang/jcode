@@ -852,6 +852,18 @@ systemctl is-enabled jcode-serverless-zram.service
 swapon --show
 ```
 
+If `telemetry_usage_outbox` grows, compare its file count and free space
+over successive five-minute intervals from the active runtime home:
+
+```sh
+df -h .
+python3 -I -c 'import os; print(sum(f.name.endswith(".json") for f in os.scandir("telemetry_usage_outbox")))'
+```
+
+Check [receipt ingestion and expiry](../telemetry-worker/README.md#d1-size-self-defense)
+before trying to free space. Only a matching durable receipt releases a
+pending report during replay. Expired reports stay on disk for inspection.
+
 For daily log compression, check the user and both log paths in the cron file first.
 The log owner must be able to see gateway file descriptors with `fuser`.
 Requires Bash, psmisc, util-linux, zstd, gzip and GNU coreutils. No gateway restart

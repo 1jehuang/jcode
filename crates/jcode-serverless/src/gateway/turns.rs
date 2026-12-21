@@ -1092,7 +1092,8 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
             error.context(HOSTED_NO_REPLAY.trim_end_matches(':')),
         );
     }
-    if let Some((status, reason)) = worker_rejection::classify(&format!("{error:#}")) {
+    let detail = format!("{error:#}");
+    if let Some((status, reason)) = worker_rejection::classify(&detail) {
         // This is a diagnostic, never permission to repeat the whole turn.
         let error = anyhow::Error::msg(reason);
         return if committed {
@@ -1111,7 +1112,8 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
         // rounds, before the vault has recorded the depleted account. A
         // generic 429, transport error or uncertain outcome is not proof.
         let status = if VaultRouteError::from_error(&error).is_some()
-            || jcode_provider_core::is_definitive_usage_exhaustion(&format!("{error:#}"))
+            || guidance::worker_binding_conflict(&detail)
+            || jcode_provider_core::is_definitive_usage_exhaustion(&detail)
         {
             "409 Conflict"
         } else {
