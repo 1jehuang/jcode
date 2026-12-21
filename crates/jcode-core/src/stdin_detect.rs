@@ -265,7 +265,19 @@ mod macos {
     // (issue #651). Apple's `mach/thread_info.h` has RUNNING=1, STOPPED=2,
     // WAITING=3, and `libc` already exposes it, so sourcing it removes the
     // opportunity for this constant to drift again.
-    use libc::TH_STATE_WAITING;
+    use libc::{TH_FLAGS_SWAPPED, TH_STATE_WAITING};
+
+    /// Whether a sampled thread is blocked in `read(2)` on stdin rather than
+    /// merely parked.
+    ///
+    /// `TH_STATE_WAITING` means "blocked", not "blocked on stdin": macOS also
+    /// reports it for threads in `nanosleep`, `select`, `wait4`, or parked on a
+    /// condition variable. The kernel sets `TH_FLAGS_SWAPPED` once it reclaims
+    /// a parked thread's kernel stack, while a thread blocked in `read(2)` on a
+    /// pipe or tty keeps it (issue #1146).
+    pub(super) fn thread_is_reading_stdin(run_state: i32, flags: i32) -> bool {
+        run_state == TH_STATE_WAITING && flags & TH_FLAGS_SWAPPED == 0
+    }
 
     pub fn check(pid: u32) -> StdinState {
         // Check if fd 0 (stdin) is a pipe or pty
@@ -295,7 +307,8 @@ mod macos {
         jcode_sys::proc_list_threads(pid, 64)
             .into_iter()
             .any(|thread_id| {
-                jcode_sys::proc_thread_run_state(pid, thread_id) == Some(TH_STATE_WAITING)
+                jcode_sys::proc_thread_run_state_and_flags(pid, thread_id)
+                    .is_some_and(|(run_state, flags)| thread_is_reading_stdin(run_state, flags))
             })
     }
 }

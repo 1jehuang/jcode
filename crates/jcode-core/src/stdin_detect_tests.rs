@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::Stdio;
 
 #[test]
@@ -13,6 +13,95 @@ fn test_own_process_not_reading_stdin() {
 fn test_nonexistent_pid() {
     let state = is_waiting_for_stdin(u32::MAX);
     assert_ne!(state, StdinState::Reading);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn swapped_out_wait_is_not_a_stdin_read() {
+    use libc::{TH_FLAGS_SWAPPED, TH_STATE_RUNNING, TH_STATE_WAITING};
+
+    assert!(!macos::thread_is_reading_stdin(
+        TH_STATE_WAITING,
+        TH_FLAGS_SWAPPED
+    ));
+    assert!(macos::thread_is_reading_stdin(TH_STATE_WAITING, 0));
+    assert!(!macos::thread_is_reading_stdin(TH_STATE_RUNNING, 0));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_sleeping_child_not_reading_stdin() {
+    let mut child = jcode_env::command("sleep")
+        .arg("5")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("failed to spawn sleep");
+
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let state = is_waiting_for_stdin(child.id());
+
+    child.kill().ok();
+    child.wait().ok();
+
+    assert_eq!(
+        state,
+        StdinState::NotReading,
+        "sleep parks in nanosleep, not in read(0)"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_blocked_pipe_reader_is_detected() {
+    let mut child = jcode_env::command("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("failed to spawn cat");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut state = StdinState::NotReading;
+    while std::time::Instant::now() < deadline {
+        state = is_waiting_for_stdin(child.id());
+        if state == StdinState::Reading {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    child.kill().ok();
+    child.wait().ok();
+
+    assert_eq!(
+        state,
+        StdinState::Reading,
+        "cat blocked on a pipe should be detected"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_shell_waiting_on_sleep_is_not_reading_stdin() {
+    let mut child = jcode_env::command("bash")
+        .arg("-c")
+        .arg("sleep 5; true")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("failed to spawn bash");
+
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let state = is_waiting_for_stdin(child.id());
+
+    child.kill().ok();
+    child.wait().ok();
+
+    assert_eq!(
+        state,
+        StdinState::NotReading,
+        "a shell parked in wait4 is not reading stdin"
+    );
 }
 
 #[cfg(target_os = "linux")]
