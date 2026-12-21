@@ -283,6 +283,10 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
 
 #[tokio::test]
 async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
+    // This fixture models an unscoped turn on a pre-tool_scope gateway.
+    // A developer's tool policy would reject it before the simulated stream stall.
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::config::invalidate_config_cache();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = ServerlessGatewayProvider {
         inference: None,
@@ -292,7 +296,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
         serving: Default::default(),
         interrupts: Default::default(),
-        execution: exec_worker::ExecutionWorker::new(std::env::current_dir().unwrap()),
+        execution: exec_worker::ExecutionWorker::new(home.root().to_owned()),
     };
     let session = "pending-reconnect";
     provider.set_session_id(session);
@@ -370,4 +374,101 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _key = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "synthetic-receipt-key");
+    for (tenant, denied) in [("tenant", false), ("other", false), ("tenant", true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let gateway = format!("http://{}", listener.local_addr()?);
+        let client = build_client(&gateway, None)?;
+        let session = "receipt-expiry";
+        let id = uuid::Uuid::new_v4().to_string();
+        // The grant was valid at submission, but expired while the tool ran.
+        let expired = "tenant:worker:1.signature";
+        let fresh = format!("{tenant}:worker:{}.signature", now_unix_s() + 3600);
+        let lifecycle = credential_lifecycle::GrantLifecycle::new(
+            gateway.clone(),
+            expired.into(),
+            "worker".into(),
+            "tenant".into(),
+        );
+        let execution = exec_worker::ExecutionWorker::new(home.root().to_owned());
+        execution.set_session_id(session);
+        let (progress, _events) = live_relay::progress_channel();
+        let native = NativeTurn {
+            execution: &execution,
+            generation: execution.generation(),
+            grant_lifecycle: Some(&lifecycle),
+            progress: &progress,
+            interleaves: None,
+        };
+        let submission = Submission {
+            gateway_url: &gateway,
+            session_id: session,
+            grant: expired,
+            turn_id: &id,
+            request: TurnRequest {
+                plan_title: None,
+                provider: "worker".into(),
+                prompt: "never replay".into(),
+                context: None,
+            },
+            native: Some(&native),
+            progress_mode: conversation::ProgressMode::Stream,
+            vault_sync: Default::default(),
+            supersede_stale: None,
+            cancel: cancellation::register(&client, &gateway, session, expired, &id),
+        };
+        let server = async {
+            let (mut socket, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("POST /v1/auth/exchange "));
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            let exchange: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(exchange["account_token"], "synthetic-receipt-key");
+            assert_eq!(exchange["provider"], "worker");
+            assert_eq!(exchange["credentials"], json!({}));
+            assert!(exchange.get("routing").is_none() && exchange.get("prompt").is_none());
+            let response =
+                json!({"tenant_id":tenant,"provider":"worker","grant":fresh,"expires_in":3600});
+            reply(&mut socket, "application/json", &response.to_string()).await;
+            if tenant == "other" {
+                return;
+            }
+            let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+            }
+            assert!(headers.starts_with(&format!("GET /v1/sessions/{session}/turns/{id}/result ")));
+            assert_eq!(header(&headers, GRANT_HEADER), fresh);
+            if denied {
+                let denial = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+                socket.get_mut().write_all(denial).await.unwrap();
+                return;
+            }
+            let result = json!({"session_id":session,"turn_id":id,"response":"finished once"});
+            reply(&mut socket, "application/json", &result.to_string()).await;
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, submission.lookup_result(&client, None))
+        })
+        .await?;
+        if tenant == "tenant" && !denied {
+            assert!(matches!(result?, TurnOutcome::Finished(r) if r.response == "finished once"));
+        } else {
+            let err = result
+                .err()
+                .expect("must stop on identity change or access denial");
+            assert!(!format!("{err:#}").contains("signature"));
+            if denied {
+                assert!(err.to_string().contains("access expired or was denied"));
+            }
+            assert_unknown(err);
+        }
+    }
+    Ok(())
 }

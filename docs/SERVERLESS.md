@@ -545,9 +545,11 @@ eligible accounts if quota runs out. It does not enroll accounts or override
 `provider.same_provider_account_failover = false`.
 
 Only the failed inference is retried. Earlier tool rounds are not rerun.
-The gateway buffers empty reasoning markers, Persistent deadlines and time
-reminders until the first substantive output. An overload during that setup
-can still be retried. Once reasoning text, an answer or a tool call starts,
+The gateway buffers empty reasoning markers, reasoning items without summary
+text, Persistent deadlines and time reminders until the first substantive
+output. If the provider reports overload during setup, the gateway discards
+that attempt's state and respects a bounded `retry_after` delay from the
+stream. Once reasoning text, an answer or a tool call starts,
 the gateway does not retry that stream. If the runtime reports `hosted
 inference retries exhausted`, the client pauses rather than resubmitting
 the whole turn. Check any completed tools before resending.

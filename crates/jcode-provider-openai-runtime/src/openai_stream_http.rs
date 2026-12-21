@@ -517,11 +517,14 @@ async fn stream_one(
         match result {
             Ok(mut event) => {
                 bind_requested_service_tier(&mut event, &requested_tier);
-                progress.record_event(&event);
                 if matches!(event, StreamEvent::MessageEnd { .. }) {
                     saw_message_end = true;
                 }
-                if let StreamEvent::Error { message, .. } = &event {
+                if let StreamEvent::Error {
+                    message,
+                    retry_after_secs,
+                } = &event
+                {
                     // An error frame ends the response. Do not wait for EOF
                     // or turn a terminal failure into a second timeout error.
                     if jcode_provider_core::recovery::turn_stop(message).is_some() {
@@ -539,33 +542,42 @@ async fn stream_one(
                         );
                     }
                     if is_retryable_error(&message.to_lowercase()) {
+                        use jcode_provider_core::retry_after::{
+                            RetryAfter, error_with_retry_after,
+                        };
+                        let mut fields = progress.fields();
+                        fields.extend([
+                            ("model", request_model.clone()),
+                            (
+                                "error",
+                                if tenant {
+                                    "<tenant upstream error omitted>".to_owned()
+                                } else {
+                                    message.clone()
+                                },
+                            ),
+                            (
+                                "elapsed_ms",
+                                stream_started_at.elapsed().as_millis().to_string(),
+                            ),
+                        ]);
                         log_openai_stream_lifecycle(
                             jcode_base::logging::LogLevel::Warn,
                             "https_stream_retryable_error",
-                            vec![
-                                ("model", request_model.clone()),
-                                (
-                                    "error",
-                                    if tenant {
-                                        "<tenant upstream error omitted>".to_owned()
-                                    } else {
-                                        message.clone()
-                                    },
-                                ),
-                                (
-                                    "elapsed_ms",
-                                    stream_started_at.elapsed().as_millis().to_string(),
-                                ),
-                            ],
+                            fields,
                         );
-                        return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
-                            "Stream error: {}",
-                            message
+                        // The retry owner needs the same bounded hint as for HTTP failures.
+                        return Err(OpenAIStreamFailure::Other(error_with_retry_after(
+                            format!("Stream error: {message}"),
+                            retry_after_secs
+                                .map(Duration::from_secs)
+                                .map(RetryAfter::from_duration),
                         )));
                     }
                     drop(tx.send(Ok(event)).await);
                     return Ok(());
                 }
+                progress.record_event(&event);
                 if let Some(recorder) = &mut usage_recorder {
                     recorder.observe_and_send(&event, &tx).await;
                 }
