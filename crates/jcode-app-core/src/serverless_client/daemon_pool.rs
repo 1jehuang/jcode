@@ -63,6 +63,16 @@ pub fn select(provider: &str) -> Result<()> {
 // the same account, a quota update, a different --model nor a different cwd
 // changes the identity. Slot order matters for implicit OAuth selection.
 fn pool_path(provider: &str) -> Result<PathBuf> {
+    // An older desktop relay can accept the same Subscribe but send the
+    // prompt without a durable witness. Let its existing windows drain.
+    // This identifies the local relay, not the gateway's live capabilities.
+    pool_path_for_relay(
+        provider,
+        &[jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1],
+    )
+}
+
+fn pool_path_for_relay(provider: &str, native_protocols: &[&str]) -> Result<PathBuf> {
     ensure!(
         jcode_env::var(SERVERLESS_RUNTIME_ENV).is_ok_and(|v| v == "serverless")
             && jcode_env::var(SERVERLESS_GRANT_ENV).is_ok_and(|v| !v.trim().is_empty())
@@ -96,6 +106,11 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
             !value.trim().is_empty(),
             "Empty serverless launch setting: {key}"
         );
+        if key == SERVERLESS_PROVIDER_ENV && matches!(value.as_str(), "anthropic" | "openai") {
+            for protocol in native_protocols {
+                field(protocol.as_bytes());
+            }
+        }
         // Only a capable relay can attach account proof to a native turn.
         // Keep older daemons running for existing connections, but never
         // reuse them on a new eligible launch. Match the exact enrollment
@@ -319,6 +334,34 @@ mod tests {
             // exact first-party native endpoint now gets the new pool key.
             let _legacy = Env::set(SERVERLESS_URL_ENV, format!("{canonical}/"));
             assert_eq!(pool_path("auto")? == fresh, provider == "worker");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_witnesses_require_a_new_pool_even_after_the_scope_upgrade() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for url in [
+            super::super::DEFAULT_SERVERLESS_URL,
+            "https://gateway.invalid",
+        ] {
+            let _url = Env::set(SERVERLESS_URL_ENV, url);
+            for provider in ["openai", "anthropic", "worker"] {
+                let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
+                // Before continuity, the relay already supported scoped tools
+                // and the managed native sandbox. Neither proves receipt support.
+                let old = pool_path_for_relay("auto", &[])?;
+                select("auto")?;
+                let fresh = crate::server::socket_path();
+                assert_eq!(old == fresh, provider == "worker");
+                let _renewed = Env::set(SERVERLESS_GRANT_ENV, "another-grant");
+                assert_eq!(launch_provider(&fresh)?, "auto");
+                if provider != "worker" {
+                    let _old = Env::set(SOCKET_ENV, &old);
+                    assert!(launch_provider(&old).is_err());
+                }
+            }
         }
         Ok(())
     }
