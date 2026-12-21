@@ -3,7 +3,8 @@ use super::credential_lifecycle::sandbox;
 use super::*;
 use futures::TryStreamExt;
 use jcode_serverless::gateway::{
-    LiveTurnProgress, RESPONSE_USAGE_HEADER, ResponseUsage, SERVING_MODEL_HEADER, TurnRequest,
+    LiveTurnProgress, RESPONSE_USAGE_HEADER, ResponseUsage, SERVING_MODEL_HEADER,
+    SESSION_API_COST_HEADER, TurnRequest,
 };
 use reqwest::StatusCode;
 
@@ -24,6 +25,11 @@ pub(super) struct FinishedTurn {
     pub served_account: Option<String>,
     pub served_model: Option<String>,
     pub response_usage: Option<ResponseUsage>,
+    #[serde(
+        default,
+        deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
+    )]
+    pub session_api_cost: Option<SessionApiCost>,
 }
 
 impl FinishedTurn {
@@ -362,6 +368,7 @@ impl Submission<'_> {
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
             .header(SERVING_MODEL_HEADER, "1")
             .header(RESPONSE_USAGE_HEADER, "1")
+            .header(SESSION_API_COST_HEADER, "1")
             .header(GRANT_HEADER, self.grant);
         if self.native.is_some() {
             post = post.header("x-jcode-handoff", "v1");

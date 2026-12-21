@@ -699,6 +699,7 @@ async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufRead
         assert!(headers.starts_with(&format!("{turn}/result ")));
         assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
         assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
+        assert_eq!(header(&headers, SESSION_API_COST_HEADER), "1");
         return socket;
     }
 }

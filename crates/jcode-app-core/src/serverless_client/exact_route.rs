@@ -664,6 +664,7 @@ mod tests {
                     served_account: account,
                     served_model: model,
                     response_usage: None,
+                    session_api_cost: None,
                 },
                 "openai",
                 &Default::default(),
@@ -729,6 +730,7 @@ mod tests {
                     response: String::new(),
                     served_account: None,
                     served_model: model,
+                    session_api_cost: None,
                     response_usage: Some(jcode_serverless::gateway::ResponseUsage {
                         input_tokens: Some(1000),
                         output_tokens: Some(1000),
