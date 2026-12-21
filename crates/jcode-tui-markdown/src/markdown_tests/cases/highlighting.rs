@@ -105,3 +105,41 @@ fn fenced_code_block_expands_tabs_using_unicode_display_columns() {
         "tab after a wide character should stop at the next four-column boundary: {rendered:?}"
     );
 }
+
+#[test]
+fn fenced_code_block_uses_terminal_width_for_joined_emoji_tab_stops() {
+    let family = "👨‍👩‍👧‍👦";
+    let lines = render_markdown(&format!("```text\n{family}\tbeta\n```"));
+    let rendered = lines_to_string(&lines);
+    assert!(
+        !rendered.contains('\t'),
+        "fenced code should not pass raw tabs to Ratatui: {rendered:?}"
+    );
+    let expected = format!("│ {family}{}beta", " ".repeat(2));
+    assert!(
+        lines.iter().any(|line| line_to_string(line) == expected),
+        "joined emoji should occupy two terminal cells: {rendered:?}"
+    );
+}
+
+#[test]
+fn code_block_copy_preserves_original_tabs() {
+    let markdown = "```makefile\nall:\n\techo one\n```\n\n```makefile\nall:\n\techo two\n```";
+    let lines = render_markdown(markdown);
+    let rendered = lines_to_string(&lines);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line_to_string(line) == format!("│ {}echo one", " ".repeat(4))),
+        "display should expand tabs: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains('\t'),
+        "display should not pass raw tabs to Ratatui: {rendered:?}"
+    );
+
+    let targets = extract_copy_targets_from_markdown(markdown, &lines);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].content, "all:\n\techo one");
+    assert_eq!(targets[1].content, "all:\n\techo two");
+}

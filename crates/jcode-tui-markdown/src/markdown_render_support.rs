@@ -1,6 +1,5 @@
 use super::*;
 use std::borrow::Cow;
-use unicode_width::UnicodeWidthChar;
 
 pub(super) fn line_plain_text(line: &Line<'_>) -> String {
     line.spans
@@ -10,6 +9,23 @@ pub(super) fn line_plain_text(line: &Line<'_>) -> String {
 }
 
 pub fn extract_copy_targets_from_rendered_lines(lines: &[Line<'static>]) -> Vec<RawCopyTarget> {
+    extract_copy_targets_from_rendered_lines_with_source(None, lines)
+}
+
+pub fn extract_copy_targets_from_markdown(
+    markdown: &str,
+    lines: &[Line<'static>],
+) -> Vec<RawCopyTarget> {
+    extract_copy_targets_from_rendered_lines_with_source(Some(markdown), lines)
+}
+
+fn extract_copy_targets_from_rendered_lines_with_source(
+    markdown_source: Option<&str>,
+    lines: &[Line<'static>],
+) -> Vec<RawCopyTarget> {
+    let markdown_source = markdown_source.filter(|source| source.contains('\t'));
+    let mut raw_code_blocks: Option<Vec<(Option<String>, String)>> = None;
+    let mut raw_code_block_cursor = 0usize;
     let mut targets = Vec::new();
 
     let mut idx = 0usize;
@@ -78,9 +94,21 @@ pub fn extract_copy_targets_from_rendered_lines(lines: &[Line<'static>]) -> Vec<
                 });
                 continue;
             }
+            let content = if let Some(source) = markdown_source {
+                let blocks = raw_code_blocks.get_or_insert_with(|| markdown_code_blocks(source));
+                code_block_copy_content(
+                    blocks,
+                    &mut raw_code_block_cursor,
+                    language.as_deref(),
+                    &content_lines,
+                )
+                .unwrap_or_else(|| content_lines.join("\n"))
+            } else {
+                content_lines.join("\n")
+            };
             targets.push(RawCopyTarget {
                 kind: CopyTargetKind::CodeBlock { language },
-                content: content_lines.join("\n"),
+                content,
                 start_raw_line: start,
                 end_raw_line: idx,
                 badge_raw_line: badge_line,
@@ -135,6 +163,79 @@ pub fn extract_copy_targets_from_rendered_lines(lines: &[Line<'static>]) -> Vec<
     }
 
     targets
+}
+
+fn normalize_code_language(language: Option<&str>) -> Option<&str> {
+    language.filter(|language| !language.is_empty() && *language != "code")
+}
+
+fn code_block_copy_content(
+    blocks: &[(Option<String>, String)],
+    cursor: &mut usize,
+    language: Option<&str>,
+    displayed_lines: &[String],
+) -> Option<String> {
+    let expected_language = normalize_code_language(language);
+    let start = *cursor;
+    while *cursor < blocks.len() {
+        let (block_language, block_content) = &blocks[*cursor];
+        *cursor += 1;
+        if normalize_code_language(block_language.as_deref()) != expected_language {
+            continue;
+        }
+        let raw_lines: Vec<Cow<'_, str>> =
+            block_content.lines().map(expand_tabs_for_display).collect();
+        if raw_lines.len() == displayed_lines.len()
+            && raw_lines
+                .iter()
+                .zip(displayed_lines)
+                .all(|(raw, displayed)| raw.as_ref() == displayed)
+        {
+            return Some(block_content.lines().collect::<Vec<_>>().join("\n"));
+        }
+    }
+    *cursor = start;
+    None
+}
+
+fn markdown_code_blocks(source: &str) -> Vec<(Option<String>, String)> {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_MATH);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_FOOTNOTES);
+    options.insert(Options::ENABLE_GFM);
+    options.insert(Options::ENABLE_DEFINITION_LIST);
+    options.insert(Options::ENABLE_SMART_PUNCTUATION);
+
+    let mut blocks = Vec::new();
+    let mut current: Option<(Option<String>, String)> = None;
+    for event in Parser::new_ext(source, options) {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match kind {
+                    CodeBlockKind::Fenced(language) if !language.is_empty() => {
+                        Some(language.to_string())
+                    }
+                    _ => None,
+                };
+                current = Some((language, String::new()));
+            }
+            Event::Text(text) => {
+                if let Some((_, content)) = current.as_mut() {
+                    content.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(block) = current.take() {
+                    blocks.push(block);
+                }
+            }
+            _ => {}
+        }
+    }
+    blocks
 }
 
 /// A rendered blockquote line starts (without indentation) with the `│ `
@@ -419,17 +520,16 @@ fn expand_tabs_for_display(line: &str) -> Cow<'_, str> {
 
     let mut expanded = String::with_capacity(line.len() + 4);
     let mut column = 0usize;
-    for ch in line.chars() {
-        if ch == '\t' {
+    for (index, segment) in line.split('\t').enumerate() {
+        if index > 0 {
             let spaces = 4 - (column % 4);
             for _ in 0..spaces {
                 expanded.push(' ');
             }
             column += spaces;
-        } else {
-            expanded.push(ch);
-            column += ch.width().unwrap_or(0);
         }
+        expanded.push_str(segment);
+        column += UnicodeWidthStr::width(segment);
     }
     Cow::Owned(expanded)
 }

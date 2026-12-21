@@ -118,7 +118,7 @@ pub(crate) fn assistant_message_copy_targets(
             .collect();
     }
 
-    crate::tui::markdown::extract_copy_targets_from_rendered_lines(rendered_lines)
+    crate::tui::markdown::extract_copy_targets_from_markdown(content, rendered_lines)
 }
 
 pub(crate) fn tool_message_copy_target(
@@ -129,5 +129,19 @@ pub(crate) fn tool_message_copy_target(
         error_copy_target(&msg.content, rendered_line_count)
     } else {
         tool_output_copy_target(&msg.content, rendered_line_count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_message_copy_targets_preserve_fenced_code_tabs() {
+        let markdown = "```makefile\nall:\n\techo hi\n```";
+        let rendered = crate::tui::markdown::render_markdown(markdown);
+        let targets = assistant_message_copy_targets(markdown, &rendered);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].content, "all:\n\techo hi");
     }
 }
