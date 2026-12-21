@@ -3,9 +3,10 @@
 use super::native_transport::{Accepted, is_setup};
 use crate::{message::StreamEvent, provider::EventStream};
 use futures::StreamExt;
-use jcode_provider_core::{SimpleCompletionUsage, VaultAccountRoute};
+use jcode_provider_core::{SessionApiCost, SimpleCompletionUsage, VaultAccountRoute, usd_nanos};
 use jcode_serverless::gateway::{
-    ResponseUsage, TurnUsage, live_serving_reporter, valid_served_model,
+    ResponseUsage, TurnUsage, account_oauth_mode, live_api_cost_reporter, live_serving_reporter,
+    valid_served_model,
 };
 use std::{
     future::Future,
@@ -26,6 +27,8 @@ struct Attempt {
     tier: Option<String>,
     usage: SimpleCompletionUsage,
     ttls: Option<crate::message::CacheWriteTtls>,
+    /// Only reprice the changed attempt, not every previous tool round.
+    api_cost: Option<SessionApiCost>,
     /// Streamed text/reasoning bytes, for a live output estimate before the
     /// provider reports its final output count. Never used for billing.
     streamed_bytes: u64,
@@ -44,6 +47,9 @@ pub(super) async fn capture<T>(
         )
         .await;
     let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(report) = live_api_cost_reporter() {
+        report(api_subtotal(provider, &attempts));
+    }
     let account = attempts
         .last()
         .filter(|a| a.served_model.is_some())
@@ -65,6 +71,14 @@ pub(super) fn observe(
     let live_serving = live_serving_reporter(route, Some(&model));
     let requested = requested.to_owned();
     let account = route.map(|r| r.account_key.clone());
+    let provider_for_live = LIVE_PROVIDER.try_with(Clone::clone).unwrap_or_default();
+    let cost = live_api_cost_reporter();
+    let report_cost = move |provider: &str, attempts: &mut [Attempt], index: usize| {
+        attempts[index].api_cost = api_estimate(provider, &attempts[index]);
+        if let Some(report) = &cost {
+            report(api_subtotal(provider, attempts));
+        }
+    };
     let open = move |served_model: Option<String>| Attempt {
         model: served_model.clone().unwrap_or_else(|| requested.clone()),
         served_model,
@@ -74,10 +88,11 @@ pub(super) fn observe(
     let mut index = {
         let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
         a.push(open(Some(model)));
-        a.len() - 1
+        let i = a.len() - 1;
+        report_cost(&provider_for_live, &mut a, i);
+        i
     };
     let mut retry_model = None::<String>;
-    let provider_for_live = LIVE_PROVIDER.try_with(Clone::clone).unwrap_or_default();
     let live = jcode_serverless::gateway::live_usage_reporter();
     let live_text = jcode_serverless::gateway::live_text_reporter();
     let report_live = move |provider: &str, a: &Attempt| {
@@ -102,6 +117,7 @@ pub(super) fn observe(
                 report(&model);
             }
             a[index].served_model = Some(model);
+            report_cost(&provider_for_live, &mut a, index);
         }
         if let (StreamEvent::TextDelta(text), Some(live_text)) = (event, &live_text) {
             live_text(text);
@@ -171,6 +187,7 @@ pub(super) fn observe(
                 _ => {}
             }
             report_live(&provider_for_live, &a[index]);
+            report_cost(&provider_for_live, &mut a, index);
         }
     }))
 }
@@ -212,6 +229,57 @@ fn last_response(provider: &str, attempt: &Attempt) -> Option<ResponseUsage> {
     })
 }
 
+fn price(provider: &str, a: &Attempt, output: u64) -> Option<f64> {
+    let source = match provider {
+        "anthropic" => "claude:api-key",
+        "openai" => "openai:api-key",
+        _ => return None,
+    };
+    let prompt = a.usage.prompt(provider)?;
+    prompt.checked_tokens()?;
+    crate::provider::pricing::UsagePricing::resolve(source, &a.model, a.tier.as_deref())?
+        .cost_for_report(prompt.input, output, prompt.read, prompt.write, a.ttls)
+}
+
+/// None means no metered attempt (OAuth or an unaccepted retry). A missing
+/// identity or price is a coverage gap, not evidence that the call was free.
+fn api_estimate(provider: &str, a: &Attempt) -> Option<SessionApiCost> {
+    let model = a.served_model.as_deref()?;
+    let oauth = a
+        .served_account
+        .as_deref()
+        .and_then(|key| account_oauth_mode(provider, key).ok());
+    if oauth == Some(true) {
+        return None;
+    }
+    // An input-only snapshot can contribute a known prompt subtotal while
+    // streaming. Never charge the byte-based output estimate in live_counts.
+    let nanos = if oauth == Some(false) && valid_served_model(model) && a.model == model {
+        price(provider, a, a.usage.output_tokens.unwrap_or(0)).and_then(usd_nanos)
+    } else {
+        None
+    };
+    Some(SessionApiCost {
+        nanos: nanos.unwrap_or(0),
+        partial: nanos.is_none() || a.usage.output_tokens.is_none(),
+    })
+}
+
+fn api_subtotal(provider: &str, attempts: &[Attempt]) -> SessionApiCost {
+    let mut total = SessionApiCost {
+        nanos: 0,
+        partial: !matches!(provider, "anthropic" | "openai"),
+    };
+    for cost in attempts.iter().filter_map(|a| a.api_cost) {
+        total.partial |= cost.partial;
+        match total.nanos.checked_add(cost.nanos) {
+            Some(nanos) => total.nanos = nanos,
+            None => total.partial = true,
+        }
+    }
+    total
+}
+
 fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
     let mut input_tokens = (!attempts.is_empty()).then_some(0u64);
     let mut output_tokens = input_tokens;
@@ -221,29 +289,7 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
         input_tokens = input_tokens.and_then(|n| n.checked_add(prompt?));
         output_tokens = output_tokens.and_then(|n| n.checked_add(a.usage.output_tokens?));
         // API-equivalent list price, even for an OAuth/subscription account.
-        let source = match provider {
-            "anthropic" => Some("claude:api-key"),
-            "openai" => Some("openai:api-key"),
-            _ => None,
-        };
-        cost = cost.and_then(|total| {
-            prompt?;
-            Some(
-                total
-                    + crate::provider::pricing::UsagePricing::resolve(
-                        source?,
-                        &a.model,
-                        a.tier.as_deref(),
-                    )?
-                    .cost_for_report(
-                        a.usage.input_tokens?,
-                        a.usage.output_tokens?,
-                        a.usage.cache_read_input_tokens.unwrap_or(0),
-                        a.usage.cache_creation_input_tokens.unwrap_or(0),
-                        a.ttls,
-                    )?,
-            )
-        });
+        cost = cost.and_then(|total| Some(total + price(provider, a, a.usage.output_tokens?)?));
     }
     TurnUsage {
         response_usage: attempts.last().and_then(|a| last_response(provider, a)),
@@ -284,6 +330,94 @@ mod tests {
             },
         );
         tokio::spawn(stream.collect::<Vec<_>>()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn api_cost_is_a_repriced_snapshot_of_only_the_accepted_key_attempts() {
+        let model = "claude-sonnet-4-5";
+        let stream = |account: &str, events: Vec<StreamEvent>| {
+            observe(
+                model,
+                Some(&VaultAccountRoute {
+                    account_key: account.into(),
+                    ..Default::default()
+                }),
+                Accepted {
+                    model: model.into(),
+                    stream: Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+                },
+            )
+        };
+        let check = |nanos, partial| {
+            ATTEMPTS.with(|attempts| {
+                assert_eq!(
+                    api_subtotal("anthropic", &attempts.lock().unwrap()),
+                    SessionApiCost { nanos, partial }
+                );
+            })
+        };
+        let (_, totals, account) = capture("anthropic", model, async {
+            stream("claude:work", vec![usage(Some(1000), Some(100), None)])
+                .collect::<Vec<_>>()
+                .await;
+            check(0, false);
+            let mut events = stream(
+                "anthropic-api",
+                vec![
+                    usage(Some(100), None, Some(20)),
+                    StreamEvent::TextDelta("unpriced text".repeat(100)),
+                    usage(None, Some(5), None),
+                    usage(None, Some(5), None),
+                    StreamEvent::RetryRollback { attempt: 2, max: 2 },
+                    usage(Some(7), Some(1), None),
+                ],
+            );
+            for (nanos, partial) in [
+                (306_000, true),
+                (306_000, true),
+                (381_000, false),
+                (381_000, false),
+                (381_000, false),
+                (417_000, false),
+            ] {
+                events.next().await.unwrap().unwrap();
+                check(nanos, partial);
+            }
+            stream("claude:other", vec![usage(Some(1000), Some(100), None)])
+                .collect::<Vec<_>>()
+                .await;
+            check(417_000, false);
+        })
+        .await;
+        assert_eq!(account.as_deref(), Some("claude:other"));
+        // The independent all-account equivalent still includes both OAuth calls.
+        assert_eq!(usd_nanos(totals.api_cost_usd.unwrap()), Some(9_417_000));
+
+        let _ = capture("anthropic", model, async {
+            request(model, vec![usage(Some(200), Some(100), None)]).await;
+            check(0, true);
+            stream("openai-api", vec![usage(Some(1000), Some(100), None)])
+                .collect::<Vec<_>>()
+                .await;
+            check(0, true);
+            stream("anthropic-api", vec![usage(Some(7), Some(1), None)])
+                .collect::<Vec<_>>()
+                .await;
+            check(36_000, true);
+            stream(
+                "anthropic-api",
+                vec![
+                    StreamEvent::ResolvedModel {
+                        model: "future-unpriced".into(),
+                    },
+                    usage(Some(200), Some(100), None),
+                ],
+            )
+            .collect::<Vec<_>>()
+            .await;
+            check(36_000, true);
+        })
+        .await;
     }
 
     #[tokio::test]
