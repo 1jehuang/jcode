@@ -23,7 +23,9 @@ fn runtime_worker_threads(args: &Args) -> Option<usize> {
         return None;
     }
     match &args.command {
-        None | Some(Command::SelfDev { build: false }) => {}
+        // The companion handles local socket requests. Blocking desktop work
+        // runs outside this pool, so it doesn't need a worker per CPU either.
+        None | Some(Command::SelfDev { build: false }) | Some(Command::Companion { .. }) => {}
         Some(Command::Serve {
             temporary_server, ..
         }) if *temporary_server || server::temporary_server_enabled() => {}
@@ -662,6 +664,7 @@ mod tests {
             &["jcode", "--serverless"],
             &["jcode", "--no-serverless", "--socket", "bench.sock"],
             &["jcode", "self-dev"],
+            &["jcode", "companion"],
         ] {
             let args = parse_args(argv);
             assert!(matches!(runtime_worker_threads(&args), Some(1..=4)));
