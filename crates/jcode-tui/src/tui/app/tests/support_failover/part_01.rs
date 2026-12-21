@@ -431,7 +431,7 @@ fn ensure_test_jcode_home_if_unset() {
 }
 
 #[must_use]
-fn picker_env_guard() -> crate::storage::TestEnvGuard {
+fn picker_env_guard() -> std::sync::MutexGuard<'static, ()> {
     let guard = crate::storage::lock_test_env();
     ensure_test_jcode_home_if_unset();
     clear_persisted_test_ui_state();
