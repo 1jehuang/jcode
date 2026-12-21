@@ -2135,6 +2135,9 @@ impl OpenRouterProvider {
         }
 
         let model = self.model.try_read().ok()?.clone();
+        if Self::is_router_model(&model) {
+            return None;
+        }
         self.provider_pin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2259,6 +2262,9 @@ impl OpenRouterProvider {
         }
 
         let model = self.model.try_read().ok()?.clone();
+        if Self::is_router_model(&model) {
+            return None;
+        }
 
         // Check pin first
         let pin = self
@@ -2305,7 +2311,7 @@ impl OpenRouterProvider {
 
     /// Return a list of known/observed providers for a model (for autocomplete).
     pub fn available_providers_for_model(&self, model: &str) -> Vec<String> {
-        if !self.supports_provider_features {
+        if !self.supports_provider_features || Self::is_router_model(model) {
             return Vec::new();
         }
 

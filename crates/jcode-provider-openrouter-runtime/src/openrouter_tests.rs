@@ -1226,6 +1226,48 @@ fn fork_preserves_explicit_provider_pin() {
     );
 }
 
+#[test]
+fn router_models_reject_provider_pins_and_report_no_active_provider() {
+    let provider = make_provider();
+    let previous_model = provider.model();
+    let err = provider
+        .set_model("openrouter/free@Novita")
+        .expect_err("router provider pin must be rejected");
+    assert!(
+        err.to_string()
+            .contains("does not support provider pinning"),
+        "{err}"
+    );
+    assert_eq!(provider.model(), previous_model);
+
+    provider
+        .set_model("openrouter/free")
+        .expect("router model without pin");
+    assert_eq!(provider.model(), "openrouter/free");
+    assert_eq!(provider.explicit_provider_pin_for_current_model(), None);
+    assert_eq!(provider.preferred_provider(), None);
+    assert!(
+        provider
+            .available_providers_for_model("openrouter/free")
+            .is_empty()
+    );
+
+    provider
+        .set_model("z-ai/glm-5.2@Novita")
+        .expect("pinned concrete model");
+    assert_eq!(
+        provider
+            .explicit_provider_pin_for_current_model()
+            .as_deref(),
+        Some("Novita")
+    );
+    provider
+        .set_model("openrouter/auto")
+        .expect("switch from pinned model to router");
+    assert_eq!(provider.explicit_provider_pin_for_current_model(), None);
+    assert_eq!(provider.preferred_provider(), None);
+}
+
 fn make_endpoint(name: &str, throughput: f64, uptime: f64, cache: bool, cost: f64) -> EndpointInfo {
     EndpointInfo {
         provider_name: name.to_string(),

@@ -445,6 +445,16 @@ impl Provider for OpenRouterProvider {
             // preserve the caller's model string exactly for custom endpoints.
             (trimmed.to_string(), None)
         };
+        if self.supports_provider_features
+            && let Some(provider) = provider.as_ref()
+            && Self::is_router_model(&model_id)
+        {
+            anyhow::bail!(
+                "OpenRouter router model '{}' chooses its backend dynamically and does not support provider pinning '@{}'",
+                model_id,
+                provider.name
+            );
+        }
         if let Some(profile_id) = self.profile_id.as_deref()
             && !jcode_base::provider_catalog::openai_compatible_profile_model_supports_chat(
                 profile_id, &model_id,
