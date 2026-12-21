@@ -27,6 +27,7 @@ use std::time::Duration;
 mod actions;
 #[path = "mobile_context.rs"]
 mod context;
+pub(super) use context::mobile_session_info;
 
 /// How long an idle-looking session may hold its agent lock (history load,
 /// attach, save) before the message is queued instead of started.

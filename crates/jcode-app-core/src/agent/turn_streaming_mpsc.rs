@@ -271,7 +271,7 @@ impl Agent {
             // waiting for the provider stream.
             drop(cache_signature_messages);
             drop(ephemeral_signature_messages);
-            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
+            let mut usage = AttemptUsage::for_agent(self);
             let mut keepalive = stream_keepalive_ticker();
             let mut stream = {
                 provider.set_session_id(&self.session.id);
@@ -1038,6 +1038,7 @@ impl Agent {
                         if let StreamEvent::ServingRoute { auth_method, .. } = event {
                             serving_auth = Some(auth_method);
                         }
+                        usage.observe_mobile_model(model, serving_auth);
                         // Only a provider's response model can refine usage.
                         // The accepted request is for display, never a pin.
                         if let Some(model) = jcode_provider_core::display_response_model(model) {

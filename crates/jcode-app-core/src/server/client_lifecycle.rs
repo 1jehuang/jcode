@@ -2360,6 +2360,9 @@ pub(super) async fn handle_client(
                         return super::runtime_ssh_host::execute(&mut guard, &command, &args).await;
                     }
                     let parsed: jcode_harness_api::RuntimeCommand = serde_json::from_value(serde_json::json!(command))?;
+                    if parsed == jcode_harness_api::RuntimeCommand::Info && args == ["mobile_session"] {
+                        return super::mobile_local::mobile_session_info(&sessions, &client_session_id).await;
+                    }
                     if parsed == jcode_harness_api::RuntimeCommand::ServerReload {
                         if !args.is_empty() { anyhow::bail!("Server reload accepts no arguments. Forced reload is intentionally not exposed."); }
                         let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command: command.clone(),

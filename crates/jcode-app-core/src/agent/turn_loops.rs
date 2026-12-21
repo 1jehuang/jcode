@@ -213,7 +213,7 @@ impl Agent {
             self.provider.set_session_id(&self.session.id);
             self.provider
                 .set_soft_interrupt_queue(self.soft_interrupt_queue());
-            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
+            let mut usage = AttemptUsage::for_agent(self);
             let completion = tokio::select! {
                 biased;
                 _ = self.graceful_shutdown.notified() => break 'turn_loop,
@@ -706,14 +706,17 @@ impl Agent {
                     // non-interactive loop has no attached header to refresh.
                     StreamEvent::CacheObservation(_)
                     | StreamEvent::CacheWriteTtls(_)
-                    | StreamEvent::ServingAccount { .. }
-                    | StreamEvent::ServingRoute { .. } => {}
+                    | StreamEvent::ServingAccount { .. } => {}
+                    StreamEvent::ServingRoute { model, auth_method } => {
+                        usage.observe_mobile_model(&model, Some(auth_method));
+                    }
                     StreamEvent::ServiceTier { tier, .. } => {
                         if trace {
                             eprintln!("[trace] provider_service_tier={tier}");
                         }
                     }
                     StreamEvent::ResolvedModel { model } => {
+                        usage.observe_mobile_model(&model, None);
                         usage_recorder.resolve_model(model);
                     }
                     StreamEvent::RetryRollback { attempt, max } => {

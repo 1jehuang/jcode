@@ -1,13 +1,14 @@
 //! Read-only live presence for phone messages. An agent lock may be held for
 //! the entire turn. Never open a second provider or consult the default login.
 use super::{DaemonSessions, LiveSession, LiveSessionContext};
+use crate::agent::MobileReceipts;
 use crate::auth::{account_pool, account_store};
 use crate::mobile_runner::MobileRuntime;
 use crate::provider::Provider;
 use crate::server::state::provider_for_session;
 use crate::serverless_client::ServerlessGatewayProvider;
 use crate::tool::remote_exec;
-use jcode_provider_core::ResolvedCredential;
+use jcode_provider_core::{DualAuthProvider, ResolvedCredential, ServingAuth, parse_provider_hint};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ mod tests;
 struct Source {
     id: String,
     provider: Option<Arc<dyn Provider>>,
+    receipts: Option<MobileReceipts>,
     cwd: Option<PathBuf>,
     member_model: Option<String>,
     member_provider: Option<String>,
@@ -35,19 +37,27 @@ fn sources(host: &DaemonSessions, sessions: &[LiveSession]) -> Vec<Source> {
         .filter_map(|session| {
             let id = &session.session_id;
             let member = members.get(id)?;
-            let (provider, cwd) = match agents.get(id)?.try_lock() {
-                Ok(agent) => (
-                    Some(agent.provider_handle()),
-                    agent.working_dir().map(PathBuf::from),
+            let owner = agents.get(id)?;
+            let agent = owner.try_lock().ok();
+            let (provider, receipts) = match host.sessions.mobile_observer(id) {
+                Some((provider, receipts)) => (Some(provider), Some(receipts)),
+                None => (
+                    agent
+                        .as_ref()
+                        .map(|a| a.provider_handle())
+                        .or_else(|| provider_for_session(id)),
+                    None,
                 ),
-                Err(_) => (provider_for_session(id), None),
             };
-            let cwd = cwd.or_else(|| member.working_dir.clone());
+            let cwd = agent
+                .and_then(|agent| agent.working_dir().map(PathBuf::from))
+                .or_else(|| member.working_dir.clone());
             Some(Source {
                 id: id.clone(),
                 provider,
+                receipts,
                 cwd,
-                // A busy headless member may never have had a control handle.
+                // Older registrations may have only member metadata.
                 member_model: member.runtime.model.clone(),
                 member_provider: member.runtime.provider.clone(),
             })
@@ -102,9 +112,9 @@ fn masked_identity(provider: &dyn Provider) -> Option<String> {
 }
 
 impl Source {
-    fn context(&self, machine: &str) -> Option<LiveSessionContext> {
-        let provider = self.provider.as_deref();
-        let runtime = provider
+    fn runtime(&self) -> Option<MobileRuntime> {
+        self.provider
+            .as_deref()
             .map(Provider::name)
             .or(self.member_provider.as_deref())
             .map(|name| {
@@ -113,7 +123,69 @@ impl Source {
                 } else {
                     MobileRuntime::Local
                 }
-            });
+            })
+    }
+
+    fn route_context(
+        &self,
+        execution: Option<String>,
+        repo: Option<String>,
+        include_mask: bool,
+    ) -> Option<LiveSessionContext> {
+        let runtime = self.runtime();
+        let provider = self.provider.as_deref();
+        let selected = provider
+            .map(Provider::model)
+            .or_else(|| self.member_model.clone());
+        let observed = match (&self.receipts, provider, selected.as_deref()) {
+            (Some(receipts), Some(p), Some(model)) => {
+                receipts.snapshot(&self.id, p.name(), model)?
+            }
+            _ => Default::default(),
+        };
+        let auth = provider.and_then(|p| match p.serving_auth_method().or(observed.auth) {
+            Some(ServingAuth::Oauth) => Some(ResolvedCredential::Oauth),
+            Some(ServingAuth::ApiKey) => Some(ResolvedCredential::ApiKey),
+            Some(_) => None,
+            None => p.active_resolved_credential().or_else(|| {
+                // A direct runtime may only expose an explicit pin. Never
+                // resolve Auto ourselves or reuse a relay's pre-failover pin.
+                let family =
+                    DualAuthProvider::from_active_provider(parse_provider_hint(p.name())?)?;
+                Some(
+                    p.credential_mode()
+                        .auth_route(family)?
+                        .resolved_credential(),
+                )
+            }),
+        });
+        let masked = match (include_mask, auth, provider) {
+            (true, Some(ResolvedCredential::Oauth), Some(provider)) => masked_identity(provider),
+            _ => None,
+        };
+        let model = provider
+            .and_then(Provider::serving_model)
+            .or(observed.model)
+            .or(selected);
+        let mut context = LiveSessionContext::new(runtime, execution, repo, model, auth, masked)?;
+        if let Some(p) = provider {
+            let family = p.serving_provider();
+            let cost = p.session_api_cost(&self.id).or(observed.cost);
+            context.include_provider(family.as_deref().unwrap_or_else(|| p.name()), cost);
+            if runtime == Some(MobileRuntime::Serverless)
+                && let Some(rows) = p.execution_environments(&self.id)
+            {
+                context.include_execution_environments(rows);
+            }
+        } else if let Some(name) = self.member_provider.as_deref() {
+            context.include_provider(name, None);
+        }
+        Some(context)
+    }
+
+    fn context(&self, machine: &str) -> Option<LiveSessionContext> {
+        let provider = self.provider.as_deref();
+        let runtime = self.runtime();
         // Interactive serverless sessions submit a reverse worker from this
         // computer. The runtime name alone never means tools run in the cloud.
         let remote_worker = remote_exec::has_remote_worker(&self.id);
@@ -135,27 +207,12 @@ impl Source {
                 name
             }
         });
-        let auth = provider.and_then(Provider::active_resolved_credential);
-        let masked = match (auth, provider) {
-            (Some(ResolvedCredential::Oauth), Some(provider)) => masked_identity(provider),
-            _ => None,
-        };
         let root = self.cwd.as_deref().and_then(repo_root);
-        let mut context = LiveSessionContext::new(
-            runtime,
+        let mut context = self.route_context(
             execution,
             root.and_then(|dir| Some(dir.file_name()?.to_str()?.to_owned())),
-            provider
-                .map(Provider::model)
-                .or_else(|| self.member_model.clone()),
-            auth,
-            masked,
+            true,
         )?;
-        if runtime == Some(MobileRuntime::Serverless)
-            && let Some(rows) = provider.and_then(|p| p.execution_environments(&self.id))
-        {
-            context.include_execution_environments(rows);
-        }
         // A remote worker can even have the same display name as this host.
         // Without a hosted provider handle we cannot check its active worker.
         if !remote_worker
@@ -166,6 +223,41 @@ impl Source {
         }
         Some(context)
     }
+}
+
+/// A passive, explicitly requested Info subset for persistent Cloud VMs. No
+/// session load, catalog refresh, account identity, repo probe or agent lock.
+pub(in crate::server) async fn mobile_session_info(
+    sessions: &super::SessionAgents,
+    id: &str,
+) -> anyhow::Result<(serde_json::Value, String)> {
+    use anyhow::Context;
+    let (provider, receipts) = sessions
+        .mobile_observer(id)
+        .context("Session is not active")?;
+    let source = Source {
+        id: id.to_owned(),
+        provider: Some(provider),
+        receipts: Some(receipts),
+        cwd: None,
+        member_model: None,
+        member_provider: None,
+    };
+    static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let permit = PROBES
+        .try_acquire()
+        .context("Session observation is busy")?;
+    let probe = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        source.route_context(None, None, false)
+    });
+    let context = tokio::time::timeout(Duration::from_millis(500), probe)
+        .await??
+        .context("Session changed during observation")?;
+    let mut data = serde_json::to_value(context)?;
+    data["mobile_session"] = true.into();
+    data["session_id"] = id.into();
+    Ok((data, String::new()))
 }
 
 pub(super) async fn collect(
