@@ -14,6 +14,7 @@ pub(super) enum ProgressMode {
 pub(super) struct TurnSupport {
     pub progress: ProgressMode,
     pub sandbox: bool,
+    pub continuity: bool,
 }
 
 pub(super) fn apply_tool_scope(
@@ -63,6 +64,7 @@ pub(super) async fn require_context_support(
     let health: serde_json::Value = response.json().await?;
     let mut support = check_context_support(&health, context, worker_inference)?;
     support.sandbox &= direct;
+    support.continuity &= direct;
     Ok(support)
 }
 
@@ -116,6 +118,8 @@ fn check_context_support(
     }
     let streaming = offers(jcode_serverless::gateway::CAP_TURN_STREAM_V1);
     Ok(TurnSupport {
+        continuity: !worker_inference
+            && offers(jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1),
         progress: if streaming {
             ProgressMode::Stream
         } else {

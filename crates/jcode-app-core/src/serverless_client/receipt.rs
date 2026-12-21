@@ -39,6 +39,23 @@ enum Lookup {
     Finished(Receipt),
 }
 
+pub(in crate::serverless_client) fn exact_reply(
+    bytes: &[u8],
+    session: &str,
+    turn: &str,
+) -> Result<String> {
+    ensure!(
+        bytes.trim_ascii_start().starts_with(b"{"),
+        "expected a result object"
+    );
+    let receipt: Receipt = serde_json::from_slice(bytes)?;
+    ensure!(
+        receipt.session_id == session && receipt.turn_id == turn,
+        "receipt does not match the original turn"
+    );
+    Ok(receipt.response)
+}
+
 async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) -> Result<Lookup> {
     // A long tool call or network outage can outlast the submission grant.
     // Renew only the GET via the original tenant and provider's read-only

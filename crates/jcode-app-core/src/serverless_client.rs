@@ -18,6 +18,8 @@ use std::time::Duration;
 
 mod cancellation;
 pub mod client_view;
+pub(crate) mod continuity;
+pub use continuity::{unknown_turn_code, unknown_turn_warning, verified_history_refresh};
 pub mod conversation;
 mod credential_lifecycle;
 pub mod daemon_pool;
@@ -486,6 +488,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
         let (sid, generation, observation) = execution.observe_turn();
+        let local_input = continuity::Tracking::current();
         // The gateway builds its own definitions. Only forward restrictions and the renderer marker.
         conversation::apply_tool_scope(&mut context, &sid, self.inference.as_deref())?;
         context.supports_inline_html = crate::tool::inline_html::enabled(&sid)
@@ -561,6 +564,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 }
                 context.reasoning_effort = selection.reasoning_effort.take();
                 let native = NativeTurn {
+                    local_input: local_input.as_deref(),
                     execution: &execution,
                     generation,
                     grant_lifecycle: grant_lifecycle.as_ref(),
