@@ -3,6 +3,10 @@
 use super::*;
 use anyhow::{Context, bail};
 
+mod guidance;
+mod worker_rejection;
+use guidance::{client_error_body, login_conflict};
+
 #[cfg(test)]
 #[path = "turns_tests.rs"]
 mod tests;
@@ -932,7 +936,8 @@ pub(super) async fn handle_live_turn(
             respond(stream, "200 OK", "application/json", out.as_bytes()).await
         }
         Err((status, error)) => {
-            crate::gateway::oplog::log(format!("gateway turn failed ({status}): {error:#}"));
+            // turn_log already sent the bounded client error to the journal.
+            // Do not log the unfiltered provider payload a second time.
             // Only an ordinary pre-work quota rejection is a usage notice.
             // Downcasting through a terminal context would discard the stop.
             if status == "402 Payment Required"
@@ -1063,6 +1068,18 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
             error.context(HOSTED_NO_REPLAY.trim_end_matches(':')),
         );
     }
+    if let Some((status, reason)) = worker_rejection::classify(&format!("{error:#}")) {
+        // This is a diagnostic, never permission to repeat the whole turn.
+        let error = anyhow::Error::msg(reason);
+        return if committed {
+            (
+                "409 Conflict",
+                error.context(HOSTED_NO_REPLAY.trim_end_matches(':')),
+            )
+        } else {
+            (status, error)
+        };
+    }
     if committed {
         // A 429 here could trigger a whole-turn retry on an older client. Keep
         // the stop marker AND distinguish a local conflict from a broken gateway.
@@ -1093,9 +1110,13 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
 /// failures surface as 429 so clients classify them as rate limits and fail
 /// over, instead of a generic 502 that only restores the prompt.
 fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
-    let detail = format!("{error:#}").to_ascii_lowercase();
-    if jcode_provider_core::recovery::turn_stop(&detail).is_some() {
+    let raw = format!("{error:#}");
+    let detail = raw.to_ascii_lowercase();
+    if jcode_provider_core::recovery::turn_stop_lowercase(&detail).is_some() {
         return "502 Bad Gateway";
+    }
+    if let Some((status, _)) = worker_rejection::fallback(&raw) {
+        return status;
     }
     if error.to_string() == jcode_provider_core::models::ChatGptModelUnavailable.to_string() {
         return "400 Bad Request";
@@ -1141,144 +1162,6 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     } else {
         "502 Bad Gateway"
     }
-}
-
-/// Older workers forward raw OAuth errors. A terminal rejection is a login
-/// conflict, not a retryable gateway outage or an expired Jcode account.
-fn login_conflict(lower: &str) -> Option<&'static str> {
-    let committed = lower.starts_with(HOSTED_NO_REPLAY);
-    let lower = lower
-        .strip_prefix(HOSTED_NO_REPLAY)
-        .unwrap_or(lower)
-        .trim_start();
-    // Older workers return the complete upstream envelope. Match the code,
-    // not a prose quotation, and never change provider on the user's behalf.
-    if let Some(raw) = lower.strip_prefix("copilot api error (http 400 bad request): ")
-        && let Ok(envelope) = serde_json::from_str::<serde_json::Value>(raw)
-        && envelope["error"]["code"] == "model_deprecated"
-    {
-        return Some(
-            "GitHub Copilot retired this model. Run /refresh-model-list and choose an available Copilot model with /model. Update Jcode if it keeps selecting the retired default.",
-        );
-    }
-    if lower
-        .starts_with("this client is no longer supported for gemini code assist for individuals")
-    {
-        return Some(
-            "Gemini Code Assist no longer accepts this individual login. Use /login to connect Antigravity or /model to choose another provider.",
-        );
-    }
-    if !committed && lower == "selected serverless account is cooling down" {
-        return Some(
-            "The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.",
-        );
-    }
-    if lower.starts_with("auth proxy routing unavailable (403") {
-        return Some(
-            "Jcode could not access this session's logins. Reconnect to refresh the session, or use /login to sign in to Jcode again.",
-        );
-    }
-    if lower.contains("openai refresh token was previously rejected")
-        || (lower.contains("openai token refresh failed")
-            && (jcode_provider_core::transport::has_rejected_oauth_grant(lower)
-                || lower.contains("your session has ended")))
-    {
-        return Some(
-            "OpenAI refresh token was previously rejected. Sign in again with /login openai, or choose another login with /model.",
-        );
-    }
-    None
-}
-
-/// Build a client-facing error body that carries the upstream cause, with
-/// credential-looking tokens redacted and length bounded.
-fn client_error_body(detail: &str) -> String {
-    // A nested stop can be past the length limit or inside a consent offer.
-    // Promote it before redaction so older clients also see the wire marker.
-    if let Some(stop) = jcode_provider_core::recovery::turn_stop(detail) {
-        let marker = stop.marker();
-        let summary = if detail.contains("[jcode-provider-failover]") {
-            // A suppressed consent envelope is not safe to display as prose.
-            marker.to_owned()
-        } else if detail.starts_with(marker) {
-            sanitized_error_detail(detail)
-        } else {
-            sanitized_error_detail(&format!("{marker} {detail}"))
-        };
-        return format!("turn execution or persistence failed: {summary}");
-    }
-    // This is a typed control message, not upstream error prose. Preserve its
-    // JSON first line for the local consent UI rather than whitespace-folding
-    // or truncating it. The reason still contains untrusted upstream error
-    // prose, so redact and bound that field before serializing the envelope.
-    if let Some(mut prompt) = jcode_provider_core::parse_failover_prompt_message(detail) {
-        prompt.reason = sanitized_error_detail(&prompt.reason);
-        return prompt.to_error_message();
-    }
-
-    // Keep the exact missing-account marker for the relay's one-time vault
-    // repair. These other failures require user action, not another retry.
-    let detail = if detail == VaultRouteError::PoolUnavailable.message() {
-        "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model."
-    } else if detail.starts_with("Anthropic API error (403")
-        && detail.contains("OAuth authentication is currently not allowed")
-    {
-        "This organization blocks Claude OAuth sign-in. Ask your administrator to allow it, or choose another login with /model."
-    } else if detail.starts_with("auth proxy did not replace rejected credential")
-        || detail.starts_with("auth proxy OAuth renewal unavailable")
-    {
-        if detail.contains("API keys are not supported") {
-            "A platform API key cannot sign in to ChatGPT. Update Jcode and use /login to select ChatGPT or explicitly choose the separately billed OpenAI API key option."
-        } else {
-            "The provider rejected this login and Jcode could not refresh it. Sign in again with /login, or choose another account with /model."
-        }
-    } else {
-        detail
-    };
-    format!(
-        "turn execution or persistence failed: {}",
-        sanitized_error_detail(detail)
-    )
-}
-
-fn sanitized_error_detail(detail: &str) -> String {
-    if let Some(reason) = login_conflict(&detail.to_ascii_lowercase()) {
-        return match jcode_provider_core::recovery::turn_stop(detail) {
-            Some(stop) => format!("{} {reason}", stop.marker()),
-            None => reason.to_owned(),
-        };
-    }
-    const MAX: usize = 600;
-    let detail = jcode_provider_metadata::redact_key_tokens(detail);
-    let redacted: Vec<String> = detail
-        .split_whitespace()
-        .map(|word| {
-            let lower = word.to_ascii_lowercase();
-            let looks_secret = lower.starts_with("sk-")
-                || lower.starts_with("bearer")
-                || lower.contains("api_key=")
-                || lower.contains("token=")
-                || (word.len() >= 32
-                    && word
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)));
-            if looks_secret {
-                "[redacted]".to_string()
-            } else {
-                word.to_string()
-            }
-        })
-        .collect();
-    let mut detail = redacted.join(" ");
-    if detail.len() > MAX {
-        let mut cut = MAX;
-        while !detail.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        detail.truncate(cut);
-        detail.push_str("...");
-    }
-    detail
 }
 
 #[cfg(test)]
