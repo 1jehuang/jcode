@@ -131,6 +131,11 @@ impl SkillRegistry {
             return; // Not first run
         }
 
+        if !crate::external_cli_import::external_skills_import_enabled() {
+            Self::log_skipped_external_import(&jcode_skills);
+            return;
+        }
+
         let mut sources = Vec::new();
         let mut copied = Vec::new();
 
@@ -165,6 +170,20 @@ impl SkillRegistry {
                 copied.len(),
                 copied.join(", "),
                 sources.join(" + "),
+            ));
+        }
+    }
+
+    fn log_skipped_external_import(jcode_skills: &Path) {
+        let has_external_skills = [".claude/skills", ".codex/skills"]
+            .into_iter()
+            .filter_map(|path| crate::storage::user_home_path(path).ok())
+            .any(|path| path.is_dir());
+        if has_external_skills {
+            crate::logging::info(&format!(
+                "Skills: Skipping automatic first-run import into {}; set {}=1 to copy skills from Claude Code/Codex CLI",
+                jcode_skills.display(),
+                crate::external_cli_import::IMPORT_EXTERNAL_SKILLS_ENV,
             ));
         }
     }
