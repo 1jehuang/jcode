@@ -1,7 +1,7 @@
 {
-  "total": 3838,
+  "total": 3840,
   "totals_by_pattern": {
-    "dot_ok": 1619,
+    "dot_ok": 1621,
     "let_underscore": 1276,
     "unwrap_or_default": 943
   },
@@ -1857,7 +1857,7 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-provider-openrouter-runtime/src/openrouter_sse_stream.rs": {
-      "dot_ok": 1,
+      "dot_ok": 3,
       "let_underscore": 7,
       "unwrap_or_default": 0
     },
