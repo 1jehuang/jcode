@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
+pub(crate) mod notice;
 mod reopen;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) use reopen::{Check, Outcome, Recovery, Warning};
 
 pub(super) const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
@@ -100,6 +101,41 @@ fn path(session: &str) -> Result<std::path::PathBuf> {
 }
 
 impl Cursor {
+    fn valid(&self) -> bool {
+        let fence_ok = match &self.fence {
+            Some(Fence::Unknown { turn_id, code }) => {
+                valid_turn(turn_id)
+                    && code.len() == 12
+                    && code.bytes().all(|c| c.is_ascii_hexdigit())
+                    && self
+                        .pending
+                        .as_ref()
+                        .map_or(self.head.is_some(), |p| p.turn_id == *turn_id)
+            }
+            Some(Fence::Acknowledged { turn_id }) => valid_turn(turn_id) && self.pending.is_none(),
+            Some(Fence::Waiting) => self.pending.is_some() || self.head.is_some(),
+            None => true,
+        };
+        fence_ok
+            && self
+                .head
+                .iter()
+                .chain(&self.pending)
+                .all(|a| valid_turn(&a.turn_id) && !a.message_id.is_empty())
+            && self
+                .declined
+                .as_ref()
+                .is_none_or(|id| !id.is_empty() && self.pending.is_none())
+            && self.refresh.as_deref().is_none_or(valid_turn)
+    }
+
+    fn in_current_scope(&self, session: &str) -> bool {
+        desktop_hosted()
+            && optional_serverless_env(SERVERLESS_URL_ENV)
+                .zip(optional_serverless_env(SERVERLESS_TENANT_ENV))
+                .is_some_and(|(url, tenant)| self.scope == scope(&url, &tenant, session))
+    }
+
     fn load(session: &str, expected: [u8; 32]) -> Result<Self> {
         let path = path(session)?;
         let contents = match std::fs::read(&path) {
@@ -122,20 +158,12 @@ impl Cursor {
         // Do not automatically restore a backup: its pending turn or revision
         // can predate a newer accepted turn.
         let cursor: Self = serde_json::from_slice(&contents)?;
-        ensure!(
-            cursor.scope == expected
-                && cursor
-                    .head
-                    .iter()
-                    .chain(&cursor.pending)
-                    .all(|a| valid_turn(&a.turn_id) && !a.message_id.is_empty())
-                && !(cursor.declined.is_some() && cursor.pending.is_some()),
-            UNVERIFIED
-        );
+        ensure!(cursor.scope == expected && cursor.valid(), UNVERIFIED);
         Ok(cursor)
     }
 
     fn save(&self, session: &str) -> Result<()> {
+        ensure!(self.valid() && self.in_current_scope(session), UNVERIFIED);
         crate::storage::write_json_secret(&path(session)?, self)
     }
 
@@ -221,24 +249,24 @@ fn local_cursor(session: &str) -> Option<Cursor> {
     if !jcode_serverless::gateway::valid_session_id(session) {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path(session).ok()?).ok()?).ok()
+    serde_json::from_slice(&std::fs::read(path(session).ok()?).ok()?)
+        .ok()
+        .filter(Cursor::valid)
 }
 
 /// Never accept a notification as transcript data or as a session selector.
 pub fn verified_history_refresh(session: &str, witness: &str) -> bool {
     valid_turn(witness)
         && local_cursor(session).is_some_and(|cursor| {
-            cursor.pending.is_none() && cursor.refresh.as_deref() == Some(witness)
+            cursor.refresh.as_deref() == Some(witness)
+                && (cursor.pending.is_none() || matches!(cursor.fence, Some(Fence::Unknown { .. })))
         })
 }
 
 pub fn unknown_turn_code(session: &str) -> Option<String> {
-    let Fence::Unknown { turn_id, code } = local_cursor(session)?.fence? else {
+    let Fence::Unknown { code, .. } = local_cursor(session)?.fence? else {
         return None;
     };
-    if !valid_turn(&turn_id) || code.len() != 12 || !code.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
     Some(code)
 }
 
@@ -379,12 +407,14 @@ impl LocalInput {
     }
 
     fn pending(&self, turn: &str) -> bool {
-        self.before
-            .submitting(&self.message, turn)
-            .is_ok_and(|pending| {
-                Cursor::load(&self.session, self.before.scope)
-                    .is_ok_and(|current| current == pending)
-            })
+        self.before.in_current_scope(&self.session)
+            && self
+                .before
+                .submitting(&self.message, turn)
+                .is_ok_and(|pending| {
+                    Cursor::load(&self.session, self.before.scope)
+                        .is_ok_and(|current| current == pending)
+                })
     }
 
     pub(super) fn require_revision_support(&self, supported: bool) -> Result<()> {

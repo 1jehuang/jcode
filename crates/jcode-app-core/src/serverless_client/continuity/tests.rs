@@ -10,14 +10,14 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
-const SID: &str = "session_desktop_reopen";
+pub(crate) const SID: &str = "session_desktop_reopen";
 const TENANT: &str = "desktop-fixture";
 const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";
-const FIRST: &str = "00000000-1111-4222-8333-444444444440";
-const SECOND: &str = "00000000-1111-4222-8333-444444444441";
+pub(crate) const FIRST: &str = "00000000-1111-4222-8333-444444444440";
+pub(crate) const SECOND: &str = "00000000-1111-4222-8333-444444444441";
 const THIRD: &str = "00000000-1111-4222-8333-444444444442";
 
-struct Fixture {
+pub(crate) struct Fixture {
     listener: TcpListener,
     url: String,
     _env: Vec<EnvVarGuard>,
@@ -25,11 +25,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new() -> Result<Self> {
+    pub(crate) async fn new() -> Result<Self> {
         let sandbox = AuthTestSandbox::new()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let env = vec![
+            EnvVarGuard::set("JCODE_TEST_SESSION", "1"),
             EnvVarGuard::set("JCODE_RUNTIME_DIR", sandbox.root().join("runtime")),
             EnvVarGuard::set(SERVERLESS_URL_ENV, &url),
             EnvVarGuard::set(SERVERLESS_GRANT_ENV, GRANT),
@@ -46,9 +47,10 @@ impl Fixture {
         })
     }
 
-    fn pending(&self) -> Result<Session> {
+    pub(crate) fn pending(&self) -> Result<Session> {
         let mut session = Session::create_with_id(SID.to_owned(), None, None);
         session.provider_key = Some("serverless".into());
+        session.working_dir = Some(self._sandbox.root().display().to_string());
         session.add_message(Role::User, Message::user("private desktop input").content);
         session.save()?;
         seed_pending_for_test(&session, FIRST)?;
@@ -59,7 +61,7 @@ impl Fixture {
         Recovery::open(session, "serverless")?.context("expected a witnessed session")
     }
 
-    async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
+    pub(crate) async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
         let (socket, _) = self.listener.accept().await?;
         let mut reader = BufReader::new(socket);
         let mut headers = String::new();
@@ -118,7 +120,7 @@ impl Fixture {
     }
 }
 
-fn snapshot(state: &str, commits: &[(&str, bool)]) -> Value {
+pub(crate) fn snapshot(state: &str, commits: &[(&str, bool)]) -> Value {
     let commits: Vec<_> = commits
         .iter()
         .map(|(id, mobile)| {
@@ -132,7 +134,7 @@ fn snapshot(state: &str, commits: &[(&str, bool)]) -> Value {
            "committed":commits,"revision":revision})
 }
 
-fn blocked(reason: &str, id: Option<&str>) -> Value {
+pub(crate) fn blocked(reason: &str, id: Option<&str>) -> Value {
     let mut body = snapshot("blocked", &[]);
     body["reason"] = reason.into();
     body["failed_turn_id"] = json!(id);
@@ -255,6 +257,11 @@ async fn wrong_scope_inconsistent_receipts_or_foreign_turns_cannot_patch_local_h
     }
     let mut recovery = f.open(&session)?;
     let valid = snapshot("ready", &[(FIRST, false)]);
+    let check = f.check(&recovery, valid.clone()).await?;
+    {
+        let _other = EnvVarGuard::set(SERVERLESS_TENANT_ENV, "other");
+        assert!(recovery.apply(&mut session, check).is_err());
+    }
     for (key, value) in [
         ("tenant_id", "other"),
         ("session_id", "session_else"),
@@ -322,6 +329,8 @@ async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observat
     let stale = f.check(&recovery, unknown.clone()).await?;
     assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Unknown));
     let code = unknown_turn_code(SID).unwrap();
+    let witness = recovery.refresh_witness().unwrap().to_owned();
+    assert!(verified_history_refresh(SID, &witness));
     assert!(unknown_turn_warning(SID).unwrap().contains(&code));
     assert!(unknown_turn_code("session_other").is_none());
     assert!(recovery.acknowledge(&session, stale, &code).is_err());
@@ -337,6 +346,7 @@ async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observat
     assert!(recovery.apply(&mut session, check).is_err());
     let check = f.check(&recovery, unknown).await?;
     recovery.acknowledge(&session, check, &code)?;
+    assert!(!verified_history_refresh(SID, &witness));
     assert!(unknown_turn_warning(SID).is_none());
     drop(recovery);
     assert!(admit(&session, "serverless")?.is_some());

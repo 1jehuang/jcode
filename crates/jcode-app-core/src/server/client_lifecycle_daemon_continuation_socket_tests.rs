@@ -3,6 +3,9 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
+#[path = "client_lifecycle_tests/hosted_reopen.rs"]
+mod hosted_reopen;
+
 #[path = "client_lifecycle_tests/video_delivery.rs"]
 mod video_delivery;
 

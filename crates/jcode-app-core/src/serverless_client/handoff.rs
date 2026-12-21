@@ -360,6 +360,7 @@ fn rejection(status: StatusCode, body: &str, observed: bool) -> Option<Rejection
     }
     match status.as_u16() {
         400 | 401 | 402 | 403 | 404 | 413 | 422 | 429 => Some(Rejection::BeforeWork),
+        409 if routing_consent::from_response(body).is_some() => Some(Rejection::BeforeWork),
         409 => match body.trim() {
             STALE_REVISION
             | "session already has an active turn"
@@ -367,6 +368,8 @@ fn rejection(status: StatusCode, body: &str, observed: bool) -> Option<Rejection
             | "invalid or unavailable handoff" => Some(Rejection::SyncRequired),
             "turn execution or persistence failed: selected serverless account is not in the uploaded vault"
             | "turn execution or persistence failed: selected serverless account is cooling down"
+            | "turn execution or persistence failed: AuthProxy routing revision changed during account selection"
+            | "turn execution or persistence failed: Jcode could not refresh the selected serverless login. Check /login or choose another account with /model."
             | "turn execution or persistence failed: exact route account unavailable"
             | "turn execution or persistence failed: no BYOK pool account currently available" => {
                 Some(Rejection::BeforeWork)
@@ -374,6 +377,48 @@ fn rejection(status: StatusCode, body: &str, observed: bool) -> Option<Rejection
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[test]
+fn only_explicit_pre_work_refusals_can_retire_the_pending_identity() {
+    for body in [STALE_REVISION, "session already has an active turn"] {
+        assert_eq!(
+            rejection(StatusCode::CONFLICT, body, false),
+            Some(Rejection::SyncRequired)
+        );
+        assert_eq!(rejection(StatusCode::CONFLICT, body, true), None);
+    }
+    let consent = jcode_provider_core::ProviderFailoverPrompt {
+        from_provider: "anthropic".into(),
+        from_label: "Work".into(),
+        to_provider: "openai".into(),
+        to_label: "Backup".into(),
+        target_route: None,
+        reason: "quota".into(),
+        estimated_input_chars: 10,
+        estimated_input_tokens: 3,
+    }
+    .to_error_message();
+    assert_eq!(
+        rejection(StatusCode::CONFLICT, &consent, false),
+        Some(Rejection::BeforeWork)
+    );
+    assert_eq!(rejection(StatusCode::CONFLICT, &consent, true), None);
+    for (status, body) in [
+        (StatusCode::CONFLICT, "session state unavailable"),
+        (
+            StatusCode::CONFLICT,
+            "turn execution or persistence failed: hosted turn not replayable: selected serverless account is cooling down",
+        ),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "hosted turn outcome unknown: quota",
+        ),
+        (StatusCode::BAD_GATEWAY, "failed"),
+        (StatusCode::BAD_REQUEST, ""),
+    ] {
+        assert_eq!(rejection(status, body, false), None);
     }
 }
 
