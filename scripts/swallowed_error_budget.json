@@ -1,7 +1,7 @@
 {
-  "total": 3846,
+  "total": 3851,
   "totals_by_pattern": {
-    "dot_ok": 1626,
+    "dot_ok": 1631,
     "let_underscore": 1276,
     "unwrap_or_default": 944
   },
@@ -2062,7 +2062,7 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-serverless/src/gateway/session_usage.rs": {
-      "dot_ok": 2,
+      "dot_ok": 7,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
