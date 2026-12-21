@@ -166,8 +166,70 @@ pub fn jcode_dir() -> Result<PathBuf> {
         return Ok(PathBuf::from(path));
     }
 
-    let home = jcode_env::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
+    let home = jcode_env::home_dir();
+    if let Some(fallback) = test_binary_fallback_home(home.as_deref()) {
+        return Ok(fallback);
+    }
+    let home = home.ok_or_else(|| anyhow::anyhow!("No home directory"))?;
     Ok(home.join(".jcode"))
+}
+
+fn is_test_binary() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    if jcode_env::var_os("NEXTEST").is_some() || jcode_env::var_os("NEXTEST_RUN_ID").is_some() {
+        return true;
+    }
+    std::env::current_exe().ok().is_some_and(|path| {
+        path.parent()
+            .and_then(|parent| parent.file_name())
+            .is_some_and(|name| name == "deps")
+    })
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn home_is_sandboxed(home: &Path) -> bool {
+    #[cfg(unix)]
+    if let Some(real_home) = jcode_sys::passwd_home_dir(jcode_sys::getuid()) {
+        return !same_path(home, &real_home);
+    }
+
+    let temp = std::env::temp_dir();
+    if home.starts_with(&temp) {
+        return true;
+    }
+    match (home.canonicalize(), temp.canonicalize()) {
+        (Ok(home), Ok(temp)) => home.starts_with(temp),
+        _ => false,
+    }
+}
+
+fn test_binary_fallback_home(home: Option<&Path>) -> Option<PathBuf> {
+    if !is_test_binary() || home.is_some_and(home_is_sandboxed) {
+        return None;
+    }
+    static FALLBACK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    Some(
+        FALLBACK
+            .get_or_init(|| {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_nanos())
+                    .unwrap_or(0);
+                std::env::temp_dir().join(format!("jcode-test-home-{}-{stamp}", std::process::id()))
+            })
+            .clone(),
+    )
 }
 
 /// Whether `JCODE_HOME` redirects this process away from the user's real
@@ -177,7 +239,7 @@ pub fn jcode_dir() -> Result<PathBuf> {
 /// Keychain, that cannot be redirected beneath `JCODE_HOME`.
 pub fn running_with_sandboxed_home() -> bool {
     let Some(configured) = jcode_env::var_os("JCODE_HOME").map(PathBuf::from) else {
-        return false;
+        return test_binary_fallback_home(jcode_env::home_dir().as_deref()).is_some();
     };
     let Some(default) = jcode_env::home_dir().map(|home| home.join(".jcode")) else {
         return true;
@@ -186,6 +248,32 @@ pub fn running_with_sandboxed_home() -> bool {
     match (configured.canonicalize(), default.canonicalize()) {
         (Ok(configured), Ok(default)) => configured != default,
         _ => configured != default,
+    }
+}
+
+#[cfg(test)]
+mod jcode_dir_tests {
+    use super::*;
+
+    #[test]
+    fn temp_home_is_already_sandboxed() {
+        assert!(home_is_sandboxed(&std::env::temp_dir().join("jcode-home")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_passwd_home_is_not_sandboxed() {
+        let real_home = jcode_sys::passwd_home_dir(jcode_sys::getuid()).expect("passwd home");
+        assert!(!home_is_sandboxed(&real_home));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_binary_redirects_real_home() {
+        let real_home = jcode_sys::passwd_home_dir(jcode_sys::getuid()).expect("passwd home");
+        let fallback = test_binary_fallback_home(Some(&real_home)).expect("fallback home");
+        assert!(fallback.starts_with(std::env::temp_dir()));
+        assert_ne!(fallback, real_home.join(".jcode"));
     }
 }
 
