@@ -412,6 +412,17 @@ pub(super) fn should_defer_history_for_runtime_identity_with_allow(
     }
 }
 
+/// Only the gateway's outer execution status counts, never an HTTP code or
+/// quoted rejection inside another failure. Admission and 429s are separate.
+pub(super) fn hosted_request_rejection(message: &str) -> Option<&str> {
+    let message = message.trim();
+    let message = message.strip_prefix("Stream error: ").unwrap_or(message);
+    let (status, detail) = message
+        .strip_prefix("turn failed (")?
+        .split_once("): turn execution or persistence failed: ")?;
+    matches!(status, "400 Bad Request" | "409 Conflict").then_some(detail)
+}
+
 // These gateway rejections require a different route or a later attempt, not
 // another copy of the same prompt. Keep structured failover offers separate.
 pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {

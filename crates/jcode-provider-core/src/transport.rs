@@ -13,7 +13,7 @@ pub const MAX_ATTEMPTS: u32 = 3;
 pub const RETRY_BASE_DELAY_MS: u64 = 1000;
 
 /// Shared by the local Bedrock adapter and gateways serving older workers.
-pub const BEDROCK_CREDENTIALS_NOT_LOADED: &str = "AWS credentials were not found for Bedrock. Check the AWS profile on the device running the model and renew it if using SSO. For a Bedrock API key, run /login bedrock.";
+pub const BEDROCK_CREDENTIALS_NOT_LOADED: &str = "AWS credentials were not found. Check the AWS profile or renew SSO on the device running Jcode. For a Bedrock API key, run /login bedrock.";
 
 /// The SDK displays only `dispatch failure`. Match its credential source in
 /// the debug chain, not a connector failure or a quote in a service response.
