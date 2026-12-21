@@ -13,6 +13,7 @@ impl ServerlessTestEnv {
             crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV,
             "JCODE_DEFERRED_AUTH_BOOTSTRAP",
             "JCODE_NON_INTERACTIVE",
+            "JCODE_ANTIGRAVITY_CLI",
             "COPILOT_GITHUB_TOKEN",
             "JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN",
             "GITHUB_TOKEN",
@@ -25,6 +26,12 @@ impl ServerlessTestEnv {
         for key in keys {
             crate::env::remove_var(key);
         }
+        // Keep an installed `agy` on PATH from changing provider availability in
+        // these tests; the explicit override is authoritative even when invalid.
+        let missing_antigravity = std::env::current_exe()
+            .expect("current test executable")
+            .join("missing-antigravity-cli");
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", missing_antigravity);
         crate::env::set_var(
             crate::serverless_client::SERVERLESS_TENANT_ENV,
             "test-tenant",
@@ -44,6 +51,46 @@ impl Drop for ServerlessTestEnv {
         }
         crate::config::invalidate_config_cache();
     }
+}
+
+#[test]
+fn serverless_test_env_ignores_an_installed_antigravity_cli() {
+    const CHILD: &str = "JCODE_TEST_SERVERLESS_ANTIGRAVITY_CHILD";
+    if jcode_env::var_os(CHILD).is_none() {
+        let bin = tempfile::tempdir().expect("fake agy dir");
+        let agy = bin
+            .path()
+            .join(if cfg!(windows) { "agy.exe" } else { "agy" });
+        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").expect("write fake agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake agy");
+        }
+        let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .expect("join PATH");
+        let name = std::thread::current().name().expect("test name").to_owned();
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .env("PATH", path)
+            .output()
+            .expect("run isolated serverless env test");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _env = ServerlessTestEnv::new();
+    assert!(!auth::antigravity::official_cli_available());
 }
 
 #[tokio::test]
