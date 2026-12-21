@@ -211,6 +211,31 @@ async fn openrouter_corrects_only_default_max_tokens_then_streams_once() {
 }
 
 #[tokio::test]
+async fn numeric_quotes_with_router_credit_metadata_keep_the_exact_allowance() {
+    let mut rejection: Value = serde_json::from_str(&QUOTE.replace("34424", "1234")).unwrap();
+    let previous = rejection["error"].clone();
+    rejection["error"]["metadata"] = json!({
+        "limit_source": "openrouter_credits",
+        "remedy_hint": "Lower max_tokens.",
+        "provider_name": null,
+        "previous_errors": vec![previous; 4],
+    });
+    let body = rejection.to_string();
+    let (requests, events) =
+        mock_chat(DEFAULT_API_BASE, chat(), &[(402, &body), (200, COMPLETE)]).await;
+    let mut reduced = chat();
+    reduced["max_tokens"] = json!(1234);
+    assert_eq!(requests, [chat(), reduced]);
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    for source in ["openrouter_in_flight_budget", "unrecognized"] {
+        assert_eq!(
+            affordable_output_limit(&body.replace("openrouter_credits", source)),
+            None
+        );
+    }
+}
+
+#[tokio::test]
 async fn structured_credit_rejection_only_adds_a_small_cap_to_the_same_request() {
     let mut original = chat();
     original["messages"] = json!([
