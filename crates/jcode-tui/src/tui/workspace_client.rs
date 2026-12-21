@@ -55,7 +55,7 @@ impl WorkspaceClientState {
         }
         let rows = self.map.visible_rows(5);
         let populated = self.map.populated_workspaces().len();
-        let total_sessions: usize = rows.iter().map(|row| row.sessions.len()).sum();
+        let total_sessions = self.map.session_count();
         format!(
             "Workspace mode: on\nCurrent workspace: {}\nVisible rows: {}\nPopulated workspaces: {}\nMapped sessions: {}",
             self.map.current_workspace(),
@@ -238,6 +238,7 @@ fn derive_visual_state(
 #[cfg(test)]
 mod tests {
     use super::{WorkspaceClientState, WorkspaceSplitTarget};
+    use crate::tui::workspace_map::WorkspaceSessionTile;
 
     #[test]
     fn enabling_imports_initial_sessions() {
@@ -290,5 +291,24 @@ mod tests {
         state.enable(Some("session_a"), &["session_a".to_string()]);
         let summary = state.status_summary();
         assert!(summary.contains("Workspace mode: on"));
+    }
+
+    #[test]
+    fn status_summary_counts_sessions_in_hidden_rows() {
+        let mut state = WorkspaceClientState::default();
+        state.enable(Some("session_0"), &["session_0".to_string()]);
+        for workspace in 1..=5 {
+            state.map.set_row_sessions(
+                workspace,
+                vec![WorkspaceSessionTile::new(format!("session_{workspace}"))],
+                Some(0),
+            );
+        }
+        state.map.set_current_workspace(5);
+
+        let summary = state.status_summary();
+        assert!(summary.contains("Visible rows: 5"), "{summary}");
+        assert!(summary.contains("Populated workspaces: 6"), "{summary}");
+        assert!(summary.contains("Mapped sessions: 6"), "{summary}");
     }
 }
