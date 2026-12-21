@@ -465,6 +465,16 @@ fn clear_persisted_test_ui_state() {
         let _ = std::fs::remove_file(ambient_dir.join("state.json"));
         let _ = std::fs::remove_file(ambient_dir.join("directives.json"));
         let _ = std::fs::remove_file(ambient_dir.join("visible_cycle.json"));
+        // A sibling handling AvailableModelsUpdated persists the remote model
+        // catalog here. The next remote app with an empty catalog hydrates it
+        // back (overwriting remote_provider_model), so model-picker tests
+        // must not inherit another test's Copilot/OpenAI catalog.
+        let _ = std::fs::remove_file(
+            shared_test_jcode_home()
+                .join("config")
+                .join("jcode")
+                .join("remote_model_catalog_cache.json"),
+        );
     }
     crate::tui::app::helpers::clear_ambient_info_cache_for_tests();
     crate::auth::AuthStatus::invalidate_cache();

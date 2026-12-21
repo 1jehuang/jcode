@@ -248,6 +248,7 @@ fn test_model_picker_effort_query_selects_exact_route_and_level_after_refresh() 
 
 #[test]
 fn test_open_model_picker_without_routes_shows_actionable_guidance() {
+    let _env_lock = picker_env_guard();
     let mut app = create_test_app();
 
     app.open_model_picker();
@@ -380,6 +381,7 @@ fn test_loading_model_picker_does_not_offer_stale_refresh_labels() {
 /// next open is a cache hit with no pending background load.
 #[test]
 fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
+    let _env_lock = picker_env_guard();
     let mut app = create_test_app();
     app.is_remote = true;
     app.remote_provider_name = Some("openrouter".to_string());
