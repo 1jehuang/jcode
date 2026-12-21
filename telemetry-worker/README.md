@@ -168,12 +168,23 @@ telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
   materializing old IDs from the entire event history.
   The separate 04:17 UTC nightly job still performs account expiry, activity
   repair and model-price synchronization once per day.
+- Every five minutes a separate job expires only main-database usage receipts
+  older than eight days, beyond the seven-day client replay window. It uses
+  the creation-time index in batches of 250, spaced 1.7 seconds apart. This
+  limits the job to 1,500 candidates per ten-second window. It stops on a
+  short batch or after 160 batches, and starts no query more than 280 seconds
+  after the scheduled tick. An overload gets one retry after the cooldown if
+  time remains. It never changes usage totals or shortens
+  the receipt window under pressure. Check the oldest receipt with
+  `SELECT datetime(min(created_at), 'unixepoch') FROM usage_report_ledger`.
+  Deploy the handler before adding its trigger. Remove that trigger before
+  rolling back to a version that treats every tick as event maintenance.
 - Both the main and bulk databases are independently observed and protected.
   Scheduled retention re-checks both sizes and escalates a pressured database
   using its existing emergency policy.
-- If a D1 insert still fails, the request returns `{ok, durable:false,
-  firehose:true}` instead of a 500, because the event was captured in the
-  firehose.
+- Ordinary events can return `{ok, durable:false, firehose:true}` when D1
+  fails. Usage reports instead return 503 until storage confirms the receipt.
+  A firehose write alone cannot release a client's durable outbox entry.
 - `GET /v1/health` retains the existing soft-limit fields and additionally
   reports the hard cap and bulk pressure. The 8 GB soft limit is a cleanup
   guardrail, not D1's 10 GB hard capacity.

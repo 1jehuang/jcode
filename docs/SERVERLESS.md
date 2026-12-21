@@ -515,10 +515,13 @@ keeps the current model and named OAuth login, and lets the gateway try other
 eligible accounts if quota runs out. It does not enroll accounts or override
 `provider.same_provider_account_failover = false`.
 
-Only the failed inference is retried. Earlier tool rounds are not rerun, and
-the gateway does not replay a stream after exposing text or tool calls. If the
-runtime reports `hosted inference retries exhausted`, the client pauses rather
-than resubmitting the whole turn. Check any completed tools before resending.
+Only the failed inference is retried. Earlier tool rounds are not rerun.
+The gateway buffers empty reasoning markers, Persistent deadlines and time
+reminders until the first substantive output. An overload during that setup
+can still be retried. Once reasoning text, an answer or a tool call starts,
+the gateway does not retry that stream. If the runtime reports `hosted
+inference retries exhausted`, the client pauses rather than resubmitting
+the whole turn. Check any completed tools before resending.
 
 ### Vault grants and model switches
 
@@ -820,9 +823,9 @@ systemctl is-enabled jcode-serverless-zram.service
 swapon --show
 ```
 
-For daily log compression, check the user and log path in the cron file first.
+For daily log compression, check the user and both log paths in the cron file first.
 The log owner must be able to see gateway file descriptors with `fuser`.
-Requires Bash, psmisc, util-linux, zstd and GNU coreutils. No gateway restart
+Requires Bash, psmisc, util-linux, zstd, gzip and GNU coreutils. No gateway restart
 is needed. Never compress tenant sessions or the durable telemetry outbox.
 
 ```sh
@@ -834,5 +837,13 @@ The job skips today's file, open or recently written files and files up to
 1 MiB. It compares decompressed bytes before replacing a closed log and keeps
 its modification time. `jcode-YYYY-MM-DD.zst.log` keeps the normal `jcode-*.log`
 seven-day expiry rule. Use `zstd -dc` for these archives, not a plain text reader.
+
+The second entry is for the host daemon, not a tenant. It passes `--memory`
+on the log owner's `$HOME/.jcode/logs/memory` directory. It only archives past
+UTC dates of `server-runtime-memory-` and `client-runtime-memory-` diagnostics.
+The `.gz.jsonl` suffix preserves the daemon's existing count-based rotation.
+Use `scripts/analyze_runtime_memory_log.py` from this revision or `gzip -dc`
+to read these archives. Omit this entry if other readers require plain JSONL.
+
 Remove the cron file to suspend compaction. To disable zram for the **next**
 boot, run `systemctl disable jcode-serverless-zram.service` without `--now`.

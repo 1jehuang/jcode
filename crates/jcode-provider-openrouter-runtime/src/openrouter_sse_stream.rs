@@ -67,25 +67,85 @@ fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static 
 }
 
 const CREDIT_LIMIT_MESSAGE: &str = "this request requires more credits, or fewer max_tokens";
+const MAX_COST_MESSAGE: &str = "this request's maximum cost exceeds your available credits. add credits, or lower max_tokens or prompt size.";
+const INPUT_TOO_LARGE_HINT: &str = "Hint: the request body is too large for this endpoint. Shorten the prompt or send fewer or smaller attachments.";
+
+/// Rejections that cannot be fixed by reserving fewer output tokens. In
+/// particular, a safety refusal is not a reason to try a different route.
+fn rejection_hint(lower: &str) -> Option<&'static str> {
+    if lower.contains("content safety screening")
+        || lower.contains("content_policy_violation")
+        || lower.contains("content_filter")
+    {
+        return Some(
+            "Hint: the provider's content safety screening rejected the input. Review the request against the provider's safety policy or contact its support team if this was unexpected.",
+        );
+    }
+    if lower.contains("degraded function cannot be invoked") {
+        return Some(
+            "Hint: the provider reports that this model endpoint is degraded. Check the provider's service status and try again once it recovers.",
+        );
+    }
+    if lower.contains("in_flight_budget_exhausted") || lower.contains("openrouter_in_flight_budget")
+    {
+        return Some(
+            "Hint: other requests are using the provider's in-flight budget. Let active requests finish and observe the provider's Retry-After interval before trying again.",
+        );
+    }
+    if lower.contains("prompt tokens limit exceeded") {
+        return Some(
+            "Hint: the input exceeds the provider's prompt token limit. Shorten the prompt or start a new session with less context and check the account's input limits.",
+        );
+    }
+    if lower.contains("input too large")
+        || lower.contains("input is too large")
+        || lower.contains("request too large")
+        || lower.contains("payload too large")
+    {
+        return Some(INPUT_TOO_LARGE_HINT);
+    }
+    if lower.contains("context_length_exceeded")
+        || lower.contains("maximum context length")
+        || lower.contains("prompt is too long")
+        || lower.contains("prompt too long")
+    {
+        return Some(
+            "Hint: the request exceeds the model's input or context limit. Shorten the prompt or start a new session with less context.",
+        );
+    }
+    None
+}
 
 /// Hint for a request the server answered with an error status. The network
 /// is working (a response came back), so connectivity advice would mislead:
 /// point at the key, the account balance, or the model instead.
 fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'static str {
+    let lower = body.to_ascii_lowercase();
+    if let Some(hint) = rejection_hint(&lower) {
+        return hint;
+    }
+    if status == 413 {
+        return INPUT_TOO_LARGE_HINT;
+    }
     // Compatible endpoints disagree on the status for exhausted allowances.
     // In particular, Qwen returns 403 even when authentication succeeded.
     if matches!(status, 401 | 402 | 403 | 429) {
-        let lower = body.to_ascii_lowercase();
         if is_exhausted_quota_error(&lower) {
             return "Hint: the provider reports that your quota is exhausted. Check usage in the provider dashboard, wait for your quota to reset, or switch models or providers with /model.";
         }
         if status == 402 && lower.contains(CREDIT_LIMIT_MESSAGE) {
             return "Hint: the requested output limit exceeds the available credits. Set JCODE_OPENROUTER_MAX_TOKENS to a smaller positive value, check the provider's credit balance, or switch models with /model.";
         }
+        if status == 402 && lower.contains(MAX_COST_MESSAGE) {
+            return "Hint: the request's maximum cost exceeds the available credits. Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or check your provider's credit balance and spending limits.";
+        }
     }
     let endpoint_hint = local_endpoint_troubleshooting_hint(api_base, model);
     let is_local = !endpoint_hint.starts_with("Hint: check network");
     match status {
+        400 | 422 => {
+            "Hint: the provider rejected the request. Check that the model supports the supplied input, tools and request parameters."
+        }
         401 => {
             "Hint: authentication failed. Check that the API key or sign-in for this endpoint is present and current, or switch providers with /model."
         }
@@ -117,25 +177,122 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
 fn can_adjust_default_limit(api_base: &str, request: &Value) -> bool {
     api_base == DEFAULT_API_BASE
         && request.get("stream").and_then(Value::as_bool) == Some(true)
+        && request.pointer("/reasoning/max_tokens").is_none()
+        && request.pointer("/thinking/budget_tokens").is_none()
         && ["max_tokens", "max_completion_tokens", "max_output_tokens"]
             .iter()
             .all(|key| request.get(*key).is_none())
 }
 
+const MIN_USEFUL_OUTPUT: u32 = 512;
+
+/// Only a pre-inference reservation rejection can authorize a corrected POST.
+/// Do not accept mixed errors, output, usage or retry hints alongside it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationRejection {
+    error: ReservationError,
+    #[serde(rename = "user_id")]
+    _user_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationError {
+    code: Option<Value>,
+    message: String,
+    #[serde(default)]
+    metadata: ReservationMetadata,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReservationMetadata {
+    reason: Option<String>,
+    limit_source: Option<String>,
+    remedy_hint: Option<String>,
+    // The router itself refused the reservation, not a serving provider.
+    #[serde(rename = "provider_name")]
+    _provider_name: Option<()>,
+    #[serde(default)]
+    previous_errors: Vec<PreviousRejection>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviousRejection {
+    code: u16,
+    message: String,
+}
+
+fn reservation_error(body: &str) -> Option<ReservationError> {
+    if jcode_provider_core::recovery::error_body_stop(body).is_some() {
+        return None;
+    }
+    let error = serde_json::from_str::<ReservationRejection>(body)
+        .ok()?
+        .error;
+    // Serde's struct decoder accepts positional arrays as well as objects.
+    // Require named fields, even for every repeated rejection. Older numeric
+    // quotes may omit the code but never supply a malformed or null one.
+    if body.contains('[') || error.code.is_none() {
+        let wire = serde_json::from_str::<Value>(body).ok()?;
+        let fields = wire.get("error")?.as_object()?;
+        if (error.code.is_none() && fields.contains_key("code"))
+            || fields.get("metadata").is_some_and(|meta| !meta.is_object())
+            || wire
+                .pointer("/error/metadata/previous_errors")
+                .and_then(Value::as_array)
+                .is_some_and(|errors| !errors.iter().all(Value::is_object))
+        {
+            return None;
+        }
+    }
+    Some(error)
+}
+
 /// Parse only OpenRouter's rejection of an oversized output reservation, not
 /// arbitrary numbers in a billing error, echoed prompt, or streamed event.
 fn affordable_output_limit(body: &str) -> Option<u32> {
-    let Ok(response) = serde_json::from_str::<Value>(body) else {
+    let error = reservation_error(body)?;
+    let metadata = error.metadata;
+    let message = error.message.to_ascii_lowercase();
+    if rejection_hint(&message).is_some()
+        || metadata.remedy_hint.as_deref().is_some_and(|hint| {
+            let lower = hint.to_ascii_lowercase();
+            rejection_hint(&lower).is_some() || lower.contains("retry-after")
+        })
+        || metadata
+            .previous_errors
+            .iter()
+            .any(|previous| previous.code != 402 || previous.message != error.message)
+    {
         return None;
-    };
-    let error = response.get("error")?;
-    if let Some(code) = error.get("code")
+    }
+    if metadata.reason.is_some() {
+        // This version gives no affordable count. Bound the otherwise uncapped
+        // output at our existing minimum, not an inferred account allowance.
+        // OpenRouter still enforces the full input cost and spending limits.
+        return (error.code.as_ref()?.as_u64() == Some(402)
+            && message == MAX_COST_MESSAGE
+            && metadata.reason.as_deref() == Some("weight_exceeds_budget")
+            && metadata.limit_source.as_deref() == Some("openrouter_credits"))
+        .then_some(MIN_USEFUL_OUTPUT);
+    }
+    // Numeric quotes can also carry the router's credit source and a list of
+    // identical prior refusals. A different source is not an output quote.
+    if !matches!(
+        metadata.limit_source.as_deref(),
+        None | Some("openrouter_credits")
+    ) {
+        return None;
+    }
+    if let Some(code) = error.code
         && code != 402
         && code != "402"
     {
         return None;
     }
-    let message = error.get("message")?.as_str()?.to_ascii_lowercase();
     let (requested, rest) = message
         .trim()
         .strip_prefix(CREDIT_LIMIT_MESSAGE)?
@@ -159,7 +316,7 @@ fn affordable_output_limit(body: &str) -> Option<u32> {
     };
     // Do not spend a tiny remaining allowance on a likely truncated answer,
     // or reserve a large fraction of a new account's balance on a first chat.
-    (affordable >= 512 && affordable < requested).then_some(affordable.min(4096))
+    (affordable >= MIN_USEFUL_OUTPUT && affordable < requested).then_some(affordable.min(4096))
 }
 
 // ============================================================================
@@ -430,6 +587,9 @@ async fn stream_response(
         }
         let status = response.status();
         let same_endpoint = response.url().as_str() == url;
+        let has_retry_after = response
+            .headers()
+            .contains_key(reqwest::header::RETRY_AFTER);
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let Some(body) = while_consumer_open(
             &tx,
@@ -441,10 +601,9 @@ async fn stream_response(
         };
         if status == reqwest::StatusCode::PAYMENT_REQUIRED
             && same_endpoint
-            && retry_after.is_none()
+            && !has_retry_after
             && let Some(retry) = adjustment.take()
             && let Some(limit) = affordable_output_limit(&body)
-            && jcode_provider_core::recovery::turn_stop(&body).is_none()
             && !tx.is_closed()
         {
             jcode_base::logging::info(&format!(
@@ -454,7 +613,9 @@ async fn stream_response(
             req = retry;
             continue;
         }
-        let hint = if azure_responses && !matches!(status.as_u16(), 401..=403 | 429 | 500..=599) {
+        let hint = if azure_responses
+            && !matches!(status.as_u16(), 401..=403 | 413 | 429 | 500..=599)
+        {
             "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
         } else {
             http_status_hint(status.as_u16(), &api_base, &model, &body)
@@ -716,13 +877,16 @@ fn is_exhausted_quota_error(error_str: &str) -> bool {
 }
 
 fn is_retryable_error(error_str: &str) -> bool {
+    if rejection_hint(error_str).is_some() || error_str.contains(MAX_COST_MESSAGE) {
+        return false;
+    }
     // Explicit non-retryable HTTP statuses take precedence over the loose
     // substring heuristics below. These are deterministic client-side failures
     // (auth, billing, malformed request) where retrying is futile and just
     // burns time/credits. 429 (rate limit) is classified explicitly so it does
     // not depend on provider-specific body wording.
     match parsed_http_status(error_str) {
-        Some(400 | 401 | 402 | 403 | 404 | 405 | 406 | 422) => return false,
+        Some(400 | 401 | 402 | 403 | 404 | 405 | 406 | 413 | 422) => return false,
         // 429 rate limit, and every 5xx: the server answered but is overloaded
         // or failing on its side. This includes non-standard codes such as the
         // 529 "overloaded" some OpenAI-compatible providers send (#1596).

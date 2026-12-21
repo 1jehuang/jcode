@@ -152,19 +152,31 @@ async fn preflight(
 }
 
 pub(super) fn is_setup(event: &StreamEvent) -> bool {
-    matches!(
-        event,
+    match event {
+        // Responses can open an empty reasoning item, then fail minutes later
+        // with server_is_overloaded. These markers don't expose any content.
+        // Buffer them only until the first real delta, never across a tool.
+        StreamEvent::ThinkingStart | StreamEvent::ThinkingEnd => true,
+        StreamEvent::ThinkingDelta(text) => text.is_empty(),
+        StreamEvent::ProviderNative { provider, item } => {
+            provider == jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI
+                && matches!(
+                    item["type"].as_str(),
+                    Some("reasoning_deadline" | "current_time_reminder")
+                )
+        }
         StreamEvent::ConnectionPhase { .. }
-            | StreamEvent::CacheObservation(_)
-            | StreamEvent::InputIncludesCache(_)
-            | StreamEvent::CacheWriteTtls(_)
-            | StreamEvent::MeteredCost(_)
-            | StreamEvent::ServiceTier { .. }
-            | StreamEvent::ServingRoute { .. }
-            | StreamEvent::ConnectionType { .. }
-            | StreamEvent::StatusDetail { .. }
-            | StreamEvent::ResolvedModel { .. }
-    )
+        | StreamEvent::CacheObservation(_)
+        | StreamEvent::InputIncludesCache(_)
+        | StreamEvent::CacheWriteTtls(_)
+        | StreamEvent::MeteredCost(_)
+        | StreamEvent::ServiceTier { .. }
+        | StreamEvent::ServingRoute { .. }
+        | StreamEvent::ConnectionType { .. }
+        | StreamEvent::StatusDetail { .. }
+        | StreamEvent::ResolvedModel { .. } => true,
+        _ => false,
+    }
 }
 
 #[derive(Debug)]
@@ -226,10 +238,13 @@ mod tests {
             _: Option<&str>,
         ) -> anyhow::Result<crate::provider::EventStream> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Box::pin(futures::stream::iter([Ok(StreamEvent::Error {
-                message: "overloaded".into(),
-                retry_after_secs: Some(15),
-            })])))
+            Ok(Box::pin(futures::stream::iter([
+                Ok(StreamEvent::ThinkingStart),
+                Ok(StreamEvent::Error {
+                    message: "overloaded".into(),
+                    retry_after_secs: Some(15),
+                }),
+            ])))
         }
         fn name(&self) -> &str {
             "throttled"
@@ -252,6 +267,40 @@ mod tests {
         );
         tokio::time::advance(Duration::from_secs(60)).await;
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn empty_reasoning_does_not_bypass_the_inference_retry_budget() {
+        let provider = Arc::new(Throttled::default());
+        let error = complete(provider.clone(), false, &[], &[], "", "secret", "grant")
+            .await
+            .err()
+            .expect("opening a reasoning item is not a successful response");
+        assert_eq!(
+            error.to_string(),
+            crate::network_retry::HOSTED_RETRIES_EXHAUSTED
+        );
+        assert_eq!(
+            provider.0.load(std::sync::atomic::Ordering::SeqCst),
+            jcode_provider_core::transport::MAX_ATTEMPTS as usize
+        );
+    }
+
+    #[test]
+    fn setup_stops_at_reasoning_content_or_a_native_action() {
+        let native = |provider: &str, kind: &str| StreamEvent::ProviderNative {
+            provider: provider.into(),
+            item: serde_json::json!({"type":kind}),
+        };
+        assert!(is_setup(&StreamEvent::ThinkingStart));
+        assert!(is_setup(&StreamEvent::ThinkingDelta(String::new())));
+        assert!(is_setup(&native("openai", "current_time_reminder")));
+        assert!(is_setup(&native("openai", "reasoning_deadline")));
+        assert!(!is_setup(&StreamEvent::ThinkingDelta("summary".into())));
+        assert!(!is_setup(&native("other", "reasoning_deadline")));
+        for kind in ["web_search_call", "clock_call", "message_phase", "unknown"] {
+            assert!(!is_setup(&native("openai", kind)), "{kind}");
+        }
     }
 
     struct Fixture(bool);
@@ -284,6 +333,7 @@ mod tests {
                 Ok(StreamEvent::ResolvedModel {
                     model: "tenant-token-tenant-grant".into(),
                 }),
+                Ok(StreamEvent::ThinkingStart),
                 terminal,
             ])))
         }
@@ -343,6 +393,10 @@ mod tests {
             StreamEvent::ResolvedModel { model } if model == "gpt-actual"));
         assert!(matches!(stream.next().await.unwrap().unwrap(),
             StreamEvent::ResolvedModel { model } if model == "[REDACTED]-[REDACTED]"));
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamEvent::ThinkingStart
+        ));
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
         );
