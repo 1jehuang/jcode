@@ -303,10 +303,17 @@ impl ByokTenantProvider {
         });
         let revision = snapshot.map(|snapshot| snapshot.routing_revision);
         let manifest = snapshot.and_then(|snapshot| snapshot.routing.as_ref());
-        let automatic_source = if self
+        let automatic = self
             .allow_account_failover
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+            .load(std::sync::atomic::Ordering::Acquire);
+        // Restoring the agent can set a concrete model even for a blank mobile
+        // chat. A model alone pins neither the account nor the login method.
+        let can_skip_renewal = automatic
+            && revision_pin.is_none()
+            && exact
+                .as_ref()
+                .is_none_or(|r| r.label.is_none() && r.oauth.is_none());
+        let automatic_source = if automatic {
             exact
                 .as_ref()
                 .map(|exact| {
@@ -424,6 +431,16 @@ impl ByokTenantProvider {
             *revision_pin = Some(route.account_key.clone());
             let secret = match self.fetch_route(&route, source, revision).await {
                 Ok(secret) => secret,
+                // A failed OAuth GET confirmed against this same revision has
+                // sent no prompt. Stay in the already authorized, ranked pool.
+                // Never infer this from a provider response or retry a turn.
+                Err(error)
+                    if can_skip_renewal
+                        && error.downcast_ref() == Some(&VaultRouteError::RenewalUnavailable) =>
+                {
+                    last_error.get_or_insert(error);
+                    continue;
+                }
                 Err(error) if error.is::<VaultRouteError>() => return Err(error),
                 Err(error) => return Err(last_error.unwrap_or(error)),
             };

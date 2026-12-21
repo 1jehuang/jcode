@@ -92,6 +92,14 @@ tenant **before** submitting the first prompt. This selection neither opens a
 workspace nor changes an existing chat, fork or explicit model choice. A failed
 turn is never replayed to select another provider.
 
+If the proxy cannot renew an OAuth login **before inference**, an automatic
+chat with no account or sign-in method pinned can use the next eligible
+login for that same provider. Both logins must already be enabled for
+automatic switching. This includes API keys only when explicitly enrolled.
+The model, tenant grant and turn stay the same. A changed vault revision,
+an ambiguous proxy failure or a failed login with no eligible alternative
+does not authorize switching accounts. No environment selection is needed.
+
 An awake computer, a native session, a synced chat or a regular reverse
 worker does **not** give Cloud access to the computer. On a gateway with
 `mobile.device.v1`, an owner can explicitly share a computer:
