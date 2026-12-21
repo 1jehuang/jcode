@@ -668,6 +668,14 @@ async fn local_api_still_starts_its_daemon() {
     assert_eq!(error.to_string(), "local spawn called");
 }
 
+#[test]
+fn api_bridge_stdio_rejects_platforms_without_unix_streams() {
+    assert!(ensure_api_bridge_stdio_supported(false, false).is_ok());
+    assert!(ensure_api_bridge_stdio_supported(true, true).is_ok());
+    let error = ensure_api_bridge_stdio_supported(true, false).unwrap_err();
+    assert!(error.to_string().contains("only supported on Unix"));
+}
+
 #[inline(never)]
 fn parse_serverless_mobile_guard(argv: &[&str]) -> Result<(bool, bool, bool), clap::Error> {
     let argv: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
