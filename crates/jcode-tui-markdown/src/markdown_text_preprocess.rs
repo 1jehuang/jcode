@@ -1,18 +1,21 @@
 use super::{is_closing_fence, parse_opening_fence};
 
 pub(crate) fn escape_currency_dollars(text: &str) -> String {
+    if !text.contains('$') {
+        return text.to_string();
+    }
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
-    let mut in_code_fence = false;
+    let mut code_fence: Option<(char, usize)> = None;
     let mut inline_code_len: usize = 0;
     let mut at_line_start = true;
     let mut leading_spaces = 0;
 
-    let count_backticks = |chars: &[char], start: usize| {
+    let count_marker = |chars: &[char], start: usize, marker: char| {
         let mut j = start;
-        while j < chars.len() && chars[j] == '`' {
+        while j < chars.len() && chars[j] == marker {
             j += 1;
         }
         j - start
@@ -43,27 +46,51 @@ pub(crate) fn escape_currency_dollars(text: &str) -> String {
         }
 
         if at_line_start && (c == ' ' || c == '\t') {
-            leading_spaces += 1;
+            leading_spaces += if c == '\t' { 4 } else { 1 };
             out.push(c);
             i += 1;
             continue;
         }
 
-        let maybe_fence = inline_code_len == 0 && c == '`' && count_backticks(&chars, i) >= 3;
+        let marker_run = if matches!(c, '`' | '~') {
+            count_marker(&chars, i, c)
+        } else {
+            0
+        };
+        let maybe_fence = inline_code_len == 0 && marker_run >= 3;
         if maybe_fence && at_line_start && leading_spaces <= 3 {
-            let run = count_backticks(&chars, i);
+            let run = marker_run;
+            let line_end = chars[i + run..]
+                .iter()
+                .position(|ch| *ch == '\n')
+                .map(|offset| i + run + offset)
+                .unwrap_or(len);
+            let trailing_is_blank = chars[i + run..line_end].iter().all(|ch| ch.is_whitespace());
+            let is_close = code_fence.is_some_and(|(marker, minimum)| {
+                marker == c && run >= minimum && trailing_is_blank
+            });
+            if code_fence.is_none() || is_close {
+                code_fence = if is_close { None } else { Some((c, run)) };
+            }
             for _ in 0..run {
-                out.push('`');
+                out.push(c);
             }
             i += run;
-            in_code_fence = !in_code_fence;
+            at_line_start = false;
+            leading_spaces = 0;
+            continue;
+        }
+
+        if code_fence.is_some() {
+            out.push(c);
+            i += 1;
             at_line_start = false;
             leading_spaces = 0;
             continue;
         }
 
         if c == '`' {
-            let run = count_backticks(&chars, i);
+            let run = count_marker(&chars, i, '`');
             if inline_code_len > 0 {
                 if run == inline_code_len {
                     inline_code_len = 0;
@@ -97,7 +124,7 @@ pub(crate) fn escape_currency_dollars(text: &str) -> String {
             continue;
         }
 
-        if in_code_fence || inline_code_len > 0 {
+        if inline_code_len > 0 {
             out.push(c);
             i += 1;
             continue;
