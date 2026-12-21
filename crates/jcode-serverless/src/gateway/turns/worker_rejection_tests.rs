@@ -33,6 +33,50 @@ async fn bedrock_worker_and_cached_claude_logins_are_single_safe_conflicts() {
     }
 }
 
+#[tokio::test]
+async fn first_claude_refresh_denial_is_a_login_conflict_not_an_outage() {
+    let denied = "Claude token refresh failed (400 Bad Request): invalid_grant. Run `/login claude` to sign in again.";
+    let expired = format!("Claude OAuth token is expired and refresh failed: {denied}");
+    for failure in [
+        denied.to_owned(),
+        expired.clone(),
+        format!("No tokens/providers left: no usable provider right now. Details: Anthropic: {expired}"),
+        format!("OAuth refresh endpoint rejected the refresh token: {denied}"),
+        format!("Claude token refresh fallback without scope failed: {denied}; scoped refresh error: Claude token refresh failed: invalid_scope"),
+        "Claude OAuth token is expired and refresh failed: claude refresh token was previously rejected by the provider and cannot be refreshed. Run `/login claude` to sign in again.".into(),
+        denied.replace("400 Bad Request", "401 Unauthorized").replace("invalid_grant", "refresh_token_reused"),
+        denied.replace("400 Bad Request", "403 Forbidden").replace("invalid_grant", "refresh_token_invalidated"),
+    ] {
+        assert_worker_rejection(&failure, "409 Conflict", "/login claude").await;
+        let (status, error) = execution_failure(anyhow::Error::msg(failure), false);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(status, "409 Conflict", "{body}");
+        assert!(body.contains("/login claude") && !body.contains("invalid_grant"));
+    }
+    for failure in [
+        format!("quoted: {denied}"),
+        format!("No tokens/providers left: Details: Anthropic: quoted {denied}"),
+        denied.replace("invalid_grant", "quoted_invalid_grant"),
+        denied.replace("400 Bad Request", "503 Service Unavailable"),
+        "Claude OAuth token is expired and refresh failed: Claude token refresh failed: 503 Service Unavailable".into(),
+    ] {
+        assert_eq!(execution_failure(anyhow::Error::msg(failure), false).0, "502 Bad Gateway");
+    }
+    let (_, committed) = execution_failure(anyhow::Error::msg(expired.clone()), true);
+    let body = client_error_body(&format!("{committed:#}"));
+    assert_eq!(turn_stop(&body), Some(TurnStop::CommittedWork));
+    assert!(body.contains("/login claude") && !body.contains("invalid_grant"));
+    for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
+        let failure = format!("{expired} {}", stop.marker());
+        let (status, error) = execution_failure(anyhow::Error::msg(failure), false);
+        assert_eq!(status, "502 Bad Gateway");
+        assert_eq!(
+            turn_stop(&client_error_body(&format!("{error:#}"))),
+            Some(stop)
+        );
+    }
+}
+
 #[test]
 fn bedrock_worker_credentials_respect_terminal_boundaries_and_transport_types() {
     for committed in [false, true] {
