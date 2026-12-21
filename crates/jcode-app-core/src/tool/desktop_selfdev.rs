@@ -59,13 +59,13 @@ impl Tool for DesktopSelfDevTool {
             "action": {"type":"string", "enum":["status","build","reload","reload-bridge","test","screenshot","before-after","inspect"], "description":"reload rebuilds/reloads Desktop. reload-bridge restarts the harness API bridge onto this checkout's newest build. Never restart the bridge by hand from bash: this session talks through it. For UI changes: screenshot a baseline before editing, then before-after composes a side-by-side diff PNG."},
             "instance": {"type":"string", "enum":INSTANCES, "description":"Required if several Desktops run. single-panel hosts all --single-panel windows."},
             "command": {"type":"string", "description":"Test command, run in the Desktop checkout. Default cargo test."},
-            "output": {"type":"string", "description":"Screenshot or before-after PNG path under target/. Default desktop-selfdev.png / desktop-before-after.png. Uses private Xvfb."},
-            "screenshot_args": {"type":"array", "items":{"type":"string"}, "description":"scripts/screenshot.py fixture flags (--flag or --flag=value) for screenshot/before-after, e.g. [\"--accounts\"]. Use the same flags for baseline and after."},
+            "output": {"type":"string", "description":"PNG in target/ (private Xvfb). Defaults: desktop-selfdev.png (screenshot) or desktop-before-after.png."},
+            "screenshot_args": {"type":"array", "items":{"type":"string"}, "description":"Reuse scripts/screenshot.py fixture flags (--flag or --flag=value) on both shots, e.g. [\"--accounts\"]."},
             "before": {"type":"string", "description":"before-after: baseline PNG path under target/ from an earlier screenshot."},
             "after": {"type":"string", "description":"before-after: after PNG under target/. Omit to capture a fresh offline screenshot now."},
             "title": {"type":"string", "description":"before-after: header title, also the release attachment name."},
             "auto_crop": {"type":"boolean", "description":"before-after: crop tightly around changed pixels."},
-            "attach_to_release": {"type":"boolean", "description":"before-after: save to changelog/discord/desktop-<title>.png so the next Desktop release announcement attaches it. Commit it after checking with read."},
+            "attach_to_release": {"type":"boolean", "description":"before-after: next release uses changelog/discord/desktop-<title>.png. Check with read, then commit."},
             "timeout_seconds": {"type":"integer", "minimum":1, "maximum":600, "description":"Default 120. For longer jobs use bash."}
         }})
     }
