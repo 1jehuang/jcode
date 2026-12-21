@@ -162,6 +162,7 @@ fn test_disconnected_key_handler_runs_effort_locally() {
 
 #[test]
 fn test_disconnected_key_handler_runs_model_picker_locally() {
+    let _env_lock = picker_env_guard();
     let mut app = create_test_app();
     configure_test_remote_models(&mut app);
     // OpenAI models are effort-expanded into one entry per reasoning effort,
