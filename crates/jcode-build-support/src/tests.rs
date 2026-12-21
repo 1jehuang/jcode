@@ -334,6 +334,39 @@ fn pending_activation_can_complete_and_roll_back() {
 }
 
 #[test]
+fn update_stable_symlink_syncs_existing_manifest_stable() {
+    with_temp_jcode_home(|| {
+        let old = "0.21.0";
+        let new = "0.22.0";
+        install_binary_at_version(std::env::current_exe().as_ref().unwrap(), old)
+            .expect("install old");
+        install_binary_at_version(std::env::current_exe().as_ref().unwrap(), new)
+            .expect("install new");
+        let mut manifest = BuildManifest::default();
+        manifest.stable = Some(old.to_string());
+        manifest.canary = Some("canary-1".to_string());
+        manifest.save().expect("save manifest");
+
+        update_stable_symlink(new).expect("publish stable");
+
+        let manifest = BuildManifest::load().expect("load manifest");
+        assert_eq!(manifest.stable.as_deref(), Some(new));
+        assert_eq!(manifest.canary.as_deref(), Some("canary-1"));
+    });
+}
+
+#[test]
+fn update_stable_symlink_does_not_create_manifest_when_missing() {
+    with_temp_jcode_home(|| {
+        let version = "0.22.0";
+        install_binary_at_version(std::env::current_exe().as_ref().unwrap(), version)
+            .expect("install version");
+        update_stable_symlink(version).expect("publish stable");
+        assert!(!manifest_path().expect("manifest path").exists());
+    });
+}
+
+#[test]
 fn explicit_promotion_pins_installed_version_without_moving_client_channels() {
     with_temp_jcode_home(|| {
         let stable = "0.22.0";

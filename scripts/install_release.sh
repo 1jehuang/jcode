@@ -9,6 +9,21 @@
 # - ~/.local/bin/jcode -> ~/.jcode/builds/current/jcode (launcher)
 set -euo pipefail
 
+# Keep an existing builds/manifest.json aligned with the stable marker. Fresh
+# installs without a manifest are left untouched, and missing jq is a no-op.
+sync_manifest_stable() {
+  local manifest="$builds_dir/manifest.json"
+  [ -f "$manifest" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local tmp="$manifest.tmp.$$"
+  if jq --arg stable "$1" '.stable = $stable' "$manifest" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$manifest" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  return 0
+}
+
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
 profile="${JCODE_RELEASE_PROFILE:-release-lto}"
@@ -95,6 +110,7 @@ ln -sfn "$version_dir/jcode" "$stable_dir/jcode"
 
 # Update stable-version marker
 printf '%s\n' "$hash" > "$builds_dir/stable-version"
+sync_manifest_stable "$hash"
 
 # Update current symlink + marker
 current_dir="$builds_dir/current"

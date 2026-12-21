@@ -671,7 +671,23 @@ fn update_channel_symlink(channel: &str, version: &str) -> Result<PathBuf> {
 pub fn update_stable_symlink(version: &str) -> Result<PathBuf> {
     let stable_link = update_channel_symlink("stable", version)?;
     std::fs::write(stable_version_file()?, version)?;
+    let _ = sync_manifest_stable(version);
     Ok(stable_link)
+}
+
+/// Keep an existing build manifest's `stable` field aligned with the stable
+/// channel. Fresh installs without a manifest are left untouched.
+fn sync_manifest_stable(version: &str) -> Result<()> {
+    let path = manifest_path()?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut manifest = BuildManifest::load()?;
+    if manifest.stable.as_deref() == Some(version) {
+        return Ok(());
+    }
+    manifest.stable = Some(version.to_string());
+    manifest.save()
 }
 
 /// Update current symlink to point to a version and publish current-version marker.

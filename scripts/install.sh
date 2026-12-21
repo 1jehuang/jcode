@@ -611,6 +611,22 @@ EOF
   fi
 fi
 
+# Keep an existing builds/manifest.json aligned with the stable marker. Fresh
+# installs without a manifest are left untouched, and missing jq is a no-op.
+sync_manifest_stable() {
+  manifest="$builds_dir/manifest.json"
+  [ -f "$manifest" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  manifest_tmp="$manifest.tmp.$$"
+  if jq --arg stable "$1" '.stable = $stable' "$manifest" > "$manifest_tmp" 2>/dev/null; then
+    mv -f "$manifest_tmp" "$manifest" 2>/dev/null || rm -f "$manifest_tmp" 2>/dev/null || true
+  else
+    rm -f "$manifest_tmp" 2>/dev/null || true
+  fi
+  return 0
+}
+sync_manifest_stable "$version"
+
 persist_update_channel() {
   target_channel="$1"
   cfg_home="${JCODE_HOME:-$HOME/.jcode}"
