@@ -10,8 +10,8 @@ mod share;
 pub(crate) use share::serve_test_share;
 pub use share::share_mobile_device;
 
-/// Retirement is only for a turn rotation within one unchanged binding. The
-/// owner still cancels the whole connection by dropping its task on revocation.
+/// Retirement stops admission on a same-binding turn rotation or clean input
+/// EOF. Revocation still drops the whole task, including its writer.
 #[derive(Default)]
 pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
@@ -157,19 +157,13 @@ where
     let mut reader = BufReader::new(reader);
     let mut draining = false;
     let mut deadline = std::pin::pin!(tokio::time::sleep(TOOL_REPLY_TIMEOUT));
-    loop {
+    let flush_by = 'serve: loop {
         // Pin across task completions. Recreating a partially read frame here
         // could discard its prefix or accidentally accept a different request.
         let mut next = std::pin::pin!(transport::read_frame(&mut reader));
         let frame = loop {
             if draining && tasks.is_empty() {
-                // Joining a request only means its reply was queued. Close the
-                // last sender and let write_frames flush through the old socket.
-                drop(results);
-                return tokio::time::timeout_at(deadline.deadline(), write_task)
-                    .await
-                    .context("execution worker drain timed out")?
-                    .context("execution worker writer task failed")?;
+                break 'serve deadline.deadline();
             }
             tokio::select! {
                 biased;
@@ -190,7 +184,22 @@ where
                 frame = &mut next => break frame?,
             }
         };
-        let Some(frame) = frame else { break };
+        let Some(frame) = frame else {
+            // The owner must not reuse this worker while its writer drains.
+            lifecycle.retire.cancel();
+            // A shared device's EOF can mean its access lease was revoked.
+            if device.is_some() {
+                return Ok(());
+            }
+            // A clean input half-close does not invalidate already queued
+            // replies. Never wait for new work or extend a rotation deadline.
+            let limit = tokio::time::Instant::now() + transport::WRITE_LIMIT;
+            break if draining {
+                limit.min(deadline.deadline())
+            } else {
+                limit
+            };
+        };
         // Check the *original* frame before binding substitutions, callbacks,
         // probes or task creation. New RPC kinds are denied by default.
         if let Some(access) = &device {
@@ -422,10 +431,16 @@ where
             }
             _ => anyhow::bail!("unexpected reply on worker request channel"),
         }
-    }
-    // Dropping JoinSet and the writer also covers malformed frames, task
-    // panics, transport errors and owner cancellation, including pending probes.
-    Ok(())
+    };
+    // Joining a request only means its reply was queued. Abort unfinished
+    // work on EOF, then flush the original socket. Protocol errors and owner
+    // cancellation still drop both tasks and writer without draining.
+    drop(tasks);
+    drop(results);
+    tokio::time::timeout_at(flush_by, write_task)
+        .await
+        .context("execution worker drain timed out")?
+        .context("execution worker writer task failed")?
 }
 
 pub(super) async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEnvInfo {
@@ -864,8 +879,28 @@ mod tests {
     use tokio::io::AsyncReadExt;
     use tokio::time::{Duration, timeout};
 
+    enum Close {
+        Rotate,
+        Eof,
+        StalledEof,
+    }
+
     #[tokio::test]
     async fn retiring_worker_flushes_a_backpressured_terminal_reply_before_eof() {
+        check_backpressured_reply(Close::Rotate).await;
+    }
+
+    #[tokio::test]
+    async fn input_eof_flushes_a_backpressured_terminal_reply() {
+        check_backpressured_reply(Close::Eof).await;
+    }
+
+    #[tokio::test]
+    async fn stalled_eof_flush_is_bounded_by_one_write_limit() {
+        check_backpressured_reply(Close::StalledEof).await;
+    }
+
+    async fn check_backpressured_reply(close: Close) {
         let (mut input, reader) = tokio::io::duplex(1024);
         let (writer, mut output) = tokio::io::duplex(1);
         let lifecycle = WorkerLifecycle::default();
@@ -886,9 +921,22 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        retire.cancel();
+        if matches!(close, Close::Rotate) {
+            retire.cancel();
+        } else {
+            input.shutdown().await.unwrap();
+        }
         tokio::time::pause();
         assert!(timeout(Duration::from_secs(1), &mut worker).await.is_err());
+        assert!(retire.is_cancelled(), "cannot reuse a half-closed worker");
+        if matches!(close, Close::StalledEof) {
+            let result = timeout(transport::WRITE_LIMIT, worker)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(result.is_err());
+            return;
+        }
         tokio::time::resume();
         timeout(Duration::from_secs(5), output.read_to_end(&mut bytes))
             .await
