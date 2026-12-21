@@ -1,6 +1,58 @@
 use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
+#[test]
+fn terminal_launch_uses_the_same_options_as_full_dispatch() {
+    for argv in [
+        &["jcode"][..],
+        &["jcode", "--serverless", "--resume", "--no-update"],
+        &["jcode", "--no-serverless", "--model", "run", "-C", "cloud"],
+        &[
+            "jcode",
+            "--socket",
+            "x.sock",
+            "--no-selfdev",
+            "--fresh-spawn",
+        ],
+        &[
+            "jcode",
+            "-p",
+            "claude",
+            "--resume",
+            "session_x",
+            "--tools=read,bash",
+        ],
+        &[
+            "jcode",
+            "--mcp-tools",
+            "auto",
+            "--mcp-tools-token-threshold",
+            "42",
+        ],
+    ] {
+        let fast = Args::terminal_from(argv).expect("terminal launch");
+        let full = Args::try_parse_from(argv).unwrap();
+        assert!(fast.command.is_none());
+        assert_eq!(format!("{fast:?}"), format!("{full:?}"), "{argv:?}");
+    }
+}
+
+#[test]
+fn terminal_parser_falls_back_for_subcommands_help_and_errors() {
+    for argv in [
+        &["jcode", "run", "hello"][..],
+        &["jcode", "--serverless", "run", "hello"],
+        &["jcode", "--no-update", "serve", "--temporary-server"],
+        &["jcode", "--help"],
+        &["jcode", "--version"],
+        &["jcode", "--serverless", "--no-serverless"],
+        &["jcode", "--model"],
+        &["jcode", "--unknown-option"],
+    ] {
+        assert!(Args::terminal_from(argv).is_none(), "{argv:?}");
+    }
+}
+
 fn on_cli_parser_stack(check: fn()) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
