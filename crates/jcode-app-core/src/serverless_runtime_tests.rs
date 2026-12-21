@@ -121,6 +121,9 @@ async fn native_mock(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
         for (expected, status, body) in steps {
+            let (expected, expected_cache_key) = expected
+                .split_once("|cache_key|")
+                .map_or((expected, None), |(header, key)| (header, Some(key)));
             let (expected, expected_effort) = expected
                 .split_once("|effort|")
                 .map_or((expected, None), |(header, effort)| (header, Some(effort)));
@@ -163,6 +166,12 @@ async fn native_mock(
                                 serde_json::from_slice(&request[end + 4..end + 4 + length])
                                     .unwrap();
                             assert_eq!(body["model"].as_str(), Some(expected_model));
+                        }
+                        if let Some(expected_cache_key) = expected_cache_key {
+                            let body: serde_json::Value =
+                                serde_json::from_slice(&request[end + 4..end + 4 + length])
+                                    .unwrap();
+                            assert_eq!(body["prompt_cache_key"].as_str(), Some(expected_cache_key));
                         }
                         if let Some(expected_effort) = expected_effort {
                             let body: serde_json::Value =
@@ -293,6 +302,7 @@ async fn native_mock(
             exact_route: std::sync::Mutex::new(None),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
+            session_id: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
             retry_recoverable_rate_limits: std::sync::atomic::AtomicBool::new(false),
         },
@@ -534,6 +544,39 @@ async fn byok_astra_oauth_persistent_uses_codex_effort() {
     // The tenant transport must select Persistent without a client override.
     let stream = provider.complete(&[], &[], "", None).await.unwrap();
     let events: Vec<_> = stream.collect().await;
+    server.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
+    );
+}
+
+#[tokio::test]
+async fn byok_openai_prompt_cache_key_tracks_scoped_session_id() {
+    use futures::StreamExt;
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, openai_routing_response()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            "sk-primary-regression-secret|model|gpt-6.3-astra|cache_key|session-app-1",
+            200,
+            responses_sse("ok"),
+        ),
+    ])
+    .await;
+    provider.set_model("openai-oauth@a:gpt-6.3-astra").unwrap();
+    provider.set_session_id("tenant-a::session-app-1");
+    let events: Vec<_> = provider
+        .complete(&[], &[], "", None)
+        .await
+        .unwrap()
+        .collect()
+        .await;
     server.await.unwrap();
     assert!(
         events

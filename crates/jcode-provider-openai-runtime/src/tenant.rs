@@ -162,7 +162,11 @@ impl TenantOpenAIProvider {
             None,
             wire_effort.as_deref(),
             None,
-            None,
+            self.spec
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|session_id| !session_id.is_empty()),
             None,
             None,
         );
@@ -337,6 +341,7 @@ mod endpoint_tests {
                 access_token: "tenant-secret".into(),
                 oauth,
                 account_id: None,
+                session_id: None,
                 endpoint: None,
             })
             .unwrap();
@@ -361,6 +366,7 @@ mod endpoint_tests {
             access_token: "tenant-secret".into(),
             oauth: false,
             account_id: None,
+            session_id: None,
             endpoint: None,
         })
         .unwrap();

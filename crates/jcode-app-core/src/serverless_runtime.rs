@@ -186,6 +186,7 @@ struct ByokTenantProvider {
     vault_routes: jcode_serverless::gateway::LiveVaultRoutes,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
     reasoning_effort: std::sync::RwLock<Option<String>>,
+    session_id: std::sync::RwLock<Option<String>>,
     allow_account_failover: std::sync::atomic::AtomicBool,
     retry_recoverable_rate_limits: std::sync::atomic::AtomicBool,
     /// Account key of the vault route that served the latest request.
@@ -515,6 +516,21 @@ impl ByokTenantProvider {
 
 #[async_trait::async_trait]
 impl Provider for ByokTenantProvider {
+    fn set_session_id(&self, session_id: &str) {
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return;
+        }
+        let cache_session_id = session_id
+            .rsplit_once("::")
+            .map(|(_, raw)| raw)
+            .unwrap_or(session_id);
+        *self
+            .session_id
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some(cache_session_id.to_owned());
+    }
+
     fn supports_video_input(&self) -> bool {
         self.provider_name == "openai" && crate::message::video::astra(&self.model())
     }
@@ -771,6 +787,12 @@ impl Provider for ByokTenantProvider {
                     .clone(),
             ),
             reasoning_effort: std::sync::RwLock::new(self.reasoning_effort()),
+            session_id: std::sync::RwLock::new(
+                self.session_id
+                    .read()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone(),
+            ),
             retry_recoverable_rate_limits: std::sync::atomic::AtomicBool::new(
                 self.retry_recoverable_rate_limits
                     .load(std::sync::atomic::Ordering::Acquire),
@@ -823,6 +845,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             exact_route: std::sync::Mutex::new(None),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
+            session_id: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
             retry_recoverable_rate_limits: std::sync::atomic::AtomicBool::new(false),
         }))

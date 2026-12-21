@@ -58,6 +58,7 @@ fn spec(
         access_token: token.into(),
         oauth,
         account_id: oauth.then(|| format!("account-{token}")),
+        session_id: None,
         endpoint,
     }
 }

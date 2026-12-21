@@ -58,6 +58,7 @@ async fn turn(token: &str, oauth: bool) -> (String, Value) {
         access_token: token.into(),
         oauth,
         account_id: Some("tenant-account".into()),
+        session_id: None,
         endpoint: Some(endpoint),
     })
     .unwrap();

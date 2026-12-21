@@ -256,6 +256,8 @@ pub struct TenantNativeProviderSpec {
     pub access_token: String,
     pub oauth: bool,
     pub account_id: Option<String>,
+    /// Stable application session id for provider prompt-cache affinity.
+    pub session_id: Option<String>,
     /// Complete endpoint URL, for explicitly configured gateways and tests.
     pub endpoint: Option<String>,
 }
