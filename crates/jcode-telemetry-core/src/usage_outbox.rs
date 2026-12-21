@@ -14,6 +14,12 @@ use std::path::PathBuf;
 
 const REPLAY_HORIZON_SECONDS: i64 = 7 * 24 * 60 * 60;
 
+/// A delivery can wait on the lease or back off between HTTP attempts.
+/// Neither the consent at enqueue nor the age at first attempt is sufficient.
+pub(super) fn may_attempt(payload: &Value) -> bool {
+    TelemetryCategory::Cost.enabled() && !expired(payload, Utc::now())
+}
+
 fn expired(payload: &Value, now: DateTime<Utc>) -> bool {
     payload["occurred_at"]
         .as_str()
@@ -147,7 +153,7 @@ fn drain_with_clock(
 }
 
 fn clear(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
+    if !dir.try_exists()? {
         return Ok(());
     }
     let _lease = concurrency::lock_path(&dir.join("delivery.lock"))?;
@@ -164,14 +170,14 @@ fn clear(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(test))]
-pub(super) fn clear_pending() {
-    if let Ok(dir) = directory()
-        && let Err(error) = clear(&dir)
-    {
+pub(super) fn clear_pending() -> bool {
+    if let Err(error) = directory().and_then(|dir| clear(&dir)) {
         logging::warn(&format!(
             "could not remove opted-out usage telemetry backlog: {error}"
         ));
+        return false;
     }
+    true
 }
 
 #[cfg(not(test))]
@@ -188,10 +194,11 @@ pub(super) fn wake() {
                         // than retaining it for a future opt-in.
                         clear_pending();
                     }
-                    if is_enabled()
+                    if TelemetryCategory::Cost.enabled()
                         && let Ok(dir) = directory()
                         && let Err(error) = drain(&dir, |payload| {
-                            is_enabled() && post_payload_with_retry(payload, ASYNC_SEND_TIMEOUT)
+                            TelemetryCategory::Cost.enabled()
+                                && post_payload_with_retry(payload, ASYNC_SEND_TIMEOUT)
                         })
                     {
                         logging::warn(&format!("usage telemetry outbox replay failed: {error}"));
@@ -215,7 +222,7 @@ pub(super) fn wake() {
 
 #[cfg(not(test))]
 pub(super) fn has_pending() -> bool {
-    is_enabled()
+    TelemetryCategory::Cost.enabled()
         && directory()
             .ok()
             .and_then(|dir| std::fs::read_dir(dir).ok())

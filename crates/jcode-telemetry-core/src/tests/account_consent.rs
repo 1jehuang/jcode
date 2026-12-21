@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn pending_usage_rechecks_cost_consent_and_age_on_retry() {
+    let _guard = lock_test_env();
+    let mut report = serde_json::json!({"event": "usage_report", "occurred_at": Utc::now()});
+    assert!(usage_outbox::may_attempt(&report));
+    let mut settings = category_settings();
+    settings[4] = false;
+    set_category_settings(settings);
+    assert!(is_enabled());
+    assert!(!usage_outbox::may_attempt(&report));
+    settings[4] = true;
+    set_category_settings(settings);
+    assert!(usage_outbox::may_attempt(&report));
+    report["occurred_at"] = serde_json::json!(Utc::now() - chrono::Duration::days(8));
+    assert!(!usage_outbox::may_attempt(&report));
+}
+
+#[test]
 fn telemetry_categories_gate_events_independently() {
     let _guard = lock_test_env();
     set_category_settings([false, true, false, true, true, true]);
