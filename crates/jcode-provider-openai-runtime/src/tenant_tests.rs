@@ -172,6 +172,31 @@ async fn tenant_rejected_oauth_fails_without_local_refresh() {
 }
 
 #[tokio::test]
+async fn tenant_sse_overload_preserves_bounded_retry_hint() {
+    use jcode_provider_core::retry_after::{MAX_RETRY_AFTER, retry_after_from_error};
+
+    let failed = json!({"type":"response.failed", "response":{"error":{
+        "type":"service_unavailable_error", "code":"server_is_overloaded",
+        "message":"Please try again later.", "retry_after":600
+    }}});
+    let (endpoint, server) = mock(200, format!("data: {failed}\n\n")).await;
+    let mut injected = spec(true);
+    injected.endpoint = Some(endpoint);
+    let provider = TenantOpenAIProvider::new(injected).unwrap();
+    let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+    let error = loop {
+        if let Err(error) = stream.next().await.expect("expected a retryable error") {
+            break error;
+        }
+    };
+    assert!(error.to_string().contains("server_is_overloaded"));
+    let wait = retry_after_from_error(&error).expect("lost the SSE overload hint");
+    assert!(!wait.is_zero() && wait <= MAX_RETRY_AFTER);
+    assert!(stream.next().await.is_none());
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn truncated_sse_preserves_transport_cause() {
     let (endpoint, server) = mock_response(200, ": ping\n\n".into(), 100).await;
     let mut injected = spec(true);

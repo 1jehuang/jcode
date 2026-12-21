@@ -76,7 +76,7 @@ async fn byok_openai_retries_pre_header_503_on_same_account() {
     server.await.unwrap();
 }
 
-fn openai_overload_after(frames: impl IntoIterator<Item = serde_json::Value>) -> String {
+pub(super) fn openai_overload_after(frames: impl IntoIterator<Item = serde_json::Value>) -> String {
     let error = serde_json::json!({"type":"error", "error":{
         "type":"service_unavailable_error", "code":"server_is_overloaded",
         "message":"Our servers are currently overloaded. Please try again later."
@@ -132,6 +132,9 @@ async fn byok_openai_overload_retries_after_reasoning_start_with_prior_tool_hist
                 json!({"type":"response.output_item.done", "item":{"type":"current_time_reminder",
                     "id":"ctr_1", "current_time":"2026-12-07T14:20:00Z"}}),
                 start,
+                // The item may close with replay state but no displayed summary.
+                json!({"type":"response.output_item.done", "item":{"type":"reasoning",
+                    "id":"rs_1", "summary":[], "encrypted_content":"rejected-state"}}),
             ]),
         ),
     ] {
@@ -159,6 +162,7 @@ async fn byok_openai_overload_retries_after_reasoning_start_with_prior_tool_hist
                 StreamEvent::MessageEnd { .. } => finished = true,
                 event @ (StreamEvent::Error { .. }
                 | StreamEvent::ThinkingStart
+                | StreamEvent::OpenAIReasoning { .. }
                 | StreamEvent::ProviderNative { .. }
                 | StreamEvent::RetryRollback { .. }) => {
                     panic!("{account} rejected attempt leaked: {event:?}")
