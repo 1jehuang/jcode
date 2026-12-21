@@ -740,3 +740,79 @@ fn grok_build_subscription_request_spoofs_grok_cli_and_uses_oidc_bearer() {
     assert_eq!(body["messages"][0]["role"], "system");
     assert!(body.get("reasoning_effort").is_none());
 }
+
+/// Issue #1109: OpenRouter router models (`openrouter/free`, `openrouter/auto`)
+/// have no fixed endpoint list. Endpoint ranking plus the cache-breakpoint
+/// `require_parameters` constraint can narrow the router's pool to zero and
+/// produce 404 "No endpoints found", so router requests must omit `provider`.
+#[test]
+fn openrouter_router_models_skip_provider_routing_and_require_parameters() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    for model in ["openrouter/free", "openrouter/auto"] {
+        let provider = OpenRouterProvider {
+            model: Arc::new(RwLock::new(model.to_string())),
+            api_base: "http://127.0.0.1:9/v1".to_string(),
+            ..make_provider()
+        };
+        let routing = rt.block_on(provider.effective_routing(model));
+        assert!(
+            routing.is_empty(),
+            "router model {model} must not receive provider routing: {routing:?}"
+        );
+        assert!(
+            rt.block_on(provider.fetch_endpoints(model))
+                .expect("router endpoints lookup")
+                .is_empty(),
+            "router model {model} must not fetch an endpoint list"
+        );
+        assert!(
+            rt.block_on(provider.refresh_endpoints(model))
+                .expect("router endpoints refresh")
+                .is_empty(),
+            "router model {model} must not refresh an endpoint list"
+        );
+    }
+
+    let model = "openrouter/free";
+    let (api_base, captured) = spawn_single_response_chat_server();
+    let provider = OpenRouterProvider {
+        model: Arc::new(RwLock::new(model.to_string())),
+        api_base,
+        models_cache: Arc::new(RwLock::new(ModelsCache {
+            models: vec![ModelInfo {
+                id: model.to_string(),
+                pricing: ModelPricing {
+                    input_cache_read: Some("0.1".to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            fetched: true,
+            cached_at: None,
+        })),
+        ..make_provider()
+    };
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&[Message::user("hello")], &[], "test", None)
+            .await
+            .expect("router stream");
+        while let Some(event) = stream.next().await {
+            event.expect("router stream event");
+        }
+    });
+    let raw = captured
+        .recv_timeout(Duration::from_secs(5))
+        .expect("server captured request");
+    assert!(raw.starts_with("POST /v1/chat/completions "), "{raw}");
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).expect("body")).expect("json body");
+    assert_eq!(body["model"], model);
+    assert!(
+        body.get("provider").is_none(),
+        "router model must omit provider routing constraints: {body}"
+    );
+}
