@@ -303,6 +303,8 @@ fi
 manifest_home="$tmp/home-manifest"
 mkdir -p "$manifest_home/.jcode/builds"
 printf '%s\n' '{"stable":"old-version","canary":"canary-1","history":[]}' > "$manifest_home/.jcode/builds/manifest.json"
+mkdir -p "$manifest_home/.jcode/builds/manifest.json.lock"
+touch -t 202001010000 "$manifest_home/.jcode/builds/manifest.json.lock"
 PATH="$tmp/bin:$PATH" \
 HOME="$manifest_home" \
 JCODE_HOME="$manifest_home/.jcode" \
@@ -310,6 +312,7 @@ JCODE_INSTALL_DIR="$tmp/install-manifest" \
 JCODE_SKIP_SERVER_RELOAD=1 \
 JCODE_NO_TELEMETRY=1 \
 bash "$repo_dir/scripts/install.sh" >/dev/null
+test ! -e "$manifest_home/.jcode/builds/manifest.json.lock"
 if command -v jq >/dev/null 2>&1; then
   test "$(jq -r '.stable' "$manifest_home/.jcode/builds/manifest.json")" = "1.2.3"
   test "$(jq -r '.canary' "$manifest_home/.jcode/builds/manifest.json")" = "canary-1"

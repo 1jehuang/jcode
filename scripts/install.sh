@@ -162,6 +162,7 @@ install_exit() {
   status=$?
   trap - EXIT
   set +e
+  [ "${manifest_lock_owned:-0}" != "1" ] || rmdir "${manifest_lock:-}" 2>/dev/null || true
   [ -z "$tmpdir" ] || rm -rf "$tmpdir"
   if [ "$INSTALL_SUCCEEDED" = "1" ] && [ "$status" = "0" ]; then
     report_install_funnel "installer_finish" "success" ""
@@ -171,6 +172,8 @@ install_exit() {
   exit "$status"
 }
 trap install_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 INSTALL_STAGE="platform_detection"
 OS="$(uname -s)"
@@ -618,12 +621,21 @@ sync_manifest_stable() {
   [ -f "$manifest" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
   manifest_lock="$manifest.lock"
+  manifest_lock_owned=0
   lock_attempts=0
   while ! mkdir "$manifest_lock" 2>/dev/null; do
     lock_attempts=$((lock_attempts + 1))
+    if [ -d "$manifest_lock" ]; then
+      lock_mtime="$(stat -c %Y "$manifest_lock" 2>/dev/null || stat -f %m "$manifest_lock" 2>/dev/null || true)"
+      if [ -n "$lock_mtime" ] && [ "$(( $(date +%s) - lock_mtime ))" -ge 10 ]; then
+        rmdir "$manifest_lock" 2>/dev/null || true
+        continue
+      fi
+    fi
     [ "$lock_attempts" -ge 100 ] && return 0
     sleep 0.05 2>/dev/null || sleep 1
   done
+  manifest_lock_owned=1
   manifest_tmp="$manifest.tmp.$$"
   if jq --arg stable "$1" '.stable = $stable' "$manifest" > "$manifest_tmp" 2>/dev/null; then
     mv -f "$manifest_tmp" "$manifest" 2>/dev/null || rm -f "$manifest_tmp" 2>/dev/null || true
@@ -631,6 +643,7 @@ sync_manifest_stable() {
     rm -f "$manifest_tmp" 2>/dev/null || true
   fi
   rmdir "$manifest_lock" 2>/dev/null || true
+  manifest_lock_owned=0
   return 0
 }
 sync_manifest_stable "$version"

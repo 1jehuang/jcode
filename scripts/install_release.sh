@@ -9,19 +9,38 @@
 # - ~/.local/bin/jcode -> ~/.jcode/builds/current/jcode (launcher)
 set -euo pipefail
 
+manifest_lock=""
+manifest_lock_owned=0
+cleanup_manifest_lock() {
+  [ "${manifest_lock_owned:-0}" != "1" ] || rmdir "${manifest_lock:-}" 2>/dev/null || true
+}
+trap cleanup_manifest_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # Keep an existing builds/manifest.json aligned with the stable marker. Fresh
 # installs without a manifest are left untouched, and missing jq is a no-op.
 sync_manifest_stable() {
   local manifest="$builds_dir/manifest.json"
   [ -f "$manifest" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
-  local manifest_lock="$manifest.lock"
+  manifest_lock="$manifest.lock"
+  manifest_lock_owned=0
   local lock_attempts=0
   while ! mkdir "$manifest_lock" 2>/dev/null; do
     lock_attempts=$((lock_attempts + 1))
+    if [ -d "$manifest_lock" ]; then
+      local lock_mtime
+      lock_mtime="$(stat -c %Y "$manifest_lock" 2>/dev/null || stat -f %m "$manifest_lock" 2>/dev/null || true)"
+      if [ -n "$lock_mtime" ] && [ "$(( $(date +%s) - lock_mtime ))" -ge 10 ]; then
+        rmdir "$manifest_lock" 2>/dev/null || true
+        continue
+      fi
+    fi
     [ "$lock_attempts" -ge 100 ] && return 0
     sleep 0.05 2>/dev/null || sleep 1
   done
+  manifest_lock_owned=1
   local tmp="$manifest.tmp.$$"
   if jq --arg stable "$1" '.stable = $stable' "$manifest" > "$tmp" 2>/dev/null; then
     mv -f "$tmp" "$manifest" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
@@ -29,6 +48,7 @@ sync_manifest_stable() {
     rm -f "$tmp" 2>/dev/null || true
   fi
   rmdir "$manifest_lock" 2>/dev/null || true
+  manifest_lock_owned=0
   return 0
 }
 

@@ -573,6 +573,11 @@ function Sync-JcodeManifestStable([string]$BuildsDir, [string]$VersionNum) {
             $lockAcquired = $true
             break
         } catch {
+            $lock = Get-Item -LiteralPath $lockPath -ErrorAction SilentlyContinue
+            if ($lock -and ((Get-Date).ToUniversalTime() - $lock.LastWriteTimeUtc).TotalSeconds -ge 10) {
+                Remove-Item -LiteralPath $lockPath -Recurse -Force -ErrorAction SilentlyContinue
+                continue
+            }
             Start-Sleep -Milliseconds 50
         }
     }
