@@ -1673,6 +1673,7 @@ async fn apply_config_option(session: &DaemonSession, config_id: &str, value: &s
                 .send(&Request::SetModel {
                     id: request_id,
                     model: value.to_string(),
+                    persist_default: true,
                 })
                 .await?;
             wait_for_model_changed(session, request_id).await

@@ -1071,7 +1071,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     // Restore-on-drop: a failed assertion or panic inside the test must not
     // leave the scrubbed provider env missing, which would change later
     // tests' settings.
-    let _restore = SavedEnvRestore(saved);
+    let _restore = SavedEnvRestore(saved.clone());
     // Dev shells can export OpenAI-compatible profile keys; save and clear
     // them all so auto detection sees no direct credentials here.
     let compat_key_envs: Vec<String> = provider_catalog::openai_compatible_profiles()

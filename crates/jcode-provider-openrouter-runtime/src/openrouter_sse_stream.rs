@@ -343,6 +343,7 @@ pub(super) async fn run_stream_with_retries(
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    capability_scope_key: String,
     destination: Option<UsageDestination>,
 ) {
     // One modality retry: when the endpoint answers "this model cannot accept
@@ -474,6 +475,9 @@ pub(super) async fn run_stream_with_retries(
                     else {
                         return;
                     };
+                    // Full anyhow chain ({:#}) so a `.context(...)`-wrapped transport
+                    // cause (e.g. TLS BadRecordMac) is visible to the classifier.
+                    let error_str = format!("{e:#}").to_lowercase();
                     // Image-modality rejection: the endpoint is healthy, only the
                     // `image_url` parts are unsupported by this model. Checked
                     // BEFORE the transient-error classifier, which correctly
