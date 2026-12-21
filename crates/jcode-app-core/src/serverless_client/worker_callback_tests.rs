@@ -131,6 +131,30 @@ fn stage_call(
 }
 
 #[test]
+fn live_binding_keeps_only_its_original_provider_until_retirement() -> Result<()> {
+    for finished in [false, true] {
+        let provider = local_provider("original");
+        let original = Arc::downgrade(&provider);
+        let binding = Binding::new("bound", &provider, watch::channel(WorkerRoute::default()).0);
+        let key = binding.0.clone();
+        drop(provider);
+        assert!(bound_inference_provider(&key, "other", true).is_err());
+        for coordinator in [true, false] {
+            let (bound, _) = bound_inference_provider(&key, "bound", coordinator)?;
+            assert!(original.ptr_eq(&Arc::downgrade(&bound)));
+        }
+        if finished {
+            assert!(binding.take_response().is_none());
+        } else {
+            drop(binding);
+        }
+        assert!(original.upgrade().is_none());
+        assert!(bound_inference_provider(&key, "bound", true).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn final_usage_belongs_only_to_the_current_bound_root() -> Result<()> {
     let local = local_provider("callback-test");
     let binding = Binding::new("bound", &local, watch::channel(WorkerRoute::default()).0);
@@ -747,9 +771,9 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         Arc::new(|_, _| anyhow::bail!("a worker inference cannot use a host provider")),
     )
     .await?;
-    for duplicate in [false, true] {
+    for (duplicate, temporary) in [(false, false), (true, false), (false, true)] {
         let directory = tempfile::tempdir()?;
-        let session = format!("callback-{duplicate}");
+        let session = format!("callback-{duplicate}-{temporary}");
         let (sender, rx) = mpsc::channel(1);
         let calls = Arc::new(AtomicUsize::new(0));
         let sdk = Sdk {
@@ -773,23 +797,34 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         assert_eq!(provider.serving_provider().as_deref(), Some("SDK profile"));
         assert_eq!(provider.serving_model(), None);
         assert_eq!(provider.model(), "sdk-test");
+        let original = Arc::downgrade(provider.inference.as_ref().unwrap());
+        let mut owner = Some(provider);
         let mut observed = Vec::new();
         let mut measurements = Vec::new();
         let mut upstream = None;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
-            let mut stream = provider
+            let mut stream = owner
+                .as_ref()
+                .unwrap()
                 .complete(&[Message::user("write once")], &[], "", None)
                 .await?;
+            // complete() returns an owned stream before the worker attaches.
+            // A short-lived wrapper must not revoke the still-live turn.
+            if temporary {
+                drop(owner.take());
+            }
             let mut text = String::new();
             while let Some(event) = stream.next().await {
                 match event? {
                     StreamEvent::UpstreamProvider { provider } => upstream = Some(provider),
                     StreamEvent::ResolvedModel { model } => {
-                        assert_eq!(provider.serving_model().as_ref(), Some(&model));
-                        assert_eq!(
-                            provider.serving_auth_method(),
-                            Some(jcode_provider_core::ServingAuth::ApiKey)
-                        );
+                        if let Some(provider) = &owner {
+                            assert_eq!(provider.serving_model().as_ref(), Some(&model));
+                            assert_eq!(
+                                provider.serving_auth_method(),
+                                Some(jcode_provider_core::ServingAuth::ApiKey)
+                            );
+                        }
                         observed.push(model);
                     }
                     StreamEvent::TextDelta(delta) => text.push_str(&delta),
@@ -838,17 +873,20 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             assert_eq!(measurements, ["local receipt", "layout", "usage", "end"]);
             assert_eq!(observed, ["sdk-actual"]);
             assert_eq!(upstream.as_deref(), Some("Compute"));
-            assert_eq!(provider.fork().serving_auth_method(), None);
-            assert_eq!(provider.serving_model().as_deref(), Some("sdk-actual"));
-            assert_eq!(provider.model(), "sdk-test");
-            assert_eq!(provider.fork().serving_model(), None);
+            if let Some(provider) = &owner {
+                assert_eq!(provider.fork().serving_auth_method(), None);
+                assert_eq!(provider.serving_model().as_deref(), Some("sdk-actual"));
+                assert_eq!(provider.model(), "sdk-test");
+                assert_eq!(provider.fork().serving_model(), None);
+            }
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             std::fs::read_to_string(directory.path().join("callback.txt"))?,
             "first"
         );
-        drop(provider);
+        drop(owner);
+        assert!(original.upgrade().is_none());
         crate::tool::remote_exec::unregister_session_worker(
             &crate::serverless_runtime::scoped_session_id(&tenant, &session),
         )
