@@ -27,11 +27,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const CACHE_FILE: &str = "mcp-schema-cache.json";
 const CACHE_VERSION: u32 = 1;
 const REFRESH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// A wedged peer (stuck writer, stale NFS handle) must never pin a runtime
+/// thread; give up on the cache update instead of waiting forever.
+#[cfg(not(test))]
+const WRITER_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const WRITER_LOCK_TIMEOUT: Duration = Duration::from_millis(200);
+const WRITER_LOCK_POLL: Duration = Duration::from_millis(20);
 
 /// One server's cached tool schemas plus the config fingerprint they were
 /// observed under.
@@ -142,8 +149,22 @@ fn writer_lock() -> std::io::Result<std::fs::File> {
         .truncate(false)
         .write(true)
         .open(path.with_extension("lock"))?;
-    file.lock()?;
-    Ok(file)
+    // `lock()` here would block its runtime thread forever if a peer wedged
+    // while holding the lock file, so poll `try_lock` under a deadline. The
+    // lock is uncontended in the common case and returns immediately.
+    let deadline = Instant::now() + WRITER_LOCK_TIMEOUT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(WRITER_LOCK_POLL);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 impl McpSchemaCache {
