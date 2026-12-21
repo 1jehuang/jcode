@@ -213,8 +213,8 @@ mod capabilities;
 pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1,
     CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1,
-    CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1,
-    CAP_RUN_HOOK_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
+    CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1, CAP_OUTPUT_CHUNK_V1,
+    CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
     CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1,
     CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1,
     HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
@@ -619,7 +619,7 @@ async fn handle_request(
             if key == "authorization" {
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
-                        || path == "/v1/mobile/turn"
+                        || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
                 {
@@ -768,7 +768,9 @@ async fn handle_request(
                 CAP_MOBILE_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
-                CAP_MOBILE_CLOUD_V1 => sandbox && handlers.mobile_models.is_some(),
+                CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 => {
+                    sandbox && handlers.mobile_models.is_some()
+                }
                 _ => true,
             })
             .collect::<Vec<_>>();
@@ -1338,7 +1340,32 @@ async fn handle_request(
         .await;
     };
 
-    if method == "POST" && matches!(path, "/v1/mobile/cloud" | "/v1/mobile/turn") {
+    if method == "POST"
+        && matches!(
+            path,
+            "/v1/mobile/cloud" | "/v1/mobile/turn" | "/v1/mobile/native-turn"
+        )
+    {
+        let native = path == "/v1/mobile/native-turn";
+        if native
+            && (stream_turn
+                || migration.enabled
+                || migration.resume.is_some()
+                || supersede_stale_turn.is_some()
+                || viewer.revision.is_some()
+                || !capabilities_header.as_deref().is_some_and(|raw| {
+                    raw.split(',')
+                        .any(|cap| cap.trim() == CAP_NATIVE_CONTINUITY_V1)
+                }))
+        {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid native submission headers",
+            )
+            .await;
+        }
         return mobile_http::handle(
             &mut stream,
             &ctx,
@@ -1346,7 +1373,8 @@ async fn handle_request(
             &body,
             handlers,
             metrics,
-            (path == "/v1/mobile/turn").then_some(mobile_http::Submission {
+            (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
+                native,
                 account: turn_account,
                 inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
                 turn_id: turn_id_header,
@@ -1674,6 +1702,7 @@ async fn handle_request(
                 }
             };
             migration.grant_expires = grant_expires;
+            migration.expected_revision = viewer.revision;
             return handle_live_turn(
                 &mut stream,
                 &ctx,

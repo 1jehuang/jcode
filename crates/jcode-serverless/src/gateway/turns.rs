@@ -601,7 +601,11 @@ pub(super) async fn handle_live_turn(
     );
     let (tenant_key, token) = (ctx.tenant_id().as_key(), cancellation_token(turn_id));
     let registered = if let Some(previous) = supersede_stale.filter(|id| {
-        !token.is_empty() && *id != token && id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+        migration.expected_revision.is_none()
+            && !token.is_empty()
+            && *id != token
+            && id.len() == 36
+            && uuid::Uuid::parse_str(id).is_ok()
     }) {
         cancellations
             .register_superseding(tenant_key, session_id, token, previous)
@@ -652,6 +656,45 @@ pub(super) async fn handle_live_turn(
     let (mut req, resumed, prior_usage) = match resumed {
         Some(saved) => (saved.request, Some(saved.state), saved.usage),
         None => (req, None, None),
+    };
+    let native_phone = ctx
+        .mobile_workspace(session_id)
+        .is_some_and(|w| w.continuation_revision().is_some());
+    // Read and compare under the existing cross-generation lease *before*
+    // SSE acceptance, accounting, or replacing the last durable checkpoint.
+    let prepared = if resumed.is_none()
+        && (continuity::native_id(session_id) || migration.expected_revision.is_some())
+    {
+        let Ok(mut saved) = load_transcript(ctx, session_id) else {
+            return errors
+                .plain(
+                    stream,
+                    "500 Internal Server Error",
+                    "session history unavailable",
+                )
+                .await;
+        };
+        if continuity::admit(
+            ctx,
+            session_id,
+            token,
+            migration.expected_revision.as_deref(),
+            &mut saved,
+            &mut req,
+        )
+        .is_err()
+        {
+            return errors
+                .plain(
+                    stream,
+                    "409 Conflict",
+                    "session revision changed; reopen to sync the original chat",
+                )
+                .await;
+        }
+        Some(saved)
+    } else {
+        None
     };
     let outgoing = Arc::new(StdMutex::new(None));
     // Only a native relay with the live SSE control channel can repair this
@@ -704,6 +747,51 @@ pub(super) async fn handle_live_turn(
     } else {
         None
     };
+    let mut checkpoint = TurnCheckpoint {
+        tenant_id: ctx.tenant_id().as_key().to_string(),
+        session_id: session_id.to_string(),
+        context: req.context.clone(),
+        prompt: req.prompt.clone(),
+        provider: req.provider.clone(),
+        // Never recover a consumed continuation by replaying the original prompt.
+        in_flight: migration.resume.is_none(),
+        pending_turn_id: turn_id.map(str::to_owned),
+        continuity: None,
+        pending_dispatch: (migration.resume.is_none()
+            && req.provider != "worker"
+            // A rollback may boot a gateway that ignores tool_scope. It must
+            // not pick up a restricted turn that was waiting for admission.
+            && req.tool_scope().is_none()
+            // Boot cannot restore a live, account-bound workspace, and must
+            // not replay a sandbox-capable turn against a device instead.
+            && ctx.sandbox_workspace(session_id).is_none()
+            && admission.is_some())
+        .then(|| uuid::Uuid::new_v4().to_string()),
+        updated_at_unix_s: now_unix_s(),
+    };
+    if native_phone {
+        // Never acknowledge a phone prompt before its identity is on disk.
+        // No handoff or boot redispatch is permitted. Like a native SSE loss,
+        // losing the acceptance reply must NOT cancel or repeat the work.
+        if store_checkpoint(ctx, &checkpoint).is_err() {
+            return errors
+                .plain(
+                    stream,
+                    "500 Internal Server Error",
+                    "unable to record phone turn",
+                )
+                .await;
+        }
+        let ack = serde_json::to_vec(&serde_json::json!({
+            "session_id":session_id, "tenant_id":tenant_key, "turn_id":token,
+        }))?;
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            respond(stream, "202 Accepted", "application/json", &ack).await?;
+            stream.shutdown().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+    }
     let started = Instant::now();
     // Clients older than the identity headers (<= 1.5.0) still announce their
     // version and OS in the "# Session Context" reminder they send.
@@ -735,35 +823,16 @@ pub(super) async fn handle_live_turn(
     {
         super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
     }
-    let mut checkpoint = TurnCheckpoint {
-        tenant_id: ctx.tenant_id().as_key().to_string(),
-        session_id: session_id.to_string(),
-        context: req.context.clone(),
-        prompt: req.prompt.clone(),
-        provider: req.provider.clone(),
-        // Never recover a consumed continuation by replaying the original prompt.
-        in_flight: migration.resume.is_none(),
-        pending_turn_id: turn_id.map(str::to_owned),
-        continuity: None,
-        pending_dispatch: (migration.resume.is_none()
-            && req.provider != "worker"
-            // A rollback may boot a gateway that ignores tool_scope. It must
-            // not pick up a restricted turn that was waiting for admission.
-            && req.tool_scope().is_none()
-            // Boot cannot restore a live, account-bound workspace, and must
-            // not replay a sandbox-capable turn against a device instead.
-            && ctx.sandbox_workspace(session_id).is_none()
-            && admission.is_some())
-        .then(|| uuid::Uuid::new_v4().to_string()),
-        updated_at_unix_s: now_unix_s(),
-    };
     // Return precisely the receipt written to disk even if a background tool
     // changes state between storing the turn and flushing the terminal frame.
     let mut final_environments = None;
     let mut final_cost = None;
     let outcome_future = async {
-        let mut transcript = load_transcript(ctx, session_id)
-            .map_err(|error| ("500 Internal Server Error", error))?;
+        let mut transcript = match prepared {
+            Some(saved) => saved,
+            None => load_transcript(ctx, session_id)
+                .map_err(|error| ("500 Internal Server Error", error))?,
+        };
         active.progress.begin_session_cost(
             ctx,
             &checkpoint,
@@ -773,7 +842,7 @@ pub(super) async fn handle_live_turn(
         // A phone never sends prior messages or a system prompt. Read the latest
         // committed history *under the turn lease* rather than at attach time.
         // Never inherit an older relay's worker binding, route or system policy.
-        if ctx.mobile_workspace(session_id).is_some() {
+        if !native_phone && ctx.mobile_workspace(session_id).is_some() {
             let context = req
                 .context
                 .as_mut()
@@ -788,7 +857,10 @@ pub(super) async fn handle_live_turn(
             };
             checkpoint.context.clone_from(&req.context);
         }
-        store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
+        if !native_phone {
+            store_checkpoint(ctx, &checkpoint)
+                .map_err(|error| ("500 Internal Server Error", error))?;
+        }
         let mut result = tokio::select! {
             biased;
             _ = active.signal.wait_for(|cancelled| *cancelled) => {
@@ -982,6 +1054,13 @@ pub(super) async fn handle_live_turn(
             started.elapsed().as_millis() as u64,
             turn,
         );
+    }
+    if native_phone {
+        if let Err((status, error)) = outcome {
+            errors.record(status, &client_error_body(&format!("{error:#}")));
+        }
+        // The viewer polls only the exact durable identity, never a second POST.
+        return Ok(());
     }
     match outcome {
         Ok((response, turn_count, served_account, usage, response_usage)) => {

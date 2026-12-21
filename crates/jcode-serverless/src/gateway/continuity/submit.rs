@@ -1,0 +1,142 @@
+//! A phone may supply exactly one new user message, never a policy, router,
+//! lease, continuation body, history, worker preference or terminal result.
+use super::*;
+use crate::gateway::{TurnContext, TurnRequest, mobile};
+use anyhow::Context;
+use serde_json::Value;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    session_id: String,
+    revision: String,
+    content: String,
+}
+
+pub(in crate::gateway) fn message(
+    provider: &str,
+    body: &[u8],
+) -> Result<(String, TurnRequest, String)> {
+    let Message {
+        session_id,
+        revision,
+        content,
+    } = serde_json::from_slice(body)?;
+    ensure!(
+        native_id(&session_id) && uuid(&revision),
+        "invalid native session or revision"
+    );
+    ensure!(
+        !content.trim().is_empty() && content.len() <= 200_000,
+        "invalid native message"
+    );
+    let current = jcode_message_types::Message::user_with_images(&content, vec![]);
+    let req = TurnRequest {
+        provider: provider.to_owned(),
+        prompt: content,
+        plan_title: None,
+        context: Some(TurnContext {
+            current_message: Some(serde_json::to_value(current)?),
+            ..mobile::turn_context()
+        }),
+    };
+    Ok((session_id, req, revision))
+}
+
+/// Call only after acquiring the same session lease as a desktop submission.
+/// No active turn, observer response or retry token grants permission to send.
+pub(in crate::gateway) fn admit(
+    ctx: &TenantContext,
+    id: &str,
+    token: &str,
+    expected: Option<&str>,
+    saved: &mut StoredTranscript,
+    req: &mut TurnRequest,
+) -> Result<()> {
+    let rev = revision(saved)?;
+    ensure!(
+        !saved.native_commits.iter().any(|c| c.turn_id == token),
+        "turn already committed"
+    );
+    if let Some(asked) = ctx
+        .mobile_workspace(id)
+        .and_then(|w| w.continuation_revision())
+    {
+        ensure!(Some(asked) == rev && uuid(token), "stale phone");
+        let cp = checkpoint(ctx, id)?.context("no hosted session")?;
+        ensure!(
+            blocked(&cp, saved, rev).is_none() && cp.provider == req.provider,
+            "not ready"
+        );
+        let current = req.context.as_mut().context("missing phone message")?;
+        if let Some(prior) = cp.context {
+            // Keep prior restrictions and account/model pins. Never import a
+            // system override, a device binding, a callback or a workspace.
+            current.tool_scope = prior.tool_scope;
+            current.route = prior.route;
+            current.reasoning_effort = prior.reasoning_effort;
+            current.allow_account_failover = prior.allow_account_failover;
+            current.allow_model_fallback = prior.allow_model_fallback;
+            current.retry_recoverable_rate_limits = prior.retry_recoverable_rate_limits;
+        }
+        current.history = saved
+            .context
+            .take()
+            .context("missing hosted history")?
+            .history;
+        return Ok(());
+    }
+    let returning = saved.native_commits.last().is_some_and(|c| c.mobile);
+    if returning || expected.is_some() {
+        ensure!(expected.is_some() && expected == rev, "stale desktop");
+    }
+    if returning {
+        restore_desktop(
+            saved,
+            req.context.as_mut().context("missing desktop context")?,
+        )?;
+    }
+    Ok(())
+}
+
+fn plain(message: &Value, role: &str, text: &str) -> bool {
+    message["role"] == role && message["content"].as_array().is_some_and(|blocks| {
+        matches!(blocks.as_slice(), [only] if only["type"] == "text" && only["text"] == text)
+    })
+}
+
+/// A returning desktop holds only the visible phone message pairs. Restore
+/// the full gateway tool history and retain newer client-side additions.
+/// The revision was checked above. Text locates a boundary, not an identity.
+fn restore_desktop(saved: &mut StoredTranscript, context: &mut TurnContext) -> Result<()> {
+    let n = saved
+        .native_commits
+        .iter()
+        .rev()
+        .take_while(|c| c.mobile)
+        .count();
+    let tail = &saved.turns[saved.turns.len() - n..];
+    let mut candidates = context
+        .history
+        .windows(2 * n)
+        .enumerate()
+        .filter_map(|(index, rows)| {
+            rows.chunks_exact(2)
+                .zip(tail)
+                .all(|(pair, turn)| {
+                    plain(&pair[0], "user", &turn.prompt)
+                        && plain(&pair[1], "assistant", &turn.response)
+                })
+                .then_some(index + 2 * n)
+        });
+    let end = candidates.next().context("unreconciled phone turn")?;
+    ensure!(candidates.next().is_none(), "ambiguous desktop boundary");
+    let mut history = saved
+        .context
+        .take()
+        .context("missing native history")?
+        .history;
+    history.extend(context.history.drain(end..));
+    context.history = history;
+    Ok(())
+}

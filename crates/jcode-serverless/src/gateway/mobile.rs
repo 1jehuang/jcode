@@ -329,7 +329,7 @@ fn valid_media(kind: &str, data: &str) -> bool {
     }
 }
 
-fn turn_context() -> TurnContext {
+pub(super) fn turn_context() -> TurnContext {
     TurnContext {
         tool_scope: None,
         jarvis: None,

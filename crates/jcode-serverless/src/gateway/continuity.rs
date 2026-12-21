@@ -7,6 +7,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod observe;
+mod submit;
+pub(super) use submit::{admit, message};
 #[cfg(test)]
 mod tests;
 pub(super) use observe::{Viewer, observe};

@@ -8,10 +8,13 @@ use tokio::sync::Notify;
 const ID: &str = "session_finch_1770000000000_cafe000000000000";
 const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
 const SECOND: &str = "a57c7591-f4e0-45ab-bc30-1c5af41f2092";
+const THIRD: &str = "0d360dbe-10c3-4cdd-9904-38a3852a935c";
+const POST: &str = "/v1/mobile/native-turn";
 
 struct Fixture {
     _root: tempfile::TempDir,
     gateway: ServerlessGateway,
+    handlers: GatewayHandlers,
     signer: TenantGrantSigner,
     client: Client,
     calls: Arc<AtomicUsize>,
@@ -71,6 +74,12 @@ impl Fixture {
                                 && context.history[1]["content"][0]["text"] == "done on gateway"
                         );
                     }
+                    if request.prompt == "return" {
+                        ensure!(ctx.mobile_workspace(&id).is_none());
+                        ensure!(context.history.len() == 5);
+                        ensure!(context.history[0]["content"][0]["text"] == "hello");
+                        ensure!(context.history[4]["content"][0]["text"] == "local addition");
+                    }
                     context.history.push(context.current_message.take().unwrap_or_else(|| json!({"role":"user", "content":[{"type":"text","text":request.prompt}]})));
                     context.history.push(json!({"role":"assistant", "content":[{"type":"text","text":"done on gateway"}]}));
                     Ok(TurnResult {
@@ -88,12 +97,13 @@ impl Fixture {
             root.path().into(),
             "unused".into(),
             signer.clone(),
-            handlers,
+            handlers.clone(),
         )
         .await?;
         Ok(Self {
             _root: root,
             gateway,
+            handlers,
             signer,
             client: Client::builder()
                 .no_proxy()
@@ -119,6 +129,15 @@ impl Fixture {
         self.read(ID)
             .header(GRANT_HEADER, self.grant("owner", "anthropic").expose())
             .header("x-jcode-continuity-view", "mobile")
+    }
+    fn phone(&self, turn: &str, revision: &str) -> RequestBuilder {
+        self.client
+            .post(self.url(POST))
+            .header(GRANT_HEADER, self.grant("owner", "anthropic").expose())
+            .header(CAPABILITIES_HEADER, CAP_NATIVE_CONTINUITY_V1)
+            .header(TURN_ID_HEADER, turn)
+            .bearer_auth("owner")
+            .json(&json!({"session_id":ID,"content":"phone","revision":revision}))
     }
     fn desktop(&self, turn: &str, prompt: &str) -> RequestBuilder {
         self.client.post(self.url(&format!("/v1/sessions/{ID}/turn")))
@@ -240,8 +259,146 @@ async fn scope_and_missing_receipt_never_promote_an_older_success() -> Result<()
     let data = f.wait_for("blocked").await?;
     assert_eq!(data["reason"], "unknown_outcome");
     assert_eq!(data["failed_turn_id"], SECOND);
+    assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
     assert_eq!(data["revision"], FIRST);
     assert!(data.get("history").is_none());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliation() -> Result<()> {
+    let f = Fixture::start().await?;
+    assert_eq!(f.phone(SECOND, FIRST).send().await?.status(), 409);
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    assert_eq!(f.phone(SECOND, THIRD).send().await?.status(), 409);
+    assert_eq!(f.phone(FIRST, FIRST).send().await?.status(), 409);
+    let ack = f.phone(SECOND, FIRST).send().await?;
+    assert_eq!(ack.status(), 202);
+    assert_eq!(
+        ack.json::<Value>().await?,
+        json!({"session_id":ID,"tenant_id":"owner","turn_id":SECOND})
+    );
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], SECOND);
+    assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
+    let desktop: Value = f
+        .read(ID)
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        desktop["committed"][1],
+        json!({"turn_id":SECOND,"mobile":true,"prompt":"phone","response":"done on gateway"})
+    );
+    for rev in [None, Some(FIRST), Some(SECOND)] {
+        let mut req = f.desktop(THIRD, "stale").header(STREAM_TURN_HEADER, "1");
+        if let Some(rev) = rev {
+            req = req.header("X-Jcode-Continuity-Revision", rev);
+        }
+        let rejection = req.send().await?;
+        assert_eq!(rejection.status(), 409);
+        assert_eq!(
+            rejection.text().await?,
+            "session revision changed; reopen to sync the original chat"
+        );
+    }
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    let history = [
+        ("user", "phone"),
+        ("assistant", "done on gateway"),
+        ("user", "local addition"),
+    ]
+    .map(|(role, text)| json!({"role":role,"content":[{"type":"text","text":text}]}));
+    f.desktop(THIRD, "return")
+        .header("X-Jcode-Continuity-Revision", SECOND)
+        .json(&json!({"provider":"anthropic","prompt":"return","context":{"history":history}}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(f.wait_for("ready").await?["revision"], THIRD);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejects_mixed_owners_wrong_provider_and_excess_phone_authority() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let base = json!({"session_id":ID,"content":"phone","revision":FIRST});
+    let post = |provider: &str| {
+        f.client
+            .post(f.url(POST))
+            .header(GRANT_HEADER, f.grant("owner", provider).expose())
+            .header(TURN_ID_HEADER, SECOND)
+    };
+    assert_eq!(
+        post("anthropic")
+            .bearer_auth("owner")
+            .json(&base)
+            .send()
+            .await?
+            .status(),
+        400
+    );
+    for (provider, bearer, status) in [
+        ("anthropic", None, 401),
+        ("openai", Some("owner"), 409),
+        ("anthropic", Some("other"), 403),
+        ("worker", Some("owner"), 403),
+    ] {
+        let mut req = post(provider).header(CAPABILITIES_HEADER, CAP_NATIVE_CONTINUITY_V1);
+        if let Some(token) = bearer {
+            req = req.bearer_auth(token);
+        }
+        assert_eq!(req.json(&base).send().await?.status(), status);
+    }
+    for field in [
+        "worker",
+        "system",
+        "history",
+        "context",
+        "tool_scope",
+        "images",
+        "provider",
+    ] {
+        let mut body = base.clone();
+        body[field] = json!({});
+        assert_eq!(
+            f.phone(SECOND, FIRST).json(&body).send().await?.status(),
+            400
+        );
+    }
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_gateways_admit_only_one_mobile_followup_per_revision() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let other = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse()?,
+        f._root.path().into(),
+        "unused".into(),
+        f.signer.clone(),
+        f.handlers.clone(),
+    )
+    .await?;
+    let mut request = f.phone(THIRD, FIRST).build()?;
+    request
+        .url_mut()
+        .set_port(Some(other.addr().port()))
+        .unwrap();
+    let (one, two) = tokio::join!(f.phone(SECOND, FIRST).send(), f.client.execute(request));
+    let mut codes = [one?.status().as_u16(), two?.status().as_u16()];
+    codes.sort();
+    assert_eq!(codes, [202, 409]);
+    let result = f.wait_for("ready").await?;
+    assert!(matches!(result["revision"].as_str(), Some(SECOND | THIRD)));
     assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
