@@ -1052,7 +1052,9 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
     let _sandbox = super::test_sandbox::AuthTestSandbox::new().unwrap();
     crate::provider::models::reset_model_catalog_services_for_tests();
     let previous_override = claude::get_active_account_override();
-    claude::set_active_account_override(Some("claude-otter".into()));
+    let label = claude::primary_account_label();
+    let saved_method = format!("claude-oauth@{label}");
+    claude::set_active_account_override(Some(label.clone()));
     crate::env::set_var("ANTHROPIC_API_KEY", "test-independent-api-key");
     let now = chrono::Utc::now().timestamp_millis();
     let rejected = "readiness-rejected-refresh";
@@ -1087,8 +1089,8 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             AuthState::Available,
         ),
     ] {
-        claude::upsert_account(claude::AnthropicAccount {
-            label: "claude-otter".into(),
+        let saved_label = claude::upsert_account(claude::AnthropicAccount {
+            label: label.clone(),
             access: "readiness-access".into(),
             refresh: refresh.into(),
             expires,
@@ -1097,6 +1099,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             scopes: vec!["user:inference".into()],
         })
         .unwrap();
+        assert_eq!(saved_label, label, "saved account: {case}");
         AuthStatus::invalidate_cache();
         for status in [AuthStatus::check_fast(), AuthStatus::check()] {
             assert!(status.anthropic.has_oauth, "{case}");
@@ -1151,8 +1154,8 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
         );
         let saved = routes
             .iter()
-            .find(|r| r.api_method == "claude-oauth@claude-otter" && r.model == "claude-sonnet-4-6")
-            .unwrap();
+            .find(|r| r.api_method == saved_method && r.model == "claude-sonnet-4-6")
+            .expect("saved login must have a model route");
         assert_eq!(
             saved.available,
             expected == AuthState::Available,
