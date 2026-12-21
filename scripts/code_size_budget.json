@@ -17,6 +17,7 @@
     "crates/jcode-app-core/src/server/provider_control.rs": 1258,
     "crates/jcode-app-core/src/server/swarm.rs": 2040,
     "crates/jcode-app-core/src/serverless_client.rs": 1894,
+    "crates/jcode-app-core/src/serverless_runtime.rs": 1204,
     "crates/jcode-app-core/src/tool/bash.rs": 1456,
     "crates/jcode-app-core/src/tool/browser.rs": 1203,
     "crates/jcode-app-core/src/tool/communicate.rs": 1819,
