@@ -1,5 +1,24 @@
 #[test]
 fn show_tps_config_hides_streaming_tps_from_status_footer_and_info_panel() {
+    const CHILD: &str = "JCODE_TEST_SHOW_TPS_CONFIG_CHILD";
+    if jcode_env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().expect("isolated show_tps test home");
+        let name = std::thread::current().name().expect("test name").to_owned();
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .env("JCODE_HOME", home.path())
+            .output()
+            .expect("run isolated show_tps test");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
     with_temp_jcode_home(|| {
         assert!(crate::config::config().display.show_tps);
         let mut app = create_test_app();
