@@ -199,6 +199,125 @@ fn isolated_gateway_test(name: &str) -> Result<bool> {
 }
 
 #[tokio::test]
+async fn byok_mobile_blank_chat_skips_an_unrenewable_login_only_with_pool_consent() -> Result<()> {
+    use jcode_serverless::{
+        auth_proxy::GRANT_HEADER,
+        gateway::{STREAM_TURN_HEADER, TURN_ID_HEADER},
+    };
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test(
+        "byok_mobile_blank_chat_skips_an_unrenewable_login_only_with_pool_consent",
+    )? {
+        return Ok(());
+    }
+    for enrolled in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut snapshot: Value = serde_json::from_str(&routing_response())?;
+        let alternate = &mut snapshot["routing"]["routes"][1];
+        alternate["account_key"] = "anthropic-api".into();
+        alternate["priority"] = 4.into();
+        alternate["auto_switch"] = enrolled.into();
+        let policy = ("get /v1/vault/routing ", 200, snapshot.to_string());
+        let mut steps = vec![
+            policy.clone(), // New chat, no model or environment selected.
+            policy.clone(), // The executor reads its own policy.
+            (
+                "x-jcode-provider: anthropic\r\n",
+                503,
+                "credential refresh unavailable".into(),
+            ),
+            policy.clone(), // The failed login still belongs to this revision.
+        ];
+        if enrolled {
+            steps.extend([
+                (
+                    "x-jcode-provider: anthropic#2\r\n",
+                    200,
+                    credential(ALTERNATE_SECRET),
+                ),
+                (
+                    ALTERNATE_SECRET,
+                    200,
+                    json!({"content":[{"type":"text", "text":"comfortable"}]}).to_string(),
+                ),
+            ]);
+        }
+        steps.push(policy); // Fence the sequence against an extra lookup or model request.
+        let (provider, server) = byok_mock(steps).await;
+        let signer = TenantGrantSigner::new(SecretString::new("mobile-pool-test"));
+        // Use the fixture's expected grant marker also on the gateway's discovery read.
+        let grant = signer.issue(&TenantId::remote(TEST_GRANT)?, "anthropic", 60);
+        let serving = provider.fork();
+        let gateway = start_gateway_with(
+            "127.0.0.1:0".parse()?,
+            root.path().into(),
+            provider.proxy_endpoint.clone(),
+            signer,
+            Arc::new(move |_, name| {
+                assert_eq!(name, "anthropic");
+                Ok(serving.fork())
+            }),
+            Arc::new(|_| Box::pin(async { TenantId::remote(TEST_GRANT) })),
+            Arc::new(sandbox::Pool::default()),
+        )
+        .await?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(12))
+            .build()?;
+        let post = |path: &str| {
+            client
+                .post(format!("http://{}/v1/mobile/{path}", gateway.addr()))
+                .header(GRANT_HEADER, grant.expose())
+        };
+        let chat: Value = post("cloud")
+            .json(&json!({"req":"create_session"}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(chat["provider"], "anthropic");
+        let id = chat["event"]["session"]["session_id"].as_str().unwrap();
+        let stream = post("turn")
+            .bearer_auth("phone")
+            .header(TURN_ID_HEADER, uuid::Uuid::new_v4().to_string())
+            .header(STREAM_TURN_HEADER, "1")
+            .json(&json!({"req":"send_message", "session_id":id, "content":"Room temperature?"}))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let end: Value = serde_json::from_str(
+            stream
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap(),
+        )?;
+        let body = end["body"].as_str().unwrap();
+        assert!(
+            !stream.contains(ALTERNATE_SECRET) && !stream.contains("vault_sync_requested\":true")
+        );
+        if enrolled {
+            assert_eq!(end["status"], "200 OK", "{body}");
+            let reply: Value = serde_json::from_str(body)?;
+            assert_eq!(reply["response"], "comfortable");
+            assert_eq!(reply["served_account"], "anthropic-api");
+            assert_eq!(reply["execution_environments"], json!([]));
+        } else {
+            assert_eq!(end["status"], "409 Conflict");
+            assert!(body.contains(&VaultRouteError::RenewalUnavailable.to_string()));
+        }
+        provider.fetch_routing().await?;
+        server.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<()> {
     use jcode_serverless::{
         auth_proxy::GRANT_HEADER,
