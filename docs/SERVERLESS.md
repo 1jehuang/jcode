@@ -515,10 +515,13 @@ keeps the current model and named OAuth login, and lets the gateway try other
 eligible accounts if quota runs out. It does not enroll accounts or override
 `provider.same_provider_account_failover = false`.
 
-Only the failed inference is retried. Earlier tool rounds are not rerun, and
-the gateway does not replay a stream after exposing text or tool calls. If the
-runtime reports `hosted inference retries exhausted`, the client pauses rather
-than resubmitting the whole turn. Check any completed tools before resending.
+Only the failed inference is retried. Earlier tool rounds are not rerun.
+The gateway buffers empty reasoning markers, Persistent deadlines and time
+reminders until the first substantive output. An overload during that setup
+can still be retried. Once reasoning text, an answer or a tool call starts,
+the gateway does not retry that stream. If the runtime reports `hosted
+inference retries exhausted`, the client pauses rather than resubmitting
+the whole turn. Check any completed tools before resending.
 
 ### Vault grants and model switches
 
