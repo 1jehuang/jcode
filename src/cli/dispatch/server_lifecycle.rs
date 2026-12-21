@@ -371,6 +371,7 @@ pub(super) async fn spawn_server_with_executable(
         executable,
         ServerLifetime::Shared,
         true,
+        false,
     )
     .await
 }
@@ -412,6 +413,7 @@ pub(crate) async fn spawn_owned_server_with_announce(
         None,
         ServerLifetime::OwnedBy(std::process::id()),
         announce,
+        false,
     )
     .await
 }
@@ -438,6 +440,7 @@ pub(super) fn register_on_demand_server_spawner_for_run(
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    strip_implicit_auto_background: bool,
 ) {
     crate::server_spawn::register_on_demand_server_spawner(Box::new(move || {
         let model = model.clone();
@@ -447,11 +450,36 @@ pub(super) fn register_on_demand_server_spawner_for_run(
             let provider_profile = provider_profile.as_deref();
             if server::socket_path_is_custom() {
                 spawn_owned_server(&provider_choice, model, provider_profile).await
+            } else if strip_implicit_auto_background {
+                spawn_server_for_headless_run(&provider_choice, model, provider_profile).await
             } else {
                 spawn_server(&provider_choice, model, provider_profile).await
             }
         })
     }));
+}
+
+/// Spawn the shared daemon for an implicit headless `jcode run` default.
+///
+/// The run sets `JCODE_AUTO_BACKGROUND_TIMEOUT_MS=0` only for itself because
+/// headless output has no interactive prompt to keep responsive. The shared
+/// daemon outlives this run, so it must not inherit that implicit disable and
+/// alter later interactive sessions.
+pub(super) async fn spawn_server_for_headless_run(
+    provider_choice: &ProviderChoice,
+    model: Option<&str>,
+    provider_profile: Option<&str>,
+) -> Result<()> {
+    spawn_server_with_lifetime(
+        provider_choice,
+        model,
+        provider_profile,
+        None,
+        ServerLifetime::Shared,
+        true,
+        true,
+    )
+    .await
 }
 
 /// The `serve` subcommand argv for a spawned server of the given lifetime.
@@ -477,6 +505,7 @@ pub(super) async fn spawn_server_with_lifetime(
     executable: Option<std::path::PathBuf>,
     lifetime: ServerLifetime,
     announce: bool,
+    strip_implicit_auto_background: bool,
 ) -> Result<()> {
     let socket_path = server::socket_path();
     if server_is_running_at(&socket_path).await {
@@ -548,11 +577,8 @@ pub(super) async fn spawn_server_with_lifetime(
     // Use the overlay, including the grant installed by background startup.
     let mut cmd = jcode_env::command(&exe);
     cmd.env_remove(selfdev::CLIENT_SELFDEV_ENV);
-    // Only the ordinary local daemon must be stripped of hosted state.
-    if lifetime == ServerLifetime::Shared {
-        for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
-            cmd.env_remove(key);
-        }
+    for key in server_spawn_env_removals(lifetime, strip_implicit_auto_background) {
+        cmd.env_remove(key);
     }
     if client_requested_selfdev {
         cmd.env("JCODE_DEBUG_CONTROL", "1");
@@ -711,5 +737,40 @@ pub(super) async fn run_server_keepalive(
                 }
             }
         }
+    }
+}
+
+fn server_spawn_env_removals(
+    lifetime: ServerLifetime,
+    strip_implicit_auto_background: bool,
+) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    if lifetime == ServerLifetime::Shared {
+        keys.extend(
+            crate::serverless_client::SERVERLESS_SESSION_ENV
+                .iter()
+                .copied(),
+        );
+    }
+    if strip_implicit_auto_background && !matches!(lifetime, ServerLifetime::OwnedBy(_)) {
+        keys.push("JCODE_AUTO_BACKGROUND_TIMEOUT_MS");
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_server_spawn_strips_only_implicit_headless_auto_background() {
+        let implicit = server_spawn_env_removals(ServerLifetime::Shared, true);
+        assert!(implicit.contains(&"JCODE_AUTO_BACKGROUND_TIMEOUT_MS"));
+        let explicit = server_spawn_env_removals(ServerLifetime::Shared, false);
+        assert!(!explicit.contains(&"JCODE_AUTO_BACKGROUND_TIMEOUT_MS"));
+        let pool = server_spawn_env_removals(ServerLifetime::ServerlessPool, true);
+        assert!(pool.contains(&"JCODE_AUTO_BACKGROUND_TIMEOUT_MS"));
+        let owned = server_spawn_env_removals(ServerLifetime::OwnedBy(1), true);
+        assert!(!owned.contains(&"JCODE_AUTO_BACKGROUND_TIMEOUT_MS"));
     }
 }

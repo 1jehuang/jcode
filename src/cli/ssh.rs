@@ -76,6 +76,7 @@ fn validate(args: &Args) -> Result<()> {
         || args.disable_base_tools
         || args.mcp_tools.is_some()
         || args.mcp_tools_token_threshold.is_some()
+        || args.bash_background_after.is_some()
     {
         bail!(
             "provider/tool startup flags cannot configure an existing SSH server; use the remote /model command or configure the remote host"
@@ -386,6 +387,7 @@ mod tests {
             vec!["--model", "local-model"],
             vec!["--onboarding-sim"],
             vec!["--tools", "bash"],
+            vec!["--bash-background-after", "0"],
         ] {
             let mut argv = vec!["jcode", "--ssh", "dev"];
             argv.extend(tail);

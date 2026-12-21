@@ -736,8 +736,6 @@ fn serverless_mobile_guard_is_discoverable_without_starting_runtime() {
 
 #[test]
 fn headless_run_disables_default_auto_background_unless_explicitly_configured() {
-    use clap::Parser;
-
     let _lock = crate::storage::lock_test_env();
     let previous_home = jcode_env::var_os("JCODE_HOME");
     let previous_timeout = jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS");
@@ -745,8 +743,11 @@ fn headless_run_disables_default_auto_background_unless_explicitly_configured() 
     crate::env::set_var("JCODE_HOME", temp_home.path());
     crate::env::remove_var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS");
 
-    let default_run = Args::parse_from(["jcode", "run", "hello"]);
-    assert!(apply_auto_background_timeout_args(&default_run));
+    let default_run = parse_dispatch_args(&["jcode", "run", "hello"]);
+    assert_eq!(
+        apply_auto_background_timeout_args(&default_run),
+        AutoBackgroundOverride::ImplicitHeadlessDefault
+    );
     assert_eq!(
         jcode_env::var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").as_deref(),
         Ok("0")
@@ -758,8 +759,11 @@ fn headless_run_disables_default_auto_background_unless_explicitly_configured() 
         "[tools]\nauto_background_timeout_ms = 15000\n",
     )
     .expect("write config");
-    let configured_run = Args::parse_from(["jcode", "run", "hello"]);
-    assert!(!apply_auto_background_timeout_args(&configured_run));
+    let configured_run = parse_dispatch_args(&["jcode", "run", "hello"]);
+    assert_eq!(
+        apply_auto_background_timeout_args(&configured_run),
+        AutoBackgroundOverride::None
+    );
     assert!(jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").is_none());
 
     std::fs::write(
@@ -767,12 +771,19 @@ fn headless_run_disables_default_auto_background_unless_explicitly_configured() 
         "[tools]\nauto_background_timeout_ms = 3000\n",
     )
     .expect("write config");
-    let explicit_default_run = Args::parse_from(["jcode", "run", "hello"]);
-    assert!(!apply_auto_background_timeout_args(&explicit_default_run));
+    let explicit_default_run = parse_dispatch_args(&["jcode", "run", "hello"]);
+    assert_eq!(
+        apply_auto_background_timeout_args(&explicit_default_run),
+        AutoBackgroundOverride::None
+    );
     assert!(jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").is_none());
 
-    let cli_override = Args::parse_from(["jcode", "--bash-background-after", "2", "run", "hello"]);
-    assert!(apply_auto_background_timeout_args(&cli_override));
+    let cli_override =
+        parse_dispatch_args(&["jcode", "--bash-background-after", "2", "run", "hello"]);
+    assert_eq!(
+        apply_auto_background_timeout_args(&cli_override),
+        AutoBackgroundOverride::Explicit
+    );
     assert_eq!(
         jcode_env::var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").as_deref(),
         Ok("2000")
@@ -780,6 +791,17 @@ fn headless_run_disables_default_auto_background_unless_explicitly_configured() 
 
     restore_dispatch_env("JCODE_AUTO_BACKGROUND_TIMEOUT_MS", previous_timeout);
     restore_dispatch_env("JCODE_HOME", previous_home);
+}
+
+fn parse_dispatch_args(argv: &[&str]) -> Args {
+    let argv: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
+    std::thread::Builder::new()
+        .name("parse-dispatch-cli".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || <Args as clap::Parser>::try_parse_from(argv).expect("parse CLI args"))
+        .expect("spawn parser thread")
+        .join()
+        .expect("parser thread panicked")
 }
 
 fn restore_dispatch_env(key: &str, previous: Option<std::ffi::OsString>) {
