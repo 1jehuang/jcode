@@ -33,6 +33,7 @@ from pathlib import Path
 RAW_STRING = re.compile(r'(?:br|cr|r)(#*)"')
 CHAR_LITERAL = re.compile(r"'(?:\\.|[^\\'])'")
 IDENT = re.compile(r"(?:r#)?[A-Za-z_][A-Za-z0-9_]*")
+DELIMITERS = {"(": ")", "[": "]", "{": "}"}
 
 
 def tracked_rust_files(repo_root: Path) -> list[Path]:
@@ -113,19 +114,37 @@ def rust_tokens(text: str):
         i += 1
 
 
+def module_file_name(name: str) -> str:
+    return name[2:] if name.startswith("r#") else name
+
+
+def skip_delimited(tokens: list[tuple[str, str]], open_index: int) -> int:
+    open_punct = tokens[open_index][1]
+    close_punct = DELIMITERS[open_punct]
+    depth = 1
+    index = open_index + 1
+    while index < len(tokens) and depth:
+        if tokens[index] == ("punct", open_punct):
+            depth += 1
+        elif tokens[index] == ("punct", close_punct):
+            depth -= 1
+        index += 1
+    return index
+
+
 def resolves(
     source: Path,
     module: str,
     path_override: str | None,
-    inline_modules: tuple[str, ...] = (),
+    inline_dirs: tuple[Path, ...] = (),
 ) -> bool:
     """Whether `mod module;` in `source` has a file behind it."""
     parent = source.parent
     is_root = source.name in ("mod.rs", "lib.rs", "main.rs")
+    module = module_file_name(module)
 
-    if inline_modules:
-        base = parent if is_root else parent / source.stem
-        base = base.joinpath(*inline_modules)
+    if inline_dirs:
+        base = inline_dirs[-1]
         if path_override is not None:
             return (base / path_override).exists()
         return any(
@@ -168,12 +187,39 @@ def missing_modules_in_source(source: Path, repo_root: Path) -> list[str]:
 
     tokens = list(rust_tokens(text))
     missing: list[str] = []
-    inline_modules: list[tuple[str, int]] = []
+    inline_modules: list[tuple[Path, int]] = []
     brace_depth = 0
     pending_path: str | None = None
     i = 0
     while i < len(tokens):
         kind, value = tokens[i]
+
+        if (
+            kind == "ident"
+            and value in ("macro_rules", "macro")
+            and i + 1 < len(tokens)
+            and tokens[i + 1] == ("punct", "!")
+        ):
+            j = i + 2
+            if value == "macro_rules" and j < len(tokens) and tokens[j][0] == "ident":
+                j += 1
+            if j < len(tokens) and tokens[j][0] == "punct" and tokens[j][1] in DELIMITERS:
+                i = skip_delimited(tokens, j)
+            else:
+                i = j
+            pending_path = None
+            continue
+
+        if (
+            kind == "ident"
+            and i + 2 < len(tokens)
+            and tokens[i + 1] == ("punct", "!")
+            and tokens[i + 2][0] == "punct"
+            and tokens[i + 2][1] in DELIMITERS
+        ):
+            i = skip_delimited(tokens, i + 2)
+            pending_path = None
+            continue
 
         if kind == "punct" and value == "#" and i + 1 < len(tokens) and tokens[i + 1] == (
             "punct",
@@ -219,16 +265,28 @@ def missing_modules_in_source(source: Path, repo_root: Path) -> list[str]:
             if next_kind == "ident" and i + 2 < len(tokens):
                 separator = tokens[i + 2]
                 if separator == ("punct", ";"):
-                    inline_names = tuple(name for name, _ in inline_modules)
-                    if not resolves(source, name, pending_path, inline_names):
+                    inline_dirs = tuple(directory for directory, _ in inline_modules)
+                    if not resolves(source, name, pending_path, inline_dirs):
                         rel = source.relative_to(repo_root)
                         missing.append(f"{rel}: mod {name}; has no file")
                     pending_path = None
                     i += 3
                     continue
                 if separator == ("punct", "{"):
+                    parent = source.parent
+                    base = (
+                        parent
+                        if source.name in ("mod.rs", "lib.rs", "main.rs")
+                        else parent / source.stem
+                    )
+                    current = inline_modules[-1][0] if inline_modules else base
+                    directory = current / (
+                        pending_path
+                        if pending_path is not None
+                        else module_file_name(name)
+                    )
                     brace_depth += 1
-                    inline_modules.append((name, brace_depth))
+                    inline_modules.append((directory, brace_depth))
                     pending_path = None
                     i += 3
                     continue
