@@ -173,9 +173,10 @@ impl Provider for OpenRouterProvider {
             request["max_tokens"] = serde_json::json!(max_tokens);
         }
 
-        let sent_reasoning_config = reasoning_effort.as_deref().is_some_and(|effort| {
-            let resolved =
-                jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort);
+        let resolved_reasoning_effort = reasoning_effort.as_deref().map(|effort| {
+            jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort)
+        });
+        let sent_reasoning_config = resolved_reasoning_effort.is_some_and(|resolved| {
             self.apply_resolved_reasoning_effort(&mut request, resolved, strict_openai_schema)
         });
 
@@ -262,7 +263,7 @@ impl Provider for OpenRouterProvider {
                 tools,
                 system,
                 &model,
-                reasoning_effort.as_deref(),
+                resolved_reasoning_effort,
                 self.max_tokens,
                 jcode_provider_openrouter::request::sanitize_tool_parameters_schema,
             );
