@@ -130,6 +130,15 @@ impl App {
     }
 
     fn local_resume_blocker(&self) -> Option<&'static str> {
+        if self
+            .remote_session_id
+            .as_deref()
+            .is_some_and(|id| crate::serverless_client::unknown_turn_code(id).is_some())
+        {
+            return Some(
+                "A tool outcome is unknown. Check the original workspace before continuing.",
+            );
+        }
         if self.should_quit
             || self.cloud_handoff_blocks_work()
             || self.pending_server_reload
@@ -168,6 +177,10 @@ impl App {
 
     pub(super) fn local_resume_target(&self, error: &str) -> Option<Target> {
         if !self.hosted_window()
+            || matches!(
+                crate::network_retry::hosted_turn_stop(error),
+                Some(crate::network_retry::HostedTurnStop::Unknown)
+            )
             || crate::network_retry::is_cyber_policy_error(error)
             || error.contains("session already has an active turn")
             || error.contains("session already owned or unavailable")
