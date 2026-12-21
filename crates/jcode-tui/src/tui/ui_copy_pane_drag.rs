@@ -87,14 +87,20 @@ pub(crate) fn copy_pane_drag_point(
     let last_row = area.y.saturating_add(area.height).saturating_sub(1);
     let clamped_col = column.clamp(area.x, area.x.saturating_add(area.width).saturating_sub(1));
 
-    // Below the visible content: snap to the end of the last visible line.
-    if row >= last_row {
-        let text = snapshot.wrapped_plain_line(last_visible_line).unwrap_or("");
-        return Some(crate::tui::CopySelectionPoint {
+    let last_visible_point = || {
+        let text = snapshot
+            .wrapped_plain_line(last_visible_line)
+            .unwrap_or_default();
+        Some(crate::tui::CopySelectionPoint {
             pane,
             abs_line: last_visible_line,
-            column: line_display_width(text),
-        });
+            column: line_display_width(&text),
+        })
+    };
+
+    // Below the visible content: snap to the end of the last visible line.
+    if row >= last_row {
+        return last_visible_point();
     }
 
     // Above the visible content: snap to the start of the first visible line.
@@ -110,13 +116,6 @@ pub(crate) fn copy_pane_drag_point(
 
     // Interior row that maps to no line (e.g. a blank gap row between/after
     // content within the visible band): fall back to the boundary-clamped point.
-    copy_point_from_snapshot(&snapshot, clamped_col, row.clamp(area.y, last_row)).or(Some(
-        crate::tui::CopySelectionPoint {
-            pane,
-            abs_line: last_visible_line,
-            column: line_display_width(
-                snapshot.wrapped_plain_line(last_visible_line).unwrap_or(""),
-            ),
-        },
-    ))
+    copy_point_from_snapshot(&snapshot, clamped_col, row.clamp(area.y, last_row))
+        .or_else(last_visible_point)
 }

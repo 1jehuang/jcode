@@ -91,7 +91,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if args.ssh.is_some() {
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
-        return super::ssh::run(args).await;
+        // Keep the large SSH, replay and ambient UI futures out of the
+        // dispatcher frame retained by every terminal and daemon.
+        return Box::pin(super::ssh::run(args)).await;
     }
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
@@ -361,8 +363,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } else {
                 background_serverless = true;
                 crate::server_spawn::BACKGROUND_STARTUP.begin();
+                let startup = Box::pin(startup);
                 tokio::spawn(async move {
-                    let result = await_serverless_startup(startup).await;
+                    let result = server_lifecycle::terminal_startup(pool, startup).await;
                     if let Err(error) = &result {
                         crate::logging::warn(&format!("serverless startup failed: {error:#}"));
                     }
@@ -392,6 +395,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 );
             }
             crate::session::enable_daemon_snapshot_sharing();
+            crate::agent::enable_daemon_tool_sharing();
             crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
             if temporary_server {
                 server::configure_temporary_server(owner_pid, temp_idle_timeout_secs);
@@ -834,7 +838,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } => commands::run_session_rename_command(&session, name.as_deref(), clear, json)?,
         },
         Some(Command::Ambient(subcmd)) => {
-            commands::run_ambient_command(map_ambient_subcommand(subcmd)).await?;
+            Box::pin(commands::run_ambient_command(map_ambient_subcommand(
+                subcmd,
+            )))
+            .await?;
         }
         Some(Command::Cloud(CloudCommand::Sessions { action })) => {
             commands::run_cloud_command(commands::CloudSubcommand::Sessions(
@@ -928,7 +935,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } else {
                 None
             };
-            tui_launch::run_replay_command(
+            Box::pin(tui_launch::run_replay_command(
                 &session,
                 swarm,
                 export,
@@ -940,7 +947,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 rows,
                 fps,
                 centered_override,
-            )
+            ))
             .await?;
         }
         Some(Command::Model(subcmd)) => match subcmd {

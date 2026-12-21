@@ -1103,8 +1103,9 @@ fn test_click_on_inline_image_label_line_cycles_level() {
     // Locate the label line (the one carrying the image label); the whole line
     // is the click target now that the expand badge is gone.
     let label_line = section
-        .wrapped_plain_lines
+        .wrapped_lines
         .iter()
+        .map(jcode_tui_render::line_plain_text)
         .position(|line| line.contains("shot.png"))
         .expect("section should contain the image label line");
 
@@ -1210,8 +1211,9 @@ fn test_kitty_jitter_click_on_image_label_still_cycles_level() {
     }];
     let section = build_section(&items, chat_width, 40, false, true, &AllFit);
     let label_line = section
-        .wrapped_plain_lines
+        .wrapped_lines
         .iter()
+        .map(jcode_tui_render::line_plain_text)
         .position(|line| line.contains("shot.png"))
         .expect("section should contain the image label line");
     let badge_col: u16 = 2;

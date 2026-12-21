@@ -91,11 +91,11 @@ impl PreviewRenderCache {
                 })
                 .sum::<usize>()
             + self.image_regions.capacity() * std::mem::size_of::<jcode_tui_messages::ImageRegion>()
-            + self.user_prompt_markers.capacity() * std::mem::size_of::<(usize, usize, String)>()
+            + self.user_prompt_markers.capacity() * std::mem::size_of::<(usize, usize, Arc<str>)>()
             + self
                 .user_prompt_markers
                 .iter()
-                .map(|(_, _, text)| text.capacity())
+                .map(|(_, _, text)| 2 * std::mem::size_of::<usize>() + text.len())
                 .sum::<usize>()
     }
 }

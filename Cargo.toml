@@ -380,6 +380,11 @@ opt-level = 3
 [profile.release.package."jcode-fuzzy"]
 opt-level = 3
 
+# Keep the Unicode case-folding table in one codegen unit. Otherwise the
+# loader relocates two copies (~69 KiB extra private RAM per process).
+[profile.release.package."regex-syntax"]
+codegen-units = 1
+
 # Keep the terminal render stack optimized even in dev/selfdev/test builds.
 #
 # Every TUI frame walks ratatui buffers cell-by-cell and re-measures visible

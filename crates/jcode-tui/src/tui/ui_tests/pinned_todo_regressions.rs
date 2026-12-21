@@ -386,8 +386,7 @@ fn pinned_todo_regression_hidden_message_has_zero_length_cache_boundary() {
             assert_eq!(boundary.user_prompt_len, previous.user_prompt_len);
         }
         assert!(
-            !base
-                .wrapped_plain_lines
+            !wrapped_row_texts(&base)
                 .iter()
                 .any(|line| line.contains("Pinned regression task"))
         );
@@ -403,7 +402,8 @@ fn pinned_todo_regression_hidden_message_has_zero_length_cache_boundary() {
         prepare::truncate_prepared_to_boundary(Arc::make_mut(&mut reused), keep);
         let reused = prepare::prepare_body_incremental(&state, 64, reused, keep);
         let full = prepare::prepare_body(&state, 64, false);
-        assert_eq!(reused.wrapped_plain_lines, full.wrapped_plain_lines);
+        let rows = wrapped_row_texts(&reused);
+        assert_eq!(rows, wrapped_row_texts(&full));
         assert_eq!(reused.raw_plain_lines, full.raw_plain_lines);
         assert_eq!(reused.user_prompt_texts, full.user_prompt_texts);
         let boundaries = |body: &PreparedMessages| {
@@ -414,15 +414,11 @@ fn pinned_todo_regression_hidden_message_has_zero_length_cache_boundary() {
         };
         assert_eq!(boundaries(&reused), boundaries(&full));
         assert!(
-            reused
-                .wrapped_plain_lines
-                .iter()
+            rows.iter()
                 .any(|line| line.contains("Preserve the original prompt"))
         );
         assert!(
-            reused
-                .wrapped_plain_lines
-                .iter()
+            rows.iter()
                 .any(|line| line.contains("Visible completed answer"))
         );
     });

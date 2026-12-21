@@ -9,7 +9,7 @@ use crate::provider::Provider;
 use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, RwLockReadGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, RwLockReadGuard, mpsc};
 
 type AgentHandle = Arc<Mutex<Agent>>;
 type AgentMap = HashMap<String, AgentHandle>;
@@ -39,6 +39,7 @@ pub(super) use last_turn_failure::FailureCategory;
 #[derive(Default)]
 pub(crate) struct SessionManager {
     agents: RwLock<AgentMap>,
+    headless_sink: StdMutex<Option<mpsc::WeakUnboundedSender<crate::protocol::ServerEvent>>>,
     reservations: StdMutex<HashMap<String, Weak<Mutex<()>>>>,
     // Removal hides a runtime, but must not grant a second writer while an old
     // client or task still owns a handle. These weak tombstones do not retain
@@ -99,6 +100,28 @@ pub(crate) async fn remove_session_entry(
 impl SessionManager {
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    /// A live headless member needs an open sender for reachability checks,
+    /// but has no UI to receive its events. Share just this discard queue, not
+    /// a client sender, attachment, callback, interrupt or session identity.
+    /// The last member dropping its sender lets the drain task exit.
+    pub(super) fn headless_event_sink(
+        &self,
+    ) -> mpsc::UnboundedSender<crate::protocol::ServerEvent> {
+        let mut sink = self
+            .headless_sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(tx) = sink.as_ref().and_then(mpsc::WeakUnboundedSender::upgrade)
+            && !tx.is_closed()
+        {
+            return tx;
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        *sink = Some(tx.downgrade());
+        tx
     }
 
     pub(super) fn turn_observer(&self, session_id: &str) -> Option<crate::agent::TurnObserver> {
@@ -234,6 +257,7 @@ impl SessionManager {
             .collect();
         Self {
             agents: RwLock::new(agents),
+            headless_sink: StdMutex::default(),
             reservations: StdMutex::default(),
             owners: StdMutex::new(owners),
             observers: StdMutex::new(observers),

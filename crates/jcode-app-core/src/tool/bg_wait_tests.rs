@@ -104,9 +104,10 @@ async fn multi_wait_filters_events_and_handles_lag_and_closure() -> Result<()> {
     let sid = "bg_multi_wait_filter";
     let task = manager.spawn("test", sid, |_| std::future::pending()).await;
     let tasks = [manager.status(&task.task_id).await.unwrap()];
-    let (tx, mut rx) = broadcast::channel(2);
+    let source = Bus::new_isolated_for_tests();
+    let mut rx = source.subscribe();
     let send = |session: &str, id: &str| {
-        tx.send(BusEvent::BackgroundTaskProgress(
+        source.publish(BusEvent::BackgroundTaskProgress(
             BackgroundTaskProgressEvent {
                 task_id: id.into(),
                 session_id: session.into(),
@@ -114,8 +115,7 @@ async fn multi_wait_filters_events_and_handles_lag_and_closure() -> Result<()> {
                 display_name: None,
                 progress: progress(),
             },
-        ))
-        .unwrap();
+        ));
     };
     let delay = Duration::from_secs(1);
     send("foreign", &task.task_id);
@@ -128,7 +128,8 @@ async fn multi_wait_filters_events_and_handles_lag_and_closure() -> Result<()> {
     wait_for_task_change(&mut rx, &tasks, false, until).await;
     assert!(Instant::now() >= until);
 
-    for _ in 0..3 {
+    // Overflow the actual 256-slot observer ring.
+    for _ in 0..257 {
         send(sid, "unrelated");
     }
     let until = Instant::now() + delay;
@@ -137,7 +138,7 @@ async fn multi_wait_filters_events_and_handles_lag_and_closure() -> Result<()> {
         Instant::now() < until,
         "lag must trigger an immediate rescan"
     );
-    drop(tx);
+    drop(source);
     wait_for_task_change(&mut rx, &tasks, true, until).await;
     assert!(Instant::now() >= until, "closed bus must not spin");
     assert!(manager.cancel(&task.task_id).await?);

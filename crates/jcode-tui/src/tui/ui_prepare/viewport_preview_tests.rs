@@ -23,10 +23,52 @@ fn jarvis_detail_wraps_at_narrow_width_without_losing_sections() {
         14,
         crate::config::DiffDisplayMode::Inline,
     );
-    assert_eq!(prepared.user_prompt_texts.as_slice(), &[detail.clone()]);
+    assert_eq!(prepared.user_prompt_texts.len(), 1);
+    assert_eq!(prepared.user_prompt_texts[0].as_ref(), detail);
     assert_eq!(prepared.raw_plain_lines.join("\n"), detail);
     assert!(prepared.wrapped_lines.len() > prepared.raw_plain_lines.len());
     assert_eq!(prepared.wrapped_user_prompt_starts.len(), 1);
+}
+
+#[test]
+fn shifted_frame_shares_prompt_and_copy_payloads() {
+    let prompt = "first 界\r\n  second";
+    let error = "Error: failed\r\n  detailed reason";
+    let mut body = Arc::new(prepare_history_preview(
+        &[DisplayMessage::user(prompt), DisplayMessage::error(error)],
+        0,
+        40,
+        crate::config::DiffDisplayMode::Off,
+    ));
+    let header = wrap_lines(vec![Line::from("header")], &[], &[], &[], 40);
+    let frame = PreparedChatFrame::from_sections(vec![
+        (PreparedSectionKind::Header, Arc::new(header)),
+        (PreparedSectionKind::Body, body.clone()),
+    ]);
+    assert_eq!(frame.wrapped_user_prompt_starts, [1]);
+    assert_eq!(frame.user_prompt_texts[0].as_ref(), prompt);
+    assert!(Arc::ptr_eq(
+        &frame.user_prompt_texts[0],
+        &body.user_prompt_texts[0]
+    ));
+    assert_eq!(frame.raw_plain_line(1), Some("first 界"));
+    assert_eq!(frame.raw_plain_line(2), Some("  second"));
+
+    let source = &body.copy_targets[0];
+    let target = &frame.copy_targets[0];
+    assert!(Arc::ptr_eq(&target.content, &source.content));
+    assert_eq!(target.content.as_ref(), error);
+    assert_eq!(target.start_line, source.start_line + 1);
+    assert_eq!(target.end_line, source.end_line + 1);
+    assert_eq!(target.badge_line, source.badge_line + 1);
+
+    truncate_prepared_to_boundary(Arc::make_mut(&mut body), 1);
+    assert!(body.copy_targets.is_empty());
+    assert!(Arc::ptr_eq(
+        &frame.user_prompt_texts[0],
+        &body.user_prompt_texts[0]
+    ));
+    assert_eq!(target.content.as_ref(), error);
 }
 
 fn transcript(turns: usize) -> Vec<DisplayMessage> {
@@ -54,7 +96,6 @@ fn old(
 
 fn assert_same(a: &PreparedMessages, b: &PreparedMessages) {
     assert_eq!(a.wrapped_lines, b.wrapped_lines);
-    assert_eq!(a.wrapped_plain_lines, b.wrapped_plain_lines);
     assert_eq!(a.raw_plain_lines, b.raw_plain_lines);
     assert_eq!(a.wrapped_copy_offsets, b.wrapped_copy_offsets);
     let maps = |p: &PreparedMessages| {

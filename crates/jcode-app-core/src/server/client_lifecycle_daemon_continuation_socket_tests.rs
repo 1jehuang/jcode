@@ -179,7 +179,6 @@ fn daemon_connections_with_state(
     let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
     let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (swarm_event_tx, _) = broadcast::channel(8);
-    let (global_event_tx, _) = broadcast::channel(8);
     let global_is_processing = Arc::new(RwLock::new(false));
     let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
     let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
@@ -189,7 +188,6 @@ fn daemon_connections_with_state(
         let task = tokio::spawn(handle_client(
             server,
             sessions.clone(),
-            global_event_tx.clone(),
             Arc::new(provider.clone()),
             global_is_processing.clone(),
             global_session_id.clone(),

@@ -241,7 +241,9 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     startup_profile::mark("pre_run_remote");
     startup_profile::report_to_log();
 
-    let result = app.run_remote(terminal, remote_working_dir).await;
+    // Do not carry the full event-loop future through every nested CLI
+    // dispatcher, including commands that never create a terminal.
+    let result = Box::pin(app.run_remote(terminal, remote_working_dir)).await;
 
     // On the error path, `?` returns here while `tui_runtime` is still alive, so
     // its `Drop` guarantees the terminal is restored (issue #214). On the happy

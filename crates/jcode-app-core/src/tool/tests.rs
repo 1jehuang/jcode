@@ -1528,9 +1528,11 @@ async fn test_batch_guards_both_its_subcalls_and_its_own_aggregate() {
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
+    // Intent is not part of repeat-call identity. Distinct queries prevent
+    // either sibling from consuming the other's refusal as a repeat opt-in.
     let calls = serde_json::json!([
-        { "tool": "big_output", "intent": "one" },
-        { "tool": "big_output", "intent": "two" },
+        { "tool": "big_output", "intent": "one", "query": "a" },
+        { "tool": "big_output", "intent": "two", "query": "b" },
     ]);
 
     // Without an opt-in anywhere, nothing large escapes: no payload reaches the
@@ -1582,10 +1584,29 @@ async fn test_batch_guards_both_its_subcalls_and_its_own_aggregate() {
         "aggregate should contain per-subcall sections, got: {}",
         &accepted[..accepted.len().min(300)]
     );
-    assert!(
-        accepted.matches("OUTPUT WITHHELD").count() >= 1,
+    assert_eq!(
+        accepted.matches("OUTPUT WITHHELD").count(),
+        2,
         "each sub-call is guarded on its own; neither opted in"
     );
+
+    // Conversely, accepting both subcalls must not opt in to their combined
+    // cost. This exercises the aggregate limit even when both finish in order.
+    let mut subcalls = calls;
+    for call in subcalls.as_array_mut().unwrap() {
+        call["accept_large_output"] = true.into();
+    }
+    let aggregate = registry
+        .execute(
+            "batch",
+            serde_json::json!({ "intent": "test", "tool_calls": subcalls }),
+            ctx("aggregate"),
+        )
+        .await
+        .expect("batch should succeed")
+        .output;
+    assert!(aggregate.starts_with(OUTPUT_WITHHELD_MARKER));
+    assert!(!aggregate.contains(&"x".repeat(100)));
 }
 
 #[tokio::test]

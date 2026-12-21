@@ -134,7 +134,6 @@ use client_event_control::*;
 pub(super) async fn handle_client(
     stream: Stream,
     sessions: SessionAgents,
-    _global_event_tx: broadcast::Sender<ServerEvent>,
     provider_template: Arc<dyn Provider>,
     _global_is_processing: Arc<RwLock<bool>>,
     global_session_id: Arc<RwLock<String>>,
@@ -1075,7 +1074,6 @@ pub(super) async fn handle_client(
             });
             continue;
         }
-        let sdk_session_before_request = client_session_id.clone();
         if let Request::Subscribe { client_name: Some(name), .. }
         | Request::ResumeSession { client_name: Some(name), .. } = &request
         {
@@ -3276,9 +3274,6 @@ pub(super) async fn handle_client(
         }
         if let Some(name) = connection_client_name.as_deref() {
             crate::mobile_push::note_client_attached(&client_session_id, name);
-        }
-        if sdk_session_before_request != client_session_id {
-            drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
         }
         if request_lifecycle_logged {
             log_request_lifecycle_handled(

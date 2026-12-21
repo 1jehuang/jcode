@@ -6,7 +6,7 @@ pub(super) fn unavailable(width: u16) -> PreparedMessages {
     crate::logging::warn("Unbounded history preview unexpectedly failed to complete");
     wrap_lines_with_map(
         vec![Line::raw("Preview unavailable")],
-        &[],
+        Vec::new(),
         &[],
         &[],
         &[],
@@ -27,8 +27,9 @@ mod tests {
         let preview = unavailable(80);
         assert!(
             preview
-                .wrapped_plain_lines
+                .wrapped_lines
                 .iter()
+                .map(ui::line_plain_text)
                 .any(|line| line.contains("Preview unavailable"))
         );
         assert_eq!(&*preview.raw_plain_lines, &["Preview unavailable"]);

@@ -11,7 +11,7 @@ use tokio::time::Instant;
 /// Events only prompt a fresh status read. Explicit local waits can include
 /// other sessions' tasks, so match the persisted owner, not the caller.
 async fn wait_for_task_change(
-    events: &mut broadcast::Receiver<BusEvent>,
+    events: &mut crate::bus::BusReceiver,
     tasks: &[background::TaskStatusFile],
     return_on_progress: bool,
     recheck_at: Instant,

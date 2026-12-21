@@ -154,15 +154,60 @@ pub fn classify_network_interruption(error: &(dyn std::error::Error + 'static)) 
     let mut parts = Vec::new();
     let mut current = Some(error);
     while let Some(err) = current {
-        let text = err.to_string().to_ascii_lowercase();
-        parts.push(text);
+        parts.push(network_diagnostic(&err.to_string())?);
         current = err.source();
     }
     classify_text(&parts.join(" | "))
 }
 
 pub fn classify_message(message: &str) -> Option<String> {
-    classify_text(&message.to_ascii_lowercase())
+    classify_text(&network_diagnostic(message)?)
+}
+
+// Check each cause before flattening the chain. The gateway client can also
+// receive the same provider failure as a single, already wrapped receipt.
+fn network_diagnostic(message: &str) -> Option<String> {
+    let cause = message
+        .strip_prefix("turn failed (502 Bad Gateway): turn execution or persistence failed: ")
+        .unwrap_or(message);
+    provider_overload(cause)
+        .is_none()
+        .then(|| message.to_ascii_lowercase())
+}
+
+pub(crate) enum ProviderOverload {
+    Server,
+    // Not a local disconnect, but don't override auth or quota classification
+    // when the provider also supplied a different error type.
+    OtherType,
+}
+
+/// Only provider preflight may retry overloads. Match the stream error header,
+/// not an upstream reset in its prose or a past overload quoted by a later fault.
+pub(crate) fn provider_overload(message: &str) -> Option<ProviderOverload> {
+    if let Some(body) = message.strip_prefix("Retryable stream error: ") {
+        let frame: serde_json::Value = serde_json::from_str(body).ok()?;
+        return (frame["type"] == "overloaded_error"
+            || (frame["type"] == "error" && frame["error"]["type"] == "overloaded_error"))
+            .then_some(ProviderOverload::Server);
+    }
+    let detail = message.strip_prefix("Stream error: ").unwrap_or(message);
+    let header = detail.split(':').next()?;
+    if header == "server_is_overloaded" {
+        return Some(ProviderOverload::Server);
+    }
+    let kind = header.strip_suffix(" (server_is_overloaded)")?;
+    match kind {
+        "service_unavailable_error" | "server_error" => Some(ProviderOverload::Server),
+        "" => None,
+        _ if kind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
+        {
+            Some(ProviderOverload::OtherType)
+        }
+        _ => None,
+    }
 }
 
 pub use jcode_provider_core::recovery::{
@@ -689,6 +734,35 @@ mod tests {
         assert!(classify_message("temporary failure in name resolution").is_some());
         assert!(classify_message("network is unreachable").is_some());
         assert!(classify_message("401 unauthorized").is_none());
+    }
+
+    #[test]
+    fn provider_overload_is_not_a_local_disconnect() {
+        for message in [
+            "Stream error: service_unavailable_error (server_is_overloaded): upstream connection reset",
+            "Stream error: server_error (server_is_overloaded): upstream timeout after 401ms",
+            "Stream error: upstream_error (server_is_overloaded): upstream connection reset",
+            "server_is_overloaded: upstream timeout",
+            "turn failed (502 Bad Gateway): turn execution or persistence failed: Stream error: server_is_overloaded: connection reset",
+            r#"Retryable stream error: {"type":"error","error":{"type":"overloaded_error","message":"connection reset"}}"#,
+            r#"Retryable stream error: {"type":"overloaded_error","message":"timeout"}"#,
+        ] {
+            let error = anyhow::Error::msg(message).context("provider stream failed");
+            assert!(
+                classify_network_interruption(error.as_ref()).is_none(),
+                "{message}"
+            );
+            assert!(classify_message(message).is_none(), "{message}");
+        }
+        for message in [
+            "connection reset while reporting server_is_overloaded: timeout",
+            "OpenAI reported server overload (server_is_overloaded). Earlier in this turn. Latest attempt failed: connection reset",
+            "connection reset (server_is_overloaded): timeout",
+            "Stream error: service_unavailable_error (other): connection reset",
+            r#"Retryable stream error: {"type":"error","error":{"type":"other","message":"connection reset while reporting overloaded_error"}}"#,
+        ] {
+            assert!(classify_message(message).is_some(), "{message}");
+        }
     }
 
     #[test]

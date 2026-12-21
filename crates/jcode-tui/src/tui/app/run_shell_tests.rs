@@ -22,7 +22,7 @@ fn the_animation_only_path_refuses_to_run_when_the_composer_changed() {
     // Pretend a full frame drew an empty composer.
     // Struct update so a new renderer field cannot break this test.
     let renderer = StatusSpinnerRenderer {
-        last_frame: Some(Buffer::empty(Rect::new(0, 0, 10, 3))),
+        last_frame_area: Some(Rect::new(0, 0, 10, 3)),
         ..Default::default()
     };
 
@@ -45,10 +45,12 @@ fn the_animation_only_path_refuses_to_run_when_the_composer_changed() {
 #[test]
 fn invalidating_the_renderer_forgets_the_drawn_composer() {
     let mut renderer = StatusSpinnerRenderer {
+        last_frame_area: Some(Rect::new(0, 0, 10, 3)),
         last_full_frame_input: "draft".to_string(),
         ..Default::default()
     };
     renderer.invalidate();
+    assert_eq!(renderer.last_frame_area, None);
     assert!(
         renderer.composer_changed_since_last_full_frame("draft"),
         "after invalidation nothing is known to be drawn, so any composer \
@@ -64,19 +66,20 @@ fn partial_frame_retention_matches_presented_cells_across_buffer_swaps() {
         previous.set_string(0, 0, "界 header unchanged", Style::default());
         previous.set_string(0, 7, "composer unchanged", Style::default());
         let mut renderer = StatusSpinnerRenderer {
-            last_frame: Some(previous),
+            last_frame_area: Some(bounds),
             ..Default::default()
         };
         let backend = ratatui::backend::TestBackend::new(20, 8);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        let storage = renderer.last_frame.as_ref().unwrap().content.as_ptr();
+        terminal
+            .draw(|frame| *frame.buffer_mut() = previous)
+            .unwrap();
+        let mut storage = terminal.current_buffer_mut().content.as_ptr();
         // Returning to the first glyph catches a stale previous-buffer baseline.
         // More than two frames also exercises both alternating buffer slots.
         for glyph in ["⠋", "⠙", "⠹", "⠸", "⠋", "⠋", "⠙"] {
-            let working = terminal.current_buffer_mut();
-            working
-                .content
-                .clone_from(&renderer.last_frame.as_ref().unwrap().content);
+            let next_storage = terminal.previous_buffer().content.as_ptr();
+            let working = renderer.seed_animation_buffer(&mut terminal, area).unwrap();
             for y in area.top()..area.bottom() {
                 for x in area.left()..area.right() {
                     working[(x, y)].set_symbol(glyph).set_fg(Color::Cyan);
@@ -84,13 +87,10 @@ fn partial_frame_retention_matches_presented_cells_across_buffer_swaps() {
             }
             let presented = working.clone();
             terminal.flush().unwrap();
-            renderer.remember_partial_frame(terminal.current_buffer_mut(), area);
-            terminal.swap_buffers();
-            assert_eq!(renderer.last_frame.as_ref().unwrap(), &presented);
-            assert_eq!(
-                renderer.last_frame.as_ref().unwrap().content.as_ptr(),
-                storage
-            );
+            renderer.swap_after_animation_frame(&mut terminal);
+            assert_eq!(terminal.previous_buffer(), &presented);
+            assert_eq!(terminal.previous_buffer().content.as_ptr(), storage);
+            storage = next_storage;
             assert_eq!(terminal.backend().buffer(), &presented);
         }
     }
@@ -104,6 +104,7 @@ fn spinner_retention_survives_resize_and_intervening_full_frame() {
     for (width, height) in [(20, 8), (12, 5), (24, 10)] {
         terminal.backend_mut().resize(width, height);
         terminal.resize(Rect::new(0, 0, width, height)).unwrap();
+        assert!(renderer.partial_buffers(&mut terminal).is_none());
         let area = Rect::new(1, height - 1, 1, 1);
         let frame = terminal
             .draw(|frame| {
@@ -112,19 +113,23 @@ fn spinner_retention_survives_resize_and_intervening_full_frame() {
                 render_status_spinner_into_buffer_mut(buffer, area, "⠋");
             })
             .unwrap();
-        renderer.last_frame = Some(frame.buffer.clone());
+        let mut expected = frame.buffer.clone();
+        renderer.last_frame_area = Some(frame.buffer.area);
+        let storage = frame.buffer.content.as_ptr();
         for glyph in ["⠙", "⠋", "⠋", "⠹", "⠋"] {
-            let previous = renderer.last_frame.as_mut().unwrap();
-            render_status_spinner_into_buffer_mut(previous, area, glyph);
+            let (_, previous) = renderer.partial_buffers(&mut terminal).unwrap();
+            let mut cell = previous[(area.x, area.y)].clone();
+            cell.set_symbol(glyph)
+                .set_style(status_spinner_patch_style());
+            render_status_spinner_into_buffer_mut(&mut expected, area, glyph);
             assert!(
                 terminal
-                    .draw_retained_cell((area.x, area.y).into(), previous[(area.x, area.y)].clone())
+                    .draw_retained_cell((area.x, area.y).into(), cell)
                     .unwrap()
             );
-            assert_eq!(
-                terminal.backend().buffer(),
-                renderer.last_frame.as_ref().unwrap()
-            );
+            assert_eq!(terminal.previous_buffer(), &expected);
+            assert_eq!(terminal.previous_buffer().content.as_ptr(), storage);
+            assert_eq!(terminal.backend().buffer(), &expected);
             assert!(
                 terminal
                     .current_buffer_mut()
@@ -137,11 +142,12 @@ fn spinner_retention_survives_resize_and_intervening_full_frame() {
         // glyph. This deliberately restores a glyph seen before the patch.
         terminal
             .draw(|frame| {
-                *frame.buffer_mut() = renderer.last_frame.as_ref().unwrap().clone();
+                *frame.buffer_mut() = expected;
                 render_status_spinner_into_buffer_mut(frame.buffer_mut(), area, "⠙");
             })
             .unwrap();
         assert_eq!(terminal.backend().buffer()[(area.x, area.y)].symbol(), "⠙");
+        assert_eq!(terminal.previous_buffer(), terminal.backend().buffer());
     }
 }
 
@@ -156,6 +162,7 @@ fn retained_cell_rejects_wide_continuation_skipped_and_out_of_bounds() {
         })
         .unwrap();
     let original = terminal.backend().buffer().clone();
+    let retained = terminal.previous_buffer().clone();
     let mut narrow = ratatui::buffer::Cell::EMPTY;
     narrow.set_symbol("⠙");
     for position in [(0, 0), (1, 0), (3, 0), (12, 0), (0, 3)] {
@@ -172,6 +179,7 @@ fn retained_cell_rejects_wide_continuation_skipped_and_out_of_bounds() {
     narrow.set_skip(true);
     assert!(!terminal.draw_retained_cell((2, 0).into(), narrow).unwrap());
     assert_eq!(terminal.backend().buffer(), &original);
+    assert_eq!(terminal.previous_buffer(), &retained);
 }
 
 #[test]
@@ -193,10 +201,7 @@ fn benchmark_partial_frame_retention() {
             let mut times = Vec::new();
             let mut baseline_frame = None;
             for optimized in [false, true] {
-                let mut renderer = StatusSpinnerRenderer {
-                    last_frame: Some(initial.clone()),
-                    ..Default::default()
-                };
+                let mut snapshot = (!optimized).then(|| initial.clone());
                 let backend = ratatui::backend::TestBackend::new(width, height);
                 let mut terminal = ratatui::Terminal::new(backend).unwrap();
                 terminal
@@ -206,21 +211,15 @@ fn benchmark_partial_frame_retention() {
                 for i in 0..iterations {
                     if optimized && !animation {
                         let position = (spinner_area.x, spinner_area.y);
-                        let previous = renderer.last_frame.as_mut().unwrap();
-                        let mut cell = previous[position].clone();
+                        let mut cell = terminal.previous_buffer()[position].clone();
                         cell.set_symbol(if i % 2 == 0 { "⠙" } else { "⠋" })
                             .set_style(status_spinner_patch_style());
-                        assert!(
-                            terminal
-                                .draw_retained_cell(position.into(), cell.clone())
-                                .unwrap()
-                        );
-                        previous[position] = cell;
-                        black_box(previous);
+                        assert!(terminal.draw_retained_cell(position.into(), cell).unwrap());
+                        black_box(terminal.previous_buffer());
                         continue;
                     }
-                    let previous = renderer.last_frame.as_ref().unwrap();
-                    let working = terminal.current_buffer_mut();
+                    let (working, previous) = terminal.current_and_previous_buffers();
+                    let previous = snapshot.as_ref().unwrap_or(previous);
                     working.content.clone_from(&previous.content);
                     if animation {
                         let elapsed = i as f32 / 30.0;
@@ -229,11 +228,9 @@ fn benchmark_partial_frame_retention() {
                             animation_area,
                             elapsed,
                         );
-                        if optimized {
-                            renderer.remember_partial_frame(working, animation_area);
-                        } else {
+                        if let Some(snapshot) = snapshot.as_mut() {
                             crate::tui::ui::render_idle_animation_into(
-                                renderer.last_frame.as_mut().unwrap(),
+                                snapshot,
                                 animation_area,
                                 elapsed,
                             );
@@ -241,21 +238,19 @@ fn benchmark_partial_frame_retention() {
                     } else {
                         let glyph = if i % 2 == 0 { "⠙" } else { "⠋" };
                         render_status_spinner_into_buffer_mut(working, spinner_area, glyph);
-                        renderer.remember_partial_frame(working, spinner_area);
+                        copy_cells_in(working, snapshot.as_mut().unwrap(), spinner_area);
                     }
                     terminal.flush().unwrap();
                     terminal.swap_buffers();
-                    black_box(renderer.last_frame.as_ref().unwrap());
+                    black_box(terminal.previous_buffer());
                 }
                 times.push(start.elapsed());
-                assert_eq!(
-                    terminal.backend().buffer(),
-                    renderer.last_frame.as_ref().unwrap()
-                );
+                assert_eq!(terminal.backend().buffer(), terminal.previous_buffer());
                 if optimized {
-                    assert_eq!(renderer.last_frame, baseline_frame);
+                    assert_eq!(Some(terminal.previous_buffer()), baseline_frame.as_ref());
                 } else {
-                    baseline_frame = renderer.last_frame;
+                    assert_eq!(Some(terminal.previous_buffer()), snapshot.as_ref());
+                    baseline_frame = snapshot;
                 }
             }
             eprintln!(
@@ -492,44 +487,56 @@ fn idle_animation_repaint_preserves_cells_outside_animation_after_swap() {
     let mut renderer = StatusSpinnerRenderer::default();
     let backend = ratatui::backend::TestBackend::new(area.width, area.height);
     let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| *frame.buffer_mut() = previous_frame)
+        .unwrap();
+    renderer.last_frame_area = Some(area);
+    assert!(
+        renderer
+            .seed_animation_buffer(&mut terminal, Rect::new(0, 3, 20, 2))
+            .is_none()
+    );
 
     for _ in 0..3 {
-        let working = terminal.current_buffer_mut();
-        if renderer.seeded_animation_area == Some(animation_area) {
-            copy_cells_in(&previous_frame, working, animation_area);
-        } else {
-            working.clone_from(&previous_frame);
-            renderer.seeded_animation_area = Some(animation_area);
-        }
-
+        let working = renderer
+            .seed_animation_buffer(&mut terminal, animation_area)
+            .unwrap();
         assert_eq!(working[(0, 0)].symbol(), "t");
         assert_eq!(working[(0, 2)].symbol(), ">");
 
         renderer.swap_after_animation_frame(&mut terminal);
     }
+    renderer.invalidate();
+    assert!(renderer.partial_buffers(&mut terminal).is_none());
 }
 
 #[test]
 fn retained_frame_update_matches_a_full_copy_for_sparse_dense_and_resized_frames() {
     for old_area in [Rect::new(0, 0, 8, 4), Rect::new(3, 2, 7, 3)] {
         for new_area in [old_area, Rect::new(0, 0, 10, 2), Rect::new(0, 0, 0, 0)] {
-            for reported_updates in [0, 1, 8, 100] {
-                let mut previous = Buffer::empty(old_area);
-                let mut rendered = Buffer::empty(new_area);
-                for (i, cell) in rendered.content.iter_mut().enumerate() {
+            let backend = ratatui::backend::TestBackend::new(10, 5);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.resize(old_area).unwrap();
+            if new_area != old_area {
+                terminal.resize(new_area).unwrap();
+            }
+            let mut rendered = Buffer::empty(new_area);
+            for updates in [0, 1, 8, 100] {
+                for (i, cell) in rendered.content.iter_mut().take(updates).enumerate() {
                     cell.set_symbol(["a", "日", "e\u{301}", "👩‍💻"][i % 4]);
                     cell.set_fg(if i % 2 == 0 { Color::Red } else { Color::Cyan });
                     cell.set_bg(Color::Blue);
                     cell.skip = i % 3 == 0;
                 }
-                let capacity = previous.content.capacity();
-                let storage = previous.content.as_ptr();
-                update_retained_frame(&mut previous, &rendered, reported_updates);
-                assert_eq!(previous, rendered);
-                if old_area == new_area {
-                    assert_eq!(previous.content.as_ptr(), storage);
-                    assert_eq!(previous.content.capacity(), capacity);
-                }
+                let working = terminal.current_buffer_mut();
+                let capacity = working.content.capacity();
+                let storage = working.content.as_ptr();
+                working.content.clone_from(&rendered.content);
+                terminal.flush().unwrap();
+                terminal.swap_buffers();
+                assert_eq!(terminal.previous_buffer(), &rendered);
+                assert_eq!(terminal.previous_buffer().content.as_ptr(), storage);
+                assert_eq!(terminal.previous_buffer().content.capacity(), capacity);
             }
         }
     }
@@ -539,56 +546,23 @@ fn retained_frame_update_matches_a_full_copy_for_sparse_dense_and_resized_frames
 fn sparse_retained_frame_keeps_unchanged_heap_backed_symbols() {
     let mut cell = ratatui::buffer::Cell::EMPTY;
     cell.set_symbol(&format!("a{}", "\u{301}".repeat(32)));
-    let source = Buffer::filled(Rect::new(0, 0, 8, 4), cell);
-    let mut previous = source.clone();
-    let symbol = previous.content[0].symbol().as_ptr();
-    let mut rendered = source;
+    let mut rendered = Buffer::filled(Rect::new(0, 0, 8, 4), cell);
+    rendered.content[1].set_symbol("a");
+    let backend = ratatui::backend::TestBackend::new(8, 4);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    let frame = terminal
+        .draw(|frame| *frame.buffer_mut() = rendered.clone())
+        .unwrap();
+    let symbol = frame.buffer.content[0].symbol().as_ptr();
     rendered.content[1].set_fg(Color::Red);
-    update_retained_frame(&mut previous, &rendered, 1);
-    assert_eq!(previous, rendered);
-    assert_eq!(previous.content[0].symbol().as_ptr(), symbol);
-}
-
-#[test]
-#[ignore = "manual retained-frame copy timing probe"]
-fn retained_frame_copy_probe() {
-    use std::hint::black_box;
-    let area = Rect::new(0, 0, 140, 45);
-    let mut source = Buffer::empty(area);
-    for (i, cell) in source.content.iter_mut().enumerate() {
-        if i % 3 != 0 {
-            cell.set_symbol(if i % 7 == 0 { "日" } else { "x" });
-            cell.set_fg(Color::Cyan);
-        }
-    }
-    let frames = 500;
-    let mut target = source.clone();
-    let started = Instant::now();
-    for frame in 0..frames {
-        source.content[frame % area.area() as usize].set_fg(if frame % 2 == 0 {
-            Color::Red
-        } else {
-            Color::Blue
-        });
-        target.content.clone_from(black_box(&source.content));
-        black_box(&target);
-    }
-    let full_time = started.elapsed();
-    target.content.clone_from(&source.content);
-    let started = Instant::now();
-    for frame in 0..frames {
-        source.content[frame % area.area() as usize].set_fg(if frame % 2 == 0 {
-            Color::Yellow
-        } else {
-            Color::Green
-        });
-        update_retained_frame(&mut target, black_box(&source), 1);
-        black_box(&target);
-    }
-    let selective_time = started.elapsed();
-    assert_eq!(target, source);
-    eprintln!(
-        "retained frame copy: {frames} frames, full {full_time:?} ({} copied cells), selective {selective_time:?} ({frames} copied cells)",
-        frames * area.area() as usize
+    assert!(
+        terminal
+            .draw_retained_cell((1, 0).into(), rendered.content[1].clone())
+            .unwrap()
+    );
+    assert_eq!(terminal.previous_buffer(), &rendered);
+    assert_eq!(
+        terminal.previous_buffer().content[0].symbol().as_ptr(),
+        symbol
     );
 }

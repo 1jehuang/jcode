@@ -18,7 +18,7 @@ fn pinned_todos_scroll_when_only_the_band_causes_overflow() {
 
 #[test]
 fn ctrl_l_preview_measurement_keeps_global_prompt_number_width() {
-    let prompts = vec!["x".repeat(15)];
+    let prompts = vec!["x".repeat(15).into()];
     assert_eq!(
         super::compute_prompt_preview_line_count(&[0], &prompts, 1, 20, 0),
         1
@@ -128,7 +128,9 @@ fn copy_badge_alt_label_uses_trimmed_config_override() {
 #[test]
 fn expanded_prompt_preview_lists_recent_offscreen_prompts_oldest_first() {
     let starts: Vec<usize> = (0..10).map(|i| i * 10).collect();
-    let texts: Vec<String> = (0..10).map(|i| format!("prompt  {i}\nline")).collect();
+    let texts: Vec<_> = (0..10)
+        .map(|i| format!("prompt  {i}\nline").into())
+        .collect();
     // Scroll 75: prompts 0..=7 start above the viewport.
     let items = super::expanded_prompt_preview_items(&starts, &texts, 75, 0);
     assert_eq!(items.len(), super::EXPANDED_PROMPT_PREVIEW_COUNT);

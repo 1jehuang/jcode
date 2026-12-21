@@ -126,15 +126,10 @@ pub(super) async fn live_or_revived_agent(
     // A headless member restored from durable state carries a closed
     // placeholder channel. Give it a draining channel so fanout and
     // reachability checks treat it as live again.
+    if let Some(member) = swarm_members.write().await.get_mut(session_id)
+        && member.event_tx.is_closed()
     {
-        let (event_tx, mut event_rx) =
-            tokio::sync::mpsc::unbounded_channel::<crate::protocol::ServerEvent>();
-        tokio::spawn(async move { while event_rx.recv().await.is_some() {} });
-        if let Some(member) = swarm_members.write().await.get_mut(session_id)
-            && member.event_tx.is_closed()
-        {
-            member.event_tx = event_tx;
-        }
+        member.event_tx = sessions.headless_event_sink();
     }
     crate::logging::info(&format!(
         "Revived headless swarm worker {session_id} from disk"

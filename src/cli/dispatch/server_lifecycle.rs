@@ -29,6 +29,48 @@ pub(super) async fn await_serverless_startup(
         .context("serverless: timed out preparing the gateway runtime")?
 }
 
+/// A terminal needs the gateway HTTP client just for bootstrap. Loading the
+/// system roots allocates thousands of temporary objects. On glibc the
+/// worker's thread cache and faulted stack pages would otherwise outlive
+/// them for the life of the terminal. A blocking-pool thread is reused too.
+/// Drive this one future on a disposable thread, using the existing reactor.
+pub(super) async fn terminal_startup(
+    pooled: bool,
+    startup: impl std::future::Future<Output = Result<()>> + Send + 'static,
+) -> Result<()> {
+    if !pooled
+        || !cfg!(all(
+            target_os = "linux",
+            target_env = "gnu",
+            not(feature = "jemalloc")
+        ))
+    {
+        return await_serverless_startup(startup).await;
+    }
+
+    let runtime = tokio::runtime::Handle::current();
+    let (mut done, result) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("jcode-bootstrap".into())
+        .spawn(move || {
+            runtime.block_on(async move {
+                tokio::select! {
+                    biased;
+                    // Don't continue an exchange or launch a daemon after the
+                    // task that owns startup has gone away.
+                    _ = done.closed() => {}
+                    outcome = await_serverless_startup(startup) => {
+                        let _ = done.send(outcome);
+                    }
+                }
+            });
+        })
+        .context("could not start serverless bootstrap thread")?;
+    result
+        .await
+        .context("serverless bootstrap thread exited without a result")?
+}
+
 pub(crate) async fn server_is_running() -> bool {
     server_is_running_at(&server::socket_path()).await
 }

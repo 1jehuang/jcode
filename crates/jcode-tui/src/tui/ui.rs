@@ -38,6 +38,7 @@ use super::{DisplayMessage, DisplayMessageRoleExt, ProcessingStatus, TuiState};
 use crate::message::ToolCall;
 use ratatui::{prelude::*, widgets::Paragraph};
 use serde::Serialize;
+use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque, hash_map::DefaultHasher};
@@ -666,7 +667,7 @@ pub(crate) struct VisibleCopyTarget {
     pub key: char,
     pub kind_label: String,
     pub copied_notice: String,
-    pub content: String,
+    pub content: Arc<str>,
     /// Screen cells occupied by the rendered shortcut badge in the latest frame.
     pub badge_rect: Option<Rect>,
 }
@@ -1277,6 +1278,7 @@ pub(super) fn release_frame_refs_to_body(base: &Arc<PreparedMessages>) {
 /// terminal frame so idle repaints cannot immediately recreate these caches.
 pub(crate) fn release_idle_render_caches() {
     messages::clear_todo_payload_cache();
+    prepare::clear_assistant_aux_cache();
     jcode_tui_messages::clear_message_cache();
     jcode_tui_markdown::clear_highlight_cache();
     if let Ok(mut cache) = body_cache().lock() {
@@ -1667,12 +1669,14 @@ impl CopyViewportSnapshot {
         }
     }
 
-    fn wrapped_plain_line(&self, abs_line: usize) -> Option<&str> {
+    fn wrapped_plain_line(&self, abs_line: usize) -> Option<Cow<'_, str>> {
         match &self.data {
             CopyViewportData::Dense {
                 wrapped_plain_lines,
                 ..
-            } => wrapped_plain_lines.get(abs_line).map(String::as_str),
+            } => wrapped_plain_lines
+                .get(abs_line)
+                .map(|s| Cow::Borrowed(s.as_str())),
             CopyViewportData::ChatFrame { prepared } => prepared.wrapped_plain_line(abs_line),
         }
     }
@@ -2256,7 +2260,7 @@ pub(crate) fn side_pane_point_from_screen(
 fn copy_pane_line_text(pane: crate::tui::CopySelectionPane, abs_line: usize) -> Option<String> {
     copy_snapshot_for_pane(pane)?
         .wrapped_plain_line(abs_line)
-        .map(str::to_owned)
+        .map(Cow::into_owned)
 }
 
 pub(crate) fn copy_viewport_line_text(abs_line: usize) -> Option<String> {
@@ -2337,8 +2341,8 @@ pub(crate) fn copy_selection_text(range: crate::tui::CopySelectionRange) -> Opti
 
 /// Compute `(char_count, line_count)` for the current copy selection without
 /// allocating the full joined selection string. Mirrors `copy_selection_text`
-/// so the status line "N chars · M lines" matches what would be copied, but is
-/// allocation-free so it can run cheaply on every render frame / drag move.
+/// so the status line "N chars · M lines" matches what would be copied. For
+/// ordinary raw selections only the endpoint rows need displayed text.
 pub(crate) fn copy_selection_metrics(
     range: crate::tui::CopySelectionRange,
 ) -> Option<(usize, usize)> {
@@ -2406,7 +2410,7 @@ pub(crate) fn oauth_login_link_message_from_screen(column: u16, row: u16) -> Opt
     }
     let snapshot = copy_snapshot_for_pane(point.pane)?;
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
-    let (start, end) = find_oauth_sign_in_label_span(text)?;
+    let (start, end) = find_oauth_sign_in_label_span(&text)?;
     if point.column < start || point.column >= end {
         return None;
     }
@@ -2522,7 +2526,7 @@ pub(crate) fn debug_chat_image_regions_json() -> String {
         .iter()
         .map(|region| {
             let label_line = region.abs_line_idx.saturating_sub(1);
-            let label_text = snapshot.wrapped_plain_line(label_line).unwrap_or("");
+            let label_text = snapshot.wrapped_plain_line(label_line).unwrap_or_default();
             let label_visible = label_line >= snapshot.scroll && label_line < snapshot.visible_end;
             // The whole label line is clickable now; report its first cell as
             // the badge coordinate so existing drivers keep working.

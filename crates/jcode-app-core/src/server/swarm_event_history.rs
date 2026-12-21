@@ -38,10 +38,46 @@ pub(in crate::server) async fn record_swarm_event(
     };
     let _ = swarm_event_tx.send(swarm_event.clone());
     let mut history = event_history.write().await;
-    history.push_back(swarm_event);
-    if history.len() > MAX_EVENT_HISTORY {
+    let len = history.len();
+    if len >= MAX_EVENT_HISTORY {
         history.pop_front();
+    } else if len == history.capacity() && len > MAX_EVENT_HISTORY / 2 {
+        // The final geometric growth would reserve 8192 large events for
+        // a 5000-entry ring. Do not preallocate for short-lived daemons.
+        history.reserve_exact(MAX_EVENT_HISTORY - len);
     }
+    history.push_back(swarm_event);
+}
+
+#[tokio::test]
+async fn swarm_event_history_wraps_without_doubling_the_final_allocation() {
+    let history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
+    let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (tx, _) = broadcast::channel(1);
+    let count = 2 * MAX_EVENT_HISTORY + 1;
+    for _ in 0..count {
+        record_swarm_event(
+            &history,
+            &counter,
+            &tx,
+            String::new(),
+            None,
+            None,
+            SwarmEventType::MemberChange {
+                action: "test".into(),
+            },
+        )
+        .await;
+    }
+    let history = history.read().await;
+    assert_eq!(history.len(), MAX_EVENT_HISTORY);
+    assert_eq!(history.capacity(), MAX_EVENT_HISTORY);
+    assert!(
+        history
+            .iter()
+            .map(|event| event.id)
+            .eq((count - MAX_EVENT_HISTORY) as u64..count as u64)
+    );
 }
 
 pub(in crate::server) async fn record_swarm_event_for_session(

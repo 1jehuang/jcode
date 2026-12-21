@@ -98,8 +98,6 @@ fn refresh_tool(
     }
     let body = Arc::make_mut(body);
     body.wrapped_lines[rows.clone()].clone_from_slice(&next.wrapped_lines);
-    Arc::make_mut(&mut body.wrapped_plain_lines)[rows.clone()]
-        .clone_from_slice(&next.wrapped_plain_lines);
     Arc::make_mut(&mut body.wrapped_copy_offsets)[rows.clone()]
         .copy_from_slice(&next.wrapped_copy_offsets);
     Arc::make_mut(&mut body.raw_plain_lines)[raw_start..end.raw_len]

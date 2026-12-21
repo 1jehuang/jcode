@@ -26,7 +26,7 @@ impl App {
         &mut self,
         terminal: &mut DefaultTerminal,
         event_stream: &mut EventStream,
-        bus_receiver: Option<&mut tokio::sync::broadcast::Receiver<crate::bus::BusEvent>>,
+        bus_receiver: Option<&mut crate::bus::BusReceiver>,
     ) -> Result<()> {
         let view = wait::InlineView {
             terminal: Some(terminal),
@@ -39,7 +39,7 @@ impl App {
         &mut self,
         mut view: wait::InlineView<'_>,
         event_stream: &mut (impl futures::Stream<Item = std::io::Result<Event>> + Unpin),
-        mut bus_receiver: Option<&mut tokio::sync::broadcast::Receiver<crate::bus::BusEvent>>,
+        mut bus_receiver: Option<&mut crate::bus::BusReceiver>,
     ) -> Result<()> {
         let eager_stream_redraw = !crate::perf::tui_policy().enable_decorative_animations;
         let mut redraw_period = crate::tui::redraw_interval(self);

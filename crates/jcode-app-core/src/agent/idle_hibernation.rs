@@ -181,7 +181,7 @@ mod tests {
             input_schema: serde_json::json!({"type": "object"}),
             defer_loading: false,
         }];
-        agent.locked_tools = Some(frozen_tools);
+        agent.locked_tools = Some(Arc::new(frozen_tools));
         agent.agents_md_snapshot.0 = Some("Frozen instructions, not recaptured on wake".into());
         agent.provider_session_id = Some("upstream-live-session".into());
         agent.rewind_undo_snapshot = Some(RewindUndoSnapshot {

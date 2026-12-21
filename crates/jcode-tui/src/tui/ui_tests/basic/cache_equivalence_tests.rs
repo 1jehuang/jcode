@@ -6,10 +6,6 @@ pub(super) fn assert_prepared_equivalent(a: &PreparedMessages, b: &PreparedMessa
     let b_lines: Vec<String> = b.wrapped_lines.iter().map(line_to_plain).collect();
     assert_eq!(a_lines, b_lines, "{ctx}: wrapped_lines text differ");
     assert_eq!(
-        a.wrapped_plain_lines, b.wrapped_plain_lines,
-        "{ctx}: wrapped_plain_lines differ"
-    );
-    assert_eq!(
         a.wrapped_copy_offsets, b.wrapped_copy_offsets,
         "{ctx}: wrapped_copy_offsets differ"
     );

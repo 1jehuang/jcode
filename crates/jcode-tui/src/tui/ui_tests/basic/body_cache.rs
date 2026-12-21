@@ -29,7 +29,6 @@ fn test_body_cache_state_keeps_multiple_width_entries() {
 
     let prepared_a = Arc::new(PreparedMessages {
         wrapped_lines: vec![Line::from("a")],
-        wrapped_plain_lines: Arc::new(vec!["a".to_string()]),
         wrapped_copy_offsets: Arc::new(vec![0]),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -45,7 +44,6 @@ fn test_body_cache_state_keeps_multiple_width_entries() {
     });
     let prepared_b = Arc::new(PreparedMessages {
         wrapped_lines: vec![Line::from("b")],
-        wrapped_plain_lines: Arc::new(vec!["b".to_string()]),
         wrapped_copy_offsets: Arc::new(vec![0]),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -160,7 +158,6 @@ fn test_body_cache_state_evicts_oldest_entries() {
         };
         let prepared = Arc::new(PreparedMessages {
             wrapped_lines: vec![Line::from(format!("{idx}"))],
-            wrapped_plain_lines: Arc::new(vec![format!("{idx}")]),
             wrapped_copy_offsets: Arc::new(vec![0]),
             raw_plain_lines: Arc::new(Vec::new()),
             wrapped_line_map: Arc::new(Vec::new()),
@@ -360,10 +357,6 @@ fn test_build_body_from_base_rerenders_stale_mermaid_pending_tail() {
     base.wrapped_lines.insert(
         placeholder_line_idx,
         Line::from(markdown::MERMAID_PENDING_PLACEHOLDER_TEXT),
-    );
-    Arc::make_mut(&mut base.wrapped_plain_lines).insert(
-        placeholder_line_idx,
-        markdown::MERMAID_PENDING_PLACEHOLDER_TEXT.to_string(),
     );
     Arc::make_mut(&mut base.wrapped_copy_offsets).insert(placeholder_line_idx, 0);
     Arc::make_mut(&mut base.wrapped_line_map).insert(
@@ -605,7 +598,6 @@ fn test_full_prep_cache_state_keeps_multiple_width_entries() {
 
     let prepared_a = make_prepared_chat_frame(Arc::new(PreparedMessages {
         wrapped_lines: vec![Line::from("a")],
-        wrapped_plain_lines: Arc::new(vec!["a".to_string()]),
         wrapped_copy_offsets: Arc::new(vec![0]),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -621,7 +613,6 @@ fn test_full_prep_cache_state_keeps_multiple_width_entries() {
     }));
     let prepared_b = make_prepared_chat_frame(Arc::new(PreparedMessages {
         wrapped_lines: vec![Line::from("b")],
-        wrapped_plain_lines: Arc::new(vec!["b".to_string()]),
         wrapped_copy_offsets: Arc::new(vec![0]),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -736,7 +727,6 @@ fn test_full_prep_cache_state_evicts_oldest_entries() {
         };
         let prepared = make_prepared_chat_frame(Arc::new(PreparedMessages {
             wrapped_lines: vec![Line::from(format!("{idx}"))],
-            wrapped_plain_lines: Arc::new(vec![format!("{idx}")]),
             wrapped_copy_offsets: Arc::new(vec![0]),
             raw_plain_lines: Arc::new(Vec::new()),
             wrapped_line_map: Arc::new(Vec::new()),
@@ -934,7 +924,7 @@ fn test_prepare_body_anchors_tool_image_after_tool_message() {
     assert!(region.height > 0, "tool images are shown by default");
 
     // The region must sit between the tool message and the assistant reply.
-    let plain = &prepared.wrapped_plain_lines;
+    let plain = wrapped_row_texts(&prepared);
     let assistant_line = plain
         .iter()
         .position(|line| line.contains("that is a screenshot"))
@@ -1041,7 +1031,7 @@ fn test_prepare_body_collapses_anchored_images_when_inline_images_hidden() {
             .all(|region| region.height == 0),
         "collapsed images must not emit drawable regions"
     );
-    let text = prepared.wrapped_plain_lines.join("\n");
+    let text = wrapped_row_texts(&prepared).join("\n");
     assert!(
         text.contains("shot.png"),
         "label stub should remain visible: {text:?}"
@@ -1089,7 +1079,6 @@ fn test_full_prep_cache_drops_superseded_streaming_frames() {
     let prepared = || {
         make_prepared_chat_frame(Arc::new(PreparedMessages {
             wrapped_lines: vec![Line::from("x")],
-            wrapped_plain_lines: Arc::new(vec!["x".to_string()]),
             wrapped_copy_offsets: Arc::new(vec![0]),
             raw_plain_lines: Arc::new(Vec::new()),
             wrapped_line_map: Arc::new(Vec::new()),
@@ -1146,7 +1135,6 @@ fn test_body_cache_drops_superseded_message_versions() {
     let prepared = || {
         Arc::new(PreparedMessages {
             wrapped_lines: vec![Line::from("x")],
-            wrapped_plain_lines: Arc::new(vec!["x".to_string()]),
             wrapped_copy_offsets: Arc::new(vec![0]),
             raw_plain_lines: Arc::new(Vec::new()),
             wrapped_line_map: Arc::new(Vec::new()),

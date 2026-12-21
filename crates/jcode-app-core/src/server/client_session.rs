@@ -170,6 +170,16 @@ pub(super) fn persist_new_execution_session(agent: &mut Agent) -> Result<()> {
     Ok(())
 }
 
+// Retire the old SDK owner before publishing the new session to this client.
+// Once History or Done is visible, a peer can immediately start a turn on
+// the old session. It must not enqueue callbacks to the switched connection.
+fn switch_client_session(current: &mut String, connection: &str, target: &str) {
+    if current != target {
+        drop(crate::tool::sdk::ConnectionGuard(connection.to_owned()));
+        target.clone_into(current);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_clear_session(
     id: u64,
@@ -392,7 +402,7 @@ pub(super) async fn handle_clear_session(
     )
     .await;
 
-    *client_session_id = new_id.clone();
+    switch_client_session(client_session_id, client_connection_id, &new_id);
     {
         let mut connections = client_connections.write().await;
         if let Some(info) = connections.get_mut(client_connection_id) {
@@ -1526,7 +1536,7 @@ pub(super) async fn handle_resume_session(
             registry.register_selfdev_tools().await;
         }
 
-        *client_session_id = session_id.clone();
+        switch_client_session(client_session_id, client_connection_id, &session_id);
 
         send_resume_todos(&session_id, writer).await?;
         handle_get_history(
@@ -1789,7 +1799,7 @@ pub(super) async fn handle_resume_session(
                 )
             };
             let old_session_id = client_session_id.clone();
-            *client_session_id = session_id.clone();
+            switch_client_session(client_session_id, client_connection_id, &session_id);
             let attach_start = Instant::now();
             let mut attach_laps: Vec<(&'static str, u128)> = Vec::new();
             let mut attach_lap = Instant::now();

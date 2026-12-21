@@ -1,5 +1,4 @@
 use anyhow::Result;
-use clap::Parser;
 use std::process::Command as ProcessCommand;
 
 use crate::{
@@ -16,19 +15,21 @@ fn sync_output_style_from_config() {
 }
 
 fn runtime_worker_threads(args: &Args) -> Option<usize> {
-    let Some(Command::Serve {
-        temporary_server, ..
-    }) = &args.command
-    else {
+    // A terminal runs the UI on block_on and delegates turns to the daemon.
+    // Don't allocate a full machine's worth of worker queues and thread stacks
+    // per window. Keep blocking work, shared servers, and explicit Tokio sizing
+    // (including validation of bad overrides) independent of this limit.
+    if args.ssh.is_some() || jcode_env::var_os("TOKIO_WORKER_THREADS").is_some() {
         return None;
-    };
-    // Each private launch has its own daemon. Bound only its async pool, not
-    // blocking work, and leave explicit sizing (including validation) to Tokio.
-    if args.ssh.is_some()
-        || !(*temporary_server || server::temporary_server_enabled())
-        || jcode_env::var_os("TOKIO_WORKER_THREADS").is_some()
-    {
-        return None;
+    }
+    match &args.command {
+        // The companion handles local socket requests. Blocking desktop work
+        // runs outside this pool, so it doesn't need a worker per CPU either.
+        None | Some(Command::SelfDev { build: false }) | Some(Command::Companion { .. }) => {}
+        Some(Command::Serve {
+            temporary_server, ..
+        }) if *temporary_server || server::temporary_server_enabled() => {}
+        _ => return None,
     }
     Some(
         std::thread::available_parallelism()
@@ -40,7 +41,7 @@ fn runtime_worker_threads(args: &Args) -> Option<usize> {
 /// Parse once before creating workers. Global options may precede `serve`,
 /// and clients can inherit a daemon's environment without being servers.
 pub fn run_with_runtime() -> Result<()> {
-    let args = Args::parse();
+    let args = Args::parse_launch();
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if let Some(workers) = runtime_worker_threads(&args) {
         builder.worker_threads(workers);
@@ -50,7 +51,7 @@ pub fn run_with_runtime() -> Result<()> {
 
 /// Entry point for callers that already own a Tokio runtime.
 pub async fn run() -> Result<()> {
-    run_with_args(Args::parse()).await
+    run_with_args(Args::parse_launch()).await
 }
 
 async fn run_with_args(args: Args) -> Result<()> {
@@ -655,7 +656,25 @@ mod tests {
     }
 
     #[test]
-    fn private_server_runtime_requires_a_temporary_serve_command() {
+    fn interactive_runtime_bounds_each_window_but_respects_explicit_sizing() {
+        let _lock = storage::lock_test_env();
+        let _threads = jcode_env::EnvVarGuard::remove("TOKIO_WORKER_THREADS");
+        for argv in [
+            &["jcode"][..],
+            &["jcode", "--serverless"],
+            &["jcode", "--no-serverless", "--socket", "bench.sock"],
+            &["jcode", "self-dev"],
+            &["jcode", "companion"],
+        ] {
+            let args = parse_args(argv);
+            assert!(matches!(runtime_worker_threads(&args), Some(1..=4)));
+            let _override = jcode_env::EnvVarGuard::set("TOKIO_WORKER_THREADS", "12");
+            assert_eq!(runtime_worker_threads(&args), None);
+        }
+    }
+
+    #[test]
+    fn shared_servers_and_non_ui_commands_keep_tokio_defaults() {
         let _lock = storage::lock_test_env();
         let _threads = jcode_env::EnvVarGuard::remove("TOKIO_WORKER_THREADS");
         let _temp = jcode_env::EnvVarGuard::remove("JCODE_TEMP_SERVER");
@@ -666,7 +685,8 @@ mod tests {
         let _temporary = jcode_env::EnvVarGuard::set("JCODE_TEMP_SERVER", "1");
         assert!(runtime_worker_threads(&shared).is_some());
         for argv in [
-            &["jcode", "--serverless"][..],
+            &["jcode", "--ssh", "remote"][..],
+            &["jcode", "self-dev", "--build"],
             &["jcode", "run", "--", "--temporary-server"],
             &["jcode", "server", "serverless-gateway"],
             &["jcode", "--ssh", "remote", "serve"],

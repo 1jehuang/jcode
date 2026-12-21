@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 pub(super) struct Driver {
     pub(super) steps: Mutex<VecDeque<(&'static str, Value)>>,
     pub(super) observed: Mutex<Vec<String>>,
+    pub(super) before_list: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     offered: Mutex<Vec<bool>>,
     serial: AtomicUsize,
 }
@@ -35,6 +36,13 @@ impl Provider for Driver {
             .push(serde_json::to_string(messages.last().unwrap())?);
         let call = self.steps.lock().unwrap().pop_front();
         let events = if let Some((name, mut input)) = call {
+            if name == "env" && input["action"] == "list" {
+                let gate = self.before_list.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    gate.wait().await; // Previous tool result received.
+                    gate.wait().await; // Device change visible to the gateway.
+                }
+            }
             let index = self.serial.fetch_add(1, Ordering::SeqCst);
             input["intent"] = "Check workspace selection".into();
             vec![

@@ -58,7 +58,7 @@ impl WeakSharedContent {
 
 // Called only after Value equality, so shapes, lengths and scalar values match.
 // Don't serialize potentially multi-MiB tool inputs just to check these cases.
-fn same_json_representation(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+pub(super) fn same_json_representation(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (a, b) {
         (Value::Object(a), Value::Object(b)) => a

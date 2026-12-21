@@ -91,12 +91,8 @@ impl Agent {
     /// it needs to opt this request into an interactive response.
     pub(in crate::agent) fn native_agent_request(
         &mut self,
-    ) -> (
-        Vec<ToolDefinition>,
-        crate::prompt::SplitSystemPrompt,
-        Vec<Message>,
-    ) {
-        let mut tools = Vec::new();
+    ) -> (ToolSnapshot, crate::prompt::SplitSystemPrompt, Vec<Message>) {
+        let mut tools = ToolSnapshot::default();
         if self.provider.name() == "serverless" {
             self.add_inline_html(&mut tools);
         }
@@ -135,11 +131,7 @@ impl Agent {
     pub(super) async fn prepare_stream_request(
         &mut self,
         event_tx: &crate::stream_batching::BatchingSender,
-    ) -> (
-        Vec<ToolDefinition>,
-        crate::prompt::SplitSystemPrompt,
-        Vec<Message>,
-    ) {
+    ) -> (ToolSnapshot, crate::prompt::SplitSystemPrompt, Vec<Message>) {
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
             return self.native_agent_request();
