@@ -216,6 +216,9 @@ usage_display = "left"
 # Show thinking/reasoning content (default: true)
 show_thinking = true
 
+# Show live streaming tokens/sec readout (default: true)
+show_tps = true
+
 # How to display reasoning/thinking content: "off", "full", or "current".
 #   off     - never show reasoning
 #   full    - keep every reasoning trace in the transcript
@@ -1024,6 +1027,10 @@ mod tests {
         assert!(
             config.display.show_thinking,
             "the shipped user config must request model reasoning"
+        );
+        assert!(
+            config.display.show_tps,
+            "the shipped user config must show streaming tokens/sec by default"
         );
         assert_eq!(
             config.display.reasoning_display(),
