@@ -1,0 +1,429 @@
+//! An isolated desktop home and an HTTP peer that will answer exact authenticated
+//! GETs only. No inference, execution worker, redirect, or production account.
+use super::*;
+use crate::auth::test_sandbox::AuthTestSandbox;
+use crate::message::{ContentBlock, Message, Role, ToolCall};
+use crate::serverless_client::SERVERLESS_GRANT_ENV;
+use jcode_env::EnvVarGuard;
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+
+const SID: &str = "session_desktop_reopen";
+const TENANT: &str = "desktop-fixture";
+const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";
+const FIRST: &str = "00000000-1111-4222-8333-444444444440";
+const SECOND: &str = "00000000-1111-4222-8333-444444444441";
+const THIRD: &str = "00000000-1111-4222-8333-444444444442";
+
+struct Fixture {
+    listener: TcpListener,
+    url: String,
+    _env: Vec<EnvVarGuard>,
+    _sandbox: AuthTestSandbox,
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let sandbox = AuthTestSandbox::new()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let env = vec![
+            EnvVarGuard::set("JCODE_RUNTIME_DIR", sandbox.root().join("runtime")),
+            EnvVarGuard::set(SERVERLESS_URL_ENV, &url),
+            EnvVarGuard::set(SERVERLESS_GRANT_ENV, GRANT),
+            EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "anthropic"),
+            EnvVarGuard::set(SERVERLESS_TENANT_ENV, TENANT),
+            EnvVarGuard::remove(mobile_relay::READ_ONLY),
+            EnvVarGuard::remove("JCODE_MOBILE_EXECUTION"),
+        ];
+        Ok(Self {
+            listener,
+            url,
+            _env: env,
+            _sandbox: sandbox,
+        })
+    }
+
+    fn pending(&self) -> Result<Session> {
+        let mut session = Session::create_with_id(SID.to_owned(), None, None);
+        session.provider_key = Some("serverless".into());
+        session.add_message(Role::User, Message::user("private desktop input").content);
+        session.save()?;
+        seed_pending_for_test(&session, FIRST)?;
+        Ok(session)
+    }
+
+    fn open(&self, session: &Session) -> Result<Recovery> {
+        Recovery::open(session, "serverless")?.context("expected a witnessed session")
+    }
+
+    async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
+        let (socket, _) = self.listener.accept().await?;
+        let mut reader = BufReader::new(socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            ensure!(reader.read_line(&mut headers).await? > 0);
+        }
+        assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}{suffix} HTTP/1.1\r\n")));
+        assert!(
+            headers
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case(&format!(
+                    "{}: {GRANT}",
+                    jcode_serverless::auth_proxy::GRANT_HEADER
+                )))
+        );
+        assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bytes}",
+            bytes.len()
+        );
+        reader.get_mut().write_all(response.as_bytes()).await?;
+        Ok(())
+    }
+
+    async fn check(&self, recovery: &Recovery, body: Value) -> Result<Check> {
+        self.exchange(recovery, "200 OK", &body.to_string(), None)
+            .await
+    }
+
+    async fn exchange(
+        &self,
+        recovery: &Recovery,
+        status: &str,
+        body: &str,
+        legacy: Option<Value>,
+    ) -> Result<Check> {
+        let serve = async {
+            self.respond("/continuity", status, body).await?;
+            if let Some(receipt) = legacy {
+                self.respond(
+                    &format!("/turns/{FIRST}/result"),
+                    "200 OK",
+                    &receipt.to_string(),
+                )
+                .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (peer, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(serve, recovery.check())
+        })
+        .await
+        .expect("unexpected request, retry or downgrade");
+        peer?;
+        result
+    }
+}
+
+fn snapshot(state: &str, commits: &[(&str, bool)]) -> Value {
+    let commits: Vec<_> = commits
+        .iter()
+        .map(|(id, mobile)| {
+            json!({
+                "turn_id":id,"mobile":mobile,"prompt":"same prompt","response":"same reply"
+            })
+        })
+        .collect();
+    let revision = commits.last().map(|v| v["turn_id"].clone());
+    json!({"session_id":SID,"tenant_id":TENANT,"provider":"anthropic","state":state,
+           "committed":commits,"revision":revision})
+}
+
+fn blocked(reason: &str, id: Option<&str>) -> Value {
+    let mut body = snapshot("blocked", &[]);
+    body["reason"] = reason.into();
+    body["failed_turn_id"] = json!(id);
+    body
+}
+
+#[tokio::test]
+async fn exact_chain_reopens_once_after_local_crash_and_sends_only_the_last_revision() -> Result<()>
+{
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let mut recovery = f.open(&session)?;
+    assert!(f.open(&session).is_err());
+    assert!(admit(&session, "serverless").is_err());
+    let mut running = snapshot("active", &[]);
+    running["active_turn_id"] = FIRST.into();
+    let checked = f.check(&recovery, running).await?;
+    let result = recovery.apply(&mut session, checked)?;
+    assert!(result.active && !result.changed && result.warning.is_none());
+    drop(recovery);
+    assert!(admit(&session, "serverless").is_err());
+    let before = std::fs::read_to_string(path(SID)?)?;
+    for secret in [TENANT, GRANT, &f.url, "private desktop input", "same reply"] {
+        assert!(!before.contains(secret));
+    }
+    let mut recovery = f.open(&session)?;
+    let body = snapshot("ready", &[(FIRST, false), (SECOND, true), (THIRD, true)]);
+    let checked = f.check(&recovery, body.clone()).await?;
+    assert!(recovery.apply(&mut session, checked)?.changed);
+    assert_eq!(session.messages.len(), 6);
+    assert_eq!(session.messages[1].id, reply_id(FIRST));
+    assert_eq!(session.messages[3].id, reply_id(SECOND));
+    assert_eq!(session.messages[5].id, reply_id(THIRD));
+    assert!(verified_history_refresh(
+        SID,
+        recovery.refresh_witness().unwrap()
+    ));
+    drop(recovery);
+    // Crash between session save and cursor advancement. Equality by text
+    // would either duplicate the answer or collapse the distinct mobile pairs.
+    std::fs::write(path(SID)?, before)?;
+    let mut restored = Session::load(SID)?;
+    let mut recovery = f.open(&restored)?;
+    let checked = f.check(&recovery, body).await?;
+    assert!(!recovery.apply(&mut restored, checked)?.changed);
+    assert_eq!(restored.messages.len(), 6);
+    drop(recovery);
+    let permit = admit(&restored, "serverless")?;
+    restored.add_message(Role::User, Message::user("new desktop prompt").content);
+    restored.save()?;
+    let tracking = Tracking::new(&restored, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    input.validate(SID, &f.url, GRANT)?;
+    assert!(input.require_revision_support(false).is_err());
+    let post = input
+        .submit(
+            reqwest::Client::new().post(&f.url),
+            &uuid::Uuid::new_v4().to_string(),
+        )?
+        .build()?;
+    assert_eq!(post.headers()[REVISION], THIRD);
+    drop(permit);
+    assert!(
+        f.open(&restored).is_err(),
+        "the provider still owns its write lease"
+    );
+    drop(tracking);
+    assert!(
+        admit(&restored, "serverless").is_err(),
+        "abandoned POST stays fenced"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_lookup_is_get_only_exact_and_never_a_downgrade_from_a_chain() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let mut recovery = f.open(&session)?;
+    let reply = json!({"turn_id":FIRST,"session_id":SID,"response":"legacy answer"});
+    for (key, value) in [
+        ("turn_id", SECOND),
+        ("session_id", "session_other"),
+        ("handoff", THIRD),
+    ] {
+        let mut wrong = reply.clone();
+        wrong[key] = value.into();
+        assert!(
+            f.exchange(&recovery, "404 Not Found", "", Some(wrong))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        f.exchange(&recovery, "403 Forbidden", "denied", None)
+            .await
+            .is_err()
+    );
+    let check = f
+        .exchange(&recovery, "404 Not Found", "", Some(reply))
+        .await?;
+    assert!(recovery.apply(&mut session, check)?.changed);
+    assert_eq!(session.messages.last().unwrap().id, reply_id(FIRST));
+    drop(recovery);
+    assert!(Recovery::open(&session, "serverless")?.is_none());
+    assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn wrong_scope_inconsistent_receipts_or_foreign_turns_cannot_patch_local_history()
+-> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let original = std::fs::read(path(SID)?)?;
+    for key in [SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV] {
+        let _env = EnvVarGuard::set(key, "wrong");
+        assert!(f.open(&session).is_err());
+        assert!(admit(&session, "serverless").is_err());
+    }
+    let mut recovery = f.open(&session)?;
+    let valid = snapshot("ready", &[(FIRST, false)]);
+    for (key, value) in [
+        ("tenant_id", "other"),
+        ("session_id", "session_else"),
+        ("revision", SECOND),
+        ("state", "active"),
+        ("failed_turn_id", THIRD),
+        ("handoff", THIRD),
+    ] {
+        let mut changed = valid.clone();
+        changed[key] = value.into();
+        assert!(f.check(&recovery, changed).await.is_err(), "accepted {key}");
+    }
+    for body in [
+        snapshot("ready", &[(SECOND, false)]),
+        snapshot("ready", &[(FIRST, false), (FIRST, true)]),
+        blocked("failed", Some(SECOND)),
+        blocked("unknown_outcome", None),
+    ] {
+        assert!(f.check(&recovery, body).await.is_err());
+    }
+    for rows in [
+        vec![(FIRST, true)],
+        vec![(FIRST, false), (SECOND, true), (THIRD, false)],
+    ] {
+        let check = f.check(&recovery, snapshot("ready", &rows)).await?;
+        assert!(recovery.apply(&mut session, check).is_err());
+    }
+    assert_eq!(std::fs::read(path(SID)?)?, original);
+    assert_eq!(Session::load(SID)?.messages.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_is_neither_active_nor_permission_to_send_but_exact_failure_releases()
+-> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    for reason in ["handoff", "interrupted"] {
+        let mut recovery = f.open(&session)?;
+        let check = f.check(&recovery, blocked(reason, None)).await?;
+        let result = recovery.apply(&mut session, check)?;
+        assert!(!result.active && !result.changed && result.warning == Some(Warning::Interrupted));
+        drop(recovery);
+        assert!(unknown_turn_code(SID).is_none());
+        assert!(admit(&session, "serverless").is_err());
+    }
+    let mut recovery = f.open(&session)?;
+    let check = f.check(&recovery, blocked("failed", Some(FIRST))).await?;
+    let result = recovery.apply(&mut session, check)?;
+    assert!(result.warning == Some(Warning::Failed) && !result.active && !result.changed);
+    drop(recovery);
+    assert_eq!(session.messages.len(), 1);
+    assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observation() -> Result<()>
+{
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let unknown = blocked("unknown_outcome", Some(FIRST));
+    let mut recovery = f.open(&session)?;
+    let check = f.check(&recovery, unknown.clone()).await?;
+    let stale = f.check(&recovery, unknown.clone()).await?;
+    assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Unknown));
+    let code = unknown_turn_code(SID).unwrap();
+    assert!(unknown_turn_warning(SID).unwrap().contains(&code));
+    assert!(unknown_turn_code("session_other").is_none());
+    assert!(recovery.acknowledge(&session, stale, &code).is_err());
+    drop(recovery);
+    assert!(admit(&session, "serverless").is_err());
+    let mut recovery = f.open(&session)?;
+    let check = f.check(&recovery, unknown.clone()).await?;
+    recovery.apply(&mut session, check)?;
+    assert_eq!(unknown_turn_code(SID).as_ref(), Some(&code));
+    let check = f.check(&recovery, unknown.clone()).await?;
+    assert!(recovery.acknowledge(&session, check, "wrong").is_err());
+    let check = f.check(&recovery, blocked("failed", Some(FIRST))).await?;
+    assert!(recovery.apply(&mut session, check).is_err());
+    let check = f.check(&recovery, unknown).await?;
+    recovery.acknowledge(&session, check, &code)?;
+    assert!(unknown_turn_warning(SID).is_none());
+    drop(recovery);
+    assert!(admit(&session, "serverless")?.is_some());
+    assert_eq!(Session::load(SID)?.messages.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ownership_change_or_a_newer_journal_during_get_revokes_the_write() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let mut recovery = f.open(&session)?;
+    let body = snapshot("ready", &[(FIRST, false)]);
+    let check = f.check(&recovery, body.clone()).await?;
+    crate::storage::register_active_pid(SID, std::process::id() + 1);
+    assert!(recovery.apply(&mut session, check).is_err());
+    crate::storage::register_active_pid(SID, std::process::id());
+    let check = f.check(&recovery, body).await?;
+    let mut successor = Session::load(SID)?;
+    successor.add_message(Role::User, Message::user("newer local draft").content);
+    successor.save()?;
+    assert!(session.relay_storage_changed());
+    assert!(recovery.apply(&mut session, check).is_err());
+    let saved = Session::load(SID)?;
+    assert_eq!(
+        crate::session::last_user_prompt(&saved.messages),
+        Some("newer local draft")
+    );
+    assert_eq!(session.messages.len(), 1);
+    drop(recovery);
+    assert!(admit(&saved, "serverless").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suffix() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let call = ToolCall {
+        id: "tool-1".into(),
+        name: "read".into(),
+        input: json!({}),
+        intent: None,
+        thought_signature: None,
+    };
+    session.add_message(Role::Assistant, vec![call.to_tool_use_block()]);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: call.id,
+            content: "private tool result".into(),
+            is_error: None,
+        }],
+    );
+    session.save()?;
+    let mut recovery = f.open(&session)?;
+    let check = f
+        .check(&recovery, snapshot("ready", &[(FIRST, false)]))
+        .await?;
+    recovery.apply(&mut session, check)?;
+    assert!(
+        f.exchange(&recovery, "404 Not Found", "", None)
+            .await
+            .is_err()
+    );
+    drop(recovery);
+    let permit = admit(&session, "serverless")?;
+    let unsent = session.add_message(Role::User, Message::user("rejected user input").content);
+    session.save()?;
+    let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.submit(reqwest::Client::new().post(&f.url), THIRD)?;
+    input.rejected(THIRD, true);
+    drop(tracking);
+    drop(permit);
+    assert!(admit(&session, "serverless").is_err());
+    let mut recovery = f.open(&session)?;
+    let body = snapshot("ready", &[(FIRST, false), (SECOND, true)]);
+    let check = f.check(&recovery, body).await?;
+    assert!(recovery.apply(&mut session, check)?.changed);
+    drop(recovery);
+    assert_eq!(session.messages.len(), 7);
+    assert!(
+        matches!(&session.messages[2].content[0], ContentBlock::ToolResult { content, .. } if content == "private tool result")
+    );
+    assert_eq!(session.messages[4].id, unsent);
+    assert_eq!(session.messages[6].id, reply_id(SECOND));
+    assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
