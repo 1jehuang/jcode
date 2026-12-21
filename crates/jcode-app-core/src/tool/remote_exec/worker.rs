@@ -384,7 +384,27 @@ where
                     task.abort();
                 }
             }
-            Frame::ProbeEnv { id, working_dir } => {
+            Frame::ProbeEnv {
+                id,
+                health_only: true,
+                ..
+            } => {
+                // An idle-link check must not depend on the checkout, git or
+                // an unresponsive mounted filesystem.
+                let info = WorkerEnvInfo {
+                    os: std::env::consts::OS.into(),
+                    arch: std::env::consts::ARCH.into(),
+                    hostname: None,
+                    working_dir: None,
+                    git_branch: None,
+                };
+                if results.send(Frame::EnvInfo { id, info }).is_err() {
+                    anyhow::bail!("execution worker writer disconnected");
+                }
+            }
+            Frame::ProbeEnv {
+                id, working_dir, ..
+            } => {
                 let results = results.clone();
                 let working_dir = binding
                     .as_ref()

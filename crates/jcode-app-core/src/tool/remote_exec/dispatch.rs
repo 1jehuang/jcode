@@ -1,5 +1,69 @@
 use super::*;
 
+pub(super) fn native(session: &str) -> bool {
+    policy::scoped(session)
+        && !session.starts_with(SWARM_CHILD_PREFIX)
+        && !sandbox::managed(session)
+}
+
+/// A native worker's stream, cwd and selected name must be from one snapshot.
+/// The generic command pool is updated separately and is not authoritative
+/// during a reconnect. Hold the selection and registration through enqueue.
+fn with_native_client<T>(
+    session: &str,
+    owner: Option<&std::sync::Weak<sandbox::Permit>>,
+    use_client: impl FnOnce(&Arc<Client>, &EnvSlot, &SessionEnvs) -> Option<T>,
+) -> Result<T> {
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = envs.get(session);
+    if let Some(owner) = owner {
+        anyhow::ensure!(
+            entry.is_some_and(|e| e.sandbox_turn.ptr_eq(owner)),
+            "The execution turn changed. The tool was not run."
+        );
+    }
+    let workers = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    entry
+        .and_then(|entry| {
+            let name = entry.active.as_deref()?;
+            let slot = entry.envs.get(name)?;
+            if name == sandbox::SLOT {
+                entry.sandbox_turn.upgrade()?;
+            } else if !slot.config.command.is_empty() || workers.get(session)? != &slot.config {
+                return None;
+            }
+            let client = slot.client.as_ref().filter(|c| c.online())?;
+            use_client(client, slot, entry)
+        })
+        .ok_or_else(|| sandbox::not_run(session, entry))
+}
+
+pub(super) fn native_client(session: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    with_native_client(session, None, |client, slot, _| {
+        Some((client.clone(), slot.config.working_dir.clone()))
+    })
+}
+
+pub(super) async fn submit_native(
+    session: &str,
+    call: impl FnOnce(Option<PathBuf>) -> Frame,
+) -> Result<(Arc<Client>, transport::Request)> {
+    let (client, owner) = with_native_client(session, None, |client, _, entry| {
+        Some((client.clone(), entry.sandbox_turn.clone()))
+    })?;
+    let ready = client.reachable().await;
+    // Never convert a successful probe on an old stream into permission to
+    // send a Call on a new one. A failed submit did not enqueue a Call.
+    let request = with_native_client(session, Some(&owner), |selected, slot, _| {
+        if !ready || !Arc::ptr_eq(&client, selected) {
+            return None;
+        }
+        let result = client.submit(call(slot.config.working_dir.clone()));
+        (result.is_ok() || client.online()).then_some(result)
+    })??;
+    Ok((client, request))
+}
+
 // Keep pool selection and command provenance in a single registry snapshot.
 pub(super) enum Target<'a> {
     Local,

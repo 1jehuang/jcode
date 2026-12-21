@@ -5,6 +5,8 @@ use futures::{StreamExt, TryStreamExt};
 use tokio::io::{DuplexStream, duplex, split};
 use tokio::time::{Duration, timeout};
 
+mod liveness;
+
 type Peer = BufReader<DuplexStream>;
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -67,6 +69,7 @@ async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
             .submit(Frame::ProbeEnv {
                 id: 1,
                 working_dir: None,
+                health_only: false,
             })
             .unwrap();
         let mut second = client.submit(hook(2)).unwrap();

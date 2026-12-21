@@ -182,6 +182,12 @@ impl Agent {
     }
 
     fn append_session_system_prompt(&self, mut prompt: String) -> String {
+        // The gateway may grant sandbox access for just this turn. Do not
+        // persist these instructions in the session or send them to children.
+        if crate::tool::remote_exec::sandbox::native_recovery(self.session_id()) {
+            prompt.push_str("\n\n## Execution environment\n\nKeep the active workspace. If it goes offline, continue without tools when possible. Never replay a dispatched tool with an unknown outcome. ");
+            prompt.push_str(crate::tool::remote_exec::sandbox::DEVICE_RECOVERY);
+        }
         let (append, jarvis) = if let Some(mode) = self.hosted_jarvis {
             (Some(crate::jarvis_voice::prompt(mode)), true)
         } else if let Some(config) = crate::tool::sdk::config(self.session_id()) {
