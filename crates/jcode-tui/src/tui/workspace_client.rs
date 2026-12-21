@@ -54,13 +54,17 @@ impl WorkspaceClientState {
             return "Workspace mode: off".to_string();
         }
         let rows = self.map.visible_rows(5);
-        let populated = self.map.populated_workspaces().len();
-        let total_sessions: usize = rows.iter().map(|row| row.sessions.len()).sum();
+        let populated = self.map.populated_workspaces();
+        let total_sessions: usize = populated
+            .iter()
+            .filter_map(|&workspace| self.map.row(workspace))
+            .map(|row| row.sessions.len())
+            .sum();
         format!(
             "Workspace mode: on\nCurrent workspace: {}\nVisible rows: {}\nPopulated workspaces: {}\nMapped sessions: {}",
             self.map.current_workspace(),
             rows.len(),
-            populated,
+            populated.len(),
             total_sessions
         )
     }
@@ -290,5 +294,23 @@ mod tests {
         state.enable(Some("session_a"), &["session_a".to_string()]);
         let summary = state.status_summary();
         assert!(summary.contains("Workspace mode: on"));
+    }
+
+    #[test]
+    fn status_summary_counts_sessions_in_hidden_rows() {
+        let mut state = WorkspaceClientState::default();
+        state.enable(
+            Some("session_a"),
+            &["session_a".to_string(), "session_b".to_string()],
+        );
+        for index in 1..=5 {
+            state.queue_split_target(WorkspaceSplitTarget::Up);
+            assert!(state.handle_split_response(&format!("session_{index}")));
+        }
+
+        let summary = state.status_summary();
+        assert!(summary.contains("Visible rows: 5"), "{summary}");
+        assert!(summary.contains("Populated workspaces: 6"), "{summary}");
+        assert!(summary.contains("Mapped sessions: 7"), "{summary}");
     }
 }
