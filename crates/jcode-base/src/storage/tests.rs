@@ -57,6 +57,75 @@ fn user_home_path_uses_external_dir_under_jcode_home() {
     }
 }
 
+#[test]
+fn shared_test_env_lock_timeout_defaults_and_parses_override() {
+    assert_eq!(test_env_lock_timeout_from(None), Duration::from_secs(300));
+    assert_eq!(
+        test_env_lock_timeout_from(Some("45")),
+        Duration::from_secs(45)
+    );
+    assert_eq!(
+        test_env_lock_timeout_from(Some(" 7 ")),
+        Duration::from_secs(7)
+    );
+    assert_eq!(
+        test_env_lock_timeout_from(Some("0")),
+        Duration::from_secs(0)
+    );
+    assert_eq!(
+        test_env_lock_timeout_from(Some("not-a-number")),
+        Duration::from_secs(300)
+    );
+}
+
+#[test]
+fn a_contended_env_lock_is_acquired_once_the_holder_releases() {
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let guard = lock_test_env();
+    let waiter = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let _guard = lock_test_env();
+        done_tx.send(()).unwrap();
+    });
+
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("waiter started");
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "lock must remain held until the holder releases it"
+    );
+    drop(guard);
+    done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("waiter acquires the lock after the holder releases it");
+    waiter.join().expect("waiter thread joined");
+}
+
+#[test]
+fn re_entering_the_env_lock_is_reported_instead_of_hanging() {
+    let started = Instant::now();
+    let result = std::panic::catch_unwind(|| {
+        let _outer = lock_test_env();
+        let _inner = lock_test_env();
+    });
+    let elapsed = started.elapsed();
+    test_env_lock().clear_poison();
+
+    let panic = result.expect_err("re-entrant acquisition must panic");
+    let message = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+        .expect("panic payload should be a string");
+    assert!(message.contains("Re-entrant"), "{message}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "re-entrant detection took {elapsed:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn validate_external_auth_file_rejects_symlink() {
