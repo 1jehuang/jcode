@@ -140,6 +140,13 @@ fn tool_fixture() -> Vec<DisplayMessage> {
 
 #[test]
 fn viewport_preview_matches_old_algorithm_at_boundaries() {
+    // Both the reference and the optimized renders below read the
+    // process-global active theme and config (prompt colors, pin_todos,
+    // markdown snapshot fields). A sibling swapping the global theme (custom
+    // light-theme tests call set_theme) or the config between the two renders
+    // makes them disagree, so serialize on the shared render-state lock like
+    // every other rendering test.
+    let _render_lock = crate::tui::ui::render_state_test_lock();
     use crate::config::DiffDisplayMode::*;
     let fixtures = [
         vec![],
@@ -193,6 +200,7 @@ fn viewport_preview_stops_before_full_wide_render() {
 
 #[test]
 fn viewport_preview_detects_overflow_after_wrapping() {
+    let _render_lock = crate::tui::ui::render_state_test_lock();
     let messages = vec![message("user", "long words requiring wrapping ".repeat(30))];
     let mode = crate::config::DiffDisplayMode::Inline;
     // One raw prompt line fits the budget, but its wrapped output does not.
