@@ -733,3 +733,59 @@ fn serverless_mobile_guard_is_discoverable_without_starting_runtime() {
     assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
     assert!(help.to_string().contains("--require-serverless-context"));
 }
+
+#[test]
+fn headless_run_disables_default_auto_background_unless_explicitly_configured() {
+    use clap::Parser;
+
+    let _lock = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let previous_timeout = jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS");
+    let temp_home = tempfile::tempdir().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+    crate::env::remove_var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS");
+
+    let default_run = Args::parse_from(["jcode", "run", "hello"]);
+    assert!(apply_auto_background_timeout_args(&default_run));
+    assert_eq!(
+        jcode_env::var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").as_deref(),
+        Ok("0")
+    );
+
+    crate::env::remove_var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS");
+    std::fs::write(
+        temp_home.path().join("config.toml"),
+        "[tools]\nauto_background_timeout_ms = 15000\n",
+    )
+    .expect("write config");
+    let configured_run = Args::parse_from(["jcode", "run", "hello"]);
+    assert!(!apply_auto_background_timeout_args(&configured_run));
+    assert!(jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").is_none());
+
+    std::fs::write(
+        temp_home.path().join("config.toml"),
+        "[tools]\nauto_background_timeout_ms = 3000\n",
+    )
+    .expect("write config");
+    let explicit_default_run = Args::parse_from(["jcode", "run", "hello"]);
+    assert!(!apply_auto_background_timeout_args(&explicit_default_run));
+    assert!(jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").is_none());
+
+    let cli_override = Args::parse_from(["jcode", "--bash-background-after", "2", "run", "hello"]);
+    assert!(apply_auto_background_timeout_args(&cli_override));
+    assert_eq!(
+        jcode_env::var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").as_deref(),
+        Ok("2000")
+    );
+
+    restore_dispatch_env("JCODE_AUTO_BACKGROUND_TIMEOUT_MS", previous_timeout);
+    restore_dispatch_env("JCODE_HOME", previous_home);
+}
+
+fn restore_dispatch_env(key: &str, previous: Option<std::ffi::OsString>) {
+    if let Some(previous) = previous {
+        crate::env::set_var(key, previous);
+    } else {
+        crate::env::remove_var(key);
+    }
+}

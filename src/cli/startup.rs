@@ -240,6 +240,7 @@ fn is_telemetry_subcommand_invocation(
                     | "--tool-profile"
                     | "--mcp-tools"
                     | "--mcp-tools-token-threshold"
+                    | "--bash-background-after"
                     | "--tools"
                     | "--disabled-tools"
             );
@@ -876,6 +877,12 @@ mod tests {
         ]);
         assert_eq!(args.mcp_tools.as_deref(), Some("deferred"));
         assert_eq!(args.mcp_tools_token_threshold, Some(4_321));
+    }
+
+    #[test]
+    fn parses_bash_background_after_flag() {
+        let args = parse_args(&["jcode", "--bash-background-after", "0", "run", "hello"]);
+        assert_eq!(args.bash_background_after, Some(0));
     }
 
     #[test]

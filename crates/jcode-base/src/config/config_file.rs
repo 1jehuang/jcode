@@ -26,6 +26,20 @@ impl Config {
         jcode_dir().ok().map(|d| d.join("config.toml"))
     }
 
+    /// Read `[tools].auto_background_timeout_ms` from config.toml without
+    /// applying environment overrides or filling in defaults.
+    pub fn auto_background_timeout_ms_from_file() -> Option<u64> {
+        let path = Self::path()?;
+        let contents = std::fs::read_to_string(path).ok()?;
+        let value: toml::Value = toml::from_str(&contents).ok()?;
+        value
+            .get("tools")?
+            .get("auto_background_timeout_ms")?
+            .as_integer()?
+            .try_into()
+            .ok()
+    }
+
     /// Load config from file, with environment variable overrides
     pub fn load() -> Self {
         let mut config = Self::load_from_file().unwrap_or_default();

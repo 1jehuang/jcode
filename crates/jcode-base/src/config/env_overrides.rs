@@ -163,6 +163,11 @@ impl Config {
         {
             self.tools.mcp_tools_token_threshold = parsed;
         }
+        if let Ok(v) = jcode_env::var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.tools.auto_background_timeout_ms = parsed;
+        }
         if let Ok(v) = jcode_env::var("JCODE_CODEMODE")
             && let Some(parsed) = parse_env_bool(&v)
         {

@@ -464,6 +464,7 @@ bing_market = "en-US"
 browser_handoff = false
 # Automatically hand long-running tool calls to the background after this many
 # milliseconds. Default: 3000 (3 seconds). Set 0 to disable automatic handoff.
+# Env override: JCODE_AUTO_BACKGROUND_TIMEOUT_MS. CLI override: --bash-background-after <seconds>.
 # Applies to streaming, nonstreaming, and SDK calls. bg wait stays foreground.
 # This does not kill tools or change their own execution timeouts.
 auto_background_timeout_ms = 3000
