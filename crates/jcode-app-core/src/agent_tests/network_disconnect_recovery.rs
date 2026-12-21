@@ -378,6 +378,26 @@ async fn both_agent_loops_keep_omitted_response_history_incomplete() -> Result<(
 }
 
 #[tokio::test]
+async fn neither_agent_loop_retries_an_overload_after_visible_output() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let message =
+        "Stream error: service_unavailable_error (server_is_overloaded): upstream connection reset";
+    for streaming in [false, true] {
+        let provider =
+            ScriptedNetworkProvider::new(vec![MockCallScript::StreamErrorAfterPartial {
+                partial: "visible draft".into(),
+                error: message.into(),
+            }]);
+        let calls = provider.calls.clone();
+        let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+        let error = run_script(&mut agent, streaming).await.unwrap_err();
+        assert!(format!("{error:#}").contains(message));
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn streamed_errors_cannot_replay_a_relay_or_a_completed_tool() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {

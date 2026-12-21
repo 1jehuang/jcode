@@ -73,11 +73,15 @@ pub(super) async fn complete(
 }
 
 fn retryable_preflight(error: &anyhow::Error) -> bool {
+    use crate::network_retry::{ProviderOverload, provider_overload};
     let message = error.to_string();
     (message == "native provider ended before response events"
         || jcode_provider_core::transport::is_transient_provider_error(&message))
         && (jcode_provider_core::transport::native_http_status(&message).is_some()
             || is_transport_error(error)
+            // A typed overload is not a login failure, even if its prose
+            // contains a status-like number (for example, "after 401ms").
+            || matches!(provider_overload(&message), Some(ProviderOverload::Server))
             || !jcode_provider_core::classify_failover_error_message(&message).should_failover())
 }
 
@@ -298,6 +302,22 @@ mod tests {
             provider.0.load(std::sync::atomic::Ordering::SeqCst),
             jcode_provider_core::transport::MAX_ATTEMPTS as usize
         );
+    }
+
+    #[test]
+    fn overload_does_not_override_account_errors_or_terminal_receipts() {
+        for message in [
+            "Stream error: insufficient_quota (server_is_overloaded): quota exhausted",
+            "Stream error: authentication_error (server_is_overloaded): 401 Unauthorized",
+            "OpenAI API error 429 Too Many Requests: server_is_overloaded",
+            "Stream error: server_is_overloaded: hosted turn explicitly cancelled",
+            "Stream error: server_is_overloaded: tool outcome unknown: connection reset",
+        ] {
+            assert!(
+                !retryable_preflight(&anyhow::Error::msg(message)),
+                "{message}"
+            );
+        }
     }
 
     #[test]
