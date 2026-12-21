@@ -2,6 +2,7 @@
 //! delivery and disconnect all use the same lock. A stale reply can never be
 //! routed to the currently selected worker or to a different kind of RPC.
 use super::*;
+use futures::FutureExt;
 use std::collections::HashSet;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -9,7 +10,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
-const WRITE_LIMIT: Duration = Duration::from_secs(30);
+pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 
 /// Do not interpret a valid JSON prefix from a dropped connection as a receipt.
 pub(super) async fn read_frame<R: AsyncRead + Unpin>(
@@ -263,6 +264,16 @@ impl Client {
         self.released.cancel();
     }
 
+    /// No new submissions or native callbacks can use a failed return path.
+    /// Keep the reply queues until the final nonblocking read has completed.
+    fn stop_writing(&self) {
+        let pending = self.lock();
+        self.alive.store(false, Ordering::Release);
+        for slot in pending.active.values() {
+            slot.closed.cancel();
+        }
+    }
+
     fn disconnect(&self) {
         let mut pending = self.lock();
         self.alive.store(false, Ordering::Release);
@@ -361,11 +372,23 @@ where
             }
             Ok::<_, anyhow::Error>(())
         };
+        tokio::pin!(read);
         // Losing either half must wake *all* waiters, even if the peer keeps
         // the other half open. Never detach a stuck writer or a child process.
         let result = tokio::select! {
-            result = read => result,
-            result = write_frames(writer, outgoing) => result,
+            result = &mut read => result,
+            result = write_frames(writer, outgoing) => {
+                if result.is_err() && !released.is_cancelled()
+                    && let Some(client) = weak.upgrade()
+                {
+                    client.stop_writing();
+                    // A later write can fail as earlier receipts arrive. Poll
+                    // the same decoder once, preserving partial-frame state and
+                    // all ID/kind checks. Never wait for more bytes or resend.
+                    drop(read.now_or_never());
+                }
+                result
+            },
             _ = released.cancelled() => Ok(()),
         };
         if let Some(client) = weak.upgrade() {

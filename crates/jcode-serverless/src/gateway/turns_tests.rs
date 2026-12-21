@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "turns/worker_rejection_tests.rs"]
+mod worker_rejection_tests;
+
 fn context(root: &std::path::Path) -> TenantContext {
     TenantContext::remote(
         TenantId::remote("test-tenant").unwrap(),

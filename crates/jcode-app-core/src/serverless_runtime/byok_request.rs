@@ -39,9 +39,52 @@ pub(super) struct Completion<'a> {
     pub(super) messages: &'a [crate::message::Message],
     pub(super) tools: &'a [crate::message::ToolDefinition],
     pub(super) system: &'a str,
+    pub(super) rejected: Option<RejectedCredential>,
+}
+
+/// Only retained when a concurrent upload interrupts forced renewal. Never
+/// cache this in a provider, a fork or persistent account health.
+pub(super) struct RejectedCredential {
+    secret: String,
+    account_id: Option<String>,
+    error: anyhow::Error,
 }
 
 impl ByokTenantProvider {
+    pub(super) async fn fetch_routing(&self) -> Result<Option<RoutingSnapshot>> {
+        let response = self
+            .client
+            .get(format!(
+                "{}/v1/vault/routing",
+                self.proxy_endpoint.trim_end_matches('/')
+            ))
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("auth proxy routing unavailable"))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None); // Legacy proxy: primary only, never guess slots.
+        }
+        if !response.status().is_success() {
+            anyhow::bail!("auth proxy routing unavailable ({})", response.status());
+        }
+        response
+            .json()
+            .await
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))
+    }
+
+    #[cfg(test)]
+    pub(super) async fn fetch_secret_slot(
+        &self,
+        slot: &str,
+        revision: Option<u64>,
+    ) -> Result<TenantCredential> {
+        self.fetch_secret_slot_with(slot, revision, None, None)
+            .await
+    }
+
     pub(super) async fn fetch_secret_slot_with(
         &self,
         slot: &str,
@@ -73,11 +116,10 @@ impl ByokTenantProvider {
             .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            // This is the proxy's fixed credential GET response, not an
+            // This is the proxy's fixed credential response, not an
             // upstream error. Never infer a login failure from a generic 503.
             const RENEWAL_FAILED: &str = "credential refresh unavailable";
             let renewal_failed = status == reqwest::StatusCode::SERVICE_UNAVAILABLE
-                && rejected_secret.is_none()
                 && oauth_hint == Some(true)
                 && resp.content_length() == Some(RENEWAL_FAILED.len() as u64)
                 && resp.bytes().await.is_ok_and(|body| body == RENEWAL_FAILED);
@@ -94,7 +136,9 @@ impl ByokTenantProvider {
                 if fresh.routing_revision > old {
                     return Err(VaultRouteError::RevisionChanged.into());
                 }
-                if renewal_failed && fresh.routing_revision == old {
+                // Only an initial GET can ask the relay to sync. A rejected
+                // token's POST can only discover that the slot has moved.
+                if renewal_failed && rejected_secret.is_none() && fresh.routing_revision == old {
                     return Err(VaultRouteError::RenewalUnavailable.into());
                 }
             }
@@ -174,7 +218,7 @@ impl ByokTenantProvider {
         route: &jcode_provider_core::VaultAccountRoute,
         revision: Option<u64>,
         exact: Option<exact_route::ExactRoute>,
-        request: &Completion<'_>,
+        request: &mut Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
         let request_started_at = routing::now_unix_ms();
         anyhow::ensure!(
@@ -198,7 +242,7 @@ impl ByokTenantProvider {
         }
         let result = self
             .complete_with_secret(
-                &secret,
+                secret,
                 exact
                     .as_ref()
                     .is_none_or(|r| r.allow_model_fallback == Some(true)),
@@ -219,48 +263,73 @@ impl ByokTenantProvider {
 
     pub(super) async fn complete_with_secret(
         &self,
-        credential: &TenantCredential,
+        credential: TenantCredential,
         allow_model_fallback: bool,
-        request: &Completion<'_>,
+        request: &mut Completion<'_>,
     ) -> Result<native_transport::Accepted> {
-        let initial = self
-            .complete_native(credential, allow_model_fallback, request)
-            .await;
-        let error = match initial {
-            Err(error) if credential.oauth && initial_auth_rejection(&error) => error,
-            result => return result,
+        let (renewed, rejected) = if let Some(rejected) = request.rejected.take() {
+            // The same account was resolved again on a newer revision. This
+            // is the replacement, not a new attempt with a fresh retry budget.
+            (credential, rejected)
+        } else {
+            // Auth rejection is retryable only before substantive output.
+            let error = match self
+                .complete_native(&credential, allow_model_fallback, request)
+                .await
+            {
+                Err(error) if credential.oauth && initial_auth_rejection(&error) => error,
+                result => return result,
+            };
+            let rejected = RejectedCredential {
+                secret: credential.secret,
+                account_id: credential.account_id,
+                error,
+            };
+            let _read = self.vault_routes.read().await?;
+            match self
+                .fetch_secret_slot_with(
+                    &credential.slot,
+                    credential.routing_revision,
+                    Some(true),
+                    Some(&rejected.secret),
+                )
+                .await
+            {
+                Ok(renewed) => (renewed, rejected),
+                Err(error) if error.is::<VaultRouteError>() => {
+                    request.rejected = Some(rejected);
+                    return Err(error);
+                }
+                Err(_) => {
+                    return Err(rejected
+                        .error
+                        .context("auth proxy OAuth renewal unavailable"));
+                }
+            }
         };
-        // Native preflight returns errors only before substantive output. Once
-        // a stream is returned, neither refresh nor account failover may replay
-        // its messages/tools. Refresh tokens remain exclusively in AuthProxy.
-        let read = self.vault_routes.read().await?;
-        let renewed = match self
-            .fetch_secret_slot_with(
-                &credential.slot,
-                credential.routing_revision,
-                Some(true),
-                Some(&credential.secret),
-            )
-            .await
+        // The label can survive a sign-in to another ChatGPT account. If the
+        // original request had an upstream id, require it on the replacement.
+        if !renewed.oauth
+            || (rejected.account_id.is_some() && renewed.account_id != rejected.account_id)
         {
-            Ok(renewed) => renewed,
-            Err(error) if error.is::<VaultRouteError>() => return Err(error),
-            Err(_) => return Err(error.context("auth proxy OAuth renewal unavailable")),
-        };
-        drop(read);
-        if renewed.secret == credential.secret {
-            return Err(error.context("auth proxy did not replace rejected credential"));
+            request.rejected = Some(rejected);
+            return Err(VaultRouteError::RenewalUnavailable.into());
+        }
+        if renewed.secret == rejected.secret {
+            return Err(rejected
+                .error
+                .context("auth proxy did not replace rejected credential"));
         }
         let redact_error = |error: anyhow::Error| {
             native_transport::sanitized_error(error, &|message| {
-                message.replace(&credential.secret, "[REDACTED]")
+                message.replace(&rejected.secret, "[REDACTED]")
             })
         };
         let mut accepted = self
             .complete_native(&renewed, allow_model_fallback, request)
             .await
             .map_err(redact_error)?;
-        let rejected_secret = credential.secret.clone();
+        let rejected_secret = rejected.secret;
         use futures::StreamExt;
         if accepted.model.contains(&rejected_secret) {
             accepted.model = request.model.to_owned();

@@ -1,0 +1,332 @@
+//! Released native workers report HTTP errors as text, not typed status codes.
+use super::*;
+use jcode_provider_core::recovery::{HOSTED_NO_REPLAY, TurnStop, turn_stop};
+
+fn compatible(endpoint: &str, status: &str, body: &str) -> String {
+    format!(
+        "OpenAI-compatible chat request failed\n  endpoint: {endpoint}\n  model: private-model\n  auth: private-auth\n  status: {status}\n  response: {body}\nHint: check network connectivity, DNS/TLS."
+    )
+}
+
+const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
+const NVIDIA: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
+
+#[tokio::test]
+async fn rejected_worker_input_reaches_the_client_and_ledger_once_without_network_advice() {
+    for (endpoint, upstream, json, status, action) in [
+        (
+            NVIDIA,
+            "422 Unprocessable Entity",
+            r#"{"error":{"message":"input rejected by content safety screening"},"id":"private-trace"}"#,
+            "400 Bad Request",
+            "safety screening",
+        ),
+        (
+            OPENROUTER,
+            "402 Payment Required",
+            r#"{"error":{"message":"Prompt tokens limit exceeded: 10213 > 9671. To increase, visit private-link", "code":402},"user_id":"private-user"}"#,
+            "400 Bad Request",
+            "10213",
+        ),
+        (
+            OPENROUTER,
+            "402 Payment Required",
+            r#"{"error":{"code":402,"metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget","headers":{"Retry-After":"120"}}},"user_id":"private-user"}"#,
+            "409 Conflict",
+            "120 seconds",
+        ),
+    ] {
+        for stream in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let ctx = context(root.path());
+            let storage = ctx.store().root().to_path_buf();
+            let failure = compatible(endpoint, upstream, json);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let n = calls.clone();
+            let executor: TurnExecutor = Arc::new(move |_, _, _| {
+                n.fetch_add(1, Ordering::SeqCst);
+                let failure = failure.clone();
+                Box::pin(async move { anyhow::bail!(failure) })
+            });
+            let (wire, metrics) = admitted_turn(
+                ctx,
+                Some(executor),
+                stream,
+                None,
+                br#"{"prompt":"hello","provider":"worker"}"#,
+            )
+            .await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+            let ledger = turn_log::read(&storage, "test-tenant", "session");
+            assert_eq!(ledger.len(), 1);
+            assert_eq!(ledger[0].status, status);
+            let metrics = metrics.lock().unwrap();
+            assert_eq!(metrics.recent_turns[0].status, status);
+            assert_eq!(metrics.active_turns, 0);
+            let usage = metrics.session_usage.snapshot(true);
+            let summary = &usage[0].last_error.as_ref().unwrap().message;
+            assert!(wire.contains(status), "{wire}");
+            for text in [&wire, ledger[0].error.as_ref().unwrap(), summary] {
+                assert!(text.contains(action), "{text}");
+                assert!(
+                    !text.contains("private-") && !text.contains("DNS"),
+                    "{text}"
+                );
+                assert!(!text.contains("429") && !text.contains("502"), "{text}");
+                if endpoint == NVIDIA {
+                    assert!(!text.contains("/model"));
+                    assert!(
+                        !jcode_provider_core::classify_failover_error_message(text)
+                            .should_failover()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn provider_rejections_do_not_lose_the_committed_work_boundary() {
+    for (endpoint, upstream, json, hint) in [
+        (
+            OPENROUTER,
+            "402 Payment Required",
+            r#"{"error":{"code":402,"metadata":{"reason":"weight_exceeds_budget","limit_source":"openrouter_credits"}},"user_id":"private-user"}"#,
+            "JCODE_OPENROUTER_MAX_TOKENS",
+        ),
+        (
+            NVIDIA,
+            "400 Bad Request",
+            r#"{"detail":"Function id 'private-id': DEGRADED function cannot be invoked"}"#,
+            "temporarily unavailable",
+        ),
+        (
+            "https://api.groq.com/openai/v1/chat/completions",
+            "401 Unauthorized",
+            r#"{"error":{"code":"invalid_api_key","message":"Invalid API Key"}}"#,
+            "/login key",
+        ),
+        (
+            "https://example.invalid/v1/chat/completions",
+            "413 Payload Too Large",
+            r#"{"error":{"message":"Request too large for model, rate limit 429"}}"#,
+            "shorter",
+        ),
+        (
+            NVIDIA,
+            "400 Bad Request",
+            r#"{"error":{"message":"The provided messages contain images, but private-model does not support image input"}}"#,
+            "image-capable",
+        ),
+        (
+            NVIDIA,
+            "404 Not Found",
+            r#"{"error":{"type":"not_found_error","message":"model 'private-model' not found"}}"#,
+            "/refresh-model-list",
+        ),
+        (
+            NVIDIA,
+            "401 Unauthorized",
+            r#"{"error":{"type":"authentication_error","message":"Authentication Fails, Your api key: private-key"}}"#,
+            "/login key",
+        ),
+        (
+            NVIDIA,
+            "402 Payment Required",
+            r#"{"error":{"type":"insufficient_balance_error","message":"Insufficient Balance (request_id: private-id)"}}"#,
+            "provider balance",
+        ),
+    ] {
+        for committed in [false, true] {
+            let error = anyhow::Error::msg(compatible(endpoint, upstream, json));
+            let (status, error) = execution_failure(error, committed);
+            assert!(
+                !matches!(status, "502 Bad Gateway" | "429 Too Many Requests"),
+                "{error:#}"
+            );
+            let body = client_error_body(&format!("{error:#}"));
+            assert!(body.contains(hint), "{body}");
+            assert!(!body.contains("private-") && !body.contains("DNS"));
+            assert_eq!(
+                turn_stop(&body),
+                committed.then_some(TurnStop::CommittedWork)
+            );
+            if committed {
+                assert!(body.contains(HOSTED_NO_REPLAY));
+            }
+        }
+    }
+}
+
+#[test]
+fn local_model_not_loaded_never_dumps_the_server_inventory() {
+    let inventory = "private-checkpoint, ".repeat(80);
+    let json = serde_json::json!({"error": {
+        "message":format!("Model 'private-model' not found: no model is currently loaded, and 6 models are available ({inventory})")
+    }});
+    let raw = compatible(
+        "http://127.0.0.1:1234/v1/chat/completions",
+        "404 Not Found",
+        &json.to_string(),
+    )
+    .replace("\nHint:", "\nLocal endpoint hint:");
+    let (status, error) = execution_failure(anyhow::Error::msg(raw), false);
+    let body = client_error_body(&format!("{error:#}"));
+    assert_eq!(status, "400 Bad Request");
+    assert!(
+        body.contains("Load a model") && body.contains("/refresh-model-list"),
+        "{body}"
+    );
+    assert!(!body.contains("private-") && !body.contains("127.0.0.1"));
+}
+
+#[test]
+fn api_key_and_refresh_failures_are_not_tenant_auth_or_usage_errors() {
+    for (detail, hint) in [
+        (
+            r#"OpenAI API error 401 Unauthorized: {"error":{"message":"private-key","code":"invalid_api_key"}}"#,
+            "/login key",
+        ),
+        (
+            r#"Gemini streamGenerateContent failed: Gemini request streamGenerateContent failed (HTTP 400 Bad Request): {"error":{"details":[{"reason":"API_KEY_INVALID","metadata":{"project":"private-project"}}]}}"#,
+            "/login key",
+        ),
+        (
+            r#"Gemini Code Assist setup failed during loadCodeAssist: Gemini token refresh failed: {"error":"invalid_grant","error_description":"private-detail"}"#,
+            "/login",
+        ),
+        (
+            "Claude OAuth refresh token was previously rejected by Anthropic: private-detail",
+            "/login claude",
+        ),
+        (
+            "auth proxy OAuth renewal unavailable: 401 Unauthorized private-key",
+            "/login",
+        ),
+        (
+            "no active provider for this worker inference request",
+            "Reconnect",
+        ),
+    ] {
+        let (status, error) = execution_failure(anyhow::Error::msg(detail), false);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(status, "409 Conflict", "{body}");
+        assert!(body.contains(hint) && !body.contains("private-"), "{body}");
+        assert!(!body.contains(VaultRouteError::Missing.message()));
+    }
+}
+
+#[test]
+fn explicit_stop_beats_escaped_rejection_and_any_billing_hint() {
+    for committed in [false, true] {
+        for (marker, expected) in [
+            (r"tool outcome unknown\u003a", TurnStop::Unknown),
+            (
+                r"hosted turn explicitly cancel\u006ced",
+                TurnStop::Cancelled,
+            ),
+            (r"hosted turn not replayable\u003a", TurnStop::CommittedWork),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"code":402,"message":"Prompt tokens limit exceeded: 9200 > 8317. private-text","cause":"{marker} 429"}}}}"#
+            );
+            let raw = compatible(OPENROUTER, "402 Payment Required", &body);
+            let (status, err) = execution_failure(anyhow::Error::msg(raw), committed);
+            let shown = client_error_body(&format!("{err:#}"));
+            assert_eq!(turn_stop(&shown), Some(expected), "{shown}");
+            assert!(!shown.contains("private-") && !shown.contains("9200"));
+            assert!(!status.starts_with("429"));
+        }
+    }
+}
+
+#[test]
+fn transport_status_and_envelope_are_authoritative_not_quoted_errors() {
+    let quote = r#"{"error":{"code":402,"message":"Prompt tokens limit exceeded: 10213 > 9671. private-text"}}"#;
+    let valid = compatible(OPENROUTER, "402 Payment Required", quote);
+    for raw in [
+        format!("transport: {valid}"),
+        compatible(NVIDIA, "402 Payment Required", quote),
+        compatible(OPENROUTER, "429 Too Many Requests", quote),
+        compatible(OPENROUTER, "402 Payment Required", &format!("{quote} {{}}")),
+        valid.replace("9671.", "9671.2"),
+        valid.replace("10213", "12"),
+        valid.replace("10213", "21474836480"),
+        valid.replace("402 Payment Required", "400 Bad Request"),
+        valid.replace("\"code\":402", "\"code\":500"),
+        valid.replace("\"message\"", "\"quoted_message\""),
+    ] {
+        assert!(worker_rejection::classify(&raw).is_none(), "{raw}");
+    }
+    let rate = compatible(OPENROUTER, "429 Too Many Requests", quote);
+    let (status, _) = execution_failure(anyhow::Error::msg(rate), false);
+    assert_eq!(status, "429 Too Many Requests");
+    let quoted = compatible(
+        OPENROUTER,
+        "400 Bad Request",
+        r#"{"error":{"message":"quoted 429 Too Many Requests"}}"#,
+    );
+    let (status, error) = execution_failure(anyhow::Error::msg(quoted), false);
+    assert_eq!(status, "400 Bad Request");
+    assert!(!client_error_body(&error.to_string()).contains("429"));
+}
+
+#[test]
+fn token_counts_and_wait_hints_are_not_failover_status_codes() {
+    for n in [401, 402, 403, 413, 429, 4291, 9671] {
+        for payload in [
+            serde_json::json!({"error":{"code":402, "message":format!("Prompt tokens limit exceeded: 10213 > {n}. Check credits")}}),
+            serde_json::json!({"error":{"code":402, "metadata":{
+                "reason":"in_flight_budget_exhausted", "limit_source":"openrouter_in_flight_budget",
+                "headers":{"Retry-After":n.to_string()}
+            }}}),
+        ] {
+            let raw = compatible(OPENROUTER, "402 Payment Required", &payload.to_string());
+            let (status, error) = execution_failure(anyhow::Error::msg(raw), false);
+            let body = client_error_body(&error.to_string());
+            let reply = format!("turn failed ({status}): {body}");
+            assert!(
+                !jcode_provider_core::classify_failover_error_message(&reply).should_failover(),
+                "{reply}"
+            );
+            if n > 1000 {
+                assert!(body.contains(&n.to_string()), "{body}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lost_worker_is_not_a_retryable_transport_failure_or_a_login_failure() {
+    use jcode_provider_core::recovery::HOSTED_UNKNOWN;
+    for committed in [false, true] {
+        let lost = format!(
+            "{HOSTED_UNKNOWN} inference worker disconnected or silent: execution worker disconnected"
+        );
+        let (_, error) = execution_failure(anyhow::Error::msg(lost), committed);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+        assert_eq!(body.matches(HOSTED_UNKNOWN).count(), 1);
+        assert!(
+            body.contains("may have run") && !body.contains("/login"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn transport_errors_and_unrecognized_worker_failures_do_not_expose_keys() {
+    for detail in [
+        "upstream: Authorization: Bearer private-secret failed",
+        "Failed to send OpenAI-compatible chat request\n  endpoint: http://127.0.0.1:8080/v1/chat/completions?key=private-url\n  model: private-model\n  auth: private-auth\nLocal endpoint hint: private-hint",
+        &compatible(
+            NVIDIA,
+            "429 Too Many Requests",
+            r#"{"error":{"message":"private-user"}}"#,
+        ),
+    ] {
+        let body = client_error_body(detail);
+        assert!(!body.contains("private-"), "{body}");
+    }
+}

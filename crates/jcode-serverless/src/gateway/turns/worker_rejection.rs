@@ -1,0 +1,195 @@
+//! Existing reverse workers send the provider's HTTP error as a multiline
+//! diagnostic. Read the transport fields before whitespace folding, truncation
+//! or the legacy quota heuristic. Never act on a status quoted in the body.
+use jcode_provider_core::recovery::{error_envelope_stop, turn_stop};
+use serde_json::Value;
+
+const BAD_INPUT: &str = "400 Bad Request";
+const CONFLICT: &str = "409 Conflict";
+const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
+const INVALID_KEY: &str = "The model provider rejected your API key. Update the key for that provider with /login key or select a different login with /model.";
+const TOO_LARGE: &str = "The request is too large for this model. Try a shorter chat, remove large attachments, or select a model with more input capacity using /model.";
+const BALANCE: &str =
+    "The model provider declined the request. Check your provider balance and spending limits.";
+const SEND_FAILED: &str = "Failed to send OpenAI-compatible chat request\n  endpoint: ";
+const LOCAL_HINTS: [&str; 3] = [
+    "\nLocal endpoint hint:",
+    "\nOllama hint:",
+    "\nLM Studio hint:",
+];
+const GEMINI: &str = "Gemini streamGenerateContent failed: Gemini request streamGenerateContent failed (HTTP 400 Bad Request): ";
+
+/// Never infer a provider error from a status quoted in a transport failure,
+/// model name, or request payload. The prefixes are from released workers.
+fn envelope(detail: &str) -> Option<(&str, &str, &str)> {
+    if let Some(body) = detail.strip_prefix("OpenAI API error 401 Unauthorized: ") {
+        return Some(("openai", "401 Unauthorized", body));
+    }
+    if let Some(body) = detail.strip_prefix(GEMINI) {
+        return Some(("gemini", BAD_INPUT, body));
+    }
+    let rest = detail.strip_prefix("OpenAI-compatible chat request failed\n  endpoint: ")?;
+    let (endpoint, rest) = rest.split_once('\n')?;
+    let (_, rest) = rest.strip_prefix("  model: ")?.split_once('\n')?;
+    let (_, rest) = rest.strip_prefix("  auth: ")?.split_once('\n')?;
+    let (status, rest) = rest.strip_prefix("  status: ")?.split_once('\n')?;
+    let body = rest.strip_prefix("  response: ")?;
+    Some((endpoint, status, body))
+}
+
+/// Do not forward the URL (which may include credentials), auth label or
+/// raw HTTP payload of an unrecognized worker failure to any display sink.
+/// Use the actual transport code, not "429" in a URL, model or quoted error.
+pub(super) fn fallback(detail: &str) -> Option<(&'static str, String)> {
+    if detail.starts_with(SEND_FAILED) {
+        let reason = if LOCAL_HINTS.iter().any(|hint| detail.contains(hint)) {
+            "The device running the model could not reach its local endpoint. Check that the local server is running, the model is loaded and the base URL is correct."
+        } else {
+            "The device running the model could not send the request. Check the provider endpoint and network connection on that device."
+        };
+        return Some(("502 Bad Gateway", reason.into()));
+    }
+    let (_, status, _) = envelope(detail)?;
+    let code = status.split_once(' ')?.0.parse::<u16>().ok()?;
+    let http = match code {
+        429 => "429 Too Many Requests",
+        401..=403 => CONFLICT,
+        400 | 404 | 410 | 413 | 422 => BAD_INPUT,
+        _ => "502 Bad Gateway",
+    };
+    let reason = match code {
+        429 => "The model provider rate limited the request (HTTP 429). Check the provider's usage limits and reset time.".into(),
+        401 | 403 => "The model provider denied this request. Check your provider login and model permissions.".into(),
+        402 => BALANCE.into(),
+        413 => TOO_LARGE.into(),
+        400..=499 => format!("The model provider rejected the request (HTTP {code}). Check that the model accepts the supplied input and parameters."),
+        500..=599 => format!("The model provider returned HTTP {code}. Check the provider's service status."),
+        _ => return None,
+    };
+    Some((http, reason))
+}
+
+/// Only return fixed guidance and parsed numbers. The body can contain keys,
+/// account identifiers, request fragments, and misleading retry instructions.
+pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
+    let (endpoint, status, body) = envelope(detail)?;
+    // A hint follows the JSON. Do not search that hint (or nested previous
+    // errors) for a different status or billing reason.
+    let mut decoder = serde_json::Deserializer::from_str(body).into_iter::<Value>();
+    let response = decoder.next()?.ok()?;
+    // Preserve the strongest boundary, including Unicode-escaped causes and
+    // outer plain-text uncertainty, even if the rest of the diagnostic is malformed.
+    let stop = match error_envelope_stop(&response) {
+        Some(stop) => turn_stop(&format!("{} {detail}", stop.marker())),
+        None => turn_stop(detail),
+    };
+    if let Some(stop) = stop {
+        return Some(("502 Bad Gateway", stop.marker().into()));
+    }
+    let tail = &body[decoder.byte_offset()..];
+    if !tail.trim().is_empty()
+        && !tail.starts_with("\nHint:")
+        && !LOCAL_HINTS.iter().any(|prefix| tail.starts_with(prefix))
+    {
+        return None;
+    }
+    let error = &response["error"];
+    let code = error["code"].as_str();
+    let message = error["message"].as_str().unwrap_or_default();
+    if endpoint == "gemini" {
+        let invalid = error["details"]
+            .as_array()?
+            .iter()
+            .any(|d| d["reason"] == "API_KEY_INVALID");
+        return invalid.then(|| (CONFLICT, INVALID_KEY.into()));
+    }
+    // 400 stops deterministic input retries on older relays. A model login
+    // conflict is not a 401 on the tenant grant or a Jcode usage allowance.
+    match status {
+        "422 Unprocessable Entity" if message == "input rejected by content safety screening" => Some((
+            BAD_INPUT,
+            "The model provider rejected the input during content safety screening (HTTP 422). Review the message and included context against the provider's policy before sending again.".into(),
+        )),
+        "400 Bad Request" if response["detail"].as_str().is_some_and(|detail| {
+            detail.starts_with("Function id '") && detail.ends_with("': DEGRADED function cannot be invoked")
+        }) => Some((
+            BAD_INPUT,
+            "The selected model is temporarily unavailable at the provider. Wait for service to recover or choose an available model with /model.".into(),
+        )),
+        "400 Bad Request" if error["type"] == "exceed_context_size_error" || code == Some("context_length_exceeded") => Some((BAD_INPUT, TOO_LARGE.into())),
+        "413 Payload Too Large" => Some((BAD_INPUT, TOO_LARGE.into())),
+        "401 Unauthorized" if code == Some("invalid_api_key")
+            || (error["type"] == "authentication_error" && message.to_ascii_lowercase().starts_with("authentication fails, your api key")) => Some((CONFLICT, INVALID_KEY.into())),
+        "400 Bad Request" if message.starts_with("The provided messages contain images, but") => Some((
+            BAD_INPUT,
+            "This model cannot accept images. Start a chat without image attachments or choose an image-capable model with /model.".into(),
+        )),
+        "404 Not Found" if message.starts_with("Model ")
+            && message.contains(" not found: no model is currently loaded") => Some((
+            BAD_INPUT,
+            "No model is loaded at this endpoint. Load a model on the inference server, then run /refresh-model-list and select its exact ID with /model.".into(),
+        )),
+        "404 Not Found" if code == Some("model_not_found") || error["type"] == "not_found_error" && message.starts_with("model '") => Some((
+            BAD_INPUT,
+            "The model does not exist or this login cannot use it. Run /refresh-model-list and choose an available model with /model.".into(),
+        )),
+        "402 Payment Required" if endpoint == OPENROUTER && error["code"] == 402 => {
+            openrouter_limit(message, &error["metadata"])
+        }
+        "402 Payment Required" if error["type"] == "insufficient_balance_error" => Some((CONFLICT, BALANCE.into())),
+        "403 Forbidden" if error["type"] == "new_api_error" && message.starts_with("Not enough quota to pre-consume") => Some((CONFLICT, BALANCE.into())),
+        _ => None,
+    }
+}
+
+/// Released clients scan the entire display string for independent status
+/// numbers. Omit an optional quantity rather than accidentally failing over.
+fn safe_quantity(value: u32) -> bool {
+    !matches!(value, 401..=403 | 413 | 429)
+}
+
+fn openrouter_limit(message: &str, metadata: &Value) -> Option<(&'static str, String)> {
+    if let Some(counts) = message.strip_prefix("Prompt tokens limit exceeded: ") {
+        let (size, limit) = counts.split_once(" > ")?;
+        let size = size.parse::<u32>().ok()?;
+        let limit = limit
+            .split_once(". ")
+            .map_or(limit.trim_end_matches('.'), |(n, _)| n)
+            .parse::<u32>()
+            .ok()?;
+        if size <= limit {
+            return None;
+        }
+        let cause = if safe_quantity(size) && safe_quantity(limit) {
+            format!("{size} input tokens exceed the {limit} allowed for this request")
+        } else {
+            "the input exceeds the allowance for this request".to_owned()
+        };
+        return Some((
+            BAD_INPUT,
+            format!(
+                "OpenRouter rejected the prompt: {cause}. Try a shorter chat, reduce attachments, or choose a lower-cost model with /model."
+            ),
+        ));
+    }
+    if message.starts_with("This request requires more credits, or fewer max_tokens.") {
+        return Some((CONFLICT, "OpenRouter rejected the output reservation. Lower JCODE_OPENROUTER_MAX_TOKENS, check your provider credits, or choose a lower-cost model with /model.".into()));
+    }
+    match (metadata["reason"].as_str()?, metadata["limit_source"].as_str()?) {
+        ("weight_exceeds_budget", "openrouter_credits") => Some((
+            CONFLICT,
+            "OpenRouter cannot reserve the maximum cost of this request with the available credits. Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or choose a lower-cost model with /model.".into(),
+        )),
+        ("in_flight_budget_exhausted", "openrouter_in_flight_budget") => {
+            let mut reason = "Other requests are holding your OpenRouter credits. Wait for those requests to finish.".to_owned();
+            if let Some(seconds) = metadata["headers"]["Retry-After"].as_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|value| (1..=86400).contains(value) && safe_quantity(*value))
+            {
+                reason.push_str(&format!(" OpenRouter suggests waiting {seconds} seconds."));
+            }
+            Some((CONFLICT, reason))
+        }
+        _ => None,
+    }
+}
