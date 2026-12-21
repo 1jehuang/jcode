@@ -135,6 +135,13 @@ fn test_currency_dollars_respect_matching_fence_marker_and_length() {
 }
 
 #[test]
+fn test_currency_dollars_with_long_marker_run_inside_fence() {
+    let markers = "`".repeat(4096);
+    let input = format!("~~~text\n{markers} $35\n~~~");
+    assert_eq!(escape_currency_dollars(&input), input);
+}
+
+#[test]
 fn test_fence_closing_not_triggered_mid_line() {
     let md = "```\nvalue = `code` and then ``` in same line\n```";
     let rendered = lines_to_string(&render_markdown(md));

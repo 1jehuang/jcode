@@ -52,41 +52,48 @@ pub(crate) fn escape_currency_dollars(text: &str) -> String {
             continue;
         }
 
-        let marker_run = if matches!(c, '`' | '~') {
-            count_marker(&chars, i, c)
-        } else {
-            0
-        };
-        let maybe_fence = inline_code_len == 0 && marker_run >= 3;
-        if maybe_fence && at_line_start && leading_spaces <= 3 {
-            let run = marker_run;
-            let line_end = chars[i + run..]
-                .iter()
-                .position(|ch| *ch == '\n')
-                .map(|offset| i + run + offset)
-                .unwrap_or(len);
-            let trailing_is_blank = chars[i + run..line_end].iter().all(|ch| ch.is_whitespace());
-            let is_close = code_fence.is_some_and(|(marker, minimum)| {
-                marker == c && run >= minimum && trailing_is_blank
-            });
-            if code_fence.is_none() || is_close {
-                code_fence = if is_close { None } else { Some((c, run)) };
+        if let Some((marker, minimum)) = code_fence {
+            if at_line_start && leading_spaces <= 3 && c == marker {
+                let run = count_marker(&chars, i, marker);
+                if run >= minimum {
+                    let line_end = chars[i + run..]
+                        .iter()
+                        .position(|ch| *ch == '\n')
+                        .map(|offset| i + run + offset)
+                        .unwrap_or(len);
+                    let trailing_is_blank =
+                        chars[i + run..line_end].iter().all(|ch| ch.is_whitespace());
+                    if trailing_is_blank {
+                        code_fence = None;
+                    }
+                }
+                for _ in 0..run {
+                    out.push(c);
+                }
+                i += run;
+                at_line_start = false;
+                leading_spaces = 0;
+                continue;
             }
-            for _ in 0..run {
-                out.push(c);
-            }
-            i += run;
-            at_line_start = false;
-            leading_spaces = 0;
-            continue;
-        }
-
-        if code_fence.is_some() {
             out.push(c);
             i += 1;
             at_line_start = false;
             leading_spaces = 0;
             continue;
+        }
+
+        if inline_code_len == 0 && at_line_start && leading_spaces <= 3 && matches!(c, '`' | '~') {
+            let run = count_marker(&chars, i, c);
+            if run >= 3 {
+                code_fence = Some((c, run));
+                for _ in 0..run {
+                    out.push(c);
+                }
+                i += run;
+                at_line_start = false;
+                leading_spaces = 0;
+                continue;
+            }
         }
 
         if c == '`' {
