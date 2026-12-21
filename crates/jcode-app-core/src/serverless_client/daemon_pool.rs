@@ -81,6 +81,9 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
     field(runtime.as_os_str().as_encoded_bytes());
     field(home.as_os_str().as_encoded_bytes());
     field(provider.as_bytes());
+    // Even a launch without flags may acquire a session/SDK ceiling later.
+    // Let existing clients drain, but never reuse a scope-unaware daemon.
+    field(jcode_serverless::gateway::CAP_TOOL_SCOPE_V1.as_bytes());
     for key in [
         SERVERLESS_URL_ENV,
         SERVERLESS_TENANT_ENV,
@@ -120,6 +123,7 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
         "JCODE_DISABLED_TOOLS",
         "JCODE_DISABLE_BASE_TOOLS",
         "JCODE_TOOL_PROFILE",
+        "JCODE_CODEMODE",
         "JCODE_MCP_TOOLS",
         "JCODE_MCP_TOOLS_TOKEN_THRESHOLD",
         "JCODE_EXEC_WORKER",
@@ -277,6 +281,23 @@ mod tests {
             let _changed = Env::set(key, value);
             assert_ne!(pool_path("auto")?, socket, "{key}");
             assert!(launch_provider(&socket).is_err(), "{key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn codemode_policy_is_not_inherited_from_an_existing_relay() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for provider in ["anthropic", "worker"] {
+            let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
+            let _enabled = Env::set("JCODE_CODEMODE", "1");
+            let full = pool_path("auto")?;
+            let _disabled = Env::set("JCODE_CODEMODE", "0");
+            let limited = pool_path("auto")?;
+            assert_ne!(full, limited);
+            let _grant = Env::set(SERVERLESS_GRANT_ENV, "new-grant");
+            assert_eq!(limited, pool_path("auto")?);
         }
         Ok(())
     }

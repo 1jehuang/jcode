@@ -477,6 +477,9 @@ async fn standalone_turn_cannot_resume_even_on_a_valid_token() {
 
 #[tokio::test]
 async fn native_turn_reattaches_across_json_and_sse_handoffs() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _policy =
+        crate::tool::register_session_tool_policy("rolling_session", None, Default::default());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = ServerlessGatewayProvider {
         inference: None,

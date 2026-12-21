@@ -927,7 +927,22 @@ mod tests {
 
     #[tokio::test]
     async fn provider_reattaches_after_preflight_disconnect_before_only_turn() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        for scoped in [false, true] {
+            let _policy = crate::tool::register_session_tool_policy(
+                "mobile_session",
+                scoped.then(|| ["read".to_owned()].into()),
+                Default::default(),
+            );
+            tokio::time::timeout(Duration::from_secs(15), check_preflight_reattach(scoped))
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn check_preflight_reattach(scoped: bool) {
         use futures::StreamExt;
+        use tokio::io::AsyncReadExt;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
         let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
@@ -969,7 +984,11 @@ mod tests {
             .await
             .unwrap();
             drop(check);
-            let body = r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#;
+            let body = if scoped {
+                r#"{"capabilities":["turn_context.v1","turns.cancel.v1","tool_scope.v1"]}"#
+            } else {
+                r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#
+            };
             health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut worker = BufReader::new(stream);
@@ -981,10 +1000,24 @@ mod tests {
             worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut turn = BufReader::new(stream);
-            assert!(
-                headers(&mut turn)
-                    .await
-                    .starts_with("POST /v1/sessions/mobile_session/turn ")
+            let head = headers(&mut turn).await;
+            let path = if scoped { "scoped-turn" } else { "turn" };
+            assert!(head.starts_with(&format!("POST /v1/sessions/mobile_session/{path} ")));
+            let len = head
+                .lines()
+                .find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            let mut body = vec![0; len];
+            turn.read_exact(&mut body).await.unwrap();
+            let request: jcode_serverless::gateway::TurnRequest =
+                serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                request.tool_scope().cloned(),
+                scoped.then(|| jcode_serverless::gateway::ToolScope::Only(vec!["read".to_owned()]))
             );
             let body = r#"{"response":"remote agent response"}"#;
             turn.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
