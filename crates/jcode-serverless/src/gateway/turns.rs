@@ -261,11 +261,27 @@ pub(super) async fn resume_checkpoint(
     executor: &TurnExecutor,
     admission: Option<&TurnAdmission>,
     metrics: &StdMutex<GatewayMetrics>,
-) -> Result<super::session_usage::CompletedTurn> {
+) -> Result<()> {
     validate_checkpoint(&ctx, &checkpoint)?;
     anyhow::ensure!(checkpoint.can_dispatch(), "checkpoint not safe to dispatch");
     let lease =
         handoff::Lease::acquire(&ctx, &checkpoint.session_id)?.context("session already owned")?;
+    let turn = resume_under_lease(ctx, checkpoint, executor, admission, metrics, &lease).await?;
+    // Do not hand a stale, unlocked read-modify-write back to the boot task.
+    let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+    m.session_usage.refresh(&turn.tenant, &turn.session);
+    m.session_usage.record(turn);
+    Ok(())
+}
+
+async fn resume_under_lease(
+    ctx: TenantContext,
+    checkpoint: TurnCheckpoint,
+    executor: &TurnExecutor,
+    admission: Option<&TurnAdmission>,
+    metrics: &StdMutex<GatewayMetrics>,
+    lease: &handoff::Lease,
+) -> Result<super::session_usage::CompletedTurn> {
     // Inventory is a snapshot. A new submission may have replaced it before
     // this task got the lease, including an identical prompt in the same second.
     let saved: TurnCheckpoint = serde_json::from_slice(&ctx.store().read_scoped(format!(
@@ -380,11 +396,37 @@ async fn execute_turn(
 
 /// Save only the client-facing summary, and only after the response was written.
 pub(super) struct TurnErrorSink<'a> {
-    pub(super) tenant: &'a str,
-    pub(super) session: &'a str,
-    pub(super) metrics: &'a StdMutex<GatewayMetrics>,
+    ctx: &'a TenantContext,
+    session: &'a str,
+    metrics: &'a StdMutex<GatewayMetrics>,
+    lease: Option<&'a handoff::Lease>,
 }
-impl TurnErrorSink<'_> {
+impl<'a> TurnErrorSink<'a> {
+    pub(super) fn new(
+        ctx: &'a TenantContext,
+        session: &'a str,
+        metrics: &'a StdMutex<GatewayMetrics>,
+    ) -> Self {
+        Self {
+            ctx,
+            session,
+            metrics,
+            lease: None,
+        }
+    }
+
+    fn under_lease(self, lease: &'a handoff::Lease) -> Self {
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_usage
+            .refresh(self.ctx.tenant_id().as_key(), self.session);
+        Self {
+            lease: Some(lease),
+            ..self
+        }
+    }
+
     pub(super) async fn plain(
         &self,
         stream: &mut TcpStream,
@@ -407,11 +449,25 @@ impl TurnErrorSink<'_> {
         Ok(())
     }
     pub(super) fn record(&self, status: &str, summary: &str) {
-        self.metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .session_usage
-            .served_error(self.tenant, self.session, status, summary);
+        let tenant = self.ctx.tenant_id().as_key();
+        let mut m = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        // A validation or rate-limit rejection can arrive at a different
+        // gateway during a live turn. Never overwrite its owner's record or
+        // allocate a lock file for an arbitrary rejected session ID.
+        let _temporary = if self.lease.is_none() {
+            if !m.session_usage.tracked(tenant, self.session) {
+                return;
+            }
+            let Ok(Some(lease)) = handoff::Lease::acquire(self.ctx, self.session) else {
+                return;
+            };
+            m.session_usage.refresh(tenant, self.session);
+            Some(lease)
+        } else {
+            None
+        };
+        m.session_usage
+            .served_error(tenant, self.session, status, summary);
     }
 }
 
@@ -441,11 +497,7 @@ pub(super) async fn handle_live_turn(
     sandbox: Option<SandboxAuth<'_>>,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
-    let errors = TurnErrorSink {
-        tenant: ctx.tenant_id().as_key(),
-        session: session_id,
-        metrics: &metrics,
-    };
+    let errors = TurnErrorSink::new(ctx, session_id, &metrics);
     let Ok(mut req) = serde_json::from_slice::<TurnRequest>(body) else {
         return errors
             .plain(stream, "400 Bad Request", "invalid turn json")
@@ -551,6 +603,9 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
+    // The other generation may have recorded the initial submission after
+    // we started. Refresh before even a rejected receipt can write an error.
+    let errors = errors.under_lease(&lease);
     let resume = migration
         .resume
         .as_deref()

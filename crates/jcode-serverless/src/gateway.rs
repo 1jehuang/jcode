@@ -452,7 +452,7 @@ impl ServerlessGateway {
                         }
                     };
                     let _turn = idle.track(ctx.tenant_id().as_key(), &cp.session_id, true);
-                    match turns::resume_checkpoint(
+                    if let Err(error) = turns::resume_checkpoint(
                         ctx,
                         cp,
                         &executor,
@@ -461,14 +461,9 @@ impl ServerlessGateway {
                     )
                     .await
                     {
-                        Ok(turn) => recovery_metrics
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .session_usage
-                            .record(turn),
-                        Err(error) => crate::gateway::oplog::log(format!(
+                        crate::gateway::oplog::log(format!(
                             "gateway checkpoint recovery failed: {error:#}"
-                        )),
+                        ));
                     }
                 }
             });
@@ -1570,11 +1565,7 @@ async fn handle_request(
                 )
                 .await;
             }
-            let errors = turns::TurnErrorSink {
-                tenant: ctx.tenant_id().as_key(),
-                session: session_id,
-                metrics: &metrics,
-            };
+            let errors = turns::TurnErrorSink::new(&ctx, session_id, &metrics);
             if let Err(missing) =
                 check_capabilities(capabilities_header.as_deref(), &[CAP_TURNS_V1])
             {

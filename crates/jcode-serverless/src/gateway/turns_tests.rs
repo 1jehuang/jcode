@@ -196,22 +196,54 @@ async fn recovery_refuses_to_overwrite_a_corrupt_transcript_or_execute_again() {
     );
 }
 
+#[test]
+fn rolling_preflight_error_tracks_only_a_known_session_without_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let metrics = recovery_metrics(root.path());
+    let errors = TurnErrorSink::new(&ctx, "session", &metrics);
+    errors.record("429 Too Many Requests", "rejected");
+    assert!(
+        !ctx.store()
+            .resolve("handoffs/session.lock")
+            .unwrap()
+            .exists()
+    );
+    assert!(!root.path().join("gateway-session-usage").exists());
+    let mut owner = super::super::session_usage::UsageRecords::load(root.path());
+    owner.submitted("test-tenant", "session", "original", None, None, None);
+    errors.record("429 Too Many Requests", "rejected");
+    let rows = metrics.lock().unwrap().session_usage.snapshot(true);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].last_error.as_ref().unwrap().message,
+        "429: rejected"
+    );
+    assert_eq!(rows[0].prompt_count, Some(1));
+    assert_eq!(rows[0].last_prompt.as_deref(), Some("original"));
+    assert!(
+        metrics.lock().unwrap().session_usage.snapshot(false)[0]
+            .last_error
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn recovery_clears_checkpoint_only_after_appending_the_result() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
+    let metrics = recovery_metrics(root.path());
     let cp = checkpoint();
     store_checkpoint(&ctx, &cp).unwrap();
+    let mut owner = super::super::session_usage::UsageRecords::load(root.path());
+    owner.submitted("test-tenant", "session", &cp.prompt, None, None, None);
     let executor = successful_executor(Arc::new(AtomicUsize::new(0)));
-    resume_checkpoint(
-        ctx.clone(),
-        cp,
-        &executor,
-        None,
-        &recovery_metrics(root.path()),
-    )
-    .await
-    .unwrap();
+    resume_checkpoint(ctx.clone(), cp, &executor, None, &metrics)
+        .await
+        .unwrap();
+    let rows = metrics.lock().unwrap().session_usage.snapshot(true);
+    assert_eq!(rows[0].prompt_count, Some(1));
+    assert_eq!(rows[0].provider.as_deref(), Some("anthropic"));
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     let saved = load_transcript(&ctx, "session").unwrap();
     assert_eq!(saved.turns.len(), 1);
