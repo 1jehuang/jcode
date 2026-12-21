@@ -152,6 +152,11 @@ class BraceScanner:
                 self.in_string = True
                 index += 1
                 continue
+            if char == "b" and line[index + 1 : index + 2] == '"':
+                # A plain byte string follows the same escape rules as `"`.
+                self.in_string = True
+                index += 2
+                continue
             if char in ("r", "b"):
                 probe = index + 1
                 if char == "b" and line[probe : probe + 1] == "r":
@@ -160,6 +165,7 @@ class BraceScanner:
                 while line[probe + hashes : probe + hashes + 1] == "#":
                     hashes += 1
                 if line[probe + hashes : probe + hashes + 1] == '"':
+                    # Only `r".."`, `r#".."#`, `br".."` and `br#".."#` are raw.
                     self.raw_hashes = hashes
                     index = probe + hashes + 1
                     continue

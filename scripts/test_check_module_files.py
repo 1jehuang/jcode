@@ -127,6 +127,22 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_byte_strings_follow_escape_rules_not_raw_string_rules(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": (
+                    "mod tests {\n"
+                    '    const BYTES: &[u8] = b"\\"}";\n'
+                    "    const BYTE: u8 = b'}' ;\n"
+                    "    mod rotation;\n"
+                    "}\n"
+                ),
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
 
 if __name__ == "__main__":
     unittest.main()
