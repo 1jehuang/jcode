@@ -83,6 +83,50 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_same_named_file_outside_the_inline_module_does_not_hide_a_missing_one(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/rotation.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod rotation; has no file", output)
+
+    def test_char_literal_and_block_comment_braces_do_not_drop_the_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": (
+                    "mod tests {\n"
+                    "    const CLOSE: char = '}';\n"
+                    "    const OPEN: char = '{';\n"
+                    "    /* } */\n"
+                    "    mod rotation;\n"
+                    "}\n"
+                ),
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_lifetimes_and_raw_strings_do_not_disturb_scope_tracking(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": (
+                    "mod tests {\n"
+                    '    const RAW: &str = r#"}"#;\n'
+                    "    fn borrow<'a>(value: &'a str) -> &'a str { value }\n"
+                    "    mod rotation;\n"
+                    "}\n"
+                ),
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
 
 if __name__ == "__main__":
     unittest.main()
