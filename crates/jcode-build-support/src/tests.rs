@@ -407,6 +407,42 @@ fn manifest_updates_serialize_and_preserve_concurrent_writes() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn manifest_update_recovers_stale_lock_with_abandoned_claim() {
+    use std::time::{Duration, SystemTime};
+    with_temp_jcode_home(|| {
+        let mut manifest = BuildManifest::default();
+        manifest.canary = Some("canary-1".to_string());
+        manifest.save().expect("save manifest");
+        let lock = manifest_path()
+            .expect("manifest path")
+            .with_file_name("manifest.json.lock");
+        let claim = lock.join("reclaim");
+        std::fs::create_dir_all(&claim).expect("create abandoned claim");
+        let stale = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::open(&claim)
+            .expect("open claim")
+            .set_modified(stale)
+            .expect("age claim");
+        std::fs::File::open(&lock)
+            .expect("open lock")
+            .set_modified(stale)
+            .expect("age lock");
+
+        BuildManifest::update(|manifest| {
+            manifest.stable = Some("0.23.0".to_string());
+            Ok(())
+        })
+        .expect("recover stale lock");
+
+        assert!(!lock.exists());
+        let manifest = BuildManifest::load().expect("load manifest");
+        assert_eq!(manifest.stable.as_deref(), Some("0.23.0"));
+        assert_eq!(manifest.canary.as_deref(), Some("canary-1"));
+    });
+}
+
 #[test]
 fn explicit_promotion_pins_installed_version_without_moving_client_channels() {
     with_temp_jcode_home(|| {

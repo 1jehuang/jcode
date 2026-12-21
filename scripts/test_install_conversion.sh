@@ -312,8 +312,8 @@ JCODE_INSTALL_DIR="$tmp/install-manifest" \
 JCODE_SKIP_SERVER_RELOAD=1 \
 JCODE_NO_TELEMETRY=1 \
 bash "$repo_dir/scripts/install.sh" >/dev/null
-test ! -e "$manifest_home/.jcode/builds/manifest.json.lock"
 if command -v jq >/dev/null 2>&1; then
+  test ! -e "$manifest_home/.jcode/builds/manifest.json.lock"
   test "$(jq -r '.stable' "$manifest_home/.jcode/builds/manifest.json")" = "1.2.3"
   test "$(jq -r '.canary' "$manifest_home/.jcode/builds/manifest.json")" = "canary-1"
 fi

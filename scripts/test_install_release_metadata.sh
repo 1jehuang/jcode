@@ -48,8 +48,8 @@ touch -t 202001010000 "$tmp/home/.jcode/builds/manifest.json.lock"
 TEST_DIRTY=1 run_install >/dev/null
 test -x "$tmp/home/.jcode/builds/versions/abc123def-dirty/jcode"
 test "$(cat "$tmp/home/.jcode/builds/current-version")" = abc123def-dirty
-test ! -e "$tmp/home/.jcode/builds/manifest.json.lock"
 if [ -x "$fake_bin/jq" ]; then
+  test ! -e "$tmp/home/.jcode/builds/manifest.json.lock"
   test "$("$fake_bin/jq" -r '.stable' "$tmp/home/.jcode/builds/manifest.json")" = "abc123def-dirty"
   test "$("$fake_bin/jq" -r '.canary' "$tmp/home/.jcode/builds/manifest.json")" = "canary-1"
 fi

@@ -84,6 +84,66 @@ struct ManifestLock {
     path: PathBuf,
 }
 
+fn manifest_lock_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Some((metadata.dev(), metadata.ino()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return Some((0, metadata.creation_time()));
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = metadata;
+        Some((0, 0))
+    }
+}
+
+/// Reclaim a stale directory lock without deleting a replacement lock another
+/// writer acquired after this process observed the stale timestamp.
+fn recover_stale_manifest_lock(path: &Path) {
+    let claim = path.join("reclaim");
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    let Some(identity) = manifest_lock_identity(&metadata) else {
+        return;
+    };
+    match std::fs::create_dir(&claim) {
+        Ok(()) => {
+            let current = std::fs::metadata(path)
+                .ok()
+                .and_then(|metadata| manifest_lock_identity(&metadata));
+            if current == Some(identity) {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_dir(&claim);
+            }
+            return;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return,
+    }
+    let claim_stale = std::fs::metadata(&claim)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(10));
+    if claim_stale && std::fs::remove_dir(&claim).is_ok() && std::fs::create_dir(&claim).is_ok() {
+        let current = std::fs::metadata(path)
+            .ok()
+            .and_then(|metadata| manifest_lock_identity(&metadata));
+        if current == Some(identity) {
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            let _ = std::fs::remove_dir(&claim);
+        }
+    }
+}
+
 impl ManifestLock {
     fn acquire() -> Result<Self> {
         let path = manifest_path()?.with_file_name("manifest.json.lock");
@@ -98,8 +158,7 @@ impl ManifestLock {
                             .elapsed()
                             .is_ok_and(|age| age > std::time::Duration::from_secs(10))
                     {
-                        let _ = std::fs::remove_dir(&path);
-                        continue;
+                        recover_stale_manifest_lock(&path);
                     }
                     if std::time::Instant::now() >= deadline {
                         anyhow::bail!(

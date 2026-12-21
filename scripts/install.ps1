@@ -562,6 +562,39 @@ function Install-JcodeLauncher {
 
 # Keep an existing builds/manifest.json's stable field aligned with the channel
 # marker. Fresh installs without a manifest are left untouched.
+function Get-JcodeManifestLockIdentity([string]$LockPath) {
+    $item = Get-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $null }
+    return $item.CreationTimeUtc.Ticks
+}
+
+function Remove-JcodeStaleManifestLock([string]$LockPath) {
+    $claimPath = Join-Path $LockPath 'reclaim'
+    $lockIdentity = Get-JcodeManifestLockIdentity $LockPath
+    if (-not $lockIdentity) { return }
+    $claimed = $false
+    try {
+        New-Item -ItemType Directory -Path $claimPath -ErrorAction Stop | Out-Null
+        $claimed = $true
+    } catch {
+        $claim = Get-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue
+        if ($claim -and ((Get-Date).ToUniversalTime() - $claim.LastWriteTimeUtc).TotalSeconds -ge 10) {
+            Remove-Item -LiteralPath $claimPath -Recurse -Force -ErrorAction SilentlyContinue
+            try {
+                New-Item -ItemType Directory -Path $claimPath -ErrorAction Stop | Out-Null
+                $claimed = $true
+            } catch {}
+        }
+    }
+    if (-not $claimed) { return }
+    $currentIdentity = Get-JcodeManifestLockIdentity $LockPath
+    if ($currentIdentity -eq $lockIdentity) {
+        Remove-Item -LiteralPath $LockPath -Recurse -Force -ErrorAction SilentlyContinue
+    } else {
+        Remove-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Sync-JcodeManifestStable([string]$BuildsDir, [string]$VersionNum) {
     $manifestPath = Join-Path $BuildsDir "manifest.json"
     if (-not (Test-Path -LiteralPath $manifestPath)) { return }
@@ -575,8 +608,7 @@ function Sync-JcodeManifestStable([string]$BuildsDir, [string]$VersionNum) {
         } catch {
             $lock = Get-Item -LiteralPath $lockPath -ErrorAction SilentlyContinue
             if ($lock -and ((Get-Date).ToUniversalTime() - $lock.LastWriteTimeUtc).TotalSeconds -ge 10) {
-                Remove-Item -LiteralPath $lockPath -Recurse -Force -ErrorAction SilentlyContinue
-                continue
+                Remove-JcodeStaleManifestLock $lockPath
             }
             Start-Sleep -Milliseconds 50
         }

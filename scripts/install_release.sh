@@ -20,6 +20,48 @@ trap 'exit 143' TERM
 
 # Keep an existing builds/manifest.json aligned with the stable marker. Fresh
 # installs without a manifest are left untouched, and missing jq is a no-op.
+manifest_lock_mtime() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true
+}
+manifest_lock_identity() {
+  stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null || true
+}
+manifest_lock_is_stale() {
+  local mtime
+  mtime="$(manifest_lock_mtime "$1")"
+  [ -n "$mtime" ] && [ "$(( $(date +%s) - mtime ))" -ge 10 ]
+}
+# Reclaim a stale directory lock without ever deleting a replacement lock that
+# another writer acquired after this process observed the stale timestamp.
+recover_stale_manifest_lock() {
+  local lock_path="$1"
+  local claim_path="$lock_path/reclaim"
+  local lock_identity current_identity claim_mtime
+  lock_identity="$(manifest_lock_identity "$lock_path")"
+  [ -n "$lock_identity" ] || return 0
+  if mkdir "$claim_path" 2>/dev/null; then
+    current_identity="$(manifest_lock_identity "$lock_path")"
+    if [ "$current_identity" = "$lock_identity" ]; then
+      rm -rf "$lock_path" 2>/dev/null || true
+    else
+      rmdir "$claim_path" 2>/dev/null || true
+    fi
+    return 0
+  fi
+  claim_mtime="$(manifest_lock_mtime "$claim_path")"
+  if [ -n "$claim_mtime" ] && [ "$(( $(date +%s) - claim_mtime ))" -ge 10 ] \
+    && rmdir "$claim_path" 2>/dev/null; then
+    if mkdir "$claim_path" 2>/dev/null; then
+      current_identity="$(manifest_lock_identity "$lock_path")"
+      if [ "$current_identity" = "$lock_identity" ]; then
+        rm -rf "$lock_path" 2>/dev/null || true
+      else
+        rmdir "$claim_path" 2>/dev/null || true
+      fi
+    fi
+  fi
+  return 0
+}
 sync_manifest_stable() {
   local manifest="$builds_dir/manifest.json"
   [ -f "$manifest" ] || return 0
@@ -29,13 +71,8 @@ sync_manifest_stable() {
   local lock_attempts=0
   while ! mkdir "$manifest_lock" 2>/dev/null; do
     lock_attempts=$((lock_attempts + 1))
-    if [ -d "$manifest_lock" ]; then
-      local lock_mtime
-      lock_mtime="$(stat -c %Y "$manifest_lock" 2>/dev/null || stat -f %m "$manifest_lock" 2>/dev/null || true)"
-      if [ -n "$lock_mtime" ] && [ "$(( $(date +%s) - lock_mtime ))" -ge 10 ]; then
-        rmdir "$manifest_lock" 2>/dev/null || true
-        continue
-      fi
+    if manifest_lock_is_stale "$manifest_lock"; then
+      recover_stale_manifest_lock "$manifest_lock"
     fi
     [ "$lock_attempts" -ge 100 ] && return 0
     sleep 0.05 2>/dev/null || sleep 1
