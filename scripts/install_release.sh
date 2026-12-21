@@ -15,12 +15,20 @@ sync_manifest_stable() {
   local manifest="$builds_dir/manifest.json"
   [ -f "$manifest" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
+  local manifest_lock="$manifest.lock"
+  local lock_attempts=0
+  while ! mkdir "$manifest_lock" 2>/dev/null; do
+    lock_attempts=$((lock_attempts + 1))
+    [ "$lock_attempts" -ge 100 ] && return 0
+    sleep 0.05 2>/dev/null || sleep 1
+  done
   local tmp="$manifest.tmp.$$"
   if jq --arg stable "$1" '.stable = $stable' "$manifest" > "$tmp" 2>/dev/null; then
     mv -f "$tmp" "$manifest" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
   else
     rm -f "$tmp" 2>/dev/null || true
   fi
+  rmdir "$manifest_lock" 2>/dev/null || true
   return 0
 }
 

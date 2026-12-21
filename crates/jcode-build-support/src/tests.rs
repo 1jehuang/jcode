@@ -367,6 +367,47 @@ fn update_stable_symlink_does_not_create_manifest_when_missing() {
 }
 
 #[test]
+fn manifest_updates_serialize_and_preserve_concurrent_writes() {
+    with_temp_jcode_home(|| {
+        let mut manifest = BuildManifest::default();
+        manifest.canary = Some("canary-1".to_string());
+        manifest.save().expect("save manifest");
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            BuildManifest::update(|manifest| {
+                manifest.stable = Some("0.22.0".to_string());
+                entered_tx.send(()).expect("signal writer entered update");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                manifest.pending_activation = Some(PendingActivation {
+                    session_id: "session-a".to_string(),
+                    new_version: "0.23.0".to_string(),
+                    previous_current_version: None,
+                    previous_shared_server_version: None,
+                    source_fingerprint: None,
+                    requested_at: Utc::now(),
+                });
+                Ok(())
+            })
+            .expect("first update");
+        });
+        entered_rx.recv().expect("wait for first update");
+        BuildManifest::update(|manifest| {
+            manifest.canary_status = Some(CanaryStatus::Testing);
+            Ok(())
+        })
+        .expect("second update");
+        writer.join().expect("join first update");
+
+        let manifest = BuildManifest::load().expect("load manifest");
+        assert_eq!(manifest.stable.as_deref(), Some("0.22.0"));
+        assert_eq!(manifest.canary.as_deref(), Some("canary-1"));
+        assert_eq!(manifest.canary_status, Some(CanaryStatus::Testing));
+        assert!(manifest.pending_activation.is_some());
+    });
+}
+
+#[test]
 fn explicit_promotion_pins_installed_version_without_moving_client_channels() {
     with_temp_jcode_home(|| {
         let stable = "0.22.0";

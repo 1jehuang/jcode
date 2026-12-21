@@ -318,8 +318,12 @@ impl SelfDevTool {
                             &repo_dir,
                             &source_after_build,
                         )?;
-                        let mut manifest = build::BuildManifest::load()?;
-                        manifest.add_to_history(build::current_build_info(&repo_dir)?)?;
+                        let info = build::current_build_info(&repo_dir)?;
+                        build::BuildManifest::update(|manifest| {
+                            manifest.history.insert(0, info);
+                            manifest.history.truncate(20);
+                            Ok(())
+                        })?;
                         let mut request = BuildRequest::load(&request_id)?.ok_or_else(|| {
                             anyhow::anyhow!("Missing queued build request {}", request_id)
                         })?;

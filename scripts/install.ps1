@@ -565,8 +565,21 @@ function Install-JcodeLauncher {
 function Sync-JcodeManifestStable([string]$BuildsDir, [string]$VersionNum) {
     $manifestPath = Join-Path $BuildsDir "manifest.json"
     if (-not (Test-Path -LiteralPath $manifestPath)) { return }
+    $lockPath = "$manifestPath.lock"
+    $lockAcquired = $false
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        try {
+            New-Item -ItemType Directory -Path $lockPath -ErrorAction Stop | Out-Null
+            $lockAcquired = $true
+            break
+        } catch {
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    if (-not $lockAcquired) { return }
     $tmpPath = $null
     try {
+        if (-not (Test-Path -LiteralPath $manifestPath)) { return }
         $raw = [System.IO.File]::ReadAllText($manifestPath)
         $pattern = '("stable"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|null)'
         if ($raw -notmatch $pattern) { return }
@@ -581,6 +594,8 @@ function Sync-JcodeManifestStable([string]$BuildsDir, [string]$VersionNum) {
         if ($tmpPath -and (Test-Path -LiteralPath $tmpPath)) {
             Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
         }
+    } finally {
+        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
     }
 }
 
