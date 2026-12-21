@@ -150,7 +150,7 @@ async fn bounded_json(mut response: reqwest::Response) -> Option<serde_json::Val
     serde_json::from_slice(&bytes).ok()
 }
 
-async fn primary_slots(ctx: &TenantContext) -> Option<Vec<String>> {
+async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Option<serde_json::Value> {
     let CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
         return None;
     };
@@ -161,14 +161,19 @@ async fn primary_slots(ctx: &TenantContext) -> Option<Vec<String>> {
         .timeout(Duration::from_secs(5))
         .build()
         .ok()?
-        .get(format!("http://{host}/v1/vault/providers"))
+        .get(format!("http://{host}/v1/vault/{resource}"))
         .header(GRANT_HEADER, grant.expose())
         .send()
         .await
-        .ok()?
-        .error_for_status()
         .ok()?;
-    let value = bounded_json(response).await?;
+    if response.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    bounded_json(response).await
+}
+
+async fn primary_slots(ctx: &TenantContext) -> Option<Vec<String>> {
+    let value = vault_metadata(ctx, "providers").await?;
     Some(
         value["providers"]
             .as_array()?
@@ -178,6 +183,84 @@ async fn primary_slots(ctx: &TenantContext) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+// The phone's discovery grant is not a model selection. Choose only the
+// provider for a blank chat, before any prompt exists. Never fetch a login,
+// infer pool membership from storage, or turn a named slot into a default.
+fn initial_provider(snapshot: serde_json::Value, now_ms: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Snapshot {
+        routing_revision: u64,
+        routing: jcode_provider_core::VaultRoutingManifest,
+    }
+    // The shared manifest has defaults for legacy uploads. Do not infer a
+    // supported version when a read-only proxy response omits it.
+    snapshot["routing"]["version"].as_u64()?;
+    let Snapshot {
+        routing_revision,
+        routing,
+    } = serde_json::from_value(snapshot).ok()?;
+    if routing_revision == 0 || crate::auth_proxy::validate_routes(&routing).is_err() {
+        return None;
+    }
+    // Only a primary slot can back a mobile grant. When it participates in
+    // automatic routing, the executor can serve a ready sibling in its pool
+    // even while that primary is cooling down. Never select the sibling by ID.
+    let providers: HashSet<_> = routing
+        .routes
+        .iter()
+        .filter(|route| {
+            route.slot == route.provider
+                && route.auto_switch
+                && matches!(route.provider.as_str(), "anthropic" | "openai")
+                && account_oauth_mode(&route.provider, &route.account_key).is_ok()
+        })
+        .map(|route| route.provider.as_str())
+        .collect();
+    routing
+        .ordered_failover_routes(now_ms)
+        .into_iter()
+        .find(|route| {
+            providers.contains(route.provider.as_str())
+                && account_oauth_mode(&route.provider, &route.account_key).is_ok()
+        })
+        .map(|route| route.provider.clone())
+}
+
+#[test]
+fn blank_chats_only_consider_eligible_mobile_defaults() {
+    use serde_json::json;
+    let mut snapshot = json!({"routing_revision":7, "routing":{
+        "version":1, "failover_enabled":true, "routes":[
+            {"provider":"worker", "slot":"worker", "account_key":"worker", "auto_switch":true},
+            {"provider":"openai", "slot":"openai#2", "account_key":"openai:other", "auto_switch":true},
+            {"provider":"openai", "slot":"openai", "account_key":"openai-api", "auto_switch":false},
+            {"provider":"anthropic", "slot":"anthropic", "account_key":"claude:plan", "auto_switch":true,
+             "priority":2, "known_exhausted":true, "quota_reset_unix_ms":100, "unavailable_until_unix_ms":200}
+        ]
+    }});
+    assert_eq!(initial_provider(snapshot.clone(), 150), None);
+    assert_eq!(
+        initial_provider(snapshot.clone(), 200).as_deref(),
+        Some("anthropic")
+    );
+    snapshot["routing"]["routes"][2]["known_exhausted"] = true.into();
+    snapshot["routing"]["routes"][2]["auto_switch"] = true.into();
+    assert_eq!(
+        initial_provider(snapshot.clone(), 200).as_deref(),
+        Some("openai")
+    );
+    snapshot["routing"]["failover_enabled"] = false.into();
+    assert_eq!(initial_provider(snapshot.clone(), 200), None);
+    snapshot["routing"]["failover_enabled"] = true.into();
+    for version in [json!(null), json!(2)] {
+        snapshot["routing"]["version"] = version;
+        assert_eq!(initial_provider(snapshot.clone(), 200), None);
+    }
+    snapshot["routing"]["version"] = 1.into();
+    snapshot["routing"]["routes"][1]["slot"] = "openai".into();
+    assert_eq!(initial_provider(snapshot, 200), None);
 }
 
 pub(super) async fn handle(
@@ -244,8 +327,17 @@ pub(super) async fn handle(
             .unwrap_or_else(|e| e.into_inner())
             .cancellations
             .clone();
+        // Save and report the same provider. Mobile exchanges a matching
+        // tenant grant before submission. Older proxies keep the old default.
+        let provider = if matches!(input, ApiRequest::CreateSession { .. }) {
+            vault_metadata(ctx, "routing")
+                .await
+                .and_then(|snapshot| initial_provider(snapshot, now_unix_s().saturating_mul(1000)))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| provider.to_owned());
         let ctx = ctx.clone();
-        let provider = provider.to_owned();
         let result = tokio::task::spawn_blocking(move || {
             let routes = if slots.is_empty() {
                 vec![]

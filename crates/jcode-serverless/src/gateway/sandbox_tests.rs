@@ -19,8 +19,16 @@ struct Fixture {
 
 impl Fixture {
     async fn start(configure: impl FnOnce(&mut GatewayHandlers)) -> Self {
-        let root = tempfile::tempdir().unwrap();
         let signer = TenantGrantSigner::new(SecretString::new("sandbox-test"));
+        Self::with_proxy(signer, "unused".into(), configure).await
+    }
+
+    async fn with_proxy(
+        signer: TenantGrantSigner,
+        endpoint: String,
+        configure: impl FnOnce(&mut GatewayHandlers),
+    ) -> Self {
+        let root = tempfile::tempdir().unwrap();
         let checks = Arc::new(AtomicUsize::new(0));
         let verified = checks.clone();
         let storage = root.path().to_owned();
@@ -75,7 +83,7 @@ impl Fixture {
         let gateway = ServerlessGateway::start_with_handlers(
             "127.0.0.1:0".parse().unwrap(),
             root.path().to_owned(),
-            "unused".into(),
+            endpoint,
             signer.clone(),
             handlers,
         )
@@ -204,6 +212,80 @@ async fn mobile_keeps_its_private_scope_and_directory() {
     assert_eq!(workspace.session(), ctx.execution_scope(id));
     assert_eq!(workspace.directory(), "/home/jcode/project");
     assert!(!workspace.is_live());
+}
+
+#[tokio::test]
+async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
+    use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
+    use serde_json::{Value, json};
+
+    let signer = TenantGrantSigner::new(SecretString::new("mobile-test"));
+    let proxy = AuthProxyServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        "127.0.0.1:1".parse().unwrap(),
+        signer.clone(),
+        TenantSecretVault::new(),
+    )
+    .await
+    .unwrap();
+    let mut f = Fixture::with_proxy(signer, format!("http://{}", proxy.addr()), |handlers| {
+        handlers.mobile_models = Some(|_| vec![]);
+    })
+    .await;
+    // An old provider is still stored. Its presence doesn't make it the
+    // preferred account, even though the phone uses it to discover the vault.
+    let upload = json!({
+        "account_token":"account-canary", "provider":"anthropic",
+        "credentials":{"anthropic":"old-test-login", "openai":"preferred-test-login"},
+        "routing":{"version":1,"failover_enabled":true,"routes":[
+            {"slot":"anthropic","provider":"anthropic","account_key":"claude:old","priority":2,"auto_switch":true},
+            {"slot":"openai","provider":"openai","account_key":"openai:preferred","priority":0,"auto_switch":true}
+        ]}
+    });
+    let exchange = http_call(
+        f.gateway.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &upload.to_string(),
+    )
+    .await;
+    assert!(exchange.starts_with("HTTP/1.1 200"));
+    let cloud = "/v1/mobile/cloud";
+    let create = f
+        .post(cloud, "anthropic", "", r#"{"req":"create_session"}"#)
+        .await;
+    let decode =
+        |wire: &str| serde_json::from_str::<Value>(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let created = decode(&create);
+    assert_eq!(created["provider"], "openai");
+    assert_eq!(created["execution_environments"], json!([]));
+    assert!(!create.contains("preferred") && !create.contains("old-test-login"));
+    let id = created["event"]["session"]["session_id"].as_str().unwrap();
+    for req in ["get_runtime_info", "attach_session"] {
+        let body = json!({"req":req, "session_id":id}).to_string();
+        assert_eq!(
+            decode(&f.post(cloud, "anthropic", "", &body).await)["provider"],
+            "openai"
+        );
+    }
+    assert!(f.executed.try_recv().is_err());
+    let body = json!({"req":"send_message","session_id":id,"content":"hello"}).to_string();
+    let headers = format!("{ID}{AUTH}X-Jcode-Stream-Turn: 1\r\n");
+    let turn = "/v1/mobile/turn";
+    // Creation conveys no authority to run a turn under the bootstrap grant.
+    let stale = f.post(turn, "anthropic", &headers, &body).await;
+    assert!(stale.starts_with("HTTP/1.1 400"));
+    assert!(f.executed.try_recv().is_err());
+    let reply = f.post(turn, "openai", &headers, &body).await;
+    assert!(
+        reply.contains("text/event-stream") && reply.contains("done"),
+        "{reply}"
+    );
+    let (_, req) = f.executed.try_recv().unwrap();
+    assert_eq!(req.provider, "openai");
+    assert!(req.context.unwrap().route.is_none());
+    assert!(f.executed.try_recv().is_err());
 }
 
 #[tokio::test]

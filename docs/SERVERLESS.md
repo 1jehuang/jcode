@@ -55,6 +55,14 @@ and a new turn UUID. The gateway restores committed history under the session
 lease and streams the native turn. The bearer is not saved in the transcript,
 forwarded to an execution guest, or reused for another turn.
 
+On a blank chat, the discovery grant is not a model pin. The gateway reads
+the account's routing snapshot and chooses the highest-ranked eligible pool
+with an automatic Anthropic or OpenAI primary. Missing or unsupported policy
+keeps the discovery default. The phone obtains a matching grant for the same
+tenant **before** submitting the first prompt. This selection neither opens a
+workspace nor changes an existing chat, fork or explicit model choice. A failed
+turn is never replayed to select another provider.
+
 An awake computer, a native session, a synced chat or a regular reverse
 worker does **not** give Cloud access to the computer. On a gateway with
 `mobile.device.v1`, an owner can explicitly share a computer:
