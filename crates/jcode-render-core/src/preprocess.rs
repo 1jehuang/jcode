@@ -2,9 +2,7 @@
 //!
 //! pulldown-cmark's math extension is aggressive: any `$`-delimited run can be
 //! treated as inline math, so plain currency like `$5` or `$5x$` gets parsed as
-//! math. The TUI renderer guards against this by escaping `$`-then-digit into
-//! `\$` before parsing. We mirror that behavior here so the shared core matches
-//! the authoritative renderer.
+//! math. Both renderers escape `$`-then-digit into `\$` before parsing.
 
 const DISPLAY_MATH_ENVIRONMENTS: &[&str] = &[
     "equation",

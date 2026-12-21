@@ -108,6 +108,21 @@ fn test_currency_dollars_in_indented_code_block() {
 }
 
 #[test]
+fn test_currency_dollars_in_tilde_and_long_backtick_fences() {
+    for markdown in [
+        "~~~text\nCost is $35\n~~~",
+        "````text\n```\nCost is $35\n````",
+    ] {
+        let full = lines_to_string(&render_markdown_with_width(markdown, Some(80)));
+        let lazy = lines_to_string(&render_markdown_lazy(markdown, Some(80), 0..100));
+
+        for rendered in [full, lazy] {
+            assert!(rendered.contains("Cost is $35"), "{rendered}");
+        }
+    }
+}
+
+#[test]
 fn test_fence_closing_not_triggered_mid_line() {
     let md = "```\nvalue = `code` and then ``` in same line\n```";
     let rendered = lines_to_string(&render_markdown(md));
