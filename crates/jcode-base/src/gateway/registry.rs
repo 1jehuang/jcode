@@ -13,6 +13,13 @@ use jcode_gateway_types::{PairedDevice, PairingCode};
 /// port.
 const MAX_FAILED_PAIRING_ATTEMPTS: u32 = 5;
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UnsavedPairingLockout {
+    revoked_codes: Vec<String>,
+    attempted_codes: Vec<String>,
+    failed_attempts: u32,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeviceRegistry {
     pub devices: Vec<PairedDevice>,
@@ -27,22 +34,25 @@ pub struct DeviceRegistry {
     /// reload over it or accept a pairing until persistence succeeds.
     #[serde(skip)]
     pub(crate) unsaved_changes: bool,
+    /// Lockout state that failed to persist. It is reconciled onto a fresh
+    /// disk load so newer device changes or pairing codes are not overwritten.
+    #[serde(skip)]
+    pub(crate) unsaved_pairing_lockout: Option<UnsavedPairingLockout>,
 }
 
 impl DeviceRegistry {
+    pub(crate) fn try_load() -> Result<Option<Self>> {
+        let path = storage::jcode_dir()?.join("devices.json");
+        if !path.exists() {
+            return Ok(None);
+        }
+        let contents = std::fs::read_to_string(&path)?;
+        Ok(Some(serde_json::from_str(&contents)?))
+    }
+
     /// Load from ~/.jcode/devices.json
     pub fn load() -> Self {
-        let path = match storage::jcode_dir() {
-            Ok(d) => d.join("devices.json"),
-            Err(_) => return Self::default(),
-        };
-        if !path.exists() {
-            return Self::default();
-        }
-        match std::fs::read_to_string(&path) {
-            Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
-            Err(_) => Self::default(),
-        }
+        Self::try_load().ok().flatten().unwrap_or_default()
     }
 
     /// Atomically save to ~/.jcode/devices.json
@@ -51,7 +61,53 @@ impl DeviceRegistry {
         let path = storage::jcode_dir()?.join("devices.json");
         storage::write_json(&path, self)?;
         self.unsaved_changes = false;
+        self.unsaved_pairing_lockout = None;
         Ok(())
+    }
+
+    fn pending_code_set(&self) -> Vec<String> {
+        let mut codes: Vec<String> = self
+            .pending_codes
+            .iter()
+            .map(|code| code.code.clone())
+            .collect();
+        codes.sort();
+        codes
+    }
+
+    fn record_unsaved_revocation(&mut self, codes: Vec<String>) {
+        let lockout = self
+            .unsaved_pairing_lockout
+            .get_or_insert_with(UnsavedPairingLockout::default);
+        for code in codes {
+            if !lockout.revoked_codes.contains(&code) {
+                lockout.revoked_codes.push(code);
+            }
+        }
+        lockout.attempted_codes.clear();
+        lockout.failed_attempts = 0;
+    }
+
+    fn record_unsaved_attempts(&mut self, attempted_codes: Vec<String>, failed_attempts: u32) {
+        let lockout = self
+            .unsaved_pairing_lockout
+            .get_or_insert_with(UnsavedPairingLockout::default);
+        lockout.attempted_codes = attempted_codes;
+        lockout.failed_attempts = failed_attempts;
+    }
+
+    pub(crate) fn apply_unsaved_pairing_lockout(&mut self, lockout: &UnsavedPairingLockout) {
+        if !lockout.revoked_codes.is_empty() {
+            self.pending_codes
+                .retain(|code| !lockout.revoked_codes.contains(&code.code));
+        }
+        if lockout.failed_attempts > 0 && self.pending_code_set() == lockout.attempted_codes {
+            self.failed_pairing_attempts =
+                self.failed_pairing_attempts.max(lockout.failed_attempts);
+        }
+        if self.pending_codes.is_empty() {
+            self.failed_pairing_attempts = 0;
+        }
     }
 
     /// Generate a 6-digit pairing code, valid for 5 minutes
@@ -93,16 +149,29 @@ impl DeviceRegistry {
         }
 
         if let Some(idx) = self.pending_codes.iter().position(|c| c.code == code) {
-            self.pending_codes.remove(idx);
+            let consumed = self.pending_codes.remove(idx).code;
             self.failed_pairing_attempts = 0;
-            self.save().is_ok()
+            if self.save().is_err() {
+                self.record_unsaved_revocation(vec![consumed]);
+                false
+            } else {
+                true
+            }
         } else {
+            let attempted_codes = self.pending_code_set();
             self.failed_pairing_attempts = self.failed_pairing_attempts.saturating_add(1);
             if self.failed_pairing_attempts >= MAX_FAILED_PAIRING_ATTEMPTS {
                 self.pending_codes.clear();
                 self.failed_pairing_attempts = 0;
+                if self.save().is_err() {
+                    self.record_unsaved_revocation(attempted_codes);
+                }
+            } else {
+                let failed_attempts = self.failed_pairing_attempts;
+                if self.save().is_err() {
+                    self.record_unsaved_attempts(attempted_codes, failed_attempts);
+                }
             }
-            let _ = self.save();
             false
         }
     }

@@ -289,3 +289,67 @@ async fn failed_pairing_save_preserves_lockout_and_refuses_pairing() {
     assert_eq!(reloaded.failed_pairing_attempts, 0);
     assert!(reloaded.devices.is_empty());
 }
+
+#[tokio::test]
+async fn pairing_retry_preserves_newer_revocations_and_codes() {
+    let _home = TestHome::new();
+    let mut registry = DeviceRegistry::default();
+    let code = registry.generate_pairing_code();
+    let _token = registry.pair_device(
+        "existing-device".to_string(),
+        "Existing Device".to_string(),
+        None,
+    );
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..4 {
+        assert!(!registry.validate_code(wrong));
+    }
+    let mut disk = DeviceRegistry::load();
+    assert_eq!(disk.devices.len(), 1);
+    assert_eq!(disk.failed_pairing_attempts, 4);
+
+    let path = crate::storage::jcode_dir()
+        .expect("temp jcode home")
+        .join("devices.json");
+    std::fs::remove_file(&path).expect("remove devices file");
+    std::fs::create_dir(&path).expect("create blocking directory");
+    assert!(!registry.validate_code(wrong));
+    assert!(registry.unsaved_changes);
+    assert!(registry.pending_codes.is_empty());
+    std::fs::remove_dir(&path).expect("remove blocking directory");
+
+    // Simulate an operator revoking the old device and issuing a fresh code
+    // while the gateway cache still holds the failed lockout write.
+    disk.devices.clear();
+    let fresh = disk.generate_pairing_code();
+    let registry = Arc::new(tokio::sync::RwLock::new(registry));
+
+    let old_request = serde_json::json!({
+        "code": code,
+        "device_id": "old-code-device",
+        "device_name": "Old Code Device",
+    })
+    .to_string();
+    let response = handle_pair_request(&old_request, &registry).await;
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+    let reloaded = DeviceRegistry::load();
+    assert!(reloaded.devices.is_empty(), "revocation must be preserved");
+    assert_eq!(reloaded.pending_codes.len(), 1);
+    assert_eq!(reloaded.pending_codes[0].code, fresh);
+    assert_eq!(reloaded.failed_pairing_attempts, 1);
+
+    let fresh_request = serde_json::json!({
+        "code": fresh,
+        "device_id": "new-device",
+        "device_name": "New Device",
+    })
+    .to_string();
+    let response = handle_pair_request(&fresh_request, &registry).await;
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let reloaded = DeviceRegistry::load();
+    assert_eq!(reloaded.devices.len(), 1);
+    assert_eq!(reloaded.devices[0].id, "new-device");
+    assert!(reloaded.pending_codes.is_empty());
+}
