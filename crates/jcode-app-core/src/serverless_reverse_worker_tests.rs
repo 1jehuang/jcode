@@ -65,6 +65,7 @@ impl Provider for WriteToolProvider {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // serializes the env overlay this test writes
 async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     let storage_dir = tempfile::tempdir().unwrap();
     let local_workspace = tempfile::tempdir().unwrap();
