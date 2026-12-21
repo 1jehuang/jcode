@@ -107,6 +107,189 @@ pub(super) async fn accept_worker(
 }
 
 #[tokio::test]
+async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_result() -> Result<()>
+{
+    use crate::{agent::Agent, message::Role, session::Session, tool::Registry};
+    use jcode_env::EnvVarGuard;
+    use jcode_serverless::gateway::{CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1};
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let grant = "fixture:openai:4102444800.synthetic";
+    let _env = [
+        EnvVarGuard::set("JCODE_TEST_SESSION", "1"),
+        EnvVarGuard::set("JCODE_RUNTIME_DIR", home.root().join("runtime")),
+        EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "openai"),
+        EnvVarGuard::set(SERVERLESS_TENANT_ENV, "fixture"),
+        EnvVarGuard::set(SERVERLESS_GRANT_ENV, grant),
+        EnvVarGuard::set(SERVERLESS_URL_ENV, &url),
+        EnvVarGuard::remove(mobile_relay::READ_ONLY),
+        EnvVarGuard::remove("JCODE_MOBILE_EXECUTION"),
+    ];
+    let provider = Arc::new(ServerlessGatewayProvider {
+        inference: None,
+        gateway_url: url,
+        grant: grant.into(),
+        grant_lifecycle: None,
+        selection: std::sync::Mutex::new(exact_route::Selection::new("openai".into())),
+        serving: Default::default(),
+        interrupts: Default::default(),
+        execution: exec_worker::ExecutionWorker::new(home.root().to_owned()),
+    });
+    provider.set_model("openai-oauth@work:gpt-future")?;
+    let mut agent = Agent::new(provider, Registry::empty());
+    let sid = agent.session_id().to_owned();
+    let capabilities = json!({
+        "capabilities": ["turn_context.v1", "turns.cancel.v1", "exact_route.v1",
+            "turn_controls.v1", CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1]
+    })
+    .to_string();
+    let gateway = async {
+        let mut turns = Vec::<String>::new();
+        for index in 0..3 {
+            let (mut worker, headers) = next_request(&listener).await;
+            assert!(headers.starts_with(&format!("POST /v1/sessions/{sid}/worker ")));
+            assert_eq!(header(&headers, GRANT_HEADER), grant);
+            worker
+                .get_mut()
+                .write_all(
+                    concat!(
+                        "HTTP/1.1 101 Switching Protocols\r\n",
+                        "Upgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            let (mut health, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("GET /health "));
+            reply(&mut health, "application/json", &capabilities).await;
+            let (mut socket, headers) = next_request(&listener).await;
+            assert!(headers.starts_with(&format!("POST /v1/sessions/{sid}/turn ")));
+            assert_eq!(header(&headers, GRANT_HEADER), grant);
+            assert!(!headers.contains(SUPERSEDE_STALE_TURN_HEADER));
+            assert!(!headers.to_ascii_lowercase().contains("x-jcode-resume:"));
+            let turn = header(&headers, TURN_ID_HEADER).to_owned();
+            assert!(!turns.contains(&turn));
+            if let Some(previous) = turns.last() {
+                assert_eq!(header(&headers, "x-jcode-continuity-revision"), previous);
+            } else {
+                assert!(
+                    !headers
+                        .to_ascii_lowercase()
+                        .contains("x-jcode-continuity-revision:")
+                );
+            }
+            turns.push(turn);
+            let mut body = vec![0; header(&headers, "content-length").parse()?];
+            socket.read_exact(&mut body).await?;
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body)?["prompt"],
+                format!("prompt {index}")
+            );
+            assert!(continuity::admit(&Session::load(&sid)?, "serverless").is_err());
+            if index < 2 {
+                reply(
+                    &mut socket,
+                    "application/json",
+                    r#"{"response":"same answer"}"#,
+                )
+                .await;
+            }
+            // Last POST was fully read, but the client gets no receipt.
+        }
+        Ok::<_, anyhow::Error>(turns)
+    };
+    let desktop = async {
+        agent.run_once_capture("prompt 0").await?;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        agent
+            .run_once_streaming_mpsc("prompt 1", vec![], None, tx.clone())
+            .await?;
+        assert!(
+            agent
+                .run_once_streaming_mpsc("prompt 2", vec![], None, tx)
+                .await
+                .is_err()
+        );
+        assert!(
+            agent.claim_server_turn().is_err(),
+            "an unconfirmed request cannot be overwritten"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let (turns, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(gateway, desktop)
+    })
+    .await??;
+    let mut saved = Session::load(&sid)?;
+    let chat: Vec<_> = saved
+        .messages
+        .iter()
+        .filter(|m| !m.has_context_display_role())
+        .collect();
+    assert_eq!(
+        chat.iter().map(|m| m.content_preview()).collect::<Vec<_>>(),
+        [
+            "prompt 0",
+            "same answer",
+            "prompt 1",
+            "same answer",
+            "prompt 2"
+        ]
+    );
+    for (index, turn) in turns.iter().take(2).enumerate() {
+        assert_eq!(chat[2 * index + 1].role, Role::Assistant);
+        assert_eq!(
+            chat[2 * index + 1].id,
+            format!("message_hosted_{turn}_reply")
+        );
+    }
+    let before = saved.messages.len();
+    let mut recovery = continuity::Recovery::open(&saved, "serverless")?.expect("tracked session");
+    let receipt = async {
+        // next_request only recognizes POST and health. The very next request
+        // after losing the response must instead be the read-only lookup.
+        let mut socket = BufReader::new(listener.accept().await?.0);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(socket.read_line(&mut headers).await?, 0);
+        }
+        assert!(headers.starts_with(&format!("GET /v1/sessions/{sid}/continuity ")));
+        assert_eq!(header(&headers, GRANT_HEADER), grant);
+        let committed = turns
+            .iter()
+            .enumerate()
+            .map(|(i, turn)| {
+                json!({
+                    "turn_id": turn, "mobile": false,
+                    "prompt": format!("prompt {i}"), "response": "same answer"
+                })
+            })
+            .collect::<Vec<_>>();
+        let body = json!({
+            "tenant_id": "fixture", "session_id": sid, "state": "ready",
+            "revision": turns.last(), "committed": committed
+        });
+        reply(&mut socket, "application/json", &body.to_string()).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let ((), check) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(receipt, recovery.check())
+    })
+    .await??;
+    assert!(recovery.apply(&mut saved, check)?.changed);
+    drop(recovery);
+    let reopened = Session::load(&sid)?;
+    assert_eq!(reopened.messages.len(), before + 1);
+    assert_eq!(
+        reopened.messages[before].id,
+        format!("message_hosted_{}_reply", turns[2])
+    );
+    assert!(continuity::admit(&reopened, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Result<()> {
     use crate::{agent::Agent, message::Role, protocol::ServerEvent, tool::Registry};
     use jcode_provider_core::ResolvedCredential;
