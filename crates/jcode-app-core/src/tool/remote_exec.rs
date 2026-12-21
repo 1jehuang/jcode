@@ -276,6 +276,33 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    attach_gateway_worker_stream(
+        session_id,
+        env_name,
+        client_env,
+        reader,
+        writer,
+        working_dir,
+        false,
+    )
+    .await
+}
+
+/// Only a worker that explicitly negotiated `probe_env.v1` on this stream
+/// can be sent a liveness probe. Legacy and anonymous peers opt out.
+pub(crate) async fn attach_gateway_worker_stream<R, W>(
+    session_id: impl Into<String>,
+    env_name: Option<String>,
+    client_env: Option<String>,
+    reader: R,
+    writer: W,
+    working_dir: Option<PathBuf>,
+    probe_env: bool,
+) -> tokio::sync::oneshot::Receiver<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let session_id = session_id.into();
     if sandbox::managed(&session_id) {
         // The Cloud scope accepts only verified broker or explicit share connections.
@@ -297,6 +324,9 @@ where
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
     let (client, disconnected) = spawn_client_io(reader, writer, None, announced, client_env);
+    if probe_env {
+        client.probe_gate.get_or_init(Default::default);
+    }
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,

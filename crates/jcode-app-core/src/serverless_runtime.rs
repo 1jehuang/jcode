@@ -882,8 +882,8 @@ async fn start_gateway_with(
     sandboxes: Arc<sandbox::Pool>,
 ) -> Result<ServerlessGateway> {
     mark_agent_gateway_process();
-    let worker_attach: WorkerAttachHandler =
-        Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
+    let worker_attach: WorkerAttachHandler = Arc::new(
+        |ctx, session_id, stream, workdir, env_name, client_env, probe_env| {
             Box::pin(async move {
                 let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
                 // Remember, across runtime restarts, that this session's
@@ -900,13 +900,14 @@ async fn start_gateway_with(
                     return;
                 }
                 let (read_half, write_half) = stream.into_split();
-                let disconnected = remote_exec::attach_named_session_worker_stream(
+                let disconnected = remote_exec::attach_gateway_worker_stream(
                     scoped,
                     env_name,
                     client_env,
                     read_half,
                     write_half,
                     workdir.map(PathBuf::from),
+                    probe_env,
                 )
                 .await;
                 // The sender is dropped to signal EOF, not sent a value.
@@ -914,7 +915,8 @@ async fn start_gateway_with(
                     crate::logging::debug("Worker explicitly signaled disconnect");
                 }
             })
-        });
+        },
+    );
 
     let mobile_device = sandboxes.devices.handler();
     let swarms = Arc::new(swarm::Hub::default());

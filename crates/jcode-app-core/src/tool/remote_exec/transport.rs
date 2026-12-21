@@ -113,6 +113,7 @@ pub(super) struct Client {
     pub(super) frames: mpsc::UnboundedSender<Frame>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) guest: std::sync::OnceLock<[u8; 32]>,
+    pub(super) probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
 }
@@ -354,6 +355,7 @@ where
         frames,
         alive: Arc::new(AtomicBool::new(true)),
         guest: Default::default(),
+        probe_gate: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
     });

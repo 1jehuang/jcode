@@ -243,6 +243,8 @@ pub type TurnExecutor = Arc<
         + Sync,
 >;
 
+/// The final argument is this connection's explicit `probe_env.v1` offer.
+/// Do not infer it from a turn's capabilities or a previous connection.
 pub type WorkerAttachHandler = Arc<
     dyn Fn(
             TenantContext,
@@ -251,6 +253,7 @@ pub type WorkerAttachHandler = Arc<
             Option<String>,
             Option<String>,
             Option<String>,
+            bool,
         ) -> Pin<Box<dyn Future<Output = ()> + Send>>
         + Send
         + Sync,
@@ -1472,10 +1475,13 @@ async fn handle_request(
                 )
                 .await;
             };
+            let offers = |name: &str| {
+                capabilities_header
+                    .as_deref()
+                    .is_some_and(|caps| caps.split(',').any(|cap| cap.trim() == name))
+            };
             // Only on-demand clients promise not to reconnect automatically on EOF.
-            let idle = capabilities_header
-                .as_deref()
-                .is_some_and(|caps| caps.split(',').any(|cap| cap.trim() == CAP_IDLE_CLOSE_V1))
+            let idle = offers(CAP_IDLE_CLOSE_V1)
                 .then(|| {
                     metrics
                         .lock()
@@ -1514,6 +1520,7 @@ async fn handle_request(
                 workdir_header,
                 env_name_header,
                 client_env_header,
+                offers(CAP_PROBE_ENV_V1),
             );
             tokio::pin!(attached);
             if let (Some(idle), Some(socket)) = (idle, shutdown) {
