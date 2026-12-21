@@ -135,6 +135,32 @@ async fn rejected_worker_input_reaches_the_client_and_ledger_once_without_networ
 }
 
 async fn assert_worker_rejection(failure: &str, status: &str, action: &str) {
+    assert_worker_failure(failure, status, action, false).await;
+}
+
+#[tokio::test]
+async fn lost_worker_binding_is_a_conflict_even_after_a_tool_completed() {
+    for failure in [
+        "No active provider for this worker inference request",
+        "no attached inference worker for session",
+    ] {
+        for committed in [false, true] {
+            assert_worker_failure(failure, "409 Conflict", "Reconnect", committed).await;
+            for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
+                let raw = format!("{} {failure}", stop.marker());
+                let (status, error) = execution_failure(anyhow::Error::msg(raw), committed);
+                assert_eq!(status, "502 Bad Gateway");
+                let body = client_error_body(&format!("{error:#}"));
+                assert_eq!(turn_stop(&body), Some(stop));
+                assert!(!body.contains("Reconnect"));
+            }
+            let quoted = anyhow::Error::msg(failure).context("provider response");
+            assert_eq!(execution_failure(quoted, committed).0, "502 Bad Gateway");
+        }
+    }
+}
+
+async fn assert_worker_failure(failure: &str, status: &str, action: &str, committed: bool) {
     for stream in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let ctx = context(root.path());
@@ -145,7 +171,16 @@ async fn assert_worker_rejection(failure: &str, status: &str, action: &str) {
         let executor: TurnExecutor = Arc::new(move |_, _, _| {
             n.fetch_add(1, Ordering::SeqCst);
             let failure = failure.clone();
-            Box::pin(async move { anyhow::bail!(failure) })
+            Box::pin(async move {
+                if committed {
+                    live_event_reporter().unwrap()(LiveTurnEvent::ToolDone {
+                        id: "write".into(),
+                        output: "applied".into(),
+                        is_error: false,
+                    });
+                }
+                anyhow::bail!(failure)
+            })
         });
         let (wire, metrics) = admitted_turn(
             ctx,
@@ -168,6 +203,17 @@ async fn assert_worker_rejection(failure: &str, status: &str, action: &str) {
         assert!(wire.contains(status), "{wire}");
         for text in [&wire, ledger[0].error.as_ref().unwrap(), summary] {
             assert!(text.contains(action), "{text}");
+            assert_eq!(
+                text.matches(HOSTED_NO_REPLAY).count(),
+                usize::from(committed)
+            );
+            if committed {
+                assert!(text.contains("Check the conversation and workspace"));
+                assert_eq!(turn_stop(text), Some(TurnStop::CommittedWork));
+                assert!(
+                    !jcode_provider_core::classify_failover_error_message(text).should_failover()
+                );
+            }
             assert!(
                 !text.contains("private-")
                     && !text.contains("DNS")

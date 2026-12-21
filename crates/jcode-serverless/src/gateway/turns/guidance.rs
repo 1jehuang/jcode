@@ -42,6 +42,13 @@ fn claude_refresh_rejected(detail: &str) -> bool {
         })
 }
 
+/// Match only the complete lookup error from a reverse inference call, never
+/// a provider quoting it or a failure with an uncertain dispatch outcome.
+pub(super) fn worker_binding_conflict(detail: &str) -> bool {
+    detail.eq_ignore_ascii_case("no active provider for this worker inference request")
+        || detail.eq_ignore_ascii_case("no attached inference worker for session")
+}
+
 /// Older workers forward raw OAuth errors. A terminal rejection is a login
 /// conflict, not a retryable gateway outage or an expired Jcode account.
 pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
@@ -72,14 +79,12 @@ pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
             "The provider rejected this login and Jcode could not refresh it. Sign in again with /login, or choose another account with /model."
         });
     }
-    if matches!(
-        lower,
-        "no active provider for this worker inference request"
-            | "no attached inference worker for session"
-    ) {
-        return Some(
-            "The connection to the device running this model is no longer active. Reconnect that device and check /model. If this recurs, update Jcode on that device.",
-        );
+    if worker_binding_conflict(lower) {
+        return Some(if committed {
+            "This turn lost access to the model on your device. Check the conversation and workspace for completed work before continuing. Reconnect that device and check /model. If this recurs, update Jcode on that device."
+        } else {
+            "The connection to the device running this model is no longer active. Reconnect that device and check /model. If this recurs, update Jcode on that device."
+        });
     }
     // Older workers return the complete upstream envelope. Match the code,
     // not a prose quotation, and never change provider on the user's behalf.
