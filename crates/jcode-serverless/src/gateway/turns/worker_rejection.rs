@@ -2,6 +2,9 @@
 //! diagnostic. Read the transport fields before whitespace folding, truncation
 //! or the legacy quota heuristic. Never act on a status quoted in the body.
 use jcode_provider_core::recovery::{error_envelope_stop, turn_stop};
+use jcode_provider_core::transport::{
+    BEDROCK_CREDENTIALS_NOT_LOADED, bedrock_credentials_not_loaded,
+};
 use serde_json::Value;
 
 const BAD_INPUT: &str = "400 Bad Request";
@@ -18,6 +21,28 @@ const LOCAL_HINTS: [&str; 3] = [
     "\nLM Studio hint:",
 ];
 const GEMINI: &str = "Gemini streamGenerateContent failed: Gemini request streamGenerateContent failed (HTTP 400 Bad Request): ";
+
+/// Older workers include a debug chain, potentially with private profile
+/// details. Neither quoted statuses nor arbitrary connector errors are proof
+/// of a credential failure. Never send the raw chain back to a display sink.
+fn bedrock(detail: &str) -> Option<(&'static str, String)> {
+    const LEGACY: &str = "Bedrock request failed. Check AWS credentials, region, model access, and IAM permissions. Original error: ";
+    const MISSING: &str = "AWS credentials were not found. Set AWS_BEARER_TOKEN_BEDROCK, AWS_PROFILE, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`.";
+    if matches!(detail, BEDROCK_CREDENTIALS_NOT_LOADED | MISSING) {
+        return Some((CONFLICT, BEDROCK_CREDENTIALS_NOT_LOADED.into()));
+    }
+    let raw = detail.strip_prefix(LEGACY)?;
+    if !raw.starts_with("DispatchFailure(") {
+        return None;
+    }
+    if let Some(stop) = turn_stop(raw) {
+        return Some(("502 Bad Gateway", stop.marker().into()));
+    }
+    if bedrock_credentials_not_loaded(raw) {
+        return Some((CONFLICT, BEDROCK_CREDENTIALS_NOT_LOADED.into()));
+    }
+    Some(("502 Bad Gateway", "The device running the model could not complete the Bedrock request. Check the AWS endpoint and region on that device.".into()))
+}
 
 /// Never infer a provider error from a status quoted in a transport failure,
 /// model name, or request payload. The prefixes are from released workers.
@@ -41,6 +66,9 @@ fn envelope(detail: &str) -> Option<(&str, &str, &str)> {
 /// raw HTTP payload of an unrecognized worker failure to any display sink.
 /// Use the actual transport code, not "429" in a URL, model or quoted error.
 pub(super) fn fallback(detail: &str) -> Option<(&'static str, String)> {
+    if let Some(failure) = bedrock(detail) {
+        return Some(failure);
+    }
     if detail.starts_with(SEND_FAILED) {
         let reason = if LOCAL_HINTS.iter().any(|hint| detail.contains(hint)) {
             "The device running the model could not reach its local endpoint. Check that the local server is running, the model is loaded and the base URL is correct."
@@ -72,6 +100,9 @@ pub(super) fn fallback(detail: &str) -> Option<(&'static str, String)> {
 /// Only return fixed guidance and parsed numbers. The body can contain keys,
 /// account identifiers, request fragments, and misleading retry instructions.
 pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
+    if let Some(failure) = bedrock(detail) {
+        return Some(failure);
+    }
     let (endpoint, status, body) = envelope(detail)?;
     // A hint follows the JSON. Do not search that hint (or nested previous
     // errors) for a different status or billing reason.

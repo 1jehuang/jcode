@@ -10,6 +10,100 @@ fn compatible(endpoint: &str, status: &str, body: &str) -> String {
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
 const NVIDIA: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
+const LEGACY_BEDROCK: &str = "Bedrock request failed. Check AWS credentials, region, model access, and IAM permissions. Original error: DispatchFailure(DispatchFailure { source: ConnectorError { kind: Other(None), source: CredentialsNotLoaded(CredentialsNotLoaded { source: private-profile-429 }), connection: Unknown } })";
+
+#[tokio::test]
+async fn bedrock_worker_and_cached_claude_logins_are_single_safe_conflicts() {
+    for (failure, hint) in [
+        (LEGACY_BEDROCK, "/login bedrock"),
+        (
+            "AWS credentials were not found. Set AWS_BEARER_TOKEN_BEDROCK, AWS_PROFILE, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`.",
+            "/login bedrock",
+        ),
+        (
+            jcode_provider_core::transport::BEDROCK_CREDENTIALS_NOT_LOADED,
+            "/login bedrock",
+        ),
+        (
+            "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Details: Anthropic: Claude OAuth refresh token was previously rejected by Anthropic: private-detail",
+            "/login claude",
+        ),
+    ] {
+        assert_worker_rejection(failure, "409 Conflict", hint).await;
+    }
+}
+
+#[tokio::test]
+async fn first_claude_refresh_denial_is_a_login_conflict_not_an_outage() {
+    let denied = "Claude token refresh failed (400 Bad Request): invalid_grant. Run `/login claude` to sign in again.";
+    let expired = format!("Claude OAuth token is expired and refresh failed: {denied}");
+    for failure in [
+        denied.to_owned(),
+        expired.clone(),
+        format!("No tokens/providers left: no usable provider right now. Details: Anthropic: {expired}"),
+        format!("OAuth refresh endpoint rejected the refresh token: {denied}"),
+        format!("Claude token refresh fallback without scope failed: {denied}; scoped refresh error: Claude token refresh failed: invalid_scope"),
+        "Claude OAuth token is expired and refresh failed: claude refresh token was previously rejected by the provider and cannot be refreshed. Run `/login claude` to sign in again.".into(),
+        denied.replace("400 Bad Request", "401 Unauthorized").replace("invalid_grant", "refresh_token_reused"),
+        denied.replace("400 Bad Request", "403 Forbidden").replace("invalid_grant", "refresh_token_invalidated"),
+    ] {
+        assert_worker_rejection(&failure, "409 Conflict", "/login claude").await;
+        let (status, error) = execution_failure(anyhow::Error::msg(failure), false);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(status, "409 Conflict", "{body}");
+        assert!(body.contains("/login claude") && !body.contains("invalid_grant"));
+    }
+    for failure in [
+        format!("quoted: {denied}"),
+        format!("No tokens/providers left: Details: Anthropic: quoted {denied}"),
+        denied.replace("invalid_grant", "quoted_invalid_grant"),
+        denied.replace("400 Bad Request", "503 Service Unavailable"),
+        "Claude OAuth token is expired and refresh failed: Claude token refresh failed: 503 Service Unavailable".into(),
+    ] {
+        assert_eq!(execution_failure(anyhow::Error::msg(failure), false).0, "502 Bad Gateway");
+    }
+    let (_, committed) = execution_failure(anyhow::Error::msg(expired.clone()), true);
+    let body = client_error_body(&format!("{committed:#}"));
+    assert_eq!(turn_stop(&body), Some(TurnStop::CommittedWork));
+    assert!(body.contains("/login claude") && !body.contains("invalid_grant"));
+    for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
+        let failure = format!("{expired} {}", stop.marker());
+        let (status, error) = execution_failure(anyhow::Error::msg(failure), false);
+        assert_eq!(status, "502 Bad Gateway");
+        assert_eq!(
+            turn_stop(&client_error_body(&format!("{error:#}"))),
+            Some(stop)
+        );
+    }
+}
+
+#[test]
+fn bedrock_worker_credentials_respect_terminal_boundaries_and_transport_types() {
+    for committed in [false, true] {
+        let (status, error) = execution_failure(anyhow::anyhow!(LEGACY_BEDROCK), committed);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(status, "409 Conflict");
+        assert_eq!(
+            turn_stop(&body),
+            committed.then_some(TurnStop::CommittedWork)
+        );
+        assert!(body.contains("/login bedrock") && !body.contains("private-"));
+        assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+        for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
+            let raw = format!("{LEGACY_BEDROCK} {}", stop.marker());
+            let (_, error) = execution_failure(anyhow::Error::msg(raw), committed);
+            let body = client_error_body(&format!("{error:#}"));
+            assert_eq!(turn_stop(&body), Some(stop));
+            assert!(!body.contains("private-") && !body.contains("/login"));
+        }
+    }
+    let network = LEGACY_BEDROCK.replace("Other(None)", "Io");
+    let (status, error) = execution_failure(anyhow::Error::msg(network), false);
+    assert_eq!(status, "502 Bad Gateway");
+    let body = client_error_body(&format!("{error:#}"));
+    assert!(!body.contains("/login") && !body.contains("private-"));
+    assert!(worker_rejection::classify(&format!("quoted: {LEGACY_BEDROCK}")).is_none());
+}
 
 #[tokio::test]
 async fn rejected_worker_input_reaches_the_client_and_ledger_once_without_network_advice() {
@@ -36,51 +130,56 @@ async fn rejected_worker_input_reaches_the_client_and_ledger_once_without_networ
             "120 seconds",
         ),
     ] {
-        for stream in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let ctx = context(root.path());
-            let storage = ctx.store().root().to_path_buf();
-            let failure = compatible(endpoint, upstream, json);
-            let calls = Arc::new(AtomicUsize::new(0));
-            let n = calls.clone();
-            let executor: TurnExecutor = Arc::new(move |_, _, _| {
-                n.fetch_add(1, Ordering::SeqCst);
-                let failure = failure.clone();
-                Box::pin(async move { anyhow::bail!(failure) })
-            });
-            let (wire, metrics) = admitted_turn(
-                ctx,
-                Some(executor),
-                stream,
-                None,
-                br#"{"prompt":"hello","provider":"worker"}"#,
-            )
-            .await;
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-            assert!(scan_inflight_checkpoints(root.path()).is_empty());
-            let ledger = turn_log::read(&storage, "test-tenant", "session");
-            assert_eq!(ledger.len(), 1);
-            assert_eq!(ledger[0].status, status);
-            let metrics = metrics.lock().unwrap();
-            assert_eq!(metrics.recent_turns[0].status, status);
-            assert_eq!(metrics.active_turns, 0);
-            let usage = metrics.session_usage.snapshot(true);
-            let summary = &usage[0].last_error.as_ref().unwrap().message;
-            assert!(wire.contains(status), "{wire}");
-            for text in [&wire, ledger[0].error.as_ref().unwrap(), summary] {
-                assert!(text.contains(action), "{text}");
+        assert_worker_rejection(&compatible(endpoint, upstream, json), status, action).await;
+    }
+}
+
+async fn assert_worker_rejection(failure: &str, status: &str, action: &str) {
+    for stream in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = context(root.path());
+        let storage = ctx.store().root().to_path_buf();
+        let failure = failure.to_owned();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let executor: TurnExecutor = Arc::new(move |_, _, _| {
+            n.fetch_add(1, Ordering::SeqCst);
+            let failure = failure.clone();
+            Box::pin(async move { anyhow::bail!(failure) })
+        });
+        let (wire, metrics) = admitted_turn(
+            ctx,
+            Some(executor),
+            stream,
+            None,
+            br#"{"prompt":"hello","provider":"worker"}"#,
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(scan_inflight_checkpoints(root.path()).is_empty());
+        let ledger = turn_log::read(&storage, "test-tenant", "session");
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].status, status);
+        let metrics = metrics.lock().unwrap();
+        assert_eq!(metrics.recent_turns[0].status, status);
+        assert_eq!(metrics.active_turns, 0);
+        let usage = metrics.session_usage.snapshot(true);
+        let summary = &usage[0].last_error.as_ref().unwrap().message;
+        assert!(wire.contains(status), "{wire}");
+        for text in [&wire, ledger[0].error.as_ref().unwrap(), summary] {
+            assert!(text.contains(action), "{text}");
+            assert!(
+                !text.contains("private-")
+                    && !text.contains("DNS")
+                    && !text.contains("DispatchFailure"),
+                "{text}"
+            );
+            assert!(!text.contains("429") && !text.contains("502"), "{text}");
+            if action == "safety screening" {
+                assert!(!text.contains("/model"));
                 assert!(
-                    !text.contains("private-") && !text.contains("DNS"),
-                    "{text}"
+                    !jcode_provider_core::classify_failover_error_message(text).should_failover()
                 );
-                assert!(!text.contains("429") && !text.contains("502"), "{text}");
-                if endpoint == NVIDIA {
-                    assert!(!text.contains("/model"));
-                    assert!(
-                        !jcode_provider_core::classify_failover_error_message(text)
-                            .should_failover()
-                    );
-                }
             }
         }
     }

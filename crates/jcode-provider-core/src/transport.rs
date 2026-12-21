@@ -12,6 +12,15 @@ use std::time::Duration;
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const RETRY_BASE_DELAY_MS: u64 = 1000;
 
+/// Shared by the local Bedrock adapter and gateways serving older workers.
+pub const BEDROCK_CREDENTIALS_NOT_LOADED: &str = "AWS credentials were not found. Check the AWS profile or renew SSO on the device running Jcode. For a Bedrock API key, run /login bedrock.";
+
+/// The SDK displays only `dispatch failure`. Match its credential source in
+/// the debug chain, not a connector failure or a quote in a service response.
+pub fn bedrock_credentials_not_loaded(raw: &str) -> bool {
+    raw.starts_with("DispatchFailure(DispatchFailure { source: ConnectorError { kind: Other(None), source: CredentialsNotLoaded(CredentialsNotLoaded {")
+}
+
 const REJECTED_GRANTS: &[&str] = &[
     "invalid_grant",
     "invalid_refresh_token",
@@ -20,6 +29,11 @@ const REJECTED_GRANTS: &[&str] = &[
     "refresh_token_reused",
     "unauthorized_client",
 ];
+
+/// Exact control field, unlike the free-form diagnostics from legacy workers.
+pub fn rejected_oauth_grant_code(code: &str) -> Option<&'static str> {
+    REJECTED_GRANTS.iter().copied().find(|&known| known == code)
+}
 
 /// Only return fixed labels, never provider text. A proxy or availability
 /// error is not evidence that the user's refresh token is unusable.
@@ -32,9 +46,15 @@ pub fn oauth_refresh_rejection(status: u16, body: &[u8]) -> Option<&'static str>
         return None;
     };
     let error = &value["error"];
-    let code = error.as_str().or_else(|| error["code"].as_str());
-    if let Some(known) = REJECTED_GRANTS.iter().copied().find(|&c| Some(c) == code) {
-        return Some(known);
+    let code = if error.is_object() {
+        &error["code"]
+    } else {
+        error
+    };
+    if !code.is_null() {
+        // Even a non-grant code is authoritative. An invalid_scope or
+        // availability diagnostic can mention a revoked token in passing.
+        return rejected_oauth_grant_code(code.as_str()?);
     }
     // Some endpoint variants return only the description, not a code.
     let message = error["message"]
@@ -237,6 +257,24 @@ mod tests {
             assert!(super::has_rejected_oauth_grant(code));
         }
         assert_eq!(oauth_refresh_rejection(400, br#"{"error":{"message":"Your refresh token has already been used to generate a new access token."}}"#), Some("refresh_token_reused"));
+        assert_eq!(
+            oauth_refresh_rejection(401, br#"{"error_description":"Invalid refresh token"}"#),
+            Some("refresh_token_invalidated")
+        );
+        assert_eq!(
+            oauth_refresh_rejection(
+                401,
+                br#"{"error":{"code":null,"message":"Your session has ended."}}"#
+            ),
+            Some("refresh_token_invalidated")
+        );
+        for body in [
+            r#"{"error":"invalid_scope","error_description":"Invalid scope, not an invalid refresh token"}"#,
+            r#"{"error":{"code":"temporarily_unavailable","message":"Cannot check whether token has been revoked"}}"#,
+            r#"{"error":{"code":503,"message":"Cannot check whether token has been revoked"}}"#,
+        ] {
+            assert_eq!(oauth_refresh_rejection(400, body.as_bytes()), None);
+        }
         assert_eq!(
             oauth_refresh_rejection(401, br#"{"error":{"message":"quoted invalid_grant"}}"#),
             None

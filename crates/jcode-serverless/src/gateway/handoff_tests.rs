@@ -3,7 +3,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 struct Fixture {
-    root: tempfile::TempDir,
+    root: Arc<tempfile::TempDir>,
     gateway: ServerlessGateway,
     client: reqwest::Client,
     grant: SecretString,
@@ -48,7 +48,10 @@ fn measured_usage(prompt: &str, resumed: bool) -> TurnUsage {
 
 impl Fixture {
     async fn new(ttl: u64) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::on_volume(ttl, Arc::new(tempfile::tempdir().unwrap())).await
+    }
+
+    async fn on_volume(ttl: u64, root: Arc<tempfile::TempDir>) -> Self {
         let tenant = TenantId::remote("rolling").unwrap();
         let signer = TenantGrantSigner::new(SecretString::new("test-key"));
         let grant = signer.issue(&tenant, "openai", ttl);
@@ -372,6 +375,87 @@ async fn handoff_merges_totals_but_never_replays_earlier_response_usage() {
         );
         assert_eq!(rows[0].api_cost_usd, Some(0.5));
     }
+}
+
+#[tokio::test]
+async fn rolling_receiver_keeps_submission_metadata_and_both_legs_only_once() {
+    let sender = Fixture::new(600).await;
+    // The replacement starts before cutover, so its initial inventory is empty.
+    let receiver = Fixture::on_volume(600, sender.root.clone()).await;
+    let mut body = native_request();
+    body["plan_title"] = json!("original plan");
+    body["context"]["tool_scope"] = json!({"only":["read"]});
+    let stream = sender
+        .post(None, &body)
+        .header(STREAM_TURN_HEADER, "1")
+        .header("x-jcode-client-version", "1.2.3")
+        .header("x-jcode-client-os", "linux")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    sender.drain().await;
+    sender.finish_round.notify_one();
+    let receipt = terminal_body(stream).await;
+    let token = receipt["handoff"].as_str().unwrap();
+    let resume = || {
+        receiver
+            .post(Some(token), &body)
+            .header("x-jcode-client-version", "4.5.6")
+    };
+    response_json(resume()).await;
+    let load = || {
+        session_usage::UsageRecords::load(sender.root.path())
+            .snapshot(true)
+            .remove(0)
+    };
+    let row = load();
+    assert_eq!(row.prompt_count, Some(1));
+    assert_eq!(row.last_prompt.as_deref(), Some("continue"));
+    assert_eq!(row.plan_title.as_deref(), Some("original plan"));
+    assert_eq!(row.client_version.as_deref(), Some("1.2.3"));
+    assert_eq!(row.client_os.as_deref(), Some("linux"));
+    assert_eq!((row.tokens, row.api_cost_usd), (Some(200), Some(0.5)));
+    assert_eq!(resume().send().await.unwrap().status(), 409);
+    // An existing connection can still reach the first process, whose local
+    // cache only saw the submission, never the completion or the refusal.
+    sender.finish_round.notify_one();
+    response_json(sender.post_turn("next", None, &body)).await;
+    let row = load();
+    assert_eq!(row.prompt_count, Some(2));
+    assert_eq!((row.tokens, row.api_cost_usd), (Some(300), Some(0.75)));
+    assert!(row.last_error.unwrap().message.starts_with("409:"));
+}
+
+#[tokio::test]
+async fn rolling_rejection_does_not_restore_a_stale_usage_snapshot() {
+    let first = Fixture::new(600).await;
+    let body = native_request();
+    first.finish_round.notify_one();
+    response_json(first.post_turn("first", None, &body)).await;
+    let next = Fixture::on_volume(600, first.root.clone()).await;
+    let pending = next.start_round(&body).await;
+    let reject = || {
+        first
+            .post(None, &body)
+            .header(CAPABILITIES_HEADER, "other")
+            .send()
+    };
+    let load = || {
+        session_usage::UsageRecords::load(first.root.path())
+            .snapshot(true)
+            .remove(0)
+    };
+    assert_eq!(reject().await.unwrap().status(), 426);
+    assert_eq!(load().prompt_count, Some(2));
+    next.finish_round.notify_one();
+    terminal_body(pending).await;
+    assert_eq!(reject().await.unwrap().status(), 426);
+    let row = load();
+    assert_eq!(row.prompt_count, Some(2));
+    assert_eq!((row.tokens, row.api_cost_usd), (Some(200), Some(0.5)));
+    assert!(row.last_error.unwrap().message.starts_with("426:"));
 }
 
 #[tokio::test]

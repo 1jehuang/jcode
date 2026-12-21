@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::{refresh_state, test_sandbox::AuthTestSandbox};
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 
@@ -137,10 +138,135 @@ fn claude_refresh_request_can_omit_scope_for_legacy_fallback() -> Result<()> {
 
 #[test]
 fn claude_refresh_invalid_scope_detection_matches_anthropic_error() {
-    let err = anyhow::anyhow!(
-        "Token refresh failed: {{\"error\": \"invalid_scope\", \"error_description\": \"The requested scope is invalid, unknown, or malformed.\"}}"
+    let err = claude_refresh_error(
+        400,
+        r#"{"error":"invalid_scope","error_description":"The requested scope is invalid, unknown, or malformed."}"#,
     );
-    assert!(claude_refresh_error_is_invalid_scope(&err));
+    assert!(err.is::<ClaudeInvalidScope>());
+    assert!(!err.to_string().contains("requested scope"));
+    let nested = claude_refresh_error(400, r#"{"error":{"code":"invalid_scope"}}"#);
+    assert!(nested.is::<ClaudeInvalidScope>());
+    let scope = claude_refresh_error(
+        400,
+        r#"{"error":"invalid_scope","error_description":"Invalid scope, not an invalid refresh token"}"#,
+    );
+    assert!(scope.is::<ClaudeInvalidScope>());
+}
+
+fn claude_refresh_error(status: u16, body: &str) -> anyhow::Error {
+    let status = reqwest::StatusCode::from_u16(status).unwrap();
+    decode_claude_refresh_response(status, body.as_bytes())
+        .err()
+        .expect("expected refresh failure")
+}
+
+fn seed_claude_refresh_account(expires: i64) -> Result<String> {
+    claude_auth::upsert_account(claude_auth::AnthropicAccount {
+        label: claude_auth::primary_account_label(),
+        access: "fake-access".into(),
+        refresh: "fake-stored-b".into(),
+        expires,
+        scopes: vec!["user:inference".into()],
+        email: None,
+        subscription_type: None,
+    })
+}
+
+fn assert_only_stored_token_rejected() {
+    use refresh_state::refresh_token_is_known_rejected;
+    assert!(refresh_token_is_known_rejected("claude", "fake-stored-b"));
+    assert!(!refresh_token_is_known_rejected("claude", "fake-stale-a"));
+}
+
+#[tokio::test]
+async fn claude_refresh_guard_does_not_reject_stale_caller() -> Result<()> {
+    let _sandbox = AuthTestSandbox::new()?;
+    let label = seed_claude_refresh_account(1)?;
+    refresh_state::record_permanent_rejection("claude", "fake-stored-b", "invalid_grant")?;
+    let before = std::fs::read(refresh_state::status_path()?)?;
+    let err = refresh_claude_tokens_for_account("fake-stale-a", &label)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("previously rejected"));
+    assert_only_stored_token_rejected();
+    assert_eq!(std::fs::read(refresh_state::status_path()?)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_refresh_cache_hit_is_not_a_successful_exchange() -> Result<()> {
+    let _sandbox = AuthTestSandbox::new()?;
+    let label = seed_claude_refresh_account(chrono::Utc::now().timestamp_millis() + 3_600_000)?;
+    let tokens = refresh_claude_tokens_for_account("fake-stale-a", &label).await?;
+    assert_eq!(tokens.refresh_token, "fake-stored-b");
+    assert!(refresh_state::get("claude").is_none());
+    Ok(())
+}
+
+#[test]
+fn claude_refresh_transient_or_quoted_errors_do_not_poison_cache() -> Result<()> {
+    let _sandbox = AuthTestSandbox::new()?;
+    for (status, body) in [
+        (503, r#"{"error":"invalid_grant"}"#),
+        (503, r#"{"error":"invalid_scope"}"#),
+        (429, r#"{"error":"invalid_scope"}"#),
+        (401, "<html>private invalid_grant invalid_scope</html>"),
+        (400, r#"{"error":{"message":"quoted invalid_grant"}}"#),
+        (
+            400,
+            r#"{"error":{"code":"temporarily_unavailable","message":"private: failed to check whether token has been revoked"}}"#,
+        ),
+        (400, r#"{"error":"invalid_scope""#),
+        (
+            403,
+            r#"{"error":"access_denied","error_description":"private invalid_scope: scope is invalid"}"#,
+        ),
+        (200, r#"{"expires_in":"private invalid_grant"}"#),
+    ] {
+        let err = claude_refresh_error(status, body);
+        assert!(!err.is::<ClaudeInvalidScope>());
+        let message = format!("{err:#}");
+        refresh_state::record_refresh_outcome::<()>("claude", "fake-refresh", &Err(err));
+        assert!(
+            !refresh_state::refresh_token_is_known_rejected("claude", "fake-refresh"),
+            "status {status}"
+        );
+        for text in [
+            message,
+            std::fs::read_to_string(refresh_state::status_path()?)?,
+        ] {
+            assert!(!text.contains("private") && !text.contains("fake-refresh"));
+            assert!(!text.contains("invalid_grant") && !text.contains("invalid_scope"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_refresh_structured_rejection_is_terminal_and_redacted() -> Result<()> {
+    let _sandbox = AuthTestSandbox::new()?;
+    let label = seed_claude_refresh_account(1)?;
+    let (port, handle) = mock_token_server(
+        400,
+        r#"{"error":"invalid_grant","error_description":"private fake-stored-b invalid_scope"}"#,
+    )
+    .await;
+    let url = format!("http://127.0.0.1:{port}/v1/oauth/token");
+    let err = refresh_claude_tokens_at(&url, "fake-stale-a", &label)
+        .await
+        .unwrap_err();
+    assert_only_stored_token_rejected();
+    let body: serde_json::Value = serde_json::from_str(&handle.await?.3)?;
+    assert_eq!(body["refresh_token"], "fake-stored-b");
+    for text in [
+        format!("{err:#}"),
+        std::fs::read_to_string(refresh_state::status_path()?)?,
+    ] {
+        assert!(text.contains("invalid_grant"));
+        assert!(!text.contains("invalid_scope") && !text.contains("fallback"));
+        assert!(!text.contains("private") && !text.contains("fake-"));
+    }
+    Ok(())
 }
 
 #[test]
@@ -148,11 +274,16 @@ fn claude_scope_validation_requires_inference_when_scope_is_reported() {
     let ok = vec!["user:profile".to_string(), "user:inference".to_string()];
     assert!(ensure_claude_inference_scope(&ok, "token refresh").is_ok());
 
-    let missing = vec!["org:create_api_key".to_string(), "user:profile".to_string()];
+    let missing = vec![
+        "org:create_api_key".to_string(),
+        "user:profile".to_string(),
+        "private-invalid_grant".to_string(),
+    ];
     let err = ensure_claude_inference_scope(&missing, "token refresh")
         .expect_err("reported scopes without inference should fail")
         .to_string();
     assert!(err.contains("user:inference"), "unexpected error: {err}");
+    assert!(!err.contains("private") && !refresh_state::error_is_permanent_rejection(&err));
 
     // Some mock/legacy token endpoints omit `scope`; absence should not be
     // treated as proof that the token is bad.
@@ -731,6 +862,8 @@ async fn claude_exchange_mock_server_error_propagates() -> Result<()> {
 
 #[tokio::test]
 async fn claude_refresh_mock_server_receives_json() -> Result<()> {
+    let _sandbox = AuthTestSandbox::new()?;
+    let label = claude_auth::primary_account_label();
     let success_body = serde_json::json!({
         "access_token": "at_refreshed",
         "refresh_token": "rt_refreshed",
@@ -740,10 +873,20 @@ async fn claude_refresh_mock_server_receives_json() -> Result<()> {
     let (port, handle) = mock_token_server(200, &success_body).await;
 
     let url = format!("http://127.0.0.1:{}/v1/oauth/token", port);
-    let result = refresh_tokens_at_url(&url, "old_refresh_token").await?;
+    let result = refresh_claude_tokens_at(&url, "old_refresh_token", &label).await?;
 
     assert_eq!(result.access_token, "at_refreshed");
     assert_eq!(result.refresh_token, "rt_refreshed");
+    assert_eq!(
+        stored_claude_tokens(&label).unwrap().refresh_token,
+        "rt_refreshed"
+    );
+    assert!(
+        refresh_state::get("claude")
+            .unwrap()
+            .last_success_ms
+            .is_some()
+    );
 
     let (method, _path, headers, body) = handle.await.map_err(|e| anyhow!(e))?;
     assert_eq!(method, "POST");
@@ -767,17 +910,23 @@ async fn claude_refresh_mock_server_receives_json() -> Result<()> {
 
 #[tokio::test]
 async fn claude_refresh_mock_server_error_propagates() -> Result<()> {
-    let error_body = r#"{"error":"invalid_grant"}"#;
-    let (port, _handle) = mock_token_server(400, error_body).await;
-
-    let url = format!("http://127.0.0.1:{}/v1/oauth/token", port);
-    let result = refresh_tokens_at_url(&url, "expired_token").await;
-    assert!(result.is_err());
+    let _sandbox = AuthTestSandbox::new()?;
+    let label = seed_claude_refresh_account(1)?;
+    let (port, handle) =
+        mock_token_server(503, "<html>private invalid_grant invalid_scope</html>").await;
+    let url = format!("http://127.0.0.1:{port}/v1/oauth/token");
+    let err = refresh_claude_tokens_at(&url, "fake-stale-a", &label)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("503"));
+    handle.await?;
+    assert_eq!(
+        refresh_state::cred_state("claude", Some("fake-stored-b")),
+        refresh_state::CredState::Stale
+    );
+    let stored = std::fs::read_to_string(refresh_state::status_path()?)?;
     assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Token refresh failed")
+        !stored.contains("private") && !stored.contains("invalid_") && !stored.contains("fallback")
     );
     Ok(())
 }

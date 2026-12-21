@@ -804,6 +804,22 @@ fn expired_sso_error_is_concise_and_actionable() {
 }
 
 #[test]
+fn bedrock_worker_missing_profile_does_not_dump_the_sdk_source_chain() {
+    let raw = "DispatchFailure(DispatchFailure { source: ConnectorError { kind: Other(None), source: CredentialsNotLoaded(CredentialsNotLoaded { source: None }), connection: Unknown } })";
+    let message = BedrockProvider::classify_error_message(raw);
+    assert!(message.contains("/login bedrock"), "{message}");
+    assert!(!message.contains("DispatchFailure"));
+    assert!(!jcode_provider_core::classify_failover_error_message(&message).should_failover());
+    let quoted = format!("ServiceError: AccessDeniedException: quoted {raw}");
+    assert!(BedrockProvider::classify_error_message(&quoted).starts_with("AWS IAM denied"));
+    let stop = jcode_provider_core::recovery::HOSTED_UNKNOWN;
+    assert_eq!(
+        BedrockProvider::classify_error_message(&format!("{raw} {stop}")),
+        stop
+    );
+}
+
+#[test]
 fn missing_credentials_error_omits_sdk_blob() {
     let message = BedrockProvider::classify_error_message(
         "CredentialsNotLoaded: could not load credentials from any provider; extensions_1x: noisy sdk internals",

@@ -230,6 +230,12 @@ impl BedrockProvider {
     // Pure string logic; only reachable from aws-sdk request paths and tests.
     #[cfg_attr(not(feature = "aws-sdk"), allow(dead_code))]
     fn classify_error_message(raw: &str) -> String {
+        if jcode_provider_core::transport::bedrock_credentials_not_loaded(raw) {
+            return jcode_provider_core::recovery::turn_stop(raw)
+                .map(|stop| stop.marker())
+                .unwrap_or(jcode_provider_core::transport::BEDROCK_CREDENTIALS_NOT_LOADED)
+                .to_owned();
+        }
         let lower = raw.to_ascii_lowercase();
         let is_legacy_model_error = lower.contains("marked by provider as legacy")
             || lower.contains("model is marked") && lower.contains("legacy")
@@ -253,7 +259,7 @@ impl BedrockProvider {
             || lower.contains("could not load credentials")
             || lower.contains("credentials") && lower.contains("not loaded")
         {
-            return "AWS credentials were not found. Set AWS_BEARER_TOKEN_BEDROCK, AWS_PROFILE, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws sso login`.".to_string();
+            return jcode_provider_core::transport::BEDROCK_CREDENTIALS_NOT_LOADED.to_owned();
         } else if lower.contains("expired") || lower.contains("sso") && lower.contains("token") {
             return "AWS SSO/session credentials look expired. Run `aws sso login --profile <profile>` and retry.".to_string();
         }

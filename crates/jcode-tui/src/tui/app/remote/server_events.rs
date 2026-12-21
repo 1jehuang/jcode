@@ -977,8 +977,18 @@ fn handle_server_event_inner(
             let rejected = (!is_failover_prompt && hosted_stop.is_none())
                 .then(|| hosted_route_rejection(&message))
                 .flatten();
+            // A gateway rejection is not a dropped connection, even when
+            // the provider's guidance says "temporarily unavailable". Keep
+            // the existing receipt, consent and login-specific handlers.
+            let request_rejection = (hosted_stop.is_none()
+                && rejected.is_none()
+                && !is_failover_prompt
+                && !is_permanent_refresh_rejection)
+                .then(|| event_dispatch::hosted_request_rejection(&message))
+                .flatten();
             let reset_duration = if hosted_stop.is_some()
                 || policy_stop
+                || request_rejection.is_some()
                 || missing_login
                 || is_failover_prompt
                 || is_permanent_refresh_rejection
@@ -1051,11 +1061,9 @@ fn handle_server_event_inner(
             });
             if !is_failover_prompt {
                 app.push_turn_notice(
-                    DisplayMessage::error(
-                        rejected
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| App::compact_provider_failure(&message)),
-                    ),
+                    DisplayMessage::error(rejected.map(str::to_owned).unwrap_or_else(|| {
+                        App::compact_provider_failure(request_rejection.unwrap_or(&message))
+                    })),
                     &message,
                 );
             }
@@ -1082,6 +1090,11 @@ fn handle_server_event_inner(
             if policy_stop {
                 app.stop_turn_resend();
                 app.set_status_notice("Auto-poke stopped for this turn: cyber_policy");
+                return false;
+            }
+            if request_rejection.is_some() {
+                app.stop_turn_resend();
+                app.set_status_notice("The request was rejected. Not retrying.");
                 return false;
             }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
