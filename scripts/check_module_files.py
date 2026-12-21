@@ -70,50 +70,120 @@ def resolves(
     base = parent
     if source.name not in ("mod.rs", "lib.rs", "main.rs"):
         base = parent / source.stem
-    candidates = [base / f"{module}.rs", base / module / "mod.rs"]
-    if not enclosing:
-        # A file-scope declaration may also sit beside the declaring file.
-        candidates += [parent / f"{module}.rs", parent / module / "mod.rs"]
-    else:
+    if enclosing:
         for name in enclosing:
             base = base / name
-        candidates += [base / f"{module}.rs", base / module / "mod.rs"]
+        candidates = [base / f"{module}.rs", base / module / "mod.rs"]
+    else:
+        # A file-scope declaration may also sit beside the declaring file.
+        candidates = [
+            base / f"{module}.rs",
+            base / module / "mod.rs",
+            parent / f"{module}.rs",
+            parent / module / "mod.rs",
+        ]
     return any(c.exists() for c in candidates)
 
 
-def brace_delta(line: str) -> int:
-    """Net `{` minus `}` outside string literals and trailing line comments."""
-    delta = 0
-    in_string = False
-    index = 0
-    while index < len(line):
-        char = line[index]
-        if in_string:
-            if char == "\\":
+def char_literal_end(line: str, start: int) -> int:
+    """Index just past a char literal at `start`, or -1 for a lifetime."""
+    index = start + 1
+    if line[index : index + 1] == "\\":
+        index += 1
+        if line[index : index + 1] == "u" and line[index + 1 : index + 2] == "{":
+            close = line.find("}", index)
+            index = close + 1 if close != -1 else len(line)
+        elif line[index : index + 1] == "x":
+            index += 3
+        else:
+            index += 1
+        return index + 1 if line[index : index + 1] == "'" else len(line)
+    if index + 1 < len(line) and line[index + 1] == "'":
+        return index + 2
+    return -1
+
+
+class BraceScanner:
+    """Counts `{` and `}` across a Rust file, ignoring literals and comments."""
+
+    def __init__(self) -> None:
+        self.block_comment = 0
+        self.in_string = False
+        self.raw_hashes: int | None = None
+
+    def feed(self, line: str) -> int:
+        delta = 0
+        index = 0
+        length = len(line)
+        while index < length:
+            if self.block_comment:
+                if line.startswith("/*", index):
+                    self.block_comment += 1
+                    index += 2
+                elif line.startswith("*/", index):
+                    self.block_comment -= 1
+                    index += 2
+                else:
+                    index += 1
+                continue
+            if self.raw_hashes is not None:
+                if line.startswith('"' + "#" * self.raw_hashes, index):
+                    index += self.raw_hashes + 1
+                    self.raw_hashes = None
+                else:
+                    index += 1
+                continue
+            if self.in_string:
+                if line[index] == "\\":
+                    index += 2
+                else:
+                    if line[index] == '"':
+                        self.in_string = False
+                    index += 1
+                continue
+            char = line[index]
+            if line.startswith("//", index):
+                break
+            if line.startswith("/*", index):
+                self.block_comment += 1
                 index += 2
                 continue
             if char == '"':
-                in_string = False
-        elif char == '"':
-            in_string = True
-        elif char == "/" and line[index + 1 : index + 2] == "/":
-            break
-        elif char == "{":
-            delta += 1
-        elif char == "}":
-            delta -= 1
-        index += 1
-    return delta
+                self.in_string = True
+                index += 1
+                continue
+            if char in ("r", "b"):
+                probe = index + 1
+                if char == "b" and line[probe : probe + 1] == "r":
+                    probe += 1
+                hashes = 0
+                while line[probe + hashes : probe + hashes + 1] == "#":
+                    hashes += 1
+                if line[probe + hashes : probe + hashes + 1] == '"':
+                    self.raw_hashes = hashes
+                    index = probe + hashes + 1
+                    continue
+            if char == "'":
+                end = char_literal_end(line, index)
+                index = end if end != -1 else index + 1
+                continue
+            if char == "{":
+                delta += 1
+            elif char == "}":
+                delta -= 1
+            index += 1
+        return delta
 
 
 def inline_scopes(lines: list[str]) -> list[tuple[str, ...]]:
     """Enclosing inline module names for each line, outermost first."""
     scopes: list[tuple[str, ...]] = []
     stack: list[tuple[str, int]] = []
+    scanner = BraceScanner()
     depth = 0
     for line in lines:
         before = depth
-        depth += brace_delta(line)
+        depth += scanner.feed(line)
         opened = MOD_OPEN.match(line)
         if opened and depth > before:
             stack.append((opened.group(1), before))
