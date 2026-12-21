@@ -726,9 +726,11 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
     {
         let mut cmd = TokioCommand::new("bash");
         cmd.arg("-c").arg(cmd_str);
-        configure_tool_scratch(&mut cmd);
         configure_non_interactive(&mut cmd);
         jcode_env::apply_tokio(&mut cmd);
+        // A restored TMPDIR can be explicitly unset in the overlay. Apply
+        // the selected per-command scratch directory after that overlay.
+        configure_tool_scratch(&mut cmd);
         cmd
     }
 }
@@ -764,10 +766,10 @@ fn build_detached_shell_wrapper(command: &str) -> StdCommand {
         .env("JCODE_RELOAD_DETACH_COMMAND", command)
         .envs(NON_INTERACTIVE_ENV.iter().copied())
         .env_remove("SSH_ASKPASS");
+    jcode_env::apply(&mut cmd);
     if let Some(dir) = tool_scratch_dir() {
         cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
     }
-    jcode_env::apply(&mut cmd);
     cmd
 }
 
