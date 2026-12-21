@@ -2,6 +2,46 @@
 use super::{HOSTED_NO_REPLAY, VaultRouteError};
 use jcode_provider_core::recovery::HOSTED_UNKNOWN;
 
+/// Match the worker's terminal Claude refresh result, not an upstream body
+/// quoting it. Expiry checks and forced renewals wrap the same result.
+fn claude_refresh_rejected(detail: &str) -> bool {
+    let detail = if let Some(notes) = detail.strip_prefix("no tokens/providers left:") {
+        let Some((_, cause)) = notes.split_once(" details: anthropic: ") else {
+            return false;
+        };
+        cause
+    } else {
+        detail
+    };
+    let detail = detail
+        .strip_prefix("claude oauth token is expired and refresh failed: ")
+        .or_else(|| detail.strip_prefix("oauth refresh endpoint rejected the refresh token: "))
+        .unwrap_or(detail);
+    if detail.starts_with("claude oauth refresh token was previously rejected by anthropic")
+        || detail.starts_with(
+            "claude refresh token was previously rejected by the provider and cannot be refreshed.",
+        )
+    {
+        return true;
+    }
+    let Some((status, rest)) = detail
+        .strip_prefix("claude token refresh fallback without scope failed: ")
+        .unwrap_or(detail)
+        .strip_prefix("claude token refresh failed (")
+        .and_then(|s| s.split_once("): "))
+    else {
+        return false;
+    };
+    matches!(
+        status,
+        "400 bad request" | "401 unauthorized" | "403 forbidden"
+    ) && rest
+        .split_once(". run `/login claude` to sign in again.")
+        .is_some_and(|(code, _)| {
+            jcode_provider_core::transport::rejected_oauth_grant_code(code).is_some()
+        })
+}
+
 /// Older workers forward raw OAuth errors. A terminal rejection is a login
 /// conflict, not a retryable gateway outage or an expired Jcode account.
 pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
@@ -68,10 +108,7 @@ pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
             "Jcode could not access this session's logins. Reconnect to refresh the session, or use /login to sign in to Jcode again.",
         );
     }
-    if lower.starts_with("claude oauth refresh token was previously rejected by anthropic")
-        || (lower.starts_with("no tokens/providers left:")
-            && lower.contains("details: anthropic: claude oauth refresh token was previously rejected by anthropic"))
-    {
+    if claude_refresh_rejected(lower) {
         return Some(
             "Claude OAuth refresh token was previously rejected by Anthropic. Sign in again with /login claude, or choose another login with /model.",
         );
