@@ -12,6 +12,15 @@ use std::time::Duration;
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const RETRY_BASE_DELAY_MS: u64 = 1000;
 
+/// Shared by the local Bedrock adapter and gateways serving older workers.
+pub const BEDROCK_CREDENTIALS_NOT_LOADED: &str = "AWS credentials were not found for Bedrock. Check the AWS profile on the device running the model and renew it if using SSO. For a Bedrock API key, run /login bedrock.";
+
+/// The SDK displays only `dispatch failure`. Match its credential source in
+/// the debug chain, not a connector failure or a quote in a service response.
+pub fn bedrock_credentials_not_loaded(raw: &str) -> bool {
+    raw.starts_with("DispatchFailure(DispatchFailure { source: ConnectorError { kind: Other(None), source: CredentialsNotLoaded(CredentialsNotLoaded {")
+}
+
 const REJECTED_GRANTS: &[&str] = &[
     "invalid_grant",
     "invalid_refresh_token",
