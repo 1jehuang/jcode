@@ -273,6 +273,31 @@ fn transport_status_and_envelope_are_authoritative_not_quoted_errors() {
 }
 
 #[test]
+fn token_counts_and_wait_hints_are_not_failover_status_codes() {
+    for n in [401, 402, 403, 413, 429, 4291, 9671] {
+        for payload in [
+            serde_json::json!({"error":{"code":402, "message":format!("Prompt tokens limit exceeded: 10213 > {n}. Check credits")}}),
+            serde_json::json!({"error":{"code":402, "metadata":{
+                "reason":"in_flight_budget_exhausted", "limit_source":"openrouter_in_flight_budget",
+                "headers":{"Retry-After":n.to_string()}
+            }}}),
+        ] {
+            let raw = compatible(OPENROUTER, "402 Payment Required", &payload.to_string());
+            let (status, error) = execution_failure(anyhow::Error::msg(raw), false);
+            let body = client_error_body(&error.to_string());
+            let reply = format!("turn failed ({status}): {body}");
+            assert!(
+                !jcode_provider_core::classify_failover_error_message(&reply).should_failover(),
+                "{reply}"
+            );
+            if n > 1000 {
+                assert!(body.contains(&n.to_string()), "{body}");
+            }
+        }
+    }
+}
+
+#[test]
 fn lost_worker_is_not_a_retryable_transport_failure_or_a_login_failure() {
     use jcode_provider_core::recovery::HOSTED_UNKNOWN;
     for committed in [false, true] {

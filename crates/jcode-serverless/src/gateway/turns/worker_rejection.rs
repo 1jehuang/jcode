@@ -59,7 +59,7 @@ pub(super) fn fallback(detail: &str) -> Option<(&'static str, String)> {
     };
     let reason = match code {
         429 => "The model provider rate limited the request (HTTP 429). Check the provider's usage limits and reset time.".into(),
-        401 | 403 => format!("The model provider denied access (HTTP {code}). Check your provider login and model permissions."),
+        401 | 403 => "The model provider denied this request. Check your provider login and model permissions.".into(),
         402 => BALANCE.into(),
         413 => TOO_LARGE.into(),
         400..=499 => format!("The model provider rejected the request (HTTP {code}). Check that the model accepts the supplied input and parameters."),
@@ -142,6 +142,12 @@ pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
     }
 }
 
+/// Released clients scan the entire display string for independent status
+/// numbers. Omit an optional quantity rather than accidentally failing over.
+fn safe_quantity(value: u32) -> bool {
+    !matches!(value, 401..=403 | 413 | 429)
+}
+
 fn openrouter_limit(message: &str, metadata: &Value) -> Option<(&'static str, String)> {
     if let Some(counts) = message.strip_prefix("Prompt tokens limit exceeded: ") {
         let (size, limit) = counts.split_once(" > ")?;
@@ -151,9 +157,20 @@ fn openrouter_limit(message: &str, metadata: &Value) -> Option<(&'static str, St
             .map_or(limit.trim_end_matches('.'), |(n, _)| n)
             .parse::<u32>()
             .ok()?;
-        return (size > limit).then(|| (BAD_INPUT, format!(
-            "OpenRouter rejected the prompt: {size} input tokens exceed the {limit} allowed for this request. Try a shorter chat, reduce attachments, or choose a lower-cost model with /model."
-        )));
+        if size <= limit {
+            return None;
+        }
+        let cause = if safe_quantity(size) && safe_quantity(limit) {
+            format!("{size} input tokens exceed the {limit} allowed for this request")
+        } else {
+            "the input exceeds the allowance for this request".to_owned()
+        };
+        return Some((
+            BAD_INPUT,
+            format!(
+                "OpenRouter rejected the prompt: {cause}. Try a shorter chat, reduce attachments, or choose a lower-cost model with /model."
+            ),
+        ));
     }
     if message.starts_with("This request requires more credits, or fewer max_tokens.") {
         return Some((CONFLICT, "OpenRouter rejected the output reservation. Lower JCODE_OPENROUTER_MAX_TOKENS, check your provider credits, or choose a lower-cost model with /model.".into()));
@@ -167,7 +184,7 @@ fn openrouter_limit(message: &str, metadata: &Value) -> Option<(&'static str, St
             let mut reason = "Other requests are holding your OpenRouter credits. Wait for those requests to finish.".to_owned();
             if let Some(seconds) = metadata["headers"]["Retry-After"].as_str()
                 .and_then(|value| value.parse::<u32>().ok())
-                .filter(|value| (1..=86400).contains(value))
+                .filter(|value| (1..=86400).contains(value) && safe_quantity(*value))
             {
                 reason.push_str(&format!(" OpenRouter suggests waiting {seconds} seconds."));
             }
