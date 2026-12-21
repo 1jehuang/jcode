@@ -2,6 +2,70 @@ use super::*;
 use anyhow::Result;
 
 impl MultiProvider {
+    /// Re-point a saved-account model pin at a ready account when the pinned
+    /// login is already known to be spent. Spawned sessions inherit the
+    /// coordinator's configured route; pinning them to an exhausted login makes
+    /// every worker fail its first request even after the coordinator moved on.
+    pub fn resolve_spawn_account_pin(model: &str, preferred_route: Option<&str>) -> String {
+        let trimmed = model.trim();
+        let Some((method, bare)) = trimmed.split_once(':') else {
+            return model.to_string();
+        };
+        let bare = bare.trim();
+        let Some(current) = jcode_provider_core::oauth_account_label(method) else {
+            return model.to_string();
+        };
+        if bare.is_empty() || !same_provider_account_failover_enabled() {
+            return model.to_string();
+        }
+        let method_base = method
+            .split_once('@')
+            .map(|(base, _)| base)
+            .unwrap_or(method);
+        let provider = if method_base == "claude-oauth" {
+            ActiveProvider::Claude
+        } else {
+            ActiveProvider::OpenAI
+        };
+        let key = Self::provider_key(provider);
+        let spent = models::provider_unavailability_detail_for_account_label(key, Some(current))
+            .is_some()
+            || account_failover::multi_account_provider_kind(provider)
+                .is_some_and(|kind| crate::usage::request_account_exhausted(kind, current));
+        if !spent {
+            return model.to_string();
+        }
+        let labels = saved_account_labels(key);
+        if !labels.iter().any(|label| label == current) {
+            return model.to_string();
+        }
+        let pool = crate::auth::account_pool::AccountPool::load();
+        if !pool.is_member(
+            &crate::auth::account_pool::account_key(key, Some(current)),
+            true,
+        ) {
+            return model.to_string();
+        }
+        let preferred = preferred_route.and_then(|route| {
+            let (base, label) = route.split_once('@')?;
+            (base == method_base && label != current).then_some(label)
+        });
+        let rotated = pool.rotation(key, Some(current), &labels);
+        let next = preferred
+            .into_iter()
+            .chain(rotated.iter().map(String::as_str))
+            .find(|label| {
+                *label != current
+                    && Self::is_failover_route_pool_approved(&format!(
+                        "{method_base}@{label}:{bare}"
+                    ))
+            });
+        match next {
+            Some(label) => format!("{method_base}@{label}:{bare}"),
+            None => model.to_string(),
+        }
+    }
+
     /// Check the exact billing identity again when a countdown expires. A
     /// removed login or a newly excluded account must never be selected.
     pub fn is_failover_route_pool_approved(route: &str) -> bool {
