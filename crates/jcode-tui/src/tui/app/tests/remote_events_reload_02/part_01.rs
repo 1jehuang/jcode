@@ -420,32 +420,30 @@ fn test_remote_protocol_error_stops_instead_of_reconnecting() {
     let mut state = super::remote::RemoteRunState::default();
 
     app.is_processing = true;
-    let (outcome, needs_redraw) = rt
-        .block_on(super::remote::handle_remote_event(
-            &mut app,
-            &mut terminal,
-            &mut remote,
-            &mut state,
-            crate::tui::backend::RemoteRead::Disconnected(
-                crate::tui::backend::RemoteDisconnectReason::Protocol(
-                    "expected value at line 1 column 1".to_string(),
-                ),
+    let result = rt.block_on(super::remote::handle_remote_event(
+        &mut app,
+        &mut terminal,
+        &mut remote,
+        &mut state,
+        crate::tui::backend::RemoteRead::Disconnected(
+            crate::tui::backend::RemoteDisconnectReason::Protocol(
+                "remote protocol frame exceeded 268435456 bytes\x1b[31m".to_string(),
             ),
-        ))
-        .expect("protocol error handling should succeed");
+        ),
+    ));
 
-    assert!(matches!(outcome, super::remote::RemoteEventOutcome::Quit));
-    assert!(needs_redraw);
+    let error = match result {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("protocol errors must be reported after the TUI exits"),
+    };
+    assert!(error.contains("remote protocol frame exceeded 268435456 bytes"));
+    assert!(error.contains("Stopped reconnecting"));
+    assert!(
+        !error.contains('\x1b'),
+        "terminal controls must not be printed"
+    );
     assert!(!app.is_processing);
     assert_eq!(state.reconnect_attempts, 0, "must not schedule reconnect");
-    assert!(
-        app.display_messages().iter().any(|message| {
-            message.role == "error"
-                && message.content.contains("Stopped reconnecting")
-                && message.content.contains("protocol error")
-        }),
-        "expected visible protocol error guidance"
-    );
 }
 
 #[test]
