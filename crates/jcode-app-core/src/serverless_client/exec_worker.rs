@@ -22,6 +22,12 @@ struct Worker {
     machine: Option<(u64, String)>,
 }
 
+impl Worker {
+    fn accepting(&self) -> bool {
+        !self.retire.is_cancelled() && !self.task.is_finished()
+    }
+}
+
 enum Attach<'a> {
     Reuse,
     NewTurn,
@@ -191,7 +197,7 @@ impl ExecutionWorker {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let worker = state.worker.as_ref()?;
         let (_, name) = worker.machine.as_ref()?;
-        (!worker.task.is_finished() && !name.is_empty()).then(|| name.clone())
+        (worker.accepting() && !name.is_empty()).then(|| name.clone())
     }
 
     pub(super) fn environments(&self, session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
@@ -335,9 +341,9 @@ impl ExecutionWorker {
             if !same_attachment {
                 // A renewed grant or endpoint revokes every prior generation.
                 state.abort_workers();
-            } else if !new_turn && state.worker.is_some() {
+            } else if !new_turn && state.worker.as_ref().is_some_and(Worker::accepting) {
                 return Ok(state.session_id.clone());
-            } else if new_turn {
+            } else {
                 anyhow::ensure!(
                     state.worker.is_none() || state.draining.len() < MAX_DRAINING_WORKERS,
                     "too many execution workers still returning results before turn submission"
@@ -399,20 +405,24 @@ impl ExecutionWorker {
         {
             anyhow::bail!("session or workspace changed during execution worker attachment");
         }
-        if task.is_finished() {
+        // EOF may race the ready signal. Keep ownership of a flushing task so
+        // its receipts survive, but never report that socket ready for reuse.
+        let worker = Worker {
+            task,
+            retire,
+            images,
+            machine: None,
+        };
+        let accepting = worker.accepting();
+        state.worker = Some(worker);
+        state.attachment = Some(attachment);
+        if !accepting {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotConnected,
                 "execution worker disconnected before turn submission",
             )
             .into());
         }
-        state.worker = Some(Worker {
-            task,
-            retire,
-            images,
-            machine: None,
-        });
-        state.attachment = Some(attachment);
         Ok(session_id)
     }
 }
@@ -825,6 +835,13 @@ mod tests {
         grant: &str,
     ) -> BufReader<TcpStream> {
         let gateway = format!("http://{}", listener.local_addr().unwrap());
+        upgraded_socket(listener, execution.ensure_ready_for_turn(&gateway, grant)).await
+    }
+
+    async fn upgraded_socket<T>(
+        listener: &TcpListener,
+        ready: impl Future<Output = Result<T>>,
+    ) -> BufReader<TcpStream> {
         let upgrade = async {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(stream);
@@ -836,12 +853,14 @@ mod tests {
                 .unwrap();
             stream
         };
-        let (ready, socket) = tokio::join!(
-            execution.ensure_ready_for_turn(&gateway, grant),
-            timeout(Duration::from_secs(10), upgrade),
+        tokio::pin!(ready);
+        assert!(
+            futures::poll!(&mut ready).is_pending(),
+            "reused an old socket"
         );
+        let (ready, socket) = tokio::join!(ready, timeout(Duration::from_secs(10), upgrade));
         ready.unwrap();
-        socket.expect("each turn needs a new worker socket")
+        socket.expect("expected a new worker socket")
     }
 
     async fn reply(peer: &mut BufReader<TcpStream>) -> Option<serde_json::Value> {
@@ -923,133 +942,7 @@ mod tests {
         rx
     }
 
-    #[tokio::test]
-    async fn rotation_drains_only_accepted_rpcs_and_keeps_cancels_on_the_old_socket() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let execution = ExecutionWorker::new(dir.path().into());
-        let mut old = turn_socket(&execution, &listener, "grant").await;
-        let mut first = pending_callback(&execution, &mut old, 1).await;
-        let cancelled = pending_callback(&execution, &mut old, 2).await;
-        let mut new = turn_socket(&execution, &listener, "grant").await;
-        // The same IDs can be active on both sockets. No late work is allowed
-        // on the old connection, even with a previously unused ID.
-        let mut current = pending_callback(&execution, &mut new, 2).await;
-        worker_write_frame(
-            &mut old,
-            serde_json::json!({
-                "type": "call", "id": 3, "name": "write", "session_id": "s",
-                "message_id": "m", "tool_call_id": "t",
-                "input": {"file_path": "late", "content": "must not run"}
-            }),
-        )
-        .await;
-        worker_write_frame(&mut old, serde_json::json!({"type":"cancel","id":2})).await;
-        let receipt = |id, content| {
-            serde_json::json!({
-                "type": "infer_receipt", "id": id, "request_id": "pending", "content": content, "is_error": false
-            })
-        };
-        worker_write_frame(&mut old, receipt(1, "original")).await;
-        let end = reply(&mut old).await.unwrap();
-        assert_eq!(end["type"], "infer_end", "{end}");
-        assert_eq!(end["id"], 1);
-        assert!(end["error"].is_null());
-        assert!(reply(&mut old).await.is_none());
-        assert_eq!(
-            first.try_recv().unwrap().result.output.as_deref(),
-            Some("original")
-        );
-        assert!(cancelled.is_closed() && cancelled.is_empty());
-        assert!(!dir.path().join("late").exists());
-        worker_write_frame(&mut new, receipt(2, "current")).await;
-        assert_eq!(reply(&mut new).await.unwrap()["type"], "infer_end");
-        assert_eq!(
-            current.try_recv().unwrap().result.output.as_deref(),
-            Some("current")
-        );
-    }
-
-    #[tokio::test]
-    async fn binding_change_or_drop_aborts_active_and_draining_sockets() {
-        for change in ["session", "workspace", "grant", "endpoint", "owner"] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let dir = tempfile::tempdir().unwrap();
-            let execution = ExecutionWorker::new(dir.path().into());
-            let mut old = turn_socket(&execution, &listener, "grant").await;
-            let mut prior = pending_callback(&execution, &mut old, 1).await;
-            let mut active = turn_socket(&execution, &listener, "grant").await;
-            let mut current = pending_callback(&execution, &mut active, 1).await;
-            assert!(!prior.is_closed());
-            match change {
-                "session" => assert!(execution.set_session_id("different")),
-                "workspace" => execution.set_working_dir(&dir.path().join("different")),
-                "grant" => drop(turn_socket(&execution, &listener, "renewed").await),
-                "endpoint" => {
-                    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    drop(turn_socket(&execution, &other, "grant").await);
-                }
-                "owner" => drop(execution),
-                _ => unreachable!(),
-            }
-            assert!(reply(&mut old).await.is_none(), "{change}");
-            assert!(reply(&mut active).await.is_none(), "{change}");
-            for channel in [&mut prior, &mut current] {
-                assert!(
-                    timeout(Duration::from_secs(5), channel.recv())
-                        .await
-                        .unwrap()
-                        .is_none()
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn drain_timeout_bounds_a_stalled_callback() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        let mut old = turn_socket(&execution, &listener, "grant").await;
-        let mut prior = pending_callback(&execution, &mut old, 1).await;
-        let _active = turn_socket(&execution, &listener, "grant").await;
-        let mut task = execution.state.lock().unwrap().draining.pop().unwrap();
-        tokio::time::pause();
-        assert!(timeout(Duration::from_secs(600), &mut task).await.is_err());
-        let error = timeout(Duration::from_secs(31), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap_err();
-        tokio::time::resume();
-        assert!(error.to_string().contains("drain timed out"));
-        assert!(reply(&mut old).await.is_none());
-        assert!(
-            timeout(Duration::from_secs(5), prior.recv())
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn saturated_drain_set_rejects_turn_without_evicting_any_worker() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
-        let _active = turn_socket(&execution, &listener, "grant").await;
-        execution.state.lock().unwrap().draining = (0..MAX_DRAINING_WORKERS)
-            .map(|_| AbortOnDropHandle::new(tokio::spawn(std::future::pending())))
-            .collect();
-        let error = execution
-            .ensure_ready_for_turn(&gateway, "grant")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("before turn submission"));
-        let state = execution.state.lock().unwrap();
-        assert!(!state.worker.as_ref().unwrap().retire.is_cancelled());
-        assert_eq!(state.draining.len(), MAX_DRAINING_WORKERS);
-        assert!(state.draining.iter().all(|task| !task.is_finished()));
-    }
+    mod rotation;
 
     #[tokio::test]
     async fn changing_workspace_aborts_previous_worker() {

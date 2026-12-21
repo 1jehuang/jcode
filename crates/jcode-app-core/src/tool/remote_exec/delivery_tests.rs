@@ -150,6 +150,126 @@ async fn blocked_writer_is_not_an_infinite_rpc() {
 }
 
 #[tokio::test]
+async fn broken_write_preserves_only_complete_same_socket_receipts() {
+    use futures::FutureExt;
+    use std::io::{ErrorKind, Result as IoResult};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    // The first two requests have crossed the wire. Make their replies readable
+    // *during* the third write, so this race is independent of select! ordering.
+    struct PeerWriter(DuplexStream, u64);
+    impl AsyncWrite for PeerWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<IoResult<usize>> {
+            let frame: Frame = serde_json::from_slice(bytes).unwrap();
+            self.1 += 1;
+            assert_eq!(frame.request_id(), Some(self.1));
+            if self.1 == 1 {
+                self.0
+                    .write_all(b"{\"type\":\"infer_")
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap();
+            }
+            if self.1 < 3 {
+                return Poll::Ready(Ok(bytes.len()));
+            }
+            let replies = b"end\",\"id\":1}\n\
+                            {\"type\":\"result\",\"id\":2,\"output\":\"done\"}\n\
+                            {\"type\":\"result\",\"id\":3,\"output\":\"partial\"}";
+            self.0.write_all(replies).now_or_never().unwrap().unwrap();
+            Poll::Ready(Err(ErrorKind::BrokenPipe.into()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<IoResult<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<IoResult<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let session = "transport::receipt-race";
+    let (reader, replies) = duplex(1024);
+    let closed = attach_named_session_worker_stream(
+        session,
+        None,
+        Some("submitter".into()),
+        reader,
+        PeerWriter(replies, 0),
+        None,
+    )
+    .await;
+    let (client, _) = client_for(session).await.unwrap();
+    let mut inference = client
+        .submit(Frame::Infer {
+            id: 1,
+            binding: "bound".into(),
+            messages: vec![],
+            tools: vec![],
+            system: String::new(),
+            callback_v1: None,
+        })
+        .unwrap();
+    let call = |id| {
+        client
+            .submit(Frame::Call {
+                id,
+                name: "write".into(),
+                input: Value::Null,
+                session_id: session.into(),
+                message_id: "m".into(),
+                tool_call_id: "t".into(),
+                working_dir: None,
+            })
+            .unwrap()
+    };
+    let completed = call(2);
+    let (replacement, mut peer) = attach(session).await;
+    let mut current = replacement.submit(hook(1)).unwrap();
+    assert!(matches!(
+        read(&mut peer).await,
+        Frame::RunHook { id: 1, .. }
+    ));
+    let unknown = call(3);
+    assert!(timeout(LIMIT, closed).await.unwrap().is_err());
+    assert!(matches!(
+        inference.recv(LIMIT).await.unwrap(),
+        Frame::InferEnd { id: 1, error: None }
+    ));
+    assert_eq!(
+        receive_call(completed, session).await.unwrap().output,
+        "done"
+    );
+    assert!(
+        receive_call(unknown, session)
+            .await
+            .unwrap_err()
+            .is::<UnknownToolOutcome>()
+    );
+    assert_eq!(client.pending_count(), 0);
+    assert!(client.submit(hook(4)).is_err());
+    assert_eq!(replacement.pending_count(), 1);
+    send(&mut peer, hook_result(1)).await;
+    assert!(matches!(
+        current.recv(LIMIT).await.unwrap(),
+        Frame::HookResult { id: 1, .. }
+    ));
+    drop((current, replacement));
+    unregister_session_worker(session).await;
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn completed_worker_request_id_cannot_be_reused_for_another_write() {
     let dir = tempfile::tempdir().unwrap();
     let (worker, peer) = duplex(8192);
@@ -220,6 +340,38 @@ async fn open(session: &str, peer: &mut Peer, slot: &Callbacks) -> (u64, EventSt
         panic!()
     };
     (id, stream)
+}
+
+#[tokio::test]
+async fn silent_inference_expires_without_replaying_on_a_replacement_worker() {
+    let session = "transport::silent-inference";
+    let (client, mut original) = attach(session).await;
+    let (id, mut stream) = open(session, &mut original, &Callbacks::default()).await;
+    let (_, mut replacement) = attach(session).await;
+    // Advance only the RPC deadline, never the shared dispatch pool lock.
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let error = timeout(inference::CALLBACK_LIMIT + LIMIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(start.elapsed() >= inference::CALLBACK_LIMIT);
+    tokio::time::resume();
+    assert!(error.is::<tokio::time::error::Elapsed>());
+    assert!(format!("{error:#}").contains("worker reply deadline expired"));
+    assert!(crate::network_retry::hosted_turn_stop(&error.to_string()).is_some());
+    drop(stream);
+    assert!(matches!(read(&mut original).await, Frame::Cancel { id: call } if call == id));
+    assert_eq!(client.pending_count(), 0);
+    unregister_session_worker(session).await;
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut replacement))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
 }
 
 async fn finish_inference(peer: &mut Peer, id: u64, stream: EventStream) -> Vec<StreamEvent> {
