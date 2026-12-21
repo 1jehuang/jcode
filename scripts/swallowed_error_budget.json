@@ -1,7 +1,7 @@
 {
-  "total": 3851,
+  "total": 3852,
   "totals_by_pattern": {
-    "dot_ok": 1631,
+    "dot_ok": 1632,
     "let_underscore": 1276,
     "unwrap_or_default": 944
   },
@@ -117,6 +117,11 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/mobile_push.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/network_retry.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
