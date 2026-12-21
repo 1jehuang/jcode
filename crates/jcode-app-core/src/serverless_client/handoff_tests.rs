@@ -621,6 +621,101 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
 }
 
 #[tokio::test]
+async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Result<()> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", sandbox.root());
+    let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", sandbox.root().join("scope.sock"));
+    let _test = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    for (resume, capable) in [(false, false), (true, false), (true, true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let gateway = format!("http://{}", listener.local_addr()?);
+        let session = "tool_scope_handoff";
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        let token = uuid::Uuid::new_v4().to_string();
+        let request: TurnRequest = serde_json::from_value(json!({
+            "prompt":"private", "provider":"anthropic", "context":{"tool_scope":{"only":["read"]}}
+        }))?;
+        let server = async {
+            let (mut health, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("GET /health "));
+            let feature = if capable {
+                "tool_scope.v1"
+            } else {
+                "tool_scope.v10"
+            };
+            reply(
+                &mut health,
+                "application/json",
+                &json!({"capabilities":["turn_context.v1", "turns.cancel.v1", feature]})
+                    .to_string(),
+            )
+            .await;
+            if !capable {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err()
+                );
+                return;
+            }
+            let (mut socket, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("POST /v1/sessions/tool_scope_handoff/resume "));
+            assert_eq!(header(&headers, "x-jcode-resume"), token);
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            let posted: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(posted["context"]["tool_scope"], json!({"only":["read"]}));
+            reply(&mut socket, "application/json", r#"{"response":"ok"}"#).await;
+        };
+        let client = async {
+            if !resume {
+                let error = submit(&gateway, session, "grant", request, None)
+                    .await
+                    .err()
+                    .unwrap();
+                assert!(error.to_string().contains("tool_scope.v1"));
+                return;
+            }
+            let submission = Submission {
+                gateway_url: &gateway,
+                session_id: session,
+                grant: "grant",
+                turn_id: &turn_id,
+                request,
+                native: None,
+                progress_mode: conversation::ProgressMode::Stream,
+                vault_sync: Default::default(),
+                supersede_stale: None,
+                cancel: cancellation::register(
+                    &build_client(&gateway, None).unwrap(),
+                    &gateway,
+                    session,
+                    "grant",
+                    &turn_id,
+                ),
+            };
+            let result = submission.attempt(Some(&token), None).await;
+            if capable {
+                assert!(matches!(result, Ok(TurnOutcome::Finished(_))));
+            } else {
+                assert!(
+                    result
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("could not verify tool restrictions")
+                );
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client);
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn stop_during_handoff_prevents_continuation_submission() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());

@@ -486,15 +486,12 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
         let (sid, generation, observation) = execution.observe_turn();
-        // The gateway builds its own definitions. Forward only the capability
-        // from the issuing task, after the local tool policy has filtered it.
+        // The gateway builds its own definitions. Only forward restrictions and the renderer marker.
+        conversation::apply_tool_scope(&mut context, &sid, self.inference.as_deref())?;
         context.supports_inline_html = crate::tool::inline_html::enabled(&sid)
             && tools
                 .iter()
                 .any(|tool| tool.name == crate::tool::inline_html::NAME);
-        context.jarvis = crate::tool::sdk::config(&sid)
-            .as_ref()
-            .and_then(crate::jarvis_voice::mode);
         let binding = worker.map(|(local, models, measured)| {
             (inference::Binding::new(&sid, local, models), measured)
         });

@@ -1,5 +1,8 @@
 use super::{TurnUsage, default_provider};
 
+mod tool_scope;
+pub use tool_scope::ToolScope;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct TurnRoute {
     pub model: String,
@@ -18,6 +21,10 @@ pub enum JarvisMode {
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    /// This request and its continuations only. Absent preserves the gateway's
+    /// normal tools, while an explicit empty `only` list forbids all tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_scope: Option<ToolScope>,
     /// Only the submitting client can service a speech request, for this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jarvis: Option<JarvisMode>,

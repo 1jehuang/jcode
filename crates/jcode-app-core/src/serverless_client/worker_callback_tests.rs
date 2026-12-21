@@ -14,6 +14,7 @@ struct Sdk {
     replies: Arc<Mutex<Option<mpsc::Receiver<NativeToolResult>>>>,
     calls: Arc<AtomicUsize>,
     duplicate: bool,
+    write_only: bool,
 }
 
 #[async_trait::async_trait]
@@ -39,7 +40,7 @@ impl Provider for Sdk {
     async fn complete(
         &self,
         _: &[Message],
-        _: &[ToolDefinition],
+        tools: &[ToolDefinition],
         _: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
@@ -51,6 +52,13 @@ impl Provider for Sdk {
             .take()
             .context("repeated SDK inference")?;
         let duplicate = self.duplicate;
+        let write_only = self.write_only;
+        if write_only {
+            anyhow::ensure!(
+                tools.len() == 1 && tools[0].name == "write",
+                "unexpected callback tools"
+            );
+        }
         Ok(Box::pin(async_stream::try_stream! {
             yield StreamEvent::ServingRoute { model: "sdk-test".into(), auth_method: jcode_provider_core::ServingAuth::ApiKey };
             yield StreamEvent::ResolvedModel { model: "sdk-actual".into() };
@@ -75,11 +83,14 @@ impl Provider for Sdk {
             } else {
                 yield StreamEvent::NativeToolCall {
                     request_id:"two".into(), tool_name:"read".into(),
-                    input:serde_json::json!({"file_path":"nonexistent.txt"}),
+                    input:serde_json::json!({"file_path":if write_only { "callback.txt" } else { "nonexistent.txt" }}),
                 };
                 let second = rx.recv().await.context("no second result")?;
                 if second.request_id != "two" || !second.is_error || second.result.error.is_none() {
                     Err(anyhow::anyhow!("invalid error receipt: {second:?}"))?;
+                }
+                if write_only && !second.result.error.as_deref().is_some_and(|e| e.contains("not allowed")) {
+                    Err(anyhow::anyhow!("callback did not enforce turn scope: {second:?}"))?;
                 }
             }
             yield StreamEvent::TextDelta("both receipts verified".into());
@@ -96,6 +107,7 @@ fn local_provider(transport: &'static str) -> Arc<dyn Provider> {
         replies: Default::default(),
         calls: Default::default(),
         duplicate: false,
+        write_only: false,
     })
 }
 
@@ -758,7 +770,19 @@ async fn two_worker_rpcs_settle_once_at_provider_and_mirror_only_final_receipt()
 
 #[tokio::test]
 async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbacks() -> Result<()> {
-    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    check_callbacks(&[(false, false), (true, false), (false, true)], false).await
+}
+
+#[tokio::test]
+async fn tool_scope_applies_to_reverse_worker_callbacks() -> Result<()> {
+    check_callbacks(&[(false, false)], true).await
+}
+
+async fn check_callbacks(cases: &[(bool, bool)], write_only: bool) -> Result<()> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", sandbox.root());
+    let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", sandbox.root().join("callback.sock"));
+    let _test = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let storage = tempfile::tempdir()?;
     let signer = TenantGrantSigner::new(SecretString::new("callback-test-signing-key"));
     let tenant = TenantId::remote("callback-test")?;
@@ -771,9 +795,16 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         Arc::new(|_, _| anyhow::bail!("a worker inference cannot use a host provider")),
     )
     .await?;
-    for (duplicate, temporary) in [(false, false), (true, false), (false, true)] {
+    for &(duplicate, temporary) in cases {
         let directory = tempfile::tempdir()?;
-        let session = format!("callback-{duplicate}-{temporary}");
+        let session = format!("callback-{duplicate}-{temporary}-{write_only}");
+        let _policy = write_only.then(|| {
+            crate::tool::register_session_tool_policy(
+                &session,
+                Some(["write".into()].into()),
+                Default::default(),
+            )
+        });
         let (sender, rx) = mpsc::channel(1);
         let calls = Arc::new(AtomicUsize::new(0));
         let sdk = Sdk {
@@ -782,6 +813,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             replies: Arc::new(Mutex::new(Some(rx))),
             calls: calls.clone(),
             duplicate,
+            write_only,
         };
         let provider = ServerlessGatewayProvider {
             inference: Some(Arc::new(sdk)),

@@ -46,6 +46,7 @@ mod native_transport;
 mod routing;
 mod sandbox;
 pub(crate) mod swarm;
+mod tool_scope;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
 mod worker_inference;
@@ -168,19 +169,7 @@ pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "d
 /// Build a `Registry` safe for multi-tenant serverless execution (strips host-privileged
 /// tools such as `selfdev`, `desktop_selfdev`, and `debug_socket`).
 pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
-    let registry = Registry::new(provider).await;
-    // Never use the gateway process's own feedback identity for tenant sessions.
-    registry.unregister("maintainer_feedback").await;
-    for tool in SERVERLESS_BLOCKED_TOOLS {
-        registry.unregister(tool).await;
-    }
-    registry
-        .register(
-            "env".to_string(),
-            Arc::new(crate::tool::env::EnvTool::new()),
-        )
-        .await;
-    registry
+    tool_scope::registry(provider, None).await
 }
 
 /// Per-tenant BYOK provider that resolves the caller's own credential from the
@@ -980,7 +969,7 @@ async fn start_gateway_with(
             {
                 provider.set_reasoning_effort(effort)?;
             }
-            let registry = serverless_registry(Arc::clone(&provider)).await;
+            let registry = tool_scope::for_turn(Arc::clone(&provider), &req).await?;
             // A signed workspace capability is valid only for this live turn.
             // Registration and selection restoration never provision compute.
             let _sandbox_permit = sandboxes.install(&registry, &ctx, &session_id).await?;
