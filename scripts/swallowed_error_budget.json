@@ -1,9 +1,9 @@
 {
-  "total": 3871,
+  "total": 3874,
   "totals_by_pattern": {
-    "dot_ok": 1647,
+    "dot_ok": 1648,
     "let_underscore": 1279,
-    "unwrap_or_default": 945
+    "unwrap_or_default": 947
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -2591,6 +2591,11 @@
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
+    "crates/jcode-tui/src/tui/app/hosted_input.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
+    },
     "crates/jcode-tui/src/tui/app/hotkey_feedback.rs": {
       "dot_ok": 1,
       "let_underscore": 1,
@@ -2742,7 +2747,7 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/app/state_ui.rs": {
-      "dot_ok": 2,
+      "dot_ok": 3,
       "let_underscore": 5,
       "unwrap_or_default": 10
     },
@@ -2809,6 +2814,11 @@
     "crates/jcode-tui/src/tui/app/tui_lifecycle.rs": {
       "dot_ok": 9,
       "let_underscore": 2,
+      "unwrap_or_default": 1
+    },
+    "crates/jcode-tui/src/tui/app/tui_lifecycle_reload_input.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
       "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/app/tui_lifecycle_remote_startup.rs": {
