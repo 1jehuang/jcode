@@ -142,6 +142,7 @@ fn opencode_session_header_is_sent_on_the_wire_only_to_opencode_hosts() {
 #[test]
 fn issue_2020_explicit_none_respects_compatible_profile_opt_in_on_wire() {
     let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
     for (profile_id, model, support, reasoning, expected) in [
         (
             "litellm",
