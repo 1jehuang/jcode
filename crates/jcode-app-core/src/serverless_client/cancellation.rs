@@ -25,6 +25,7 @@ pub(super) fn register(
     session_id: &str,
     grant: &str,
     turn_id: &str,
+    renewal: Option<(&credential_lifecycle::GrantLifecycle, &str)>,
 ) -> Registration {
     let url = format!(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
@@ -32,6 +33,7 @@ pub(super) fn register(
     );
     let client = client.clone();
     let grant = grant.to_string();
+    let renewal = renewal.map(|(grants, provider)| (grants.clone(), provider.to_owned()));
     let fired = AtomicBool::new(false);
     let stop = CancellationToken::new();
     let signal = stop.clone();
@@ -44,26 +46,30 @@ pub(super) fn register(
             signal.cancel();
             let client = client.clone();
             let grant = grant.clone();
+            let renewal = renewal.clone();
             let url = url.clone();
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move {
                     // The local streaming task may be aborted immediately after
-                    // Stop. This independently owned bounded request must survive.
-                    match client
-                        .post(url)
-                        .header(GRANT_HEADER, grant)
-                        .timeout(Duration::from_secs(5))
-                        .send()
-                        .await
-                    {
-                        Ok(response) if response.status().is_success() => {}
-                        Ok(response) => crate::logging::warn(&format!(
-                            "Remote turn cancellation rejected: {}",
-                            response.status()
+                    // Stop. Bound the read-only grant exchange and the single
+                    // cancel POST together, independent of that task's lifetime.
+                    let send = async {
+                        let grant = match renewal {
+                            Some((grants, provider)) => grants.stop_grant(&provider, grant).await?,
+                            None => grant,
+                        };
+                        let response = client.post(url).header(GRANT_HEADER, grant).send().await?;
+                        Ok::<_, anyhow::Error>(response.status())
+                    };
+                    match tokio::time::timeout(Duration::from_secs(5), send).await {
+                        Ok(Ok(status)) if status.is_success() => {}
+                        Ok(Ok(status)) => crate::logging::warn(&format!(
+                            "Remote turn cancellation rejected: {status}"
                         )),
-                        Err(error) => crate::logging::warn(&format!(
-                            "Remote turn cancellation failed: {error}"
-                        )),
+                        // Errors may include a private turn URL or an exchange body.
+                        Ok(Err(_)) | Err(_) => crate::logging::warn(
+                            "Remote cancellation unconfirmed. Check whether the turn is still running.",
+                        ),
                     }
                 });
             }

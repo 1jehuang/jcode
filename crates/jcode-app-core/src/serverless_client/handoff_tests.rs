@@ -713,6 +713,7 @@ async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Res
                     session,
                     "grant",
                     &turn_id,
+                    None,
                 ),
             };
             let result = submission.attempt(Some(&token), None).await;
@@ -763,6 +764,7 @@ async fn stop_during_handoff_prevents_continuation_submission() {
             session,
             "grant",
             &id,
+            None,
         ),
     };
     crate::turn_cancel_registry::remote::fire(session);
@@ -783,6 +785,81 @@ async fn stop_during_handoff_prevents_continuation_submission() {
     assert!(!headers.to_ascii_lowercase().contains("authorization:"));
     assert_eq!(header(&headers, GRANT_HEADER), "grant");
     reply(&mut cancel, "application/json", "{}").await;
+}
+
+#[tokio::test]
+async fn explicit_stop_after_grant_expiry_stays_on_the_original_turn() -> Result<()> {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _key = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "synthetic-stop-key");
+    for (tenant, provider) in [
+        ("owner", "worker"),
+        ("other", "worker"),
+        ("owner", "openai"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let gateway = format!("http://{}", listener.local_addr()?);
+        let client = build_client(&gateway, None)?;
+        let session = "expired-stop";
+        let id = uuid::Uuid::new_v4().to_string();
+        let expired = "owner:worker:1.signature";
+        let fresh = format!("{tenant}:{provider}:{}.signature", now_unix_s() + 3600);
+        let lifecycle = credential_lifecycle::GrantLifecycle::new(
+            gateway.clone(),
+            expired.into(),
+            "worker".into(),
+            "owner".into(),
+        );
+        let stop = cancellation::register(
+            &client,
+            &gateway,
+            session,
+            expired,
+            &id,
+            Some((&lifecycle, "worker")),
+        );
+        crate::turn_cancel_registry::remote::fire(session);
+        crate::turn_cancel_registry::remote::fire(session);
+        assert!(stop.cancelled());
+        drop(stop); // The streaming task can be aborted immediately on Stop.
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("POST /v1/auth/exchange "));
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            let auth: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(auth["account_token"], "synthetic-stop-key");
+            assert_eq!(auth["provider"], "worker");
+            assert_eq!(auth["credentials"], json!({}));
+            assert!(auth.get("routing").is_none() && auth.get("prompt").is_none());
+            let response =
+                json!({"tenant_id":tenant,"provider":provider,"grant":fresh,"expires_in":3600});
+            reply(&mut socket, "application/json", &response.to_string()).await;
+            if tenant == "owner" && provider == "worker" {
+                let (mut cancel, headers) = next_request(&listener).await;
+                assert!(
+                    headers.starts_with(&format!("POST /v1/sessions/{session}/turns/{id}/cancel "))
+                );
+                assert_eq!(header(&headers, GRANT_HEADER), fresh);
+                assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+                // A refusal must not trigger another exchange or POST.
+                cancel
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+            }
+        })
+        .await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
 }
 
 async fn sever_stream(listener: &TcpListener, session: &str) -> String {

@@ -174,6 +174,9 @@ pub(super) async fn submit(
         session_id,
         grant,
         &turn_id,
+        native
+            .and_then(|turn| turn.grant_lifecycle)
+            .map(|grants| (grants, request.provider.as_str())),
     );
     let recorded = owner.map(|owner| owner.record(&turn_id)).transpose()?;
     let turn = Submission {
