@@ -1011,6 +1011,7 @@ fn test_flicker_frame_history_ignores_manual_scroll_feedback() {
 #[test]
 fn test_cache_retention_estimates_never_create_proactive_expiry_ui() {
     let _lock = viewport_snapshot_test_lock();
+    clear_flicker_frame_history_for_tests();
     for ttl_secs in [300, 1800, 86400] {
         for remaining_secs in [ttl_secs, 180, 30, 0] {
             let info = crate::tui::CacheTtlInfo {

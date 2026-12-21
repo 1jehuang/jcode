@@ -430,6 +430,26 @@ fn ensure_test_jcode_home_if_unset() {
     crate::env::set_var("JCODE_HOME", shared_test_jcode_home());
 }
 
+#[must_use]
+fn picker_env_guard() -> crate::storage::TestEnvGuard {
+    let guard = crate::storage::lock_test_env();
+    ensure_test_jcode_home_if_unset();
+    clear_persisted_test_ui_state();
+    crate::tui::ui::clear_test_render_state_for_tests();
+    guard
+}
+
+#[must_use]
+fn is_foreign_activation(event: &crate::bus::BusEvent, session_id: &str) -> bool {
+    matches!(
+        event,
+        crate::bus::BusEvent::ProviderModelActivated {
+            session_id: event_session,
+            ..
+        } if event_session != session_id
+    )
+}
+
 fn clear_persisted_test_ui_state() {
     // Only wipe ambient files in the *shared* per-process test home, and only
     // while `JCODE_HOME` still points at it. `create_test_app` runs from ~800
