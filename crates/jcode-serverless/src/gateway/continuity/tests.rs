@@ -259,6 +259,9 @@ async fn scope_and_missing_receipt_never_promote_an_older_success() -> Result<()
     let data = f.wait_for("blocked").await?;
     assert_eq!(data["reason"], "unknown_outcome");
     assert_eq!(data["failed_turn_id"], SECOND);
+    // A replay of the desktop POST may arrive even though there is no
+    // completed row for this ID. Never dispatch it a second time.
+    assert_eq!(f.desktop(SECOND, "lost").send().await?.status(), 409);
     assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
     assert_eq!(data["revision"], FIRST);
     assert!(data.get("history").is_none());
@@ -321,6 +324,23 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
         .error_for_status()?;
     assert_eq!(f.wait_for("ready").await?["revision"], THIRD);
     assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+    // The next native submission can only prove the history the computer
+    // actually saw. Its baseline must not include invisible gateway rounds.
+    let saved: Value = f
+        .client
+        .get(f.url(&format!("/v1/sessions/{ID}")))
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        &saved["relay_history"].as_array().unwrap()[..3],
+        history.as_slice()
+    );
+    assert_eq!(saved["relay_history"].as_array().unwrap().len(), 5);
+    assert_eq!(saved["context"]["history"].as_array().unwrap().len(), 7);
     Ok(())
 }
 

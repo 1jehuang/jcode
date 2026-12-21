@@ -45,6 +45,8 @@ pub(in crate::gateway) fn message(
 
 /// Call only after acquiring the same session lease as a desktop submission.
 /// No active turn, observer response or retry token grants permission to send.
+/// When expanding desktop history, return the submitted prefix for matching
+/// the next desktop turn. It cannot echo tool rounds it never received.
 pub(in crate::gateway) fn admit(
     ctx: &TenantContext,
     id: &str,
@@ -52,7 +54,7 @@ pub(in crate::gateway) fn admit(
     expected: Option<&str>,
     saved: &mut StoredTranscript,
     req: &mut TurnRequest,
-) -> Result<()> {
+) -> Result<Option<Vec<Value>>> {
     let rev = revision(saved)?;
     ensure!(
         !saved.native_commits.iter().any(|c| c.turn_id == token),
@@ -84,19 +86,32 @@ pub(in crate::gateway) fn admit(
             .take()
             .context("missing hosted history")?
             .history;
-        return Ok(());
+        return Ok(None);
+    }
+    // A lost receipt has no committed row. Reject an identical dispatch ID
+    // even if the caller lost the original failure response too. The explicit
+    // handoff and boot-resume paths have separate single-use proofs.
+    if uuid(token)
+        && let Some(cp) = checkpoint(ctx, id)?
+    {
+        ensure!(
+            cp.pending_turn_id.as_deref() != Some(token)
+                && !cp.continuity.is_some_and(|s| s.turn_id == token),
+            "duplicate attempt"
+        );
     }
     let returning = saved.native_commits.last().is_some_and(|c| c.mobile);
     if returning || expected.is_some() {
         ensure!(expected.is_some() && expected == rev, "stale desktop");
     }
     if returning {
-        restore_desktop(
+        return restore_desktop(
             saved,
             req.context.as_mut().context("missing desktop context")?,
-        )?;
+        )
+        .map(Some);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn plain(message: &Value, role: &str, text: &str) -> bool {
@@ -108,7 +123,7 @@ fn plain(message: &Value, role: &str, text: &str) -> bool {
 /// A returning desktop holds only the visible phone message pairs. Restore
 /// the full gateway tool history and retain newer client-side additions.
 /// The revision was checked above. Text locates a boundary, not an identity.
-fn restore_desktop(saved: &mut StoredTranscript, context: &mut TurnContext) -> Result<()> {
+fn restore_desktop(saved: &mut StoredTranscript, context: &mut TurnContext) -> Result<Vec<Value>> {
     let n = saved
         .native_commits
         .iter()
@@ -136,7 +151,6 @@ fn restore_desktop(saved: &mut StoredTranscript, context: &mut TurnContext) -> R
         .take()
         .context("missing native history")?
         .history;
-    history.extend(context.history.drain(end..));
-    context.history = history;
-    Ok(())
+    history.extend_from_slice(&context.history[end..]);
+    Ok(std::mem::replace(&mut context.history, history))
 }
