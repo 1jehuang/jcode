@@ -348,23 +348,36 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
     let (status, mut socket) =
         register(addr, &signer, "alice", &other, "solo", "/fixture", 120).await?;
     assert_eq!(status, 101);
-    let peer = AbortOnDropHandle::new(tokio::spawn(async move {
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    *driver.before_list.lock().unwrap() = Some(gate.clone());
+    let solo_offline = json!([{"kind":"device","name":"solo","state":"offline"}]);
+    let peer = async {
         let mut line = String::new();
         BufReader::new(&mut socket).read_line(&mut line).await?;
         let call: Value = serde_json::from_str(&line)?;
         assert_eq!(call["name"], "read");
         let reply = json!({"type":"result", "id":call["id"], "output":"solo-reply"});
         socket.write_all(format!("{reply}\n").as_bytes()).await?;
+        // Reading the reply and observing EOF are separate events. Delay FIN
+        // until the reply is consumed, then wait for the gateway, not a timer.
+        gate.wait().await;
         socket.shutdown().await?;
+        drop(socket);
+        while history("alice", &other, "get_history").await? != solo_offline {
+            sleep(Duration::from_millis(5)).await;
+        }
+        gate.wait().await;
         Ok::<_, anyhow::Error>(())
-    }));
-    let (seen, rows) = turn(
+    };
+    let check = turn(
         "alice",
         &other,
         vec![select("solo"), read(), list(), read()],
-    )
-    .await?;
-    peer.await??;
+    );
+    let ((seen, rows), ()) = timeout(Duration::from_secs(5), async {
+        tokio::try_join!(check, peer)
+    })
+    .await??;
     assert!(seen.contains("solo-reply"), "{seen}");
     assert!(seen.contains("selected connection lost"), "{seen}");
     assert!(
@@ -375,10 +388,7 @@ async fn one_mobile_chat_can_opt_in_without_borrowing_other_accounts_or_chats() 
         !seen.contains("Shared computers (switch explicitly"),
         "{seen}"
     );
-    assert_eq!(
-        rows.last(),
-        Some(&json!([{"kind":"device","name":"solo","state":"offline"}]))
-    );
+    assert_eq!(rows.last(), Some(&solo_offline));
     assert_eq!(history("alice", &alice, "clear").await?, json!([]));
     assert_eq!(history("alice", &alice, "get_history").await?, json!([]));
     Ok(())
