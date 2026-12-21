@@ -17,11 +17,17 @@ mod receipt_tests;
 #[tokio::test]
 async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_post() {
     use reqwest::header::{AUTHORIZATION, HeaderValue};
-    let (client, post, _) = turn_post(DEFAULT_SERVERLESS_URL, "native", PostKind::Initial, || {
-        let mut bearer = HeaderValue::from_static("Bearer synthetic-key");
-        bearer.set_sensitive(true);
-        Some(bearer)
-    })
+    let (client, post, _) = turn_post(
+        DEFAULT_SERVERLESS_URL,
+        "native",
+        PostKind::Initial,
+        false,
+        || {
+            let mut bearer = HeaderValue::from_static("Bearer synthetic-key");
+            bearer.set_sensitive(true);
+            Some(bearer)
+        },
+    )
     .unwrap();
     let post = post.build().unwrap();
     assert_eq!(post.method(), reqwest::Method::POST);
@@ -58,6 +64,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
             } else {
                 PostKind::Initial
             },
+            false,
             || panic!("unexpected login lookup"),
         )
         .unwrap();
@@ -76,6 +83,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
             DEFAULT_SERVERLESS_URL,
             "native",
             PostKind::WithoutDevice,
+            false,
             || None
         )
         .is_err()
@@ -84,18 +92,21 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         DEFAULT_SERVERLESS_URL,
         "native",
         PostKind::WithoutDevice,
+        true,
         || Some(HeaderValue::from_static("Bearer fixture")),
     )
     .unwrap();
-    assert!(
-        offline
-            .build()
-            .unwrap()
-            .headers()
-            .contains_key(AUTHORIZATION)
-    );
-    let (_, ordinary, _) =
-        turn_post(DEFAULT_SERVERLESS_URL, "native", PostKind::Initial, || None).unwrap();
+    let offline = offline.build().unwrap();
+    assert!(offline.headers().contains_key(AUTHORIZATION));
+    assert_eq!(offline.url().path(), "/v1/sessions/native/scoped-turn");
+    let (_, ordinary, _) = turn_post(
+        DEFAULT_SERVERLESS_URL,
+        "native",
+        PostKind::Initial,
+        false,
+        || None,
+    )
+    .unwrap();
     let ordinary = ordinary.build().unwrap();
     assert!(!ordinary.headers().contains_key(AUTHORIZATION));
     assert_eq!(
@@ -466,6 +477,9 @@ async fn standalone_turn_cannot_resume_even_on_a_valid_token() {
 
 #[tokio::test]
 async fn native_turn_reattaches_across_json_and_sse_handoffs() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _policy =
+        crate::tool::register_session_tool_policy("rolling_session", None, Default::default());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = ServerlessGatewayProvider {
         inference: None,
@@ -618,6 +632,108 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Result<()> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", sandbox.root());
+    let _socket = jcode_env::EnvVarGuard::set("JCODE_SOCKET", sandbox.root().join("scope.sock"));
+    let _test = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    for (resume, capable) in [(false, false), (true, false), (false, true), (true, true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let gateway = format!("http://{}", listener.local_addr()?);
+        let session = "tool_scope_handoff";
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        let token = uuid::Uuid::new_v4().to_string();
+        let request: TurnRequest = serde_json::from_value(json!({
+            "prompt":"private", "provider":"anthropic", "context":{"tool_scope":{"only":["read"]}}
+        }))?;
+        let server = async {
+            let (mut health, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("GET /health "));
+            let feature = if capable {
+                "tool_scope.v1"
+            } else {
+                "tool_scope.v10"
+            };
+            reply(
+                &mut health,
+                "application/json",
+                &json!({"capabilities":["turn_context.v1", "turns.cancel.v1", feature]})
+                    .to_string(),
+            )
+            .await;
+            if !capable {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err()
+                );
+                return;
+            }
+            let (mut socket, headers) = next_request(&listener).await;
+            // Health and the POST can hit different generations. A legacy
+            // handler must not mistake this for an unrestricted turn.
+            if resume {
+                assert!(headers.starts_with("POST /v1/sessions/tool_scope_handoff/scoped-resume "));
+                assert_eq!(header(&headers, "x-jcode-resume"), token);
+            } else {
+                assert!(headers.starts_with("POST /v1/sessions/tool_scope_handoff/scoped-turn "));
+            }
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            let posted: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(posted["context"]["tool_scope"], json!({"only":["read"]}));
+            reply(&mut socket, "application/json", r#"{"response":"ok"}"#).await;
+        };
+        let client = async {
+            if !resume {
+                let result = submit(&gateway, session, "grant", request, None).await;
+                if capable {
+                    assert_eq!(result.unwrap().response, "ok");
+                } else {
+                    assert!(result.err().unwrap().to_string().contains("tool_scope.v1"));
+                }
+                return;
+            }
+            let submission = Submission {
+                gateway_url: &gateway,
+                session_id: session,
+                grant: "grant",
+                turn_id: &turn_id,
+                request,
+                native: None,
+                progress_mode: conversation::ProgressMode::Stream,
+                vault_sync: Default::default(),
+                supersede_stale: None,
+                cancel: cancellation::register(
+                    &build_client(&gateway, None).unwrap(),
+                    &gateway,
+                    session,
+                    "grant",
+                    &turn_id,
+                ),
+            };
+            let result = submission.attempt(Some(&token), None).await;
+            if capable {
+                assert!(matches!(result, Ok(TurnOutcome::Finished(_))));
+            } else {
+                assert!(
+                    result
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("could not verify tool restrictions")
+                );
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client);
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

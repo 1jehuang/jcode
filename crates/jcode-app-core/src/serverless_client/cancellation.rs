@@ -165,6 +165,7 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    tool_scope: None,
                     jarvis: None,
                     worker_owns_loop: false,
                     worker_handles_tools: false,

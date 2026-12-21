@@ -77,6 +77,54 @@ async fn only_live_identities_are_required_and_only_in_the_owning_tenant() -> Re
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn inherited_marker_descriptor_cannot_outlive_the_last_worker() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let owner = context(dir.path(), "owner");
+    let writer = context(dir.path(), "owner");
+    let initial = snapshot(&["active"]);
+    let replacement = snapshot(&["different"]);
+    owner
+        .vault_routes()
+        .read()
+        .await?
+        .reserve(Some(first(&initial)))?;
+    let worker = owner.vault_routes().clone();
+    // Like a child between fork and exec: same open file description, no
+    // ownership of the turn or authority to reserve a credential.
+    let inherited = worker.held.lock().unwrap()[&identity(first(&initial))]
+        .0
+        .try_clone()?;
+    drop(owner);
+    assert!(begin_import(writer.store(), &replacement).await?.is_none());
+    drop(worker);
+    assert!(begin_import(writer.store(), &replacement).await?.is_some());
+    assert!(markers(writer.store())?.is_empty());
+    drop(inherited);
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn inherited_gate_descriptor_cannot_extend_a_finished_transaction() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let owner = context(dir.path(), "owner");
+    for writer in [false, true] {
+        let lease = gate(owner.store(), writer).await?;
+        let inherited = lease.0.try_clone()?;
+        let next = owner
+            .store()
+            .scoped_lock_file(format!("{DIRECTORY}/{GATE}"))?;
+        assert!(matches!(next.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(lease);
+        next.try_lock()?;
+        next.unlock()?;
+        drop(inherited);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn registration_cannot_cross_import_and_import_cannot_cross_renewal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let reader = context(dir.path(), "owner");
@@ -125,10 +173,25 @@ async fn pending_handoff_survives_old_owner_exit_then_transfers_without_a_gap() 
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
     let next = context(dir.path(), "alice");
     let lease = handoff::Lease::acquire(&next, "session")?.unwrap();
-    assert!(lease.admit("turn", Some(("wrong", body))).await.is_err());
+    assert!(
+        lease
+            .admit("turn", Some(("wrong", body, None)))
+            .await
+            .is_err()
+    );
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
-    assert!(lease.admit("turn", Some((&token, body))).await?.is_some());
-    assert!(lease.admit("turn", Some((&token, body))).await.is_err());
+    assert!(
+        lease
+            .admit("turn", Some((&token, body, None)))
+            .await?
+            .is_some()
+    );
+    assert!(
+        lease
+            .admit("turn", Some((&token, body, None)))
+            .await
+            .is_err()
+    );
     assert!(next.store().read_optional(bridge_path(&token))?.is_none());
     drop(lease);
     assert!(begin_import(writer.store(), &replacement).await?.is_none());

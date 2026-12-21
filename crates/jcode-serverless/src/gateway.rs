@@ -211,14 +211,14 @@ pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1,
     CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1,
     CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1,
-    CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
-    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
-    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
-    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_RUN_HOOK_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1,
+    CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1,
+    HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
-pub use turn_types::{JarvisMode, TurnContext, TurnRequest, TurnResult, TurnRoute};
+pub use turn_types::{JarvisMode, ToolScope, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
 /// Acquire executor resources after session admission but before charging usage.
 /// The returned guard stays alive until execution completes or is cancelled.
@@ -621,7 +621,8 @@ async fn handle_request(
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
                         || path == "/v1/mobile/turn"
-                        || (path.starts_with("/v1/sessions/") && path.ends_with("/turn")))
+                        || (path.starts_with("/v1/sessions/")
+                            && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
                 {
                     return respond(
                         &mut stream,
@@ -1536,11 +1537,11 @@ async fn handle_request(
                 .worker_closed(connection);
             return Ok(());
         }
-        if let Some(session_id) = rest
-            .strip_suffix("/turn")
-            .or_else(|| rest.strip_suffix("/resume"))
+        if let Some((session_id, action)) = rest.rsplit_once('/')
+            && matches!(action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
         {
-            if rest.ends_with("/resume") != migration.resume.is_some()
+            migration.requires_tool_scope = action.starts_with("scoped-");
+            if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
                 || (migration.resume.is_some()
                     && (!migration.enabled
                         || turn_id_header.is_none()

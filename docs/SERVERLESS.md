@@ -46,6 +46,35 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Reducing a hosted request
+
+Tool definitions count toward a provider's input allowance even on the first
+message. With a native client and gateway supporting `tool_scope.v1`, use
+`jcode --serverless --tool-profile none run 'Explain recursion'` for text only,
+`--tools read,agentgrep` for a named subset, or `--tool-profile minimal` for
+basic workspace tools. Minimal includes shell and file changes. It is **not**
+a sandbox. `--disabled-tools` removes names after selection.
+
+The client sends a per-turn restriction, not tool definitions or permission
+to use anything the gateway would otherwise block. This also applies to nested
+calls and new hosted workers. A restricted submission fails before inference
+if the gateway lacks the capability or the provider controls its own tool loop.
+Older clients, including v1.11.7, do not forward these restrictions. Updating
+only the gateway cannot make those clients request a smaller tool set.
+
+Restricted turns use `scoped-turn` and `scoped-resume` instead of `turn` and
+`resume` so a rollback between the capability check and submission cannot
+silently drop the policy. They can hand off with the original policy, but a
+gateway restart does not automatically dispatch a queued restricted turn.
+
+An OpenRouter **prompt** rejection requires less input. Lowering the output
+limit alone cannot fix it. For a rejected **output reservation**, an updated
+worker can correct an implicit limit once before inference. It keeps explicit
+limits, the selected account and model. If other requests are holding credits,
+wait for them to finish. Safety refusals are not routing failures. If a worker
+disconnects without a receipt, check the conversation and workspace before
+resubmitting anything. A missing reply does not mean the operation failed.
+
 ### Direct mobile Cloud chats
 
 For enrolled accounts, a gateway advertising `mobile.cloud.v1` serves the

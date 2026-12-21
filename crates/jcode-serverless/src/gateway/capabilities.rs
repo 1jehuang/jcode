@@ -21,6 +21,8 @@ pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
 pub const CAP_VIDEO_INPUT_V1: &str = "video_input.v1";
 pub const CAP_JARVIS_V1: &str = "jarvis.v1";
 pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
+/// Enforces a per-turn tool ceiling, including nested calls and hosted workers.
+pub const CAP_TOOL_SCOPE_V1: &str = "tool_scope.v1";
 pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
 pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
 pub const CAP_IDLE_CLOSE_V1: &str = "worker.idle_close.v1";
@@ -43,6 +45,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     "handoff.guarded.v1",
     "handoff.delivery.v1",
     CAP_TURN_CONTEXT_V1,
+    CAP_TOOL_SCOPE_V1,
     CAP_VIDEO_INPUT_V1,
     CAP_JARVIS_V1,
     CAP_TURN_CONTROLS_V1,

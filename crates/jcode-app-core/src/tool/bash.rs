@@ -28,10 +28,10 @@ const MAX_OUTPUT_LEN: usize = 30000;
 const DEFAULT_TIMEOUT_MS: u64 = 120000;
 const PROGRESS_MARKER_PREFIX: &str = "JCODE_PROGRESS ";
 const CHECKPOINT_MARKER_PREFIX: &str = "JCODE_CHECKPOINT ";
-const BASH_TOOL_DESCRIPTION: &str = "Run Bash commands for builds, tests, Git, and other shell tasks. \
-    Use agentgrep for code and file searches. Keep output focused.";
-const WINDOWS_SHELL_TOOL_DESCRIPTION: &str = "Run Windows commands using cmd.exe syntax, not Bash. \
-    Use agentgrep for code and file searches. Keep output focused.";
+const BASH_TOOL_DESCRIPTION: &str =
+    "Run Bash commands. Use agentgrep for code and file searches. Keep output focused.";
+const WINDOWS_SHELL_TOOL_DESCRIPTION: &str =
+    "Run cmd.exe, not Bash. Use agentgrep for code/file searches. Keep output focused.";
 
 #[cfg(unix)]
 fn shell_single_quote(value: &str) -> String {
@@ -726,9 +726,11 @@ fn build_shell_command(cmd_str: &str) -> TokioCommand {
     {
         let mut cmd = TokioCommand::new("bash");
         cmd.arg("-c").arg(cmd_str);
-        configure_tool_scratch(&mut cmd);
         configure_non_interactive(&mut cmd);
         jcode_env::apply_tokio(&mut cmd);
+        // A restored TMPDIR can be explicitly unset in the overlay. Apply
+        // the selected per-command scratch directory after that overlay.
+        configure_tool_scratch(&mut cmd);
         cmd
     }
 }
@@ -764,10 +766,10 @@ fn build_detached_shell_wrapper(command: &str) -> StdCommand {
         .env("JCODE_RELOAD_DETACH_COMMAND", command)
         .envs(NON_INTERACTIVE_ENV.iter().copied())
         .env_remove("SSH_ASKPASS");
+    jcode_env::apply(&mut cmd);
     if let Some(dir) = tool_scratch_dir() {
         cmd.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
     }
-    jcode_env::apply(&mut cmd);
     cmd
 }
 

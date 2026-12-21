@@ -267,14 +267,18 @@ fn turn_post(
     gateway: &str,
     session: &str,
     kind: PostKind,
+    scoped: bool,
     authorization: impl FnOnce() -> Option<reqwest::header::HeaderValue>,
 ) -> Result<(reqwest::Client, reqwest::RequestBuilder, String)> {
     use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, valid_session_id};
     const BASE: &str = "turns.v1,turns.recovery.v1";
-    let path = if kind == PostKind::Resume {
-        "resume"
-    } else {
-        "turn"
+    // Health is a separate connection. During a rollback an older executor
+    // would accept /turn or /resume and ignore the unknown tool_scope field.
+    let path = match (kind == PostKind::Resume, scoped) {
+        (false, false) => "turn",
+        (true, false) => "resume",
+        (false, true) => "scoped-turn",
+        (true, true) => "scoped-resume",
     };
     let url = format!(
         "{}/v1/sessions/{session}/{path}",
@@ -320,6 +324,18 @@ impl Submission<'_> {
     ) -> Result<TurnOutcome> {
         self.check_cancelled()?;
         let initial = self.native.filter(|_| resume.is_none());
+        // A replacement generation may silently ignore a restriction that
+        // the original gateway understood. Never send it the continuation.
+        let scoped = self.request.tool_scope().is_some();
+        if resume.is_some() && scoped {
+            conversation::require_context_support(
+                self.gateway_url,
+                self.request.context.as_ref(),
+                self.request.provider == "worker",
+            )
+            .await
+            .context("hosted turn outcome unknown: could not verify tool restrictions on the replacement gateway. Check the runtime version before continuing.")?;
+        }
         let enrollment = prepared.and_then(|p| p.sandbox);
         let mut offline = prepared.is_some_and(|p| p.device_offline);
         if let Some(native) = initial {
@@ -352,9 +368,10 @@ impl Submission<'_> {
         } else {
             PostKind::Initial
         };
-        let (client, post, url) = turn_post(self.gateway_url, self.session_id, kind, || {
-            enrollment?.authorization(initial?.grant_lifecycle?)
-        })?;
+        let (client, post, url) =
+            turn_post(self.gateway_url, self.session_id, kind, scoped, || {
+                enrollment?.authorization(initial?.grant_lifecycle?)
+            })?;
         let mut post = post
             .header(jcode_serverless::gateway::TURN_ID_HEADER, self.turn_id)
             .header("x-jcode-client-os", std::env::consts::OS)
@@ -377,7 +394,8 @@ impl Submission<'_> {
         }
         self.check_cancelled()?;
         anyhow::ensure!(
-            initial.is_none_or(|native| native.execution.generation() == native.generation),
+            self.native
+                .is_none_or(|native| native.execution.generation() == native.generation),
             "execution workspace changed before turn submission"
         );
         // Interleaves must outlive the POST headers, including the SSE body.
