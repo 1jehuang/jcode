@@ -305,8 +305,11 @@ pub(in crate::tui::app) fn handle_server_event(
                     return redraw;
                 }
                 if let ServerEvent::Error { message, .. } = &event {
-                    let recovered = recover_rejected_queued_continuation(app);
-                    if !recovered {
+                    if !hold_unknown_hosted_send(
+                        app,
+                        crate::network_retry::hosted_turn_stop(message),
+                    ) && !recover_rejected_queued_continuation(app)
+                    {
                         app.restore_failed_input_to_box();
                     }
                     app.clear_pending_remote_retry();

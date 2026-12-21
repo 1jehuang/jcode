@@ -89,14 +89,33 @@ pub(super) fn take_hosted_refresh(app: &mut App, remote: &RemoteConnection) -> b
 fn show_unknown_turn(app: &mut App, session: &str) {
     // The warning and its code come from the local, account-bound receipt,
     // never from the text of a notification or a saved chat message.
-    if let Some(warning) = crate::serverless_client::unknown_turn_warning(session)
-        && app
-            .display_messages()
-            .last()
-            .is_none_or(|row| row.content != warning)
+    let Some(warning) = crate::serverless_client::unknown_turn_warning(session) else {
+        return;
+    };
+    app.expire_local_resume_offer();
+    if app
+        .display_messages()
+        .last()
+        .is_none_or(|row| row.content != warning)
     {
         app.push_display_message(DisplayMessage::system(warning));
     }
+}
+
+// A daemon admission error can be unscoped while another window owns the
+// active stream. In either case, an unknown result is not a busy rejection.
+fn hold_unknown_hosted_send(
+    app: &mut App,
+    stop: Option<crate::network_retry::HostedTurnStop>,
+) -> bool {
+    if !matches!(stop, Some(crate::network_retry::HostedTurnStop::Unknown))
+        || !app.hosted_input_guard()
+    {
+        return false;
+    }
+    app.expire_local_resume_offer();
+    app.hold_hosted_sends(app.rate_limit_pending_message.is_some());
+    true
 }
 
 fn hosted_notice(
@@ -1183,6 +1202,7 @@ fn handle_server_event_inner(
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
             if hosted_stop.is_some() || missing_login {
+                hold_unknown_hosted_send(app, hosted_stop);
                 app.stop_hosted_resend(hosted_stop, &message);
                 return false;
             }
@@ -1764,6 +1784,12 @@ fn handle_server_event_inner(
                 clear_auto_reload_loop_guard();
             }
 
+            // A cold attach can lack both a session stub and a runtime hint.
+            // Classify the old snapshot before the initial History clears its
+            // retry deadline and releases the queue. Local retries stay armed.
+            if std::mem::take(&mut app.legacy_reload_unclassified) && hosted {
+                app.hold_legacy_hosted_reload();
+            }
             remote.set_session_id(session_id.clone());
             app.bind_remote_session(&session_id);
             history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
@@ -2313,6 +2339,7 @@ fn handle_server_event_inner(
             }
 
             if should_apply_history_payload && hosted_viewer(app, remote, &session_id) {
+                app.show_hosted_drafts();
                 show_unknown_turn(app, &session_id);
             }
             // History is the completion signal for a session attach/resume and
