@@ -245,3 +245,40 @@ fn sync_server_writes_once_skips_repeats_and_notices_external_edits() {
     );
     jcode_env::remove_var("JCODE_HOME");
 }
+
+/// A wedged peer holding the schema-cache lock must not hang the writer:
+/// `sync_server` gives up on the deadline and reports that nothing was
+/// written, instead of blocking its thread forever. `lock_test_env` serializes
+/// every test that touches JCODE_HOME, so the peer lock cannot leak.
+#[test]
+fn sync_server_gives_up_when_peer_holds_writer_lock() {
+    let _guard = crate::storage::lock_test_env();
+    let tmp = tempfile::tempdir().unwrap();
+    jcode_env::set_var("JCODE_HOME", tmp.path());
+    let lock_path = cache_path().unwrap().with_extension("lock");
+    std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let peer = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    peer.lock().expect("test peer must hold the writer lock");
+
+    let config = cfg("node", &["wedged.js"]);
+    let started = std::time::Instant::now();
+    assert!(!McpSchemaCache::sync_server("srv", &config, &[tool("a")]));
+    assert!(started.elapsed() >= WRITER_LOCK_TIMEOUT);
+    assert!(started.elapsed() < WRITER_LOCK_TIMEOUT * 10);
+    assert!(
+        McpSchemaCache::load().tools_for("srv", &config).is_none(),
+        "a wedged peer must not produce a cached catalog"
+    );
+
+    drop(peer);
+    assert!(
+        McpSchemaCache::sync_server("srv", &config, &[tool("a")]),
+        "once the peer releases, the same report must write"
+    );
+    jcode_env::remove_var("JCODE_HOME");
+}
