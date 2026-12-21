@@ -601,6 +601,21 @@ fn scrub_osc_color_replies(app: &mut App) {
     app.osc_reply_terminator_pending = !consumed_terminator;
 }
 
+/// A BEL terminator arrives as Ctrl+G, which is claimed by the scroll-bookmark
+/// shortcut instead of reaching the composer. Clear any pending ST terminator
+/// so the next user backslash is not swallowed.
+pub(super) fn clear_osc_reply_terminator_for_bel_key(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    let is_bel = matches!(code, KeyCode::Char('\u{7}'))
+        || (matches!(code, KeyCode::Char('g' | 'G')) && modifiers.contains(KeyModifiers::CONTROL));
+    if is_bel {
+        app.osc_reply_terminator_pending = false;
+    }
+}
+
 /// Strip complete OSC color reply bodies from `input`, returning the cleaned
 /// text and the cursor remapped onto it, or `None` when nothing matched.
 ///

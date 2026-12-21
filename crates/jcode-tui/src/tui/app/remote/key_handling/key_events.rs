@@ -26,6 +26,7 @@ pub(super) async fn handle_remote_key_internal(
     let mut code = code;
     let mut modifiers = modifiers;
     ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
+    input::clear_osc_reply_terminator_for_bel_key(app, code, modifiers);
 
     if app.handle_key_during_provider_failover(code) {
         return Ok(());
