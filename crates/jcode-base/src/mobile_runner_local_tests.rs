@@ -226,7 +226,11 @@ async fn context_stays_with_each_reported_session_without_affecting_claims() {
         (200, json!({})),
     ])
     .await;
-    let oauth = LiveSessionContext::new(
+    let cost = Some(jcode_provider_core::SessionApiCost {
+        nanos: 12345678,
+        partial: true,
+    });
+    let mut oauth = LiveSessionContext::new(
         Some(Serverless),
         Some("Jcode Cloud".into()),
         Some("demo".into()),
@@ -235,7 +239,8 @@ async fn context_stays_with_each_reported_session_without_affecting_claims() {
         Some("s***e@example.test".into()),
     )
     .unwrap();
-    let api_context = LiveSessionContext::new(
+    oauth.include_provider("Claude", cost);
+    let mut api_context = LiveSessionContext::new(
         Some(Local),
         Some("desk".into()),
         None,
@@ -244,6 +249,7 @@ async fn context_stays_with_each_reported_session_without_affecting_claims() {
         Some("u*@example.test".into()),
     )
     .unwrap();
+    api_context.include_provider("OpenAI", cost);
     let host = FakeHost {
         live: vec![
             live("session_api", false),
@@ -269,9 +275,10 @@ async fn context_stays_with_each_reported_session_without_affecting_claims() {
         json!({"machine":"desk", "supports_images":true, "sessions":[
             {"session_id":"session_oauth","busy":true,"context":{"runtime":"serverless",
              "execution_machine":"Jcode Cloud","repo":"demo","model":"vendor/model",
-             "auth_method":"oauth","account_masked_email":"s***e@example.test"}},
+             "provider":"anthropic","auth_method":"oauth","account_masked_email":"s***e@example.test"}},
             {"session_id":"session_api","busy":false,"context":{"runtime":"local",
-             "execution_machine":"desk","auth_method":"api_key"}},
+             "execution_machine":"desk","auth_method":"api_key","provider":"openai",
+             "session_api_cost":{"nanos":"12345678","partial":true}}},
             {"session_id":"session_empty","busy":false}
         ]})
     );
@@ -285,6 +292,28 @@ async fn context_stays_with_each_reported_session_without_affecting_claims() {
 #[test]
 fn context_drops_raw_or_malformed_identity_routes_and_paths() {
     use jcode_provider_core::ResolvedCredential::Oauth;
+    for private in [
+        "serverless",
+        "worker",
+        "claude:private",
+        "openai-oauth@work",
+        "openai-api",
+        "custom-profile",
+        "raw@example.test",
+    ] {
+        let mut context = LiveSessionContext::default();
+        context.include_provider(
+            private,
+            Some(jcode_provider_core::SessionApiCost {
+                nanos: 9,
+                partial: false,
+            }),
+        );
+        assert_eq!(
+            serde_json::to_value(context).unwrap(),
+            serde_json::json!({})
+        );
+    }
     let masked = |email: &str| {
         serde_json::to_value(LiveSessionContext::new(
             None,
