@@ -63,11 +63,17 @@ pub(crate) enum CloudEphemeralCommand {
 
 #[cfg(test)]
 mod tests {
+    use crate::cli::args::tests::on_cli_parser_stack;
     use crate::cli::args::{Args, CloudCommand, CloudEphemeralCommand, Command};
     use clap::Parser;
 
     #[test]
     fn ephemeral_cli_enforces_ttl_and_destructive_confirmation() {
+        on_cli_parser_stack(ephemeral_cli_enforces_ttl_and_destructive_confirmation_assertions);
+    }
+
+    #[inline(never)]
+    fn ephemeral_cli_enforces_ttl_and_destructive_confirmation_assertions() {
         let args = Args::try_parse_from([
             "jcode",
             "cloud",
@@ -130,6 +136,11 @@ mod tests {
 
     #[test]
     fn ephemeral_attach_and_exec_do_not_steal_global_flags() {
+        on_cli_parser_stack(ephemeral_attach_and_exec_parser_assertions);
+    }
+
+    #[inline(never)]
+    fn ephemeral_attach_and_exec_parser_assertions() {
         let id = "cm_0123456789abcdef0123456789abcdef";
         let args = Args::try_parse_from([
             "jcode",

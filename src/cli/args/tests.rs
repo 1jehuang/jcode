@@ -1,7 +1,7 @@
 use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
-fn on_cli_parser_stack(check: fn()) {
+pub(super) fn on_cli_parser_stack(check: fn()) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(check)
