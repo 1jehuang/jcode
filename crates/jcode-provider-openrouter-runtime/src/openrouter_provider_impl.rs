@@ -75,8 +75,8 @@ impl Provider for OpenRouterProvider {
         if self.builtin_azure {
             return self.complete_azure_responses(messages, tools, system).await;
         }
-        let responses_api =
-            model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
+        let responses_api = self.force_responses_api
+            || model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
         let reasoning_effort = self.reasoning_effort();
         let thinking_override = Self::thinking_override();
         // Moonshot's dedicated Kimi coding endpoint enables thinking server-side
@@ -861,6 +861,7 @@ impl Provider for OpenRouterProvider {
             supports_model_catalog: self.supports_model_catalog,
             profile_id: self.profile_id.clone(),
             builtin_azure: self.builtin_azure,
+            force_responses_api: self.force_responses_api,
             reasoning_effort_support: self.reasoning_effort_support,
             disable_reasoning_heuristics: self.disable_reasoning_heuristics,
             static_reasoning_config: self.static_reasoning_config.clone(),

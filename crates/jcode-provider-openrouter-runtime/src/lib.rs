@@ -782,6 +782,9 @@ pub struct OpenRouterProvider {
     profile_id: Option<String>,
     /// The built-in Azure route uses Responses; a named profile with the same ID does not.
     builtin_azure: bool,
+    /// Named-profile `api = "responses"` opt-in. Forces the Responses transport
+    /// even when the model is not on the built-in allowlist (issue #2215).
+    force_responses_api: bool,
     /// Explicit `supports_reasoning_effort` override from named-profile config.
     /// `None` means auto-detect (deepseek profile id or DeepSeek-family model).
     reasoning_effort_support: Option<bool>,
@@ -1308,6 +1311,10 @@ impl OpenRouterProvider {
         let api_base = normalize_api_base(&profile.base_url).ok_or_else(|| {
             anyhow::anyhow!("Provider profile '{}' has invalid base_url", profile_name)
         })?;
+        let force_responses_api = profile
+            .api
+            .as_deref()
+            .is_some_and(|api| api.trim().eq_ignore_ascii_case("responses"));
         let auth_profile = profile.clone();
         let auth: AuthResolver = Arc::new(move || {
             let key_env = auth_profile
@@ -1418,6 +1425,7 @@ impl OpenRouterProvider {
                 ),
             profile_id: Some(profile_name.to_string()),
             builtin_azure: false,
+            force_responses_api,
             reasoning_effort_support: profile.supports_reasoning_effort,
             disable_reasoning_heuristics: profile.disable_reasoning_heuristics,
             static_reasoning_config,
@@ -1667,6 +1675,7 @@ impl OpenRouterProvider {
             supports_model_catalog,
             profile_id,
             builtin_azure,
+            force_responses_api: false,
             reasoning_effort_support: None,
             disable_reasoning_heuristics: false,
             static_reasoning_config: HashMap::new(),
@@ -1724,6 +1733,7 @@ impl OpenRouterProvider {
             supports_model_catalog: true,
             profile_id: Some("grok-build".to_string()),
             builtin_azure: false,
+            force_responses_api: false,
             reasoning_effort_support: Some(false),
             disable_reasoning_heuristics: true,
             static_reasoning_config: HashMap::new(),
@@ -1773,6 +1783,7 @@ impl OpenRouterProvider {
             supports_model_catalog: true,
             profile_id: None,
             builtin_azure: false,
+            force_responses_api: false,
             reasoning_effort_support: None,
             disable_reasoning_heuristics: false,
             static_reasoning_config: HashMap::new(),
@@ -1980,6 +1991,7 @@ impl OpenRouterProvider {
                 supports_model_catalog: true,
                 profile_id: None,
                 builtin_azure: false,
+                force_responses_api: false,
                 reasoning_effort_support: None,
                 disable_reasoning_heuristics: false,
                 static_reasoning_config: HashMap::new(),
