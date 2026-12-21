@@ -286,6 +286,12 @@ fn save_model_picker_favorites_store(store: &ModelPickerFavoritesStore) {
     }
 }
 
+fn filter_model_picker_favorites(entries: &mut Vec<PickerEntry>, enabled: bool) {
+    if enabled && entries.iter().any(|entry| entry.is_favorite) {
+        entries.retain(|entry| entry.is_favorite);
+    }
+}
+
 fn model_picker_is_favorite(
     store: &ModelPickerFavoritesStore,
     model_name: &str,
@@ -1634,6 +1640,8 @@ impl App {
                 }
             }
         }
+
+        filter_model_picker_favorites(&mut entries, config.provider.model_picker_favorites_only);
 
         // Precompute every sort key once. The comparator used to rebuild an
         // owned (model, provider, api_method) lookup key for both sides of

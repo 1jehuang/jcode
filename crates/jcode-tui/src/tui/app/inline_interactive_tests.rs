@@ -200,6 +200,22 @@ fn runtime_model_picker_scope_excludes_agent_model_picker() {
 }
 
 #[test]
+fn favorites_only_picker_requires_opt_in_and_matching_rows() {
+    let mut rows = vec![
+        picker_entry("alpha", "local", 0),
+        picker_entry("beta", "local", 0),
+    ];
+    super::filter_model_picker_favorites(&mut rows, true);
+    assert_eq!(rows.len(), 2);
+    rows[1].is_favorite = true;
+    super::filter_model_picker_favorites(&mut rows, false);
+    assert_eq!(rows.len(), 2);
+    super::filter_model_picker_favorites(&mut rows, true);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "beta");
+}
+
+#[test]
 fn favorite_cycle_reaches_every_favorite_across_fresh_picker_sorts() {
     let favorite_specs = [
         ("claude-opus-5", "high", 2550),

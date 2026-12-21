@@ -1241,6 +1241,9 @@ pub struct ProviderConfig {
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
     pub model_picker_providers: Option<Vec<String>>,
+    /// Limit the model picker to favorite rows when at least one favorite is available.
+    #[serde(default)]
+    pub model_picker_favorites_only: bool,
     /// Providers to hide entirely, e.g. `["cursor"]`. A hidden provider is
     /// reported as not configured even when credentials exist on disk, so it
     /// never appears in the account list, `/model`, or automatic failover.
@@ -1289,6 +1292,7 @@ impl Default for ProviderConfig {
             gemini_force_oauth: false,
             gemini_project: None,
             model_picker_providers: None,
+            model_picker_favorites_only: false,
             hidden_providers: Vec::new(),
             stream_idle_timeout_secs: 180,
             max_retries: 8,
