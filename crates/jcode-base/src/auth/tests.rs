@@ -1052,7 +1052,11 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
     let _sandbox = super::test_sandbox::AuthTestSandbox::new().unwrap();
     crate::provider::models::reset_model_catalog_services_for_tests();
     let previous_override = claude::get_active_account_override();
-    claude::set_active_account_override(Some("claude-otter".into()));
+    // Account labels are canonical storage keys (claude-1, claude-2, ...);
+    // the store renames unknown requested labels, so derive the label first
+    // and reuse it so every upsert updates the same account.
+    let label = claude::primary_account_label();
+    claude::set_active_account_override(Some(label.clone()));
     crate::env::set_var("ANTHROPIC_API_KEY", "test-independent-api-key");
     let now = chrono::Utc::now().timestamp_millis();
     let rejected = "readiness-rejected-refresh";
@@ -1088,7 +1092,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
         ),
     ] {
         claude::upsert_account(claude::AnthropicAccount {
-            label: "claude-otter".into(),
+            label: label.clone(),
             access: "readiness-access".into(),
             refresh: refresh.into(),
             expires,
@@ -1151,7 +1155,9 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
         );
         let saved = routes
             .iter()
-            .find(|r| r.api_method == "claude-oauth@claude-otter" && r.model == "claude-sonnet-4-6")
+            .find(|r| {
+                r.api_method == format!("claude-oauth@{label}") && r.model == "claude-sonnet-4-6"
+            })
             .unwrap();
         assert_eq!(
             saved.available,
