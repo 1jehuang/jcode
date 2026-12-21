@@ -304,6 +304,7 @@ mod tests {
             devices,
             pending_codes: Vec::new(),
             failed_pairing_attempts: 0,
+            unsaved_changes: false,
         }
     }
 

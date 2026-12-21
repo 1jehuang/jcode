@@ -2,9 +2,11 @@ use super::*;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
 
 struct TestHome {
-    _lock: std::sync::MutexGuard<'static, ()>,
     _home: jcode_env::EnvVarGuard,
     _dir: tempfile::TempDir,
+    // Declared last so env and directory cleanup finish before the lock is
+    // released to the next test.
+    _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl TestHome {
@@ -13,9 +15,9 @@ impl TestHome {
         let dir = tempfile::tempdir().expect("temp jcode home");
         let home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
         Self {
-            _lock: lock,
             _home: home,
             _dir: dir,
+            _lock: lock,
         }
     }
 }
@@ -238,4 +240,52 @@ fn pairing_attempt_counter_persists_and_resets_on_success() {
     let fresh = reloaded.generate_pairing_code();
     assert_eq!(reloaded.failed_pairing_attempts, 0);
     assert!(reloaded.validate_code(&fresh));
+}
+
+#[tokio::test]
+async fn failed_pairing_save_preserves_lockout_and_refuses_pairing() {
+    let _home = TestHome::new();
+    let mut registry = DeviceRegistry::default();
+    let code = registry.generate_pairing_code();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..4 {
+        assert!(!registry.validate_code(wrong));
+    }
+    assert_eq!(registry.failed_pairing_attempts, 4);
+
+    // Make the registry path unwritable in a way that fails even for root:
+    // the atomic rename target is now a directory.
+    let path = crate::storage::jcode_dir()
+        .expect("temp jcode home")
+        .join("devices.json");
+    std::fs::remove_file(&path).expect("remove devices file");
+    std::fs::create_dir(&path).expect("create blocking directory");
+
+    // The fifth miss clears pending codes in memory, but cannot be persisted.
+    assert!(!registry.validate_code(wrong));
+    assert!(registry.unsaved_changes);
+    assert!(registry.pending_codes.is_empty());
+
+    let registry = Arc::new(tokio::sync::RwLock::new(registry));
+    let request = serde_json::json!({
+        "code": code,
+        "device_id": "blocked-device",
+        "device_name": "Blocked Device",
+    })
+    .to_string();
+    let response = handle_pair_request(&request, &registry).await;
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+
+    // Once persistence works again, the lockout is saved and the real code
+    // remains invalid instead of falling back to the stale disk state.
+    std::fs::remove_dir(&path).expect("remove blocking directory");
+    let response = handle_pair_request(&request, &registry).await;
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+
+    let reloaded = DeviceRegistry::load();
+    assert!(reloaded.pending_codes.is_empty());
+    assert_eq!(reloaded.failed_pairing_attempts, 0);
+    assert!(reloaded.devices.is_empty());
 }

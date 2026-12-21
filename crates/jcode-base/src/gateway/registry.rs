@@ -23,6 +23,10 @@ pub struct DeviceRegistry {
     /// registry from disk.
     #[serde(default)]
     pub failed_pairing_attempts: u32,
+    /// In-memory state could not be written to disk yet. The gateway must not
+    /// reload over it or accept a pairing until persistence succeeds.
+    #[serde(skip)]
+    pub(crate) unsaved_changes: bool,
 }
 
 impl DeviceRegistry {
@@ -41,11 +45,12 @@ impl DeviceRegistry {
         }
     }
 
-    /// Save to ~/.jcode/devices.json
-    pub fn save(&self) -> Result<()> {
+    /// Atomically save to ~/.jcode/devices.json
+    pub fn save(&mut self) -> Result<()> {
+        self.unsaved_changes = true;
         let path = storage::jcode_dir()?.join("devices.json");
-        let contents = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, contents)?;
+        storage::write_json(&path, self)?;
+        self.unsaved_changes = false;
         Ok(())
     }
 
@@ -90,8 +95,7 @@ impl DeviceRegistry {
         if let Some(idx) = self.pending_codes.iter().position(|c| c.code == code) {
             self.pending_codes.remove(idx);
             self.failed_pairing_attempts = 0;
-            let _ = self.save();
-            true
+            self.save().is_ok()
         } else {
             self.failed_pairing_attempts = self.failed_pairing_attempts.saturating_add(1);
             if self.failed_pairing_attempts >= MAX_FAILED_PAIRING_ATTEMPTS {
