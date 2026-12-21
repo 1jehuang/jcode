@@ -56,45 +56,41 @@ fn unknown_ctrl_chord_sets_hotkey_feedback_with_suggestion() {
 
 #[test]
 fn rare_known_hotkey_sets_feedback_and_repeats_stop_once_familiar() {
-    let mut app = create_test_app();
-
     // The familiarity counters persist under JCODE_HOME
-    // (`app_config_dir()/hotkey_usage.json`), and this process may have adopted
-    // a stale per-PID test home whose previous run already used Ctrl+T
-    // `FAMILIAR_USES` times. Drop them so this "first use" is really the first:
-    // the point of the test is first-use announce, then silence.
-    if let Ok(dir) = crate::storage::app_config_dir() {
-        let _ = std::fs::remove_file(dir.join("hotkey_usage.json"));
-    }
+    // (`app_config_dir()/hotkey_usage.json`), and the shared per-process test
+    // home is written by sibling tests running in parallel. A private temp
+    // home under the process env lock makes the first press genuinely the
+    // first, and keeps this test's own save/load round-trip to itself.
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
 
-    // Ctrl+T toggles queue mode; with no usage history the first press is
-    // "rare" and should explain itself.
-    app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
-        .unwrap();
-    let (message, _) = app
-        .hotkey_feedback
-        .clone()
-        .expect("first use of a known hotkey should set feedback");
-    assert!(message.contains("Ctrl+T"), "{message}");
-    assert!(message.contains("queue mode"), "{message}");
-
-    // After enough uses the action becomes familiar and the note stops.
-    for _ in 0..8 {
+        // Ctrl+T toggles queue mode; with no usage history the first press is
+        // "rare" and should explain itself.
         app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
             .unwrap();
-    }
-    app.hotkey_feedback = None;
-    app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
-        .unwrap();
-    assert!(
-        app.hotkey_feedback.is_none(),
-        "familiar hotkeys should not re-announce"
-    );
+        let (message, _) = app
+            .hotkey_feedback
+            .clone()
+            .expect("first use of a known hotkey should set feedback");
+        assert!(message.contains("Ctrl+T"), "{message}");
+        assert!(message.contains("queue mode"), "{message}");
 
-    // The persistence the note relies on must keep working: after this test
-    // ran the chord FAMILIAR_USES times, a fresh app loading the saved
-    // counters must treat the chord as familiar (save/load round-trip).
-    {
+        // After enough uses the action becomes familiar and the note stops.
+        for _ in 0..8 {
+            app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+                .unwrap();
+        }
+        app.hotkey_feedback = None;
+        app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(
+            app.hotkey_feedback.is_none(),
+            "familiar hotkeys should not re-announce"
+        );
+
+        // The persistence the note relies on must keep working: after this run
+        // pressed the chord FAR more than `FAMILIAR_USES` times, a fresh app
+        // loading the saved counters must treat the chord as familiar.
         let mut reloaded_app = create_test_app();
         reloaded_app
             .handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
@@ -103,7 +99,7 @@ fn rare_known_hotkey_sets_feedback_and_repeats_stop_once_familiar() {
             reloaded_app.hotkey_feedback.is_none(),
             "a fresh app loading the persisted counters must treat the chord as familiar"
         );
-    }
+    });
 }
 
 #[test]
