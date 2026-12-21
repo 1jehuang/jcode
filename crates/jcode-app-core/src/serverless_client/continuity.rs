@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
 mod reopen;
+#[cfg(test)]
+mod tests;
 pub(crate) use reopen::{Check, Outcome, Recovery, Warning};
 
 pub(super) const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
