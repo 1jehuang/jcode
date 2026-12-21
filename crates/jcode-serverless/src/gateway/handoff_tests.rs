@@ -114,7 +114,12 @@ impl Fixture {
     }
 
     fn post_turn(&self, turn: &str, token: Option<&str>, body: &Value) -> reqwest::RequestBuilder {
-        let path = if token.is_some() { "resume" } else { "turn" };
+        let path = match (token.is_some(), !body["context"]["tool_scope"].is_null()) {
+            (false, false) => "turn",
+            (true, false) => "resume",
+            (false, true) => "scoped-turn",
+            (true, true) => "scoped-resume",
+        };
         let post = self
             .client
             .post(format!(
@@ -470,6 +475,36 @@ async fn legacy_handoff_keeps_original_policy_and_tool_state() {
         "resumed:false:false"
     );
     assert_eq!(resume(&request).await.unwrap().status(), 409);
+}
+
+#[tokio::test]
+async fn scoped_handoff_needs_the_original_saved_policy_before_consumption() {
+    let f = Fixture::new(600).await;
+    let mut original = native_request();
+    original["context"]["tool_scope"] = json!({"only":["read"]});
+    let first = f.drain_during_round(&original).await;
+    let receipt = first["handoff"].as_str().unwrap();
+    let resume = |body: &Value| f.post(Some(receipt), body).send();
+    let mut wider = original.clone();
+    wider["context"]["tool_scope"] = json!({"only":["read","write"]});
+    assert_eq!(resume(&wider).await.unwrap().status(), 409);
+    assert_eq!(resume(&native_request()).await.unwrap().status(), 409);
+
+    // Simulate an older writer retaining the digest but dropping the scope.
+    let bytes = f.store.read_scoped(SNAPSHOT).unwrap();
+    let mut legacy: Value = serde_json::from_slice(&bytes).unwrap();
+    legacy["request"]["context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tool_scope");
+    f.store
+        .replace_scoped(SNAPSHOT, &serde_json::to_vec(&legacy).unwrap())
+        .unwrap();
+    assert_eq!(resume(&original).await.unwrap().status(), 409);
+    assert!(f.store.read_optional(SNAPSHOT).unwrap().is_some());
+    f.store.replace_scoped(SNAPSHOT, &bytes).unwrap();
+    assert_eq!(resume(&original).await.unwrap().status(), 200);
+    assert_eq!(resume(&original).await.unwrap().status(), 409);
 }
 
 #[tokio::test]

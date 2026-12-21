@@ -1001,7 +1001,7 @@ async fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
         .publish("turn", &request, &body, secret.clone(), None)
         .await
         .unwrap();
-    let resume = Some((token.as_str(), body.as_slice()));
+    let resume = Some((token.as_str(), body.as_slice(), None));
     let path = "handoffs/shared.json";
     let bytes = a.store().read_scoped(path).unwrap();
     b.store().replace_scoped(path, &bytes).unwrap();

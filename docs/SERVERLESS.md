@@ -62,6 +62,11 @@ if the gateway lacks the capability or the provider controls its own tool loop.
 Older clients, including v1.11.7, do not forward these restrictions. Updating
 only the gateway cannot make those clients request a smaller tool set.
 
+Restricted turns use `scoped-turn` and `scoped-resume` instead of `turn` and
+`resume` so a rollback between the capability check and submission cannot
+silently drop the policy. They can hand off with the original policy, but a
+gateway restart does not automatically dispatch a queued restricted turn.
+
 An OpenRouter **prompt** rejection requires less input. Lowering the output
 limit alone cannot fix it. For a rejected **output reservation**, an updated
 worker can correct an implicit limit once before inference. It keeps explicit

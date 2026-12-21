@@ -451,6 +451,11 @@ pub(super) async fn handle_live_turn(
             .plain(stream, "400 Bad Request", "invalid turn json")
             .await;
     };
+    if migration.requires_tool_scope && req.tool_scope().is_none() {
+        return errors
+            .plain(stream, "400 Bad Request", "missing tool scope")
+            .await;
+    }
     // A handoff resumes already committed work, not a fresh chat submission.
     if migration.resume.is_none()
         && let Err(warning) = req.guard_chat_keys()
@@ -546,7 +551,10 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
-    let resume = migration.resume.as_deref().map(|receipt| (receipt, body));
+    let resume = migration
+        .resume
+        .as_deref()
+        .map(|receipt| (receipt, body, req.tool_scope()));
     let Ok(resumed) = lease.admit(token, resume).await else {
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
@@ -649,6 +657,9 @@ pub(super) async fn handle_live_turn(
         pending_turn_id: turn_id.map(str::to_owned),
         pending_dispatch: (migration.resume.is_none()
             && req.provider != "worker"
+            // A rollback may boot a gateway that ignores tool_scope. It must
+            // not pick up a restricted turn that was waiting for admission.
+            && req.tool_scope().is_none()
             // Boot cannot restore a live, account-bound workspace, and must
             // not replay a sandbox-capable turn against a device instead.
             && ctx.sandbox_workspace(session_id).is_none()

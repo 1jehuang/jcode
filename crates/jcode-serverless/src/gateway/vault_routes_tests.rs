@@ -125,10 +125,25 @@ async fn pending_handoff_survives_old_owner_exit_then_transfers_without_a_gap() 
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
     let next = context(dir.path(), "alice");
     let lease = handoff::Lease::acquire(&next, "session")?.unwrap();
-    assert!(lease.admit("turn", Some(("wrong", body))).await.is_err());
+    assert!(
+        lease
+            .admit("turn", Some(("wrong", body, None)))
+            .await
+            .is_err()
+    );
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
-    assert!(lease.admit("turn", Some((&token, body))).await?.is_some());
-    assert!(lease.admit("turn", Some((&token, body))).await.is_err());
+    assert!(
+        lease
+            .admit("turn", Some((&token, body, None)))
+            .await?
+            .is_some()
+    );
+    assert!(
+        lease
+            .admit("turn", Some((&token, body, None)))
+            .await
+            .is_err()
+    );
     assert!(next.store().read_optional(bridge_path(&token))?.is_none());
     drop(lease);
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
