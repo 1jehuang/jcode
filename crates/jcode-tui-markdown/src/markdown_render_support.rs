@@ -1,4 +1,6 @@
 use super::*;
+use std::borrow::Cow;
+use unicode_width::UnicodeWidthChar;
 
 pub(super) fn line_plain_text(line: &Line<'_>) -> String {
     line.spans
@@ -408,6 +410,30 @@ pub(super) fn highlight_code_cached(code: &str, lang: Option<&str>) -> Vec<Line<
     lines
 }
 
+/// Expand tabs to four-cell source-column stops for terminal rendering.
+/// Lines without tabs are borrowed unchanged to avoid an allocation.
+fn expand_tabs_for_display(line: &str) -> Cow<'_, str> {
+    if !line.contains('\t') {
+        return Cow::Borrowed(line);
+    }
+
+    let mut expanded = String::with_capacity(line.len() + 4);
+    let mut column = 0usize;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let spaces = 4 - (column % 4);
+            for _ in 0..spaces {
+                expanded.push(' ');
+            }
+            column += spaces;
+        } else {
+            expanded.push(ch);
+            column += ch.width().unwrap_or(0);
+        }
+    }
+    Cow::Owned(expanded)
+}
+
 /// Highlight a code block with syntax highlighting
 pub(super) fn highlight_code(code: &str, lang: Option<&str>) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -421,7 +447,8 @@ pub(super) fn highlight_code(code: &str, lang: Option<&str>) -> Vec<Line<'static
     let mut highlighter = HighlightLines::new(syntax, theme);
 
     for line in code.lines() {
-        let highlighted = highlighter.highlight_line(line, &SYNTAX_SET);
+        let expanded = expand_tabs_for_display(line);
+        let highlighted = highlighter.highlight_line(&expanded, &SYNTAX_SET);
 
         match highlighted {
             Ok(ranges) => {
@@ -430,7 +457,7 @@ pub(super) fn highlight_code(code: &str, lang: Option<&str>) -> Vec<Line<'static
             Err(_) => {
                 // Fallback to plain text
                 lines.push(Line::from(Span::styled(
-                    line.to_string(),
+                    expanded.as_ref().to_owned(),
                     Style::default().fg(code_fg()),
                 )));
             }
