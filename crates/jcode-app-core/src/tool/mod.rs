@@ -66,6 +66,7 @@ use crate::provider::Provider;
 use crate::skill::SkillRegistry;
 use anyhow::Result;
 use jcode_message_types::ToolDefinition;
+use jcode_serverless::gateway::ToolScope;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -73,7 +74,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "name_policy.rs"]
 mod name_policy;
-pub(crate) use name_policy::tool_name_is_allowed;
+pub(crate) use name_policy::{hosted_tool_scope, tool_name_is_allowed};
 /// The unified schema may be exposed for a restricted MCP allowlist. That
 /// must not grant management privileges or bypass a disabled legacy surface.
 fn ensure_mcp_action_allowed(session_id: &str, surface: &str) -> Result<()> {
@@ -335,6 +336,8 @@ struct McpPolicyIndex {
 /// message history tracking. Tools and skills are shared via Arc.
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
+    // Independent of session policy: detached calls can outlive their Agent.
+    turn_scope: Option<Arc<ToolScope>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
@@ -347,6 +350,7 @@ pub struct Registry {
 #[derive(Clone)]
 pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
+    turn_scope: Option<Arc<ToolScope>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
@@ -356,6 +360,7 @@ impl WeakRegistry {
     pub(super) fn upgrade(&self) -> Option<Registry> {
         Some(Registry {
             tools: self.tools.upgrade()?,
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
@@ -367,6 +372,7 @@ impl Clone for Registry {
     fn clone(&self) -> Self {
         Self {
             tools: self.tools.clone(),
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
@@ -405,6 +411,7 @@ impl Registry {
     fn downgrade(&self) -> WeakRegistry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
@@ -440,6 +447,7 @@ impl Registry {
     pub fn empty() -> Self {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
+            turn_scope: None,
             mcp_policy: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
@@ -574,7 +582,14 @@ impl Registry {
         tools
     }
 
-    pub async fn new(_provider: Arc<dyn Provider>) -> Self {
+    pub async fn new(provider: Arc<dyn Provider>) -> Self {
+        Self::new_with_turn_scope(provider, None).await
+    }
+
+    pub(crate) async fn new_with_turn_scope(
+        _provider: Arc<dyn Provider>,
+        turn_scope: Option<Arc<ToolScope>>,
+    ) -> Self {
         let start = std::time::Instant::now();
         let skills_start = std::time::Instant::now();
         let skills = Self::shared_skills_registry();
@@ -585,6 +600,7 @@ impl Registry {
         let registry_struct_start = std::time::Instant::now();
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
+            turn_scope,
             mcp_policy: Arc::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
@@ -642,6 +658,7 @@ impl Registry {
         let tools = self.tools.read().await;
         let mut defs: Vec<ToolDefinition> = tools
             .iter()
+            .filter(|(name, _)| self.turn_allows(name))
             .filter(|(_, tool)| tool.model_visible())
             .filter(|(name, _)| allowed_tools.is_none_or(|set| self.tool_is_allowed(set, name)))
             .map(|(name, tool)| {
@@ -791,6 +808,7 @@ impl Registry {
         let _in_flight = inflight::mark_tool_in_flight(&ctx.session_id, &ctx.tool_call_id);
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        self.check_turn_scope(resolved_name)?;
         remote_exec::sandbox::check(&ctx.session_id, resolved_name)?;
         let is_custom = sdk::custom(&ctx.session_id, resolved_name);
         anyhow::ensure!(
@@ -854,7 +872,11 @@ impl Registry {
                 None => {
                     // List available tools so the model can recover instead of
                     // spiraling through hallucinated names like "ToolSearch" (#104).
-                    let mut available: Vec<&str> = tools.keys().map(|k| k.as_str()).collect();
+                    let mut available: Vec<&str> = tools
+                        .keys()
+                        .filter(|k| self.turn_allows(k))
+                        .map(|k| k.as_str())
+                        .collect();
                     available.sort_unstable();
                     let suggestions = Self::closest_tool_names(name, &available);
                     let mut msg = format!("Unknown tool: {name}.");

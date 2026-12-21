@@ -313,6 +313,7 @@ fn valid_media(kind: &str, data: &str) -> bool {
 
 fn turn_context() -> TurnContext {
     TurnContext {
+        tool_scope: None,
         jarvis: None,
         feedback_enabled: false,
         supports_inline_html: false,

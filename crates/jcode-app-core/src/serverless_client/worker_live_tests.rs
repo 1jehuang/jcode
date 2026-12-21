@@ -15,6 +15,9 @@ mod jarvis;
 #[path = "worker_live_tests/tool_images.rs"]
 mod tool_images;
 
+#[path = "worker_live_tests/tool_scope.rs"]
+mod tool_scope;
+
 struct LaneProvider {
     child: bool,
     release: tokio::sync::watch::Receiver<u8>,

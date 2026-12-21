@@ -320,6 +320,23 @@ impl Submission<'_> {
     ) -> Result<TurnOutcome> {
         self.check_cancelled()?;
         let initial = self.native.filter(|_| resume.is_none());
+        // A replacement generation may silently ignore a restriction that
+        // the original gateway understood. Never send it the continuation.
+        if resume.is_some()
+            && self
+                .request
+                .context
+                .as_ref()
+                .is_some_and(|c| c.tool_scope.is_some())
+        {
+            conversation::require_context_support(
+                self.gateway_url,
+                self.request.context.as_ref(),
+                self.request.provider == "worker",
+            )
+            .await
+            .context("hosted turn outcome unknown: could not verify tool restrictions on the replacement gateway. Check the runtime version before continuing.")?;
+        }
         let enrollment = prepared.and_then(|p| p.sandbox);
         let mut offline = prepared.is_some_and(|p| p.device_offline);
         if let Some(native) = initial {
@@ -377,7 +394,8 @@ impl Submission<'_> {
         }
         self.check_cancelled()?;
         anyhow::ensure!(
-            initial.is_none_or(|native| native.execution.generation() == native.generation),
+            self.native
+                .is_none_or(|native| native.execution.generation() == native.generation),
             "execution workspace changed before turn submission"
         );
         // Interleaves must outlive the POST headers, including the SSE body.

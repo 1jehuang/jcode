@@ -835,7 +835,8 @@ impl Agent {
             .iter()
             .flat_map(|config| config.disabled.iter().cloned())
             .collect();
-        let loader_allowed = allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
+        let loader_allowed = self.registry.turn_allows(loader)
+            && allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
             && !self.registry.tool_is_disabled(&self.disabled_tools, loader)
             && !self.registry.tool_is_disabled(&sdk_disabled, loader);
         crate::tool::load_tools::apply_deferral(
@@ -844,7 +845,10 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(&self.session.id, name),
         );
-        tools.retain(|def| crate::tool::creation_allows(&self.session.id, &def.name));
+        tools.retain(|def| {
+            self.registry.turn_allows(&def.name)
+                && crate::tool::creation_allows(&self.session.id, &def.name)
+        });
         tools
     }
 
@@ -1276,12 +1280,8 @@ impl Agent {
     }
 
     pub(super) fn validate_tool_allowed(&self, name: &str) -> Result<()> {
-        let unqualified_name = name.strip_prefix("functions.").unwrap_or(name);
-        let name = if crate::tool::sdk::custom(&self.session.id, unqualified_name) {
-            unqualified_name
-        } else {
-            Registry::resolve_tool_name(unqualified_name)
-        };
+        let name = Registry::resolve_tool_name_for_session(&self.session.id, name);
+        self.registry.check_turn_scope(name)?;
         anyhow::ensure!(
             crate::tool::creation_allows(&self.session.id, name),
             "Tool '{}' is not allowed by session creation policy",
