@@ -170,9 +170,11 @@ telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
   repair and model-price synchronization once per day.
 - Every five minutes a separate job expires only main-database usage receipts
   older than eight days, beyond the seven-day client replay window. It uses
-  the creation-time index in batches of 500, spaced three seconds apart, and
-  stops on a short batch, after 60 batches, or at four minutes. An overload
-  gets one retry after the cooldown. It never changes usage totals or shortens
+  the creation-time index in batches of 250, spaced 1.7 seconds apart. This
+  limits the job to 1,500 candidates per ten-second window. It stops on a
+  short batch or after 160 batches, and starts no query more than 280 seconds
+  after the scheduled tick. An overload gets one retry after the cooldown if
+  time remains. It never changes usage totals or shortens
   the receipt window under pressure. Check the oldest receipt with
   `SELECT datetime(min(created_at), 'unixepoch') FROM usage_report_ledger`.
   Deploy the handler before adding its trigger. Remove that trigger before
