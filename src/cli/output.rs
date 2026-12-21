@@ -41,6 +41,9 @@ pub fn stderr_blank_line() {
 
 /// Print each line centered to the terminal width (CLI update/restart banners).
 pub fn print_centered(msg: &str) {
+    if quiet_enabled() {
+        return;
+    }
     let msg = crate::output_style::terminal_text(msg);
     let width = crossterm::terminal::size()
         .map(|(w, _)| w as usize)
