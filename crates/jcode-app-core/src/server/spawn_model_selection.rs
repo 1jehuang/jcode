@@ -88,18 +88,34 @@ pub(super) async fn resolve_coordinator_spawn_identity(
     }
 
     // Agent busy (mid-turn) or not resident: read the authoritative persisted
-    // session snapshot instead of falling back to config defaults.
+    // session snapshot instead of falling back to config defaults. Prefer the
+    // live provider registered for the session when available, because the
+    // persisted snapshot can lag behind an in-flight model/route change (or
+    // may not exist yet for a brand-new session).
+    let live_provider = crate::server::state::provider_for_session(req_session_id);
     match Session::load_startup_stub(req_session_id) {
         Ok(session) => {
-            let identity = CoordinatorSpawnIdentity {
+            let mut identity = CoordinatorSpawnIdentity {
                 model: session.model.clone(),
                 provider_key: session.provider_key.clone(),
                 route_api_method: session.route_api_method.clone(),
                 allow_account_failover: session.allow_account_failover,
                 is_canary: session.is_canary,
             };
+            if let Some(provider) = live_provider.as_deref() {
+                let live_model = crate::agent::provider_model_with_explicit_pin(provider);
+                if !live_model.trim().is_empty() {
+                    identity.model = Some(live_model);
+                }
+                if identity.provider_key.is_none() {
+                    identity.provider_key = crate::agent::new_session_provider_key(provider);
+                }
+                if identity.route_api_method.is_none() {
+                    identity.route_api_method = provider.active_route_api_method();
+                }
+            }
             crate::logging::info(&format!(
-                "Swarm spawn: coordinator {} agent busy/unavailable, inheriting identity from persisted session (model={:?} provider_key={:?} route={:?} canary={})",
+                "Swarm spawn: coordinator {} agent busy/unavailable, inheriting identity from persisted session/live provider (model={:?} provider_key={:?} route={:?} canary={})",
                 req_session_id,
                 identity.model,
                 identity.provider_key,
@@ -109,6 +125,27 @@ pub(super) async fn resolve_coordinator_spawn_identity(
             identity
         }
         Err(error) => {
+            if let Some(provider) = live_provider.as_deref() {
+                let live_model = crate::agent::provider_model_with_explicit_pin(provider);
+                if !live_model.trim().is_empty() {
+                    let identity = CoordinatorSpawnIdentity {
+                        model: Some(live_model),
+                        provider_key: crate::agent::new_session_provider_key(provider),
+                        route_api_method: provider.active_route_api_method(),
+                        allow_account_failover: provider.automatic_account_failover(),
+                        is_canary: false,
+                    };
+                    crate::logging::info(&format!(
+                        "Swarm spawn: coordinator {} persisted session unavailable ({}), inheriting identity from live provider (model={:?} provider_key={:?} route={:?})",
+                        req_session_id,
+                        error,
+                        identity.model,
+                        identity.provider_key,
+                        identity.route_api_method,
+                    ));
+                    return identity;
+                }
+            }
             crate::logging::warn(&format!(
                 "Swarm spawn: failed to load persisted coordinator session {} for model inheritance: {} (spawned agent will use server defaults)",
                 req_session_id, error

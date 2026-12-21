@@ -1,5 +1,40 @@
 use super::*;
 
+pub(crate) fn provider_model_with_explicit_pin(provider: &dyn Provider) -> String {
+    let model = provider.model();
+    provider
+        .explicit_provider_pin_for_current_model()
+        .map(|pin| format!("{model}@{pin}"))
+        .unwrap_or(model)
+}
+
+pub(crate) fn new_session_provider_key(provider: &dyn Provider) -> Option<String> {
+    // This is only for newly created sessions. Saved route/account pins
+    // remain untouched and must pass the inference capability guard.
+    if provider.name() == "serverless" {
+        return Some("serverless".to_string());
+    }
+    if let Some(label) = provider.oauth_account_label() {
+        let method = if provider.name().eq_ignore_ascii_case("openai") {
+            "openai-oauth"
+        } else {
+            "claude-oauth"
+        };
+        return Some(format!("{method}@{label}"));
+    }
+    if provider.explicit_provider_pin_for_current_model().is_some() {
+        // Provider pins are explicit OpenRouter route identity. Prefer that
+        // over ambient runtime env state when a CLI-created Agent snapshots
+        // a provider that was configured before the Agent existed.
+        return crate::provider::MultiProvider::session_provider_key_for_model_request(
+            &provider_model_with_explicit_pin(provider),
+            provider.name(),
+        );
+    }
+
+    crate::session::derive_session_provider_key(provider.name())
+}
+
 fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -> Option<String> {
     messages
         .iter()
@@ -261,42 +296,11 @@ impl Agent {
     }
 
     pub fn provider_model(&self) -> String {
-        let model = self.provider.model();
-        self.provider
-            .explicit_provider_pin_for_current_model()
-            .map(|pin| format!("{model}@{pin}"))
-            .unwrap_or(model)
+        provider_model_with_explicit_pin(self.provider.as_ref())
     }
 
     pub(super) fn provider_key_for_new_session(&self) -> Option<String> {
-        // This is only for newly created sessions. Saved route/account pins
-        // remain untouched and must pass the inference capability guard.
-        if self.provider.name() == "serverless" {
-            return Some("serverless".to_string());
-        }
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            return Some(format!("{method}@{label}"));
-        }
-        if self
-            .provider
-            .explicit_provider_pin_for_current_model()
-            .is_some()
-        {
-            // Provider pins are explicit OpenRouter route identity. Prefer that
-            // over ambient runtime env state when a CLI-created Agent snapshots
-            // a provider that was configured before the Agent existed.
-            return crate::provider::MultiProvider::session_provider_key_for_model_request(
-                &self.provider_model(),
-                self.provider.name(),
-            );
-        }
-
-        crate::session::derive_session_provider_key(self.provider.name())
+        new_session_provider_key(self.provider.as_ref())
     }
 
     pub(super) fn uses_local_provider(&self) -> bool {

@@ -827,6 +827,95 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
 }
 
 #[tokio::test]
+async fn coordinator_identity_uses_live_provider_model_when_agent_busy() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+
+    let agent = test_agent_with_working_dir("coord_busy_live", "/tmp/coord").await;
+    let live_model = agent.lock().await.provider_model();
+
+    // Simulate a persisted snapshot that has not captured the active model yet.
+    // The busy-agent path must inherit the live provider's model instead of
+    // falling back to the provider default.
+    let mut session =
+        crate::session::Session::create_with_id("coord_busy_live".to_string(), None, None);
+    session.model = None;
+    session.provider_key = Some("claude-api".to_string());
+    session.route_api_method = Some("claude-api".to_string());
+    session
+        .save_prepared()
+        .expect("persist coordinator session");
+
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    sessions
+        .register_new("coord_busy_live".to_string(), Arc::clone(&agent))
+        .await
+        .unwrap();
+
+    let held = agent.lock().await;
+    let _control = crate::server::state::SessionControlHandle::new(
+        "coord_busy_live",
+        held.soft_interrupt_queue(),
+        held.background_tool_signal(),
+        held.graceful_shutdown_signal(),
+    )
+    .with_provider(held.provider_handle());
+
+    let identity = resolve_coordinator_spawn_identity("coord_busy_live", &sessions).await;
+    assert_eq!(identity.model.as_deref(), Some(live_model.as_str()));
+    assert_eq!(identity.provider_key.as_deref(), Some("claude-api"));
+    assert_eq!(identity.route_api_method.as_deref(), Some("claude-api"));
+
+    drop(held);
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn coordinator_identity_uses_live_provider_when_persisted_session_missing() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+
+    let agent = test_agent_with_working_dir("coord_live_only", "/tmp/coord").await;
+    let live_model = agent.lock().await.provider_model();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    sessions
+        .register_new("coord_live_only".to_string(), Arc::clone(&agent))
+        .await
+        .unwrap();
+
+    let held = agent.lock().await;
+    let _control = crate::server::state::SessionControlHandle::new(
+        "coord_live_only",
+        held.soft_interrupt_queue(),
+        held.background_tool_signal(),
+        held.graceful_shutdown_signal(),
+    )
+    .with_provider(held.provider_handle());
+
+    let identity = resolve_coordinator_spawn_identity("coord_live_only", &sessions).await;
+    assert_eq!(identity.model.as_deref(), Some(live_model.as_str()));
+
+    drop(held);
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
 async fn global_agent_model_request_updates_server_config_not_session() {
     let _env = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();

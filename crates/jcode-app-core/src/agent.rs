@@ -16,6 +16,7 @@ mod provider;
 mod response_recovery;
 mod runtime_recovery;
 mod status;
+pub(crate) use status::{new_session_provider_key, provider_model_with_explicit_pin};
 mod streaming;
 #[cfg(test)]
 mod swarm_reminder_tests;
