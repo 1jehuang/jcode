@@ -884,6 +884,11 @@ install -m 0755 jcode-serverless-compact-logs /usr/local/libexec/
 install -m 0644 jcode-serverless-compact-logs.cron /etc/cron.d/jcode-serverless-compact-logs
 ```
 
+Long-running gateways switch logs on the first write of each new local day.
+If the new file cannot be opened they keep writing to the previous file and
+retry on the next write. Older generations can still hold their startup log
+open until retirement. Do not truncate it or force a disconnect.
+
 The job skips today's file, open or recently written files and files up to
 1 MiB. It compares decompressed bytes before replacing a closed log and keeps
 its modification time. `jcode-YYYY-MM-DD.zst.log` keeps the normal `jcode-*.log`
