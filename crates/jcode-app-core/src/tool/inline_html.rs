@@ -40,12 +40,12 @@ impl Tool for InlineHtml {
         NAME
     }
     fn description(&self) -> &str {
-        "Show a self-contained interactive HTML preview inline. Use a top-level call, not batch or codemode. Keep JavaScript and CSS inline, without external resources. Prefer the client's default typography and controls. For custom styles, use theme variables --jc-bg, --jc-surface, --jc-text, --jc-muted, --jc-border, --jc-accent, --jc-link, --jc-font and --jc-mono with CSS fallbacks."
+        "Show an interactive HTML preview inline. Use a top-level call, not batch or codemode. Inline core JS and CSS for offline use. Supported mobile clients open absolute HTTP(S) links externally and offer file inputs. HTTPS resources, fetch and WSS require the user to enable Web (window.jcode?.web). If window.jcode exists, a click can call one method: openURL(url), copyToClipboard(text), share(text) or sendPrompt(text) (unsent draft). Prefer the client's default typography and controls. For custom styles, use theme variables --jc-bg, --jc-surface, --jc-text, --jc-muted, --jc-border, --jc-accent, --jc-link, --jc-font and --jc-mono with CSS fallbacks."
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","additionalProperties":false,"properties":{
             "title":{"type":"string","minLength":1},
-            "html":{"type":"string","minLength":1,"maxLength":MAX_BYTES,"description":"Self-contained HTML, at most 256 KiB UTF-8."}
+            "html":{"type":"string","minLength":1,"maxLength":MAX_BYTES,"description":"HTML, at most 256 KiB UTF-8. Provide an offline fallback."}
         },"required":["title","html"]})
     }
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
