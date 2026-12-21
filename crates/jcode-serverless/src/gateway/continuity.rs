@@ -1,0 +1,159 @@
+//! Native continuation is not a Cloud import. The checkpoint identifies the
+//! last attempt, the transcript identifies the committed reply. Neither a
+//! laptop heartbeat nor a client-uploaded blob can stand in for either one.
+use super::TenantContext;
+use super::{TurnCheckpoint, turns::StoredTranscript, valid_session_id};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+mod observe;
+mod submit;
+pub(super) use submit::{admit, message};
+#[cfg(test)]
+mod tests;
+pub(super) use observe::{Viewer, observe};
+
+const MAX_COMMITS: usize = 32;
+
+pub(super) fn native_id(id: &str) -> bool {
+    id.strip_prefix("session_")
+        .is_some_and(|tail| !tail.is_empty() && !tail.starts_with("exec-"))
+        && valid_session_id(id)
+}
+
+pub(super) fn uuid(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Outcome {
+    Executing,
+    Committed,
+    Failed,
+    UnknownOutcome,
+}
+
+impl Outcome {
+    pub(super) fn failure(error: &anyhow::Error) -> Self {
+        if error.is::<jcode_tool_types::UnknownToolOutcome>() {
+            Self::UnknownOutcome
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct Seal {
+    turn_id: String,
+    outcome: Outcome,
+}
+
+impl Seal {
+    pub(super) fn new(cp: &TurnCheckpoint, outcome: Outcome) -> Option<Self> {
+        let id = cp.pending_turn_id.as_deref()?;
+        (native_id(&cp.session_id) && uuid(id)).then(|| Self {
+            turn_id: id.into(),
+            outcome,
+        })
+    }
+}
+
+/// Identities only. Correspond one-for-one to the tail of StoredTranscript.turns.
+/// An unidentifiable turn breaks the chain rather than bridging it by text.
+#[derive(Deserialize, Serialize)]
+pub(super) struct Commit {
+    pub(super) turn_id: String,
+    pub(super) mobile: bool,
+}
+
+pub(super) fn record(saved: &mut StoredTranscript, cp: &TurnCheckpoint, mobile: bool) {
+    let Some(seal) = Seal::new(cp, Outcome::Committed) else {
+        saved.native_commits.clear();
+        return;
+    };
+    let commits = &mut saved.native_commits;
+    if commits.len() > saved.turns.len()
+        || commits.len() > MAX_COMMITS
+        || commits
+            .last()
+            .is_some_and(|c| Some(&c.turn_id) != saved.last_turn_id.as_ref())
+    {
+        commits.clear();
+    }
+    if commits.len() == MAX_COMMITS {
+        commits.remove(0);
+    }
+    commits.push(Commit {
+        turn_id: seal.turn_id,
+        mobile,
+    });
+}
+
+fn checkpoint(ctx: &TenantContext, id: &str) -> Result<Option<TurnCheckpoint>> {
+    ensure!(native_id(id), "invalid native session");
+    let Some(raw) = ctx
+        .store()
+        .read_optional(format!("sessions/{id}.checkpoint.json"))?
+    else {
+        return Ok(None);
+    };
+    let cp: TurnCheckpoint = serde_json::from_slice(&raw)?;
+    ensure!(
+        cp.tenant_id == ctx.tenant_id().as_key() && cp.session_id == id,
+        "wrong checkpoint scope"
+    );
+    Ok(Some(cp))
+}
+
+fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {
+    let commits = &saved.native_commits;
+    let Some(last) = commits.last() else {
+        return Ok(None);
+    };
+    let mut unique = std::collections::HashSet::new();
+    ensure!(
+        commits.len() <= MAX_COMMITS
+            && commits.len() <= saved.turns.len()
+            && saved.last_turn_id.as_ref() == Some(&last.turn_id)
+            && commits
+                .iter()
+                .all(|c| uuid(&c.turn_id) && unique.insert(&c.turn_id)),
+        "invalid receipt chain"
+    );
+    Ok(Some(&last.turn_id))
+}
+
+/// This check is repeated under the turn lease. A completed transcript on
+/// disk does not imply that the latest attempted turn succeeded.
+fn blocked(
+    cp: &TurnCheckpoint,
+    saved: &StoredTranscript,
+    revision: Option<&str>,
+) -> Option<&'static str> {
+    if cp.in_flight || cp.pending_dispatch.is_some() || cp.pending_turn_id.is_some() {
+        return Some("interrupted");
+    }
+    let Some(seal) = &cp.continuity else {
+        return Some("legacy");
+    };
+    match seal.outcome {
+        Outcome::UnknownOutcome => return Some("unknown_outcome"),
+        Outcome::Failed => return Some("failed"),
+        Outcome::Committed if Some(seal.turn_id.as_str()) == revision => (),
+        _ => return Some("interrupted"),
+    }
+    if !matches!(cp.provider.as_str(), "openai" | "anthropic")
+        || cp.context.as_ref().is_some_and(|c| {
+            c.inference_binding.is_some()
+                || c.worker_owns_loop
+                || c.worker_handles_tools
+                || c.jarvis.is_some()
+        })
+        || saved.context.as_ref().is_none_or(|c| c.history.is_empty())
+    {
+        return Some("unsupported");
+    }
+    None
+}

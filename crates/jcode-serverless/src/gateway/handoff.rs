@@ -19,6 +19,8 @@ pub(super) struct Headers {
     /// A scoped route must never be treated as an unrestricted submission.
     pub requires_tool_scope: bool,
     pub grant_expires: u64,
+    /// Optional desktop continuity fence for a fresh turn, not a resume.
+    pub expected_revision: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

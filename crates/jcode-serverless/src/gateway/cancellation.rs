@@ -9,6 +9,7 @@ use tokio::sync::{Notify, watch};
 #[derive(Default)]
 pub(super) struct LiveProgress {
     data: StdMutex<LiveTurnProgress>,
+    delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     pub(super) changed: Notify,
     inbox_ready: Notify,
     /// The submitting relay can only resync its own named login. Never put
@@ -17,6 +18,13 @@ pub(super) struct LiveProgress {
 }
 
 impl LiveProgress {
+    pub(super) fn response_failed(&self) {
+        self.snapshot().delivery_lost = true;
+        if let Some(observe) = self.delivery_observer.get() {
+            observe();
+        }
+    }
+
     pub(super) fn snapshot(&self) -> std::sync::MutexGuard<'_, LiveTurnProgress> {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -121,6 +129,24 @@ pub struct LiveTurnProgress {
 }
 
 impl LiveTurnProgress {
+    /// Register the live executor's one local delivery-loss observer. This is
+    /// only a hint to recheck a related connection, never cancellation or
+    /// authorization to run work. Detached viewers cannot trigger this signal.
+    pub fn on_delivery_loss(observe: impl Fn() + Send + Sync + 'static) {
+        let Some(progress) = current_progress() else {
+            return;
+        };
+        // Serialize registration with a failed initial flush. Never invoke
+        // external code with the progress lock held.
+        let snapshot = progress.snapshot();
+        if snapshot.delivery_lost {
+            drop(snapshot);
+            observe();
+        } else {
+            progress.delivery_observer.get_or_init(|| Box::new(observe));
+        }
+    }
+
     /// Status and todo snapshots may arrive before inference even starts.
     pub fn observed_work(&self) -> bool {
         self.committed
@@ -597,7 +623,12 @@ impl TurnCancellations {
         Some(p.clone())
     }
 
-    fn live_progress(&self, tenant: &str, session: &str, token: &str) -> Option<Arc<LiveProgress>> {
+    pub(super) fn live_progress(
+        &self,
+        tenant: &str,
+        session: &str,
+        token: &str,
+    ) -> Option<Arc<LiveProgress>> {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let key = crate::isolation::turn_key(tenant, session, token);
         state

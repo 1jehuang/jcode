@@ -1143,7 +1143,7 @@ async fn live_vault_repair(renewal: bool) -> Result<()> {
                     TenantId::remote("sync-tenant")
                 })
             })),
-            worker_attach: Some(Arc::new(|_, _, mut socket, _, _, _| {
+            worker_attach: Some(Arc::new(|_, _, mut socket, _, _, _, _| {
                 Box::pin(async move {
                     let _ = socket.read_u8().await;
                 })

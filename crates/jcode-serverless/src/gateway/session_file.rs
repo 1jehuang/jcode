@@ -4,7 +4,13 @@ use anyhow::Result;
 use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 
-pub(super) const RESPONSE_USAGE_KEY: &str = "last_response_usage";
+const RECEIPTS: [&str; 2] = ["last_response_usage", "native_commits"];
+
+pub(super) fn remove_receipts(object: &mut serde_json::Map<String, serde_json::Value>) {
+    for key in RECEIPTS {
+        object.remove(key);
+    }
+}
 
 // Inspect only top-level names, not the contents of user-supplied messages.
 // Mark the field before visiting its value so null, malformed or duplicate
@@ -19,10 +25,11 @@ impl<'de> Visitor<'de> for ReceiptProbe<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut seen = [false; RECEIPTS.len()];
         while let Some(key) = map.next_key::<String>()? {
-            if key == RESPONSE_USAGE_KEY {
-                if *self.0 {
-                    return Err(serde::de::Error::duplicate_field(RESPONSE_USAGE_KEY));
+            if let Some(index) = RECEIPTS.iter().position(|name| *name == key) {
+                if std::mem::replace(&mut seen[index], true) {
+                    return Err(serde::de::Error::duplicate_field(RECEIPTS[index]));
                 }
                 *self.0 = true;
             }
@@ -48,7 +55,7 @@ fn export(bytes: Vec<u8>) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
     let mut object: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
-    object.remove(RESPONSE_USAGE_KEY);
+    remove_receipts(&mut object);
     Ok(serde_json::to_vec(&object)?)
 }
 
@@ -66,10 +73,11 @@ fn opaque_uploads_round_trip_but_only_the_gateway_can_write_receipts() -> Result
         &br#"{"last_response_usage":null}"#[..],
         br#"{"last_\u0072esponse_usage":[1,2,3,4,true]}"#,
         br#"{"turns":[],"last_response_usage":{"input_tokens":2}}"#,
+        br#"{"native_commits":[{"turn_id":"forged","mobile":true}]}"#,
     ] {
         assert!(has_receipt(bytes)?);
         let view: serde_json::Value = serde_json::from_slice(&export(bytes.to_vec())?)?;
-        assert!(view.get(RESPONSE_USAGE_KEY).is_none());
+        assert!(RECEIPTS.iter().all(|key| view.get(key).is_none()));
     }
     for bytes in [
         &br#"{"last_response_usage":{},"last_\u0072esponse_usage":null}"#[..],
@@ -98,6 +106,36 @@ pub(super) async fn handle(
         .await;
     }
     let rel = format!("sessions/{session_id}.json");
+    // An older file-sync client must not erase an execution receipt, even
+    // if its PUT races the first hosted POST. Unmanaged blobs still round trip.
+    let _lease = if method == "PUT" && super::continuity::native_id(session_id) {
+        let Some(lease) = super::handoff::Lease::acquire(ctx, session_id)? else {
+            return respond(stream, "409 Conflict", "text/plain", b"session is busy").await;
+        };
+        match ctx
+            .store()
+            .scoped_reader(format!("sessions/{session_id}.checkpoint.json"))
+        {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                ()
+            }
+            _ => {
+                return respond(
+                    stream,
+                    "409 Conflict",
+                    "text/plain",
+                    b"hosted session is managed by the gateway",
+                )
+                .await;
+            }
+        }
+        Some(lease)
+    } else {
+        None
+    };
     match method {
         "PUT" if !matches!(has_receipt(body), Ok(false)) => {
             respond(

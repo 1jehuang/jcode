@@ -28,6 +28,7 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 }
 
 pub(super) struct Submission {
+    pub(super) native: bool,
     pub(super) inline_html: bool,
     pub(super) account: Option<SecretString>,
     pub(super) turn_id: Option<String>,
@@ -52,6 +53,9 @@ pub struct MobileWorkspace {
 enum WorkspaceOrigin {
     Native,
     Mobile { directory: Option<String> },
+    // Retain the native conversation identity, never the native device slot
+    // or any direct Cloud computer share (including --all-chats).
+    Continuation { revision: String },
 }
 
 impl MobileWorkspace {
@@ -70,7 +74,14 @@ impl MobileWorkspace {
     }
 
     pub(crate) fn is_mobile(&self) -> bool {
-        matches!(self.origin, WorkspaceOrigin::Mobile { .. })
+        !matches!(self.origin, WorkspaceOrigin::Native)
+    }
+
+    pub(super) fn continuation_revision(&self) -> Option<&str> {
+        match &self.origin {
+            WorkspaceOrigin::Continuation { revision } => Some(revision),
+            _ => None,
+        }
     }
 
     /// A retained tool or context cannot authorize work after the HTTP turn.
@@ -88,12 +99,12 @@ impl MobileWorkspace {
 
     /// Unscoped, validated ID for matching a chat-specific device share.
     pub fn mobile_id(&self) -> Option<&str> {
-        self.is_mobile().then_some(self.session_id.as_str())
+        matches!(self.origin, WorkspaceOrigin::Mobile { .. }).then_some(self.session_id.as_str())
     }
 
     pub fn directory(&self) -> &str {
         match &self.origin {
-            WorkspaceOrigin::Native => "/home/jcode",
+            WorkspaceOrigin::Native | WorkspaceOrigin::Continuation { .. } => "/home/jcode",
             WorkspaceOrigin::Mobile { directory } => directory.as_deref().unwrap_or("/home/jcode"),
         }
     }
@@ -294,16 +305,8 @@ pub(super) async fn handle(
         )
         .await;
     }
-    let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid cloud request",
-        )
-        .await;
-    };
     let Some(Submission {
+        native,
         inline_html,
         account,
         turn_id,
@@ -312,6 +315,15 @@ pub(super) async fn handle(
         client_os,
     }) = submission
     else {
+        let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid cloud request",
+            )
+            .await;
+        };
         let slots = if matches!(
             input,
             ApiRequest::GetRuntimeInfo { .. }
@@ -412,12 +424,26 @@ pub(super) async fn handle(
         )
         .await;
     }
-    let prepare_ctx = ctx.clone();
-    let provider = provider.to_owned();
-    let prepared =
+    let prepared = if native {
+        continuity::message(provider, body)
+            .map(|(id, req, revision)| (id, req, WorkspaceOrigin::Continuation { revision }))
+    } else {
+        let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid cloud request",
+            )
+            .await;
+        };
+        let prepare_ctx = ctx.clone();
+        let provider = provider.to_owned();
         tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
-            .await?;
-    let Ok((id, mut request, directory)) = prepared else {
+            .await?
+            .map(|(id, req, directory)| (id, req, WorkspaceOrigin::Mobile { directory }))
+    };
+    let Ok((id, mut request, origin)) = prepared else {
         return respond(
             stream,
             "400 Bad Request",
@@ -438,7 +464,7 @@ pub(super) async fn handle(
         // External IDs cannot contain ':'. In particular, no reverse-attached
         // device (including an older mobile relay) can fill this worker slot.
         scoped_session: ctx.tenant_id().session_key(&format!("mobile::{id}")),
-        origin: WorkspaceOrigin::Mobile { directory },
+        origin,
     });
     // Use the same durable checkpoint, quota, turn lease, cancellation and SSE
     // implementation as the CLI. The capability cannot survive a restart.
