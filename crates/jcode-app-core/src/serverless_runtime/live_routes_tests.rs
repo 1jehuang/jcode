@@ -645,6 +645,155 @@ async fn byok_gateway_v1_10_implicit_sol_fallback() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn byok_gateway_retries_overload_after_clock_without_replaying_tool() -> Result<()> {
+    use jcode_serverless::{
+        auth_proxy::GRANT_HEADER,
+        gateway::{
+            CAPABILITIES_HEADER, LiveTurnEvent as E, LiveTurnProgress, SERVING_MODEL_HEADER,
+            STREAM_TURN_HEADER, TURN_ID_HEADER,
+        },
+    };
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test("byok_gateway_retries_overload_after_clock_without_replaying_tool")? {
+        return Ok(());
+    }
+    let storage = tempfile::tempdir()?;
+    let clock = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"type":"response.output_item.done", "item":{"type":"function_call",
+            "id":"fc_clock", "call_id":"call_clock", "name":"clock", "arguments":r#"{"action":"curr_time"}"#}}),
+        json!({"type":"response.completed", "response":{"id":"response-clock"}}),
+    );
+    let overloaded = native_retry::openai_overload_after([
+        json!({"type":"response.output_item.added", "item":{"type":"reasoning",
+            "id":"rs_rejected", "summary":[]}}),
+        json!({"type":"response.output_item.done", "item":{"type":"reasoning",
+            "id":"rs_rejected", "summary":[], "encrypted_content":"rejected-state"}}),
+    ]);
+    let routing = ("get /v1/vault/routing ", 200, openai_routing_response());
+    let login = (
+        "x-jcode-provider: openai\r\n",
+        200,
+        credential(PRIMARY_SECRET),
+    );
+    let request =
+        "authorization: bearer sk-primary-regression-secret|model|gpt-6.3-astra|effort|disabled";
+    let (provider, server) = openai_mock(vec![
+        routing.clone(),
+        login.clone(),
+        (request, 200, clock),
+        routing.clone(),
+        login,
+        (request, 200, overloaded),
+        // Only the second inference retries, without another vault lookup.
+        (request, 200, responses_sse("recovered")),
+        routing, // Post-turn probe catches any extra request.
+    ])
+    .await;
+    let signer = TenantGrantSigner::new(SecretString::new("overload-test-key"));
+    let grant = signer.issue(&TenantId::remote("overload-test")?, "openai", 60);
+    let serving = provider.fork();
+    let gateway = start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        storage.path().to_owned(),
+        provider.proxy_endpoint.clone(),
+        signer,
+        Arc::new(move |_, _| Ok(serving.fork())),
+    )
+    .await?;
+    let session = format!("http://{}/v1/sessions/overload", gateway.addr());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()?;
+    let stream = client
+        .post(format!("{session}/turn"))
+        .header(GRANT_HEADER, grant.expose())
+        .header(CAPABILITIES_HEADER, "turns.v1,turns.recovery.v1")
+        .header(TURN_ID_HEADER, "clock-turn")
+        .header(STREAM_TURN_HEADER, "1")
+        .header(SERVING_MODEL_HEADER, "1")
+        .json(
+            &json!({"provider":"openai", "prompt":"What time is it?", "context": {
+                "route":{"model":"gpt-6.3-astra", "api_method":"openai-oauth@a"},
+                "reasoning_effort":"persistent"
+            }}),
+        )
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let mut frames: Vec<Value> = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let end = frames.pop().expect("missing turn result");
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["status"], "200 OK", "{stream}");
+    assert!(
+        !stream.contains("rs_rejected")
+            && !stream.contains("rejected-state")
+            && !stream.contains("overloaded"),
+        "{stream}"
+    );
+    let result: Value = serde_json::from_str(end["body"].as_str().unwrap())?;
+    assert_eq!(result["session_id"], "overload");
+    assert_eq!(result["served_account"], "openai:a");
+    assert_eq!(result["served_model"], "gpt-6.3-astra");
+    assert_eq!(result["response"], "recovered");
+
+    // Check the milestones, not frame boundaries or argument chunking.
+    let mut steps = Vec::new();
+    let mut answer = String::new();
+    for frame in frames {
+        assert_eq!(frame["type"], "progress");
+        let progress: LiveTurnProgress = serde_json::from_value(frame)?;
+        if let Some(account) = progress.served_account {
+            assert_eq!(account, "openai:a");
+        }
+        for event in progress.events {
+            match event {
+                E::ToolStart { id, name } if id == "call_clock" && name == "clock" => {
+                    steps.push("start")
+                }
+                E::ToolExec { id } if id == "call_clock" => steps.push("exec"),
+                E::ToolDone {
+                    id,
+                    output,
+                    is_error: false,
+                } if id == "call_clock" => {
+                    chrono::DateTime::parse_from_rfc3339(&output)?;
+                    steps.push("done");
+                }
+                E::Retrying { attempt: 2, .. } => steps.push("retry"),
+                E::Text { text } if steps.last() == Some(&"retry") => answer.push_str(&text),
+                E::ToolInput { .. } | E::Todos { .. } => {}
+                other => panic!("unexpected gateway event: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(steps, ["start", "exec", "done", "retry"], "{stream}");
+    assert_eq!(answer, "recovered");
+    let saved: Value = client
+        .get(format!("{session}/turns/clock-turn/result"))
+        .header(GRANT_HEADER, grant.expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(saved["turn_id"], "clock-turn");
+    assert_eq!(saved["served_account"], result["served_account"]);
+    assert_eq!(saved["response"], result["response"]);
+    provider.fetch_routing().await?;
+    server.await?;
+    Ok(())
+}
+
 const PRIOR_CLOCK_ID: &str = "call_prior_clock";
 const PRIOR_CLOCK_TIME: &str = "2026-12-07T14:20:00+00:00";
 

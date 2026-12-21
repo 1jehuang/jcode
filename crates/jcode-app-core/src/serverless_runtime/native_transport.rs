@@ -158,6 +158,9 @@ pub(super) fn is_setup(event: &StreamEvent) -> bool {
         // Buffer them only until the first real delta, never across a tool.
         StreamEvent::ThinkingStart | StreamEvent::ThinkingEnd => true,
         StreamEvent::ThinkingDelta(text) => text.is_empty(),
+        // A reasoning item can also *finish* with only encrypted replay state.
+        // Keep it for the accepted stream, never for a rejected attempt.
+        StreamEvent::OpenAIReasoning { summary, .. } => summary.iter().all(String::is_empty),
         StreamEvent::ProviderNative { provider, item } => {
             provider == jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI
                 && matches!(
@@ -225,6 +228,16 @@ pub(super) fn sanitized_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reasoning(summary: Vec<String>) -> StreamEvent {
+        StreamEvent::OpenAIReasoning {
+            id: "rs_1".into(),
+            summary,
+            encrypted_content: Some("opaque".into()),
+            status: Some("completed".into()),
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Throttled(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -240,6 +253,7 @@ mod tests {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(Box::pin(futures::stream::iter([
                 Ok(StreamEvent::ThinkingStart),
+                Ok(reasoning(vec![])),
                 Ok(StreamEvent::Error {
                     message: "overloaded".into(),
                     retry_after_secs: Some(15),
@@ -294,6 +308,8 @@ mod tests {
         };
         assert!(is_setup(&StreamEvent::ThinkingStart));
         assert!(is_setup(&StreamEvent::ThinkingDelta(String::new())));
+        assert!(is_setup(&reasoning(vec![String::new()])));
+        assert!(!is_setup(&reasoning(vec![String::new(), "summary".into()])));
         assert!(is_setup(&native("openai", "current_time_reminder")));
         assert!(is_setup(&native("openai", "reasoning_deadline")));
         assert!(!is_setup(&StreamEvent::ThinkingDelta("summary".into())));
@@ -334,6 +350,7 @@ mod tests {
                     model: "tenant-token-tenant-grant".into(),
                 }),
                 Ok(StreamEvent::ThinkingStart),
+                Ok(reasoning(vec![])),
                 terminal,
             ])))
         }
@@ -397,6 +414,9 @@ mod tests {
             stream.next().await.unwrap().unwrap(),
             StreamEvent::ThinkingStart
         ));
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            StreamEvent::OpenAIReasoning { id, encrypted_content: Some(state), .. }
+                if id == "rs_1" && state == "opaque"));
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
         );
