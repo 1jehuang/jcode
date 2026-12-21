@@ -901,15 +901,13 @@ mod tests {
         let pid_file = directory.path().join("pid");
         let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
         let start = std::time::Instant::now();
-        let result = SshConnection::spawn(shell(&script), Duration::from_millis(100)).await;
+        // Leave room for fork and exec so the shell writes its pid in time.
+        let result = SshConnection::spawn(shell(&script), Duration::from_secs(1)).await;
         let error = result.err().expect("must time out");
         assert!(format!("{error:#}").contains("timed out"));
-        assert!(start.elapsed() < Duration::from_secs(3));
-        let pid: i32 = std::fs::read_to_string(pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let raw = std::fs::read_to_string(&pid_file).unwrap();
+        let pid: i32 = raw.trim().parse().unwrap();
         assert!(jcode_sys::kill(pid, 0).is_err(), "child must be reaped");
     }
 
