@@ -18,6 +18,15 @@ original window open while it checks for a reply.
 | Interrupted or cannot confirm | Restore connectivity, check the account and close competing windows, then reopen the original chat. A missing receipt is not evidence that a command never ran. |
 | Tool outcome unknown | Follow the manual check below. |
 
+## Reviewing held input
+
+If Jcode says it kept a copy of earlier input, check the original chat and
+workspace first. The message may already have run, even if the connection
+failed while sending it. With the composer empty and no attached files,
+press **Ctrl+S** in that chat to review the held text and attachments. This
+does not send them, acknowledge an outcome or clear a block. Pressing
+**Enter** would be a new submission, not a way to retrieve the old answer.
+
 ## Acknowledging a tool with an unknown outcome
 
 1. Inspect the **original execution environment**. Check the relevant file,
