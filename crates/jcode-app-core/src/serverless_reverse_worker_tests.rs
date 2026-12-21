@@ -90,6 +90,13 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     let grant_str = grant.expose().to_string();
     let ws_path = local_workspace.path().to_path_buf();
     let client_env = uuid::Uuid::new_v4();
+    // `worker_env_name()` falls back to `/etc/hostname` and `HOSTNAME`, which
+    // exist on the Linux CI hosts but not on every dev OS (macOS has neither
+    // in a test process). The usage record pairs `execution_env_local` with
+    // the worker's announced name, so pin one through the env overlay.
+    let _env_guard = crate::storage::lock_test_env();
+    let prev_env_name = jcode_env::var_os(remote_exec::ENV_NAME_ENV);
+    crate::env::set_var(remote_exec::ENV_NAME_ENV, "test-reverse-host");
     let worker_task = tokio::spawn(async move {
         let _ = remote_exec::connect_worker_to_gateway_ready(
             &gw_addr,
@@ -102,16 +109,18 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         .await;
     });
 
-    // Wait briefly for the reverse worker handshake to register.
+    // Wait briefly for the reverse worker handshake to attach. `has_remote_worker`
+    // only reserves the tenant-scoped namespace (it is true before any worker
+    // binds), so poll the live environment list instead.
     let scoped = scoped_session_id(&tenant, "s-reverse");
-    for _ in 0..50 {
-        if remote_exec::has_remote_worker(&scoped) {
+    for _ in 0..500 {
+        if remote_exec::list_envs(&scoped).iter().any(|e| e.online) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(
-        remote_exec::has_remote_worker(&scoped),
+        remote_exec::list_envs(&scoped).iter().any(|e| e.online),
         "reverse worker did not attach"
     );
 
@@ -159,6 +168,10 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
     assert_eq!(record["row"]["execution_env_local"], true);
 
+    match prev_env_name {
+        Some(value) => crate::env::set_var(remote_exec::ENV_NAME_ENV, value),
+        None => crate::env::remove_var(remote_exec::ENV_NAME_ENV),
+    }
     remote_exec::unregister_session_worker(&scoped).await;
     worker_task.abort();
 }
@@ -336,14 +349,18 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
 
     let scoped_a = scoped_session_id(&tenant_a, "s-shared");
     let scoped_b = scoped_session_id(&tenant_b, "s-shared");
-    for _ in 0..50 {
-        if remote_exec::has_remote_worker(&scoped_a) && remote_exec::has_remote_worker(&scoped_b) {
+    // `has_remote_worker` reserves the tenant-scoped namespace before any
+    // worker binds, so wait for both live environments instead.
+    for _ in 0..500 {
+        if remote_exec::list_envs(&scoped_a).iter().any(|e| e.online)
+            && remote_exec::list_envs(&scoped_b).iter().any(|e| e.online)
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(remote_exec::has_remote_worker(&scoped_a));
-    assert!(remote_exec::has_remote_worker(&scoped_b));
+    assert!(remote_exec::list_envs(&scoped_a).iter().any(|e| e.online));
+    assert!(remote_exec::list_envs(&scoped_b).iter().any(|e| e.online));
 
     async fn post_turn(addr: SocketAddr, grant: &str, body: &str) -> String {
         let mut sock = TcpStream::connect(addr).await.unwrap();
