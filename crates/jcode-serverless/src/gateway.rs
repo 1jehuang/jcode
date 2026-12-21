@@ -21,6 +21,7 @@ mod admin_session;
 mod cancellation;
 mod client_identity;
 pub mod client_view;
+mod continuity;
 mod disk;
 mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
@@ -572,6 +573,7 @@ async fn handle_request(
     let mut stream_turn = false;
     let mut receipts = response_usage::ReceiptHeaders::default();
     let mut migration = handoff::Headers::default();
+    let mut viewer = continuity::Viewer::default();
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
     loop {
@@ -644,6 +646,16 @@ async fn handle_request(
                     .await;
                 };
                 turn_account = Some(SecretString::new(value));
+            } else if key.starts_with("x-jcode-continuity-") {
+                if !viewer.record(&key, val) {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"invalid continuity header",
+                    )
+                    .await;
+                }
             } else if key == GRANT_HEADER {
                 grant_token = Some(val.to_string());
             } else if key == ADMIN_TOKEN_HEADER {
@@ -1367,6 +1379,18 @@ async fn handle_request(
     }
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some(id) = rest.strip_suffix("/continuity") {
+            return continuity::observe(
+                &mut stream,
+                &ctx,
+                &grant_provider,
+                method,
+                id,
+                viewer,
+                &metrics,
+            )
+            .await;
+        }
         if let Some((session_id, tail)) = rest.split_once("/turns/")
             && let Some(turn_id) = tail.strip_suffix("/result")
         {

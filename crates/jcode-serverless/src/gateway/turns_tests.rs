@@ -73,6 +73,7 @@ fn checkpoint() -> TurnCheckpoint {
         in_flight: true,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
+        continuity: None,
         updated_at_unix_s: 1,
     }
 }
@@ -410,7 +411,7 @@ async fn boot_dispatch_requires_the_current_unclaimed_queue_entry_and_lease() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     // Simulate a crash immediately after permission to execute was consumed.
-    seal_dispatch(&ctx, &cp, true).unwrap();
+    seal_dispatch(&ctx, &cp, Outcome::Executing).unwrap();
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     assert!(
         resume_checkpoint(ctx, cp, &executor, None, &recovery_metrics(root.path()))

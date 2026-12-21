@@ -1,7 +1,7 @@
 //! Non-network Cloud session operations. A verified grant identifies a tenant
 //! and a default provider. Only `prepare_turn` constructs an executor request.
 
-mod history;
+pub(super) mod history;
 mod store;
 #[cfg(test)]
 mod tests;
