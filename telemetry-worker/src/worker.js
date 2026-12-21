@@ -699,7 +699,7 @@ export default {
   async scheduled(event, env, ctx) {
     // Never fan a receipt tick out to pricing, event retention or DB_BULK.
     if (event.cron === "*/5 * * * *") {
-      ctx.waitUntil(pruneUsageReceipts(env.DB));
+      ctx.waitUntil(pruneUsageReceipts(env.DB, event.scheduledTime));
       return;
     }
     ctx.waitUntil(
@@ -1040,7 +1040,7 @@ const PRUNE_BATCH_LIMIT = 2000;
 // reduce D1 CPU bursts while leaving room for both stores and emergency passes.
 const PRUNE_MAX_BATCHES_PER_FAMILY = 2;
 
-async function runRetentionStatement(statement) {
+async function runRetentionStatement(statement, deadline = Infinity) {
   try {
     return await statement.run();
   } catch (err) {
@@ -1048,25 +1048,30 @@ async function runRetentionStatement(statement) {
     // D1's overload protection uses a ten-second resource window. Retry only
     // this idempotent retention statement, once, after that window clears.
     await new Promise((resolve) => setTimeout(resolve, 11000));
+    if (Date.now() >= deadline) throw err;
     return statement.run();
   }
 }
 
-// Deduplication keys are scattered across the primary index. A single 10k
-// delete could overload D1 and stall expiry for a full day. Seek the oldest
-// keys, yield to incoming reports, and finish before the next five-minute tick.
+// Receipt keys are scattered across the primary index. At capacity, 500
+// deletions every 3s can touch 2,000 keys in D1's ten-second resource window,
+// then leave a minute with no space for inserts. Spread smaller batches over
+// the tick (at most 6 x 250 keys per window), including during catch-up.
 // Keep eight full days even under pressure: clients can replay for seven.
-async function pruneUsageReceipts(db) {
-  const limit = 500;
-  const deadline = Date.now() + 4 * 60_000;
+async function pruneUsageReceipts(db, scheduledTime = Date.now()) {
+  const limit = 250;
+  // Anchor to the scheduled tick, not delivery: a delayed start must not
+  // spill into the next pass. Reserve 20 seconds for the last in-flight query.
+  const deadline = Math.min(scheduledTime, Date.now()) + 280_000;
+  if (Date.now() >= deadline) return;
   const statement = db.prepare(`DELETE FROM usage_report_ledger WHERE receipt_key IN (
     SELECT receipt_key FROM usage_report_ledger INDEXED BY idx_usage_report_ledger_created
     WHERE created_at < unixepoch('now', '-8 days') ORDER BY created_at LIMIT ?
   )`).bind(limit);
-  for (let batch = 0; batch < 60; batch++) {
-    if (batch) await new Promise((resolve) => setTimeout(resolve, 3000));
+  for (let batch = 0; batch < 160; batch++) {
+    if (batch) await new Promise((resolve) => setTimeout(resolve, 1700));
     if (Date.now() >= deadline) break;
-    const result = await runRetentionStatement(statement);
+    const result = await runRetentionStatement(statement, deadline);
     if ((result.meta?.changes ?? 0) < limit) break;
   }
 }

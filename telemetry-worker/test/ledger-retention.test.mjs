@@ -116,32 +116,42 @@ test("backlogged receipt expiry uses the time index and avoids a single 10k-row 
   assert.ok(indexed, "expiry should seek the created_at index, not scan receipt history");
 });
 
-test("receipt expiry waits out overload once and stays bounded on a full queue", async (t) => {
-  const waits = [];
-  t.mock.method(globalThis, "setTimeout", (fn, ms) => { waits.push(ms); queueMicrotask(fn); });
-  const run = async (overloads) => {
-    let calls = 0;
+test("receipt expiry smooths the ten-second resource window without overlapping late ticks", async (t) => {
+  const scheduledTime = Date.now();
+  let now;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (fn, ms) => { now += ms; queueMicrotask(fn); });
+  const run = async (overloads, late = 0) => {
+    now = scheduledTime + late;
+    const calls = [];
     const db = { prepare: () => ({ bind: (limit) => ({
       async run() {
-        calls++;
+        calls.push({ at: now - scheduledTime, limit });
         if (overloads-- > 0) throw new Error("D1 DB is overloaded. [code: 7429]");
         return { meta: { changes: limit } };
       },
     }) }) };
     const jobs = [];
-    await worker.scheduled({ cron: "*/5 * * * *" }, { DB: db }, { waitUntil(p) { jobs.push(p); } });
+    await worker.scheduled({ cron: "*/5 * * * *", scheduledTime }, { DB: db }, { waitUntil(p) { jobs.push(p); } });
     const [outcome] = await Promise.allSettled(jobs);
     return { calls, status: outcome.status };
   };
-  assert.deepEqual(await run(1), { calls: 61, status: "fulfilled" });
-  assert.equal(waits.shift(), 11_000);
-  assert.equal(waits.length, 59);
-  assert.ok(waits.every((ms) => ms === 3000));
-  waits.length = 0;
-  assert.deepEqual(await run(2), { calls: 2, status: "rejected" });
-  assert.deepEqual(waits, [11_000], "yield to ingestion instead of looping on overload");
-
-  let now = 0;
-  t.mock.method(Date, "now", () => (now += 60_000));
-  assert.deepEqual(await run(0), { calls: 3, status: "fulfilled" });
+  const { calls, status } = await run(0);
+  assert.equal(status, "fulfilled");
+  for (const { at } of calls) {
+    const window = calls.filter((c) => c.at >= at && c.at < at + 10_000);
+    assert.ok(window.reduce((n, c) => n + c.limit, 0) <= 1500, "leave headroom for inserts");
+  }
+  assert.ok(calls.at(-1).at >= 250_000, "do not leave the last minute without receipt expiry");
+  assert.ok(calls.at(-1).at < 280_000);
+  assert.ok(calls.length <= 160, "bound D1 queries even if timers fire early");
+  const recovered = await run(1);
+  assert.equal(recovered.status, "fulfilled");
+  assert.equal(recovered.calls[1].at, 11_000);
+  assert.ok(recovered.calls.at(-1).at < 280_000);
+  const blocked = await run(2);
+  assert.equal(blocked.status, "rejected");
+  assert.deepEqual(blocked.calls.map((c) => c.at), [0, 11_000]);
+  assert.deepEqual((await run(0, 300_000)).calls, [], "skip a stale tick entirely");
+  assert.equal((await run(1, 275_000)).calls.length, 1, "no late retry after cooldown");
 });
