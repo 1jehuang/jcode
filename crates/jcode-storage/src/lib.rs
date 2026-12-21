@@ -311,6 +311,7 @@ mod jcode_dir_tests {
         assert_ne!(fallback, real_home.join(".jcode"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn prune_stale_test_homes_removes_only_old_fallback_dirs() {
         let temp = tempfile::tempdir().expect("tempdir");
