@@ -1,11 +1,12 @@
 {
-  "total": 173,
+  "total": 174,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
     "crates/jcode-app-core/src/screen_context.rs": 1,
     "crates/jcode-app-core/src/server/client_processing.rs": 2,
     "crates/jcode-app-core/src/server/transport_events.rs": 1,
+    "crates/jcode-app-core/src/serverless_runtime/sandbox/env.rs": 1,
     "crates/jcode-app-core/src/serverless_runtime/sandbox/ssh.rs": 2,
     "crates/jcode-app-core/src/session_launch.rs": 1,
     "crates/jcode-app-core/src/tool/bash.rs": 2,
