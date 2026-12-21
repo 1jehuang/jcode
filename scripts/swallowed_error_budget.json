@@ -1,8 +1,8 @@
 {
-  "total": 3835,
+  "total": 3838,
   "totals_by_pattern": {
-    "dot_ok": 1617,
-    "let_underscore": 1275,
+    "dot_ok": 1619,
+    "let_underscore": 1276,
     "unwrap_or_default": 943
   },
   "tracked_files": {
@@ -3126,6 +3126,11 @@
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
+    "src/cli/args.rs": {
+      "dot_ok": 2,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
     "src/cli/cloud_managed.rs": {
       "dot_ok": 5,
       "let_underscore": 1,
@@ -3165,6 +3170,11 @@
       "dot_ok": 0,
       "let_underscore": 1,
       "unwrap_or_default": 1
+    },
+    "src/cli/dispatch/server_lifecycle.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
     },
     "src/cli/hibernate_wait.rs": {
       "dot_ok": 0,
