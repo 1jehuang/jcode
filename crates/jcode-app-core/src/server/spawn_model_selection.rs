@@ -105,13 +105,15 @@ pub(super) async fn resolve_coordinator_spawn_identity(
             if let Some(provider) = live_provider.as_deref() {
                 let live_model = crate::agent::provider_model_with_explicit_pin(provider);
                 if !live_model.trim().is_empty() {
+                    let (provider_key, route_api_method) =
+                        crate::agent::live_provider_route_identity(provider);
                     identity.model = Some(live_model);
-                }
-                if identity.provider_key.is_none() {
-                    identity.provider_key = crate::agent::new_session_provider_key(provider);
-                }
-                if identity.route_api_method.is_none() {
-                    identity.route_api_method = provider.active_route_api_method();
+                    // Replace the model and its route together: keeping a
+                    // persisted route from an older model/provider can pair
+                    // e.g. a GPT model with a Claude credential prefix.
+                    identity.provider_key = provider_key;
+                    identity.route_api_method = route_api_method;
+                    identity.allow_account_failover = provider.automatic_account_failover();
                 }
             }
             crate::logging::info(&format!(
@@ -128,10 +130,12 @@ pub(super) async fn resolve_coordinator_spawn_identity(
             if let Some(provider) = live_provider.as_deref() {
                 let live_model = crate::agent::provider_model_with_explicit_pin(provider);
                 if !live_model.trim().is_empty() {
+                    let (provider_key, route_api_method) =
+                        crate::agent::live_provider_route_identity(provider);
                     let identity = CoordinatorSpawnIdentity {
                         model: Some(live_model),
-                        provider_key: crate::agent::new_session_provider_key(provider),
-                        route_api_method: provider.active_route_api_method(),
+                        provider_key,
+                        route_api_method,
                         allow_account_failover: provider.automatic_account_failover(),
                         is_canary: false,
                     };
