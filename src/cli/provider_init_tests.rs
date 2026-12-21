@@ -973,6 +973,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_HOME",
         "JCODE_NON_INTERACTIVE",
         "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+        "JCODE_ANTIGRAVITY_CLI",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "OPENROUTER_API_KEY",
@@ -986,11 +987,21 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     .iter()
     .map(|k| (k.to_string(), jcode_env::var(k).ok()))
     .collect();
+    let mut saved = saved;
+    for profile in crate::provider_catalog::openai_compatible_profiles() {
+        saved.push((
+            profile.api_key_env.to_string(),
+            jcode_env::var(profile.api_key_env).ok(),
+        ));
+    }
 
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    // Pin Antigravity off so an `agy` binary on PATH cannot satisfy auto init.
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", "/nonexistent-test-agy");
     for key in [
         "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "OPENROUTER_API_KEY",
@@ -1001,6 +1012,9 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
     ] {
         crate::env::remove_var(key);
+    }
+    for profile in crate::provider_catalog::openai_compatible_profiles() {
+        crate::env::remove_var(profile.api_key_env);
     }
 
     let opencode_path = crate::auth::claude::ExternalClaudeAuthSource::OpenCode
