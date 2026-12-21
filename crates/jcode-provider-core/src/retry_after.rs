@@ -60,6 +60,36 @@ pub fn retry_after(headers: &HeaderMap) -> Option<RetryAfter> {
     retry_after_delay_at(headers, SystemTime::now()).map(RetryAfter::new)
 }
 
+/// Uncapped `Retry-After` delay rounded up to whole seconds for diagnostics.
+///
+/// Retry loops use [`retry_after`], which caps the wait at [`MAX_RETRY_AFTER`].
+/// Error messages shown to users need the real wait so the TUI does not retry
+/// before an HTTP-date limit clears.
+pub fn retry_after_display_seconds(headers: &HeaderMap) -> Option<u64> {
+    retry_after_display_seconds_at(headers, SystemTime::now())
+}
+
+fn retry_after_display_seconds_at(headers: &HeaderMap, now: SystemTime) -> Option<u64> {
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(value.bytes().fold(0u64, |seconds, byte| {
+            seconds
+                .saturating_mul(10)
+                .saturating_add(u64::from(byte - b'0'))
+        }));
+    }
+    let retry_at = httpdate::parse_http_date(value).ok()?;
+    let delay = retry_at.duration_since(now).unwrap_or(Duration::ZERO);
+    Some(
+        delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() > 0)),
+    )
+}
+
 /// Parse a bounded retry delay from a provider JSON error body.
 ///
 /// Some providers (e.g. Openference) answer 429 rate limits with the delay
@@ -326,6 +356,29 @@ mod tests {
         assert_eq!(
             retry_after_delay_at(&headers(value), now),
             Some(MAX_RETRY_AFTER)
+        );
+    }
+
+    #[test]
+    fn display_retry_after_keeps_uncapped_http_date_wait() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let value =
+            HeaderValue::from_str(&httpdate::fmt_http_date(now + Duration::from_secs(3_600)))
+                .unwrap();
+        assert_eq!(
+            retry_after_display_seconds_at(&headers(value), now),
+            Some(3_600)
+        );
+    }
+
+    #[test]
+    fn display_retry_after_rounds_partial_seconds_up() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(1_000_000_500);
+        let retry_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_013);
+        let value = HeaderValue::from_str(&httpdate::fmt_http_date(retry_at)).unwrap();
+        assert_eq!(
+            retry_after_display_seconds_at(&headers(value), now),
+            Some(13)
         );
     }
 

@@ -174,6 +174,29 @@ async fn http_429_includes_rate_limit_headers_and_body() {
 }
 
 #[tokio::test]
+async fn http_429_http_date_retry_after_keeps_uncapped_wait_in_error() {
+    let body = r#"{"error":{"message":"Provider rate limited","code":429}}"#;
+    let retry_date =
+        httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(3600));
+    let extra_headers = format!("Retry-After: {retry_date}\r\nX-RateLimit-Reset-Requests: 1s\r\n");
+    let (_, events) =
+        mock_chat_with_headers(DEFAULT_API_BASE, chat(), &[(429, body)], &extra_headers).await;
+    let error = events.last().unwrap().as_ref().unwrap_err().to_string();
+    let seconds = error
+        .split("retry-after: ")
+        .nth(1)
+        .and_then(|rest| rest.split('s').next())
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("missing retry-after seconds in error: {error}"));
+    assert!(
+        (3590..=3600).contains(&seconds),
+        "HTTP-date Retry-After must keep its uncapped wait: {error}"
+    );
+    assert!(error.contains("(raw: "), "{error}");
+    assert!(error.contains("x-ratelimit-reset-requests: 1s"), "{error}");
+}
+
+#[tokio::test]
 async fn quota_beats_auth_and_rate_limit_without_retrying() {
     for (status, body) in [
         (
