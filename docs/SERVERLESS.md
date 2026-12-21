@@ -6,6 +6,9 @@ workers on demand on a single trusted Docker host. It is not a production pool o
 a migration of existing customers. The November measurements and AWS microVM
 design below give historical context and the direction for the managed service.
 
+If a laptop goes offline, see [Keeping the original serverless chat](SERVERLESS_CONTINUITY.md)
+for phone follow-ups, workspace loss, uncertain writes and desktop recovery.
+
 ## Choosing an execution environment
 
 The agent runs on the serverless gateway, with or without a workspace. Opening
