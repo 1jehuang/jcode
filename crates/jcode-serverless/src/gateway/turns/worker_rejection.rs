@@ -124,6 +124,11 @@ pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
             BAD_INPUT,
             "This model cannot accept images. Start a chat without image attachments or choose an image-capable model with /model.".into(),
         )),
+        "404 Not Found" if message.starts_with("Model ")
+            && message.contains(" not found: no model is currently loaded") => Some((
+            BAD_INPUT,
+            "No model is loaded at this endpoint. Load a model on the inference server, then run /refresh-model-list and select its exact ID with /model.".into(),
+        )),
         "404 Not Found" if code == Some("model_not_found") || error["type"] == "not_found_error" && message.starts_with("model '") => Some((
             BAD_INPUT,
             "The model does not exist or this login cannot use it. Run /refresh-model-list and choose an available model with /model.".into(),

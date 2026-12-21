@@ -160,6 +160,28 @@ fn provider_rejections_do_not_lose_the_committed_work_boundary() {
 }
 
 #[test]
+fn local_model_not_loaded_never_dumps_the_server_inventory() {
+    let inventory = "private-checkpoint, ".repeat(80);
+    let json = serde_json::json!({"error": {
+        "message":format!("Model 'private-model' not found: no model is currently loaded, and 6 models are available ({inventory})")
+    }});
+    let raw = compatible(
+        "http://127.0.0.1:1234/v1/chat/completions",
+        "404 Not Found",
+        &json.to_string(),
+    )
+    .replace("\nHint:", "\nLocal endpoint hint:");
+    let (status, error) = execution_failure(anyhow::Error::msg(raw), false);
+    let body = client_error_body(&format!("{error:#}"));
+    assert_eq!(status, "400 Bad Request");
+    assert!(
+        body.contains("Load a model") && body.contains("/refresh-model-list"),
+        "{body}"
+    );
+    assert!(!body.contains("private-") && !body.contains("127.0.0.1"));
+}
+
+#[test]
 fn api_key_and_refresh_failures_are_not_tenant_auth_or_usage_errors() {
     for (detail, hint) in [
         (
