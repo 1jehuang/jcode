@@ -1316,10 +1316,7 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
     ]);
     let temp = tempfile::tempdir().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
-    // A generous global turn cap must not override the tool-free stop rule:
-    // AutoPokeGuard::stopped ends the run after two consecutive dispatched
-    // follow-up replies that never called a tool, so a tool-free test
-    // provider sees exactly two follow-ups even with MAX_TURNS=10.
+    // A generous global cap must not override the per-state cap.
     crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "10");
     for enabled in [true, false] {
         crate::env::set_var("JCODE_RUN_AUTO_POKE", if enabled { "1" } else { "0" });
@@ -1366,9 +1363,9 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
                 followups,
                 match (enabled, goal_only) {
                     (false, _) => 0,
-                    // The undelivered goal is delivered once, then the repeat
-                    // is rejected as unchanged before the guard can fire.
                     (true, true) => 1,
+                    // TestProvider never calls a tool. The no-progress guard
+                    // stops these replies before the three-turn state cap.
                     (true, false) => 2,
                 },
                 "{mode}, enabled={enabled}, goal_only={goal_only}"

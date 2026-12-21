@@ -363,8 +363,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } else {
                 background_serverless = true;
                 crate::server_spawn::BACKGROUND_STARTUP.begin();
+                let startup = Box::pin(startup);
                 tokio::spawn(async move {
-                    let result = await_serverless_startup(startup).await;
+                    let result = server_lifecycle::terminal_startup(pool, startup).await;
                     if let Err(error) = &result {
                         crate::logging::warn(&format!("serverless startup failed: {error:#}"));
                     }

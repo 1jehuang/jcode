@@ -1,5 +1,4 @@
 use anyhow::Result;
-use clap::Parser;
 use std::process::Command as ProcessCommand;
 
 use crate::{
@@ -40,7 +39,7 @@ fn runtime_worker_threads(args: &Args) -> Option<usize> {
 /// Parse once before creating workers. Global options may precede `serve`,
 /// and clients can inherit a daemon's environment without being servers.
 pub fn run_with_runtime() -> Result<()> {
-    let args = Args::parse();
+    let args = Args::parse_launch();
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if let Some(workers) = runtime_worker_threads(&args) {
         builder.worker_threads(workers);
@@ -50,7 +49,7 @@ pub fn run_with_runtime() -> Result<()> {
 
 /// Entry point for callers that already own a Tokio runtime.
 pub async fn run() -> Result<()> {
-    run_with_args(Args::parse()).await
+    run_with_args(Args::parse_launch()).await
 }
 
 async fn run_with_args(args: Args) -> Result<()> {
