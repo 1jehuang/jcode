@@ -77,7 +77,18 @@ pub(crate) fn lock_store(home: &Path, store_name: &str) -> Result<StoreLockGuard
             .unwrap_or_else(|e| e.into_inner());
     }
     if owner.thread.is_none() {
-        owner.file = Some(open_store_lock(&home, &path)?);
+        owner.file = match open_store_lock(&home, &path) {
+            Ok(file) => Some(file),
+            Err(error) => {
+                // Forward the release baton before failing: this waiter woke by
+                // consuming the previous owner's notify, and returning without
+                // notifying would park every remaining waiter forever, with no
+                // owner left to ever wake them.
+                drop(owner);
+                lock.available.notify_one();
+                return Err(error);
+            }
+        };
         owner.thread = Some(thread);
     }
     owner.depth += 1;
@@ -509,6 +520,50 @@ mod tests {
             std::fs::read_to_string(home.path().join("counter.json")).unwrap(),
             "320"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_lock_failed_open_wakes_remaining_waiters() {
+        // A woken waiter whose lock-file open fails must forward the previous
+        // owner's release notify. Dropping it strands every other parked waiter
+        // forever, with no owner left to wake them.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let home = tempfile::tempdir().unwrap();
+        let guard = lock_store(home.path(), "auth.json").unwrap();
+        let entered = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::channel::<bool>();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let home = home.path();
+                let tx = tx.clone();
+                let entered = &entered;
+                scope.spawn(move || {
+                    entered.fetch_add(1, Ordering::SeqCst);
+                    // Every waiter must fail: the sidecar symlink is rejected
+                    // by O_NOFOLLOW during the security re-check on wake.
+                    tx.send(lock_store(home, "auth.json").is_err()).ok();
+                });
+            }
+            while entered.load(Ordering::SeqCst) < 8 {}
+            std::thread::sleep(Duration::from_millis(100));
+            let sidecar = home.path().join(".auth.json.lock");
+            std::fs::remove_file(&sidecar).unwrap();
+            std::os::unix::fs::symlink("/dev/null", &sidecar).unwrap();
+            drop(guard);
+            drop(tx);
+        });
+        for index in 0..8 {
+            let failed = rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| {
+                    panic!("waiter {index} stranded: release notify was not forwarded")
+                });
+            assert!(failed, "waiter {index} must observe the failed open");
+        }
     }
 
     #[cfg(unix)]
