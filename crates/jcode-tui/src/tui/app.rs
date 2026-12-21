@@ -984,6 +984,9 @@ pub struct App {
     /// it applied it. See `jcode_tui_messages::anchor`.
     pending_resize_anchor: Option<PendingResizeAnchor>,
     input: String,
+    /// A stripped OSC color reply may be ST-terminated by a backslash that
+    /// arrives in the next input event; swallow that terminator.
+    osc_reply_terminator_pending: bool,
     reset_hint_seen: RefCell<Option<(String, Instant)>>,
     command_candidates_cache: RefCell<Option<CommandCandidatesCache>>,
     /// Per-input memo for `command_suggestions()`; see

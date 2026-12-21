@@ -97,6 +97,22 @@ fn strips_late_osc_color_replies() {
     );
 }
 
+#[test]
+fn strips_st_terminator_arriving_after_reply_body() {
+    use super::insert_input_text;
+    let mut app = crate::tui::app::tests::create_test_app();
+    for ch in "]11;rgb:3030/3434/4646".chars() {
+        insert_input_text(&mut app, &ch.to_string());
+    }
+    assert_eq!(app.input, "");
+    insert_input_text(&mut app, "\\");
+    assert_eq!(app.input, "");
+    insert_input_text(&mut app, "\\");
+    assert_eq!(app.input, "\\");
+    insert_input_text(&mut app, "ok");
+    assert_eq!(app.input, "\\ok");
+}
+
 /// Non-suspicious text must not be reallocated.
 #[test]
 fn borrows_when_nothing_to_strip() {
