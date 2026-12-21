@@ -617,9 +617,10 @@ impl Server {
 
         // Initialize the background runner even when ambient mode is disabled so
         // session-targeted scheduled tasks still have a live delivery loop.
+        let mcp_pool: Arc<OnceCell<Arc<crate::mcp::SharedMcpPool>>> = Arc::new(OnceCell::new());
         let ambient_runner = {
             let safety = Arc::new(crate::safety::SafetySystem::new());
-            let handle = AmbientRunnerHandle::new(safety);
+            let handle = AmbientRunnerHandle::with_mcp_pool(safety, Arc::clone(&mcp_pool));
             crate::tool::ambient::init_schedule_runner(handle.clone());
             Some(handle)
         };
@@ -659,7 +660,7 @@ impl Server {
             event_counter: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             swarm_event_tx: broadcast::channel(256).0,
             ambient_runner,
-            mcp_pool: Arc::new(OnceCell::new()),
+            mcp_pool,
             shutdown_signals: Arc::new(RwLock::new(HashMap::new())),
             soft_interrupt_queues: Arc::new(RwLock::new(HashMap::new())),
             await_members_runtime: AwaitMembersRuntime::default(),
