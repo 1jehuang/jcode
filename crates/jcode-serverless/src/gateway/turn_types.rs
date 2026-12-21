@@ -88,6 +88,10 @@ pub struct TurnRequest {
 }
 
 impl TurnRequest {
+    pub fn tool_scope(&self) -> Option<&ToolScope> {
+        self.context.as_ref()?.tool_scope.as_ref()
+    }
+
     /// A legacy relay can send both a flat preview and an authoritative native
     /// message. Check both before committing an SSE response or a checkpoint.
     pub(super) fn guard_chat_keys(&mut self) -> Result<(), &'static str> {

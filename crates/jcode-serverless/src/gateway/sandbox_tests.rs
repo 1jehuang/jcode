@@ -54,10 +54,17 @@ impl Fixture {
                 let checkpoint: TurnCheckpoint = serde_json::from_slice(&bytes).unwrap();
                 let workspace = ctx.sandbox_workspace(&session);
                 assert!(workspace.is_none_or(MobileWorkspace::is_live));
-                assert_eq!(checkpoint.pending_dispatch.is_none(), workspace.is_some());
+                let scoped = checkpoint
+                    .context
+                    .as_ref()
+                    .is_some_and(|c| c.tool_scope.is_some());
+                assert_eq!(
+                    checkpoint.pending_dispatch.is_none(),
+                    workspace.is_some() || scoped
+                );
                 assert_eq!(
                     scan_inflight_checkpoints(&storage).is_empty(),
-                    workspace.is_some()
+                    workspace.is_some() || scoped
                 );
                 Box::pin(async { Ok(Arc::new(()) as Arc<dyn Send + Sync>) })
             })),
@@ -139,6 +146,34 @@ async fn health_requires_verifier_and_executor_but_not_mobile_models() {
             assert_eq!(f.checks.load(Ordering::SeqCst), 0);
         }
     }
+}
+
+#[tokio::test]
+async fn scoped_posts_require_policy_and_never_queue_work_for_a_legacy_gateway() {
+    let mut f = Fixture::start(|_| {}).await;
+    let path = "/v1/sessions/room/scoped-turn";
+    let body = r#"{"prompt":"hello","provider":"openai","context":{"tool_scope":{"only":[]}}}"#;
+    let auth = format!("{CAPS}{AUTH}{ID}");
+    for invalid in [
+        BODY,
+        r#"{"prompt":"hello","provider":"openai","context":{"tool_scope":null}}"#,
+    ] {
+        let response = f.post(path, "openai", &auth, invalid).await;
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    }
+    assert_eq!(f.checks.load(Ordering::SeqCst), 0);
+    assert!(f.executed.try_recv().is_err());
+    for headers in ["", &auth] {
+        let response = f.post(path, "openai", headers, body).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let (ctx, request) = f.executed.try_recv().unwrap();
+        assert_eq!(ctx.sandbox_workspace("room").is_some(), !headers.is_empty());
+        assert_eq!(
+            request.context.unwrap().tool_scope,
+            Some(ToolScope::Only(vec![]))
+        );
+    }
+    assert_eq!(f.checks.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

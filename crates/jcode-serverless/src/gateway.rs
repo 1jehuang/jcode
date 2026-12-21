@@ -620,7 +620,8 @@ async fn handle_request(
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
                         || path == "/v1/mobile/turn"
-                        || (path.starts_with("/v1/sessions/") && path.ends_with("/turn")))
+                        || (path.starts_with("/v1/sessions/")
+                            && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
                 {
                     return respond(
                         &mut stream,
@@ -1537,11 +1538,11 @@ async fn handle_request(
                 .worker_closed(connection);
             return Ok(());
         }
-        if let Some(session_id) = rest
-            .strip_suffix("/turn")
-            .or_else(|| rest.strip_suffix("/resume"))
+        if let Some((session_id, action)) = rest.rsplit_once('/')
+            && matches!(action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
         {
-            if rest.ends_with("/resume") != migration.resume.is_some()
+            migration.requires_tool_scope = action.starts_with("scoped-");
+            if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
                 || (migration.resume.is_some()
                     && (!migration.enabled
                         || turn_id_header.is_none()
