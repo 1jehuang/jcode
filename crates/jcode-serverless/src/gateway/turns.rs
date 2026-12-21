@@ -208,10 +208,11 @@ fn store_result(
     checkpoint: &TurnCheckpoint,
     mut transcript: StoredTranscript,
     result: TurnResult,
+    submitted: Option<Vec<serde_json::Value>>,
 ) -> Result<(super::session_usage::CompletedTurn, Option<ResponseUsage>)> {
     validate_checkpoint(ctx, checkpoint)?;
     transcript.relay_history = checkpoint.context.as_ref().map(|context| {
-        let mut history = context.history.clone();
+        let mut history = submitted.unwrap_or_else(|| context.history.clone());
         history.push(context.current_message.clone().unwrap_or_else(|| {
             serde_json::json!({
                 "role": "user",
@@ -375,7 +376,7 @@ async fn resume_under_lease(
     }
     let result = result.context("resume checkpoint execution")?;
     transcript.last_session_api_cost = active.progress.snapshot().session_api_cost;
-    let outcome = store_result(&ctx, &checkpoint, transcript, result);
+    let outcome = store_result(&ctx, &checkpoint, transcript, result, None);
     active
         .progress
         .save_session_cost(&ctx, &checkpoint.session_id, outcome.is_ok(), false);
@@ -653,16 +654,23 @@ pub(super) async fn handle_live_turn(
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
     };
-    let (mut req, resumed, prior_usage) = match resumed {
-        Some(saved) => (saved.request, Some(saved.state), saved.usage),
-        None => (req, None, None),
+    let (mut req, resumed, prior_usage, original_history) = match resumed {
+        // admit verified the resume body against the original submission,
+        // even if the draining executor expanded its private conversation.
+        Some(saved) => (
+            saved.request,
+            Some(saved.state),
+            saved.usage,
+            req.context.map(|c| c.history),
+        ),
+        None => (req, None, None, None),
     };
     let native_phone = ctx
         .mobile_workspace(session_id)
         .is_some_and(|w| w.continuation_revision().is_some());
     // Read and compare under the existing cross-generation lease *before*
     // SSE acceptance, accounting, or replacing the last durable checkpoint.
-    let prepared = if resumed.is_none()
+    let (prepared, submitted) = if resumed.is_none()
         && (continuity::native_id(session_id) || migration.expected_revision.is_some())
     {
         let Ok(mut saved) = load_transcript(ctx, session_id) else {
@@ -674,16 +682,14 @@ pub(super) async fn handle_live_turn(
                 )
                 .await;
         };
-        if continuity::admit(
+        let Ok(submitted) = continuity::admit(
             ctx,
             session_id,
             token,
             migration.expected_revision.as_deref(),
             &mut saved,
             &mut req,
-        )
-        .is_err()
-        {
+        ) else {
             return errors
                 .plain(
                     stream,
@@ -691,10 +697,10 @@ pub(super) async fn handle_live_turn(
                     "session revision changed; reopen to sync the original chat",
                 )
                 .await;
-        }
-        Some(saved)
+        };
+        (Some(saved), submitted)
     } else {
-        None
+        (None, original_history)
     };
     let outgoing = Arc::new(StdMutex::new(None));
     // Only a native relay with the live SSE control channel can repair this
@@ -765,6 +771,9 @@ pub(super) async fn handle_live_turn(
             // Boot cannot restore a live, account-bound workspace, and must
             // not replay a sandbox-capable turn against a device instead.
             && ctx.sandbox_workspace(session_id).is_none()
+            // A restored computer turn has two different history prefixes.
+            // Boot does not have the verified original request to recover it.
+            && submitted.is_none()
             && admission.is_some())
         .then(|| uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
@@ -930,7 +939,7 @@ pub(super) async fn handle_live_turn(
         }
         final_cost = active.progress.snapshot().session_api_cost;
         transcript.last_session_api_cost = final_cost;
-        let (turn, response_usage) = store_result(ctx, &checkpoint, transcript, result)
+        let (turn, response_usage) = store_result(ctx, &checkpoint, transcript, result, submitted)
             .map_err(|error| ("500 Internal Server Error", error))?;
         let count = turn.count;
         metrics
