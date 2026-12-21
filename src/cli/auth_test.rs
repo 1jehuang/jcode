@@ -14,3 +14,7 @@ include!("auth_test/types.rs");
 include!("auth_test/run.rs");
 include!("auth_test/probes.rs");
 include!("auth_test/choice.rs");
+
+#[cfg(test)]
+#[path = "auth_test/named_profile_tests.rs"]
+mod named_profile_tests;

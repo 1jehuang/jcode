@@ -1,6 +1,27 @@
+fn named_no_auth_profile(
+    provider: crate::provider_catalog::LoginProviderDescriptor,
+) -> Option<String> {
+    if provider.id != "openai-compatible" {
+        return None;
+    }
+    let name = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        .ok()?
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let cfg = crate::config::Config::load_strict().ok()?;
+    let profile = cfg.providers.get(&name)?;
+    matches!(profile.auth, crate::config::NamedProviderAuth::None).then_some(name)
+}
+
 fn generic_credential_paths_for_provider(
     provider: crate::provider_catalog::LoginProviderDescriptor,
 ) -> Vec<String> {
+    if named_no_auth_profile(provider).is_some() {
+        return Vec::new();
+    }
     let Ok(config_dir) = crate::storage::app_config_dir() else {
         return Vec::new();
     };
@@ -32,8 +53,7 @@ fn generic_credential_paths_for_provider(
             {
                 vec![config_dir.join(env_file)]
             } else {
-                let resolved =
-                    crate::provider_catalog::resolve_openai_compatible_profile(profile);
+                let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
                 vec![config_dir.join(resolved.env_file)]
             }
         }
@@ -72,6 +92,19 @@ fn probe_generic_provider_auth(
     provider: crate::provider_catalog::LoginProviderDescriptor,
     report: &mut AuthTestProviderReport,
 ) {
+    if let Some(name) = named_no_auth_profile(provider) {
+        report.push_step(
+            "credential_probe",
+            true,
+            format!("{name} uses no authentication."),
+        );
+        report.push_step(
+            "refresh_probe",
+            true,
+            "Skipped: no authentication is configured.",
+        );
+        return;
+    }
     // Keep generic provider probes provider-local. A DeepSeek/Z.AI/OpenRouter
     // auth-test should never be delayed or wedged by an unrelated Cursor/Gemini
     // external auth probe.
@@ -92,6 +125,74 @@ fn probe_generic_provider_auth(
         true,
         "Skipped: provider does not expose a dedicated refresh probe in jcode today.".to_string(),
     );
+}
+
+#[cfg(test)]
+mod named_no_auth_tests {
+    use super::*;
+
+    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                if let Some(value) = value {
+                    crate::env::set_var(key, value);
+                } else {
+                    crate::env::remove_var(key);
+                }
+            }
+            crate::config::Config::invalidate_cache();
+            crate::auth::AuthStatus::invalidate_cache();
+        }
+    }
+
+    #[test]
+    fn no_auth_named_profile_does_not_report_openrouter_credentials() {
+        let _lock = crate::storage::lock_test_env();
+        let keys = [
+            "JCODE_HOME",
+            "JCODE_NAMED_PROVIDER_PROFILE",
+            "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+            "JCODE_OPENROUTER_API_KEY_NAME",
+            "JCODE_OPENROUTER_ENV_FILE",
+        ];
+        let _restore = RestoreEnv(
+            keys.into_iter()
+                .map(|key| (key, jcode_env::var_os(key)))
+                .collect(),
+        );
+        let home = tempfile::tempdir().expect("isolated jcode home");
+        crate::env::set_var("JCODE_HOME", home.path());
+        std::fs::write(home.path().join("config.toml"),
+                       "[providers.sushi]\ntype = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:12345/v1\"\nauth = \"none\"\n")
+            .expect("write test config");
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "sushi");
+        crate::env::set_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", "1");
+        crate::env::remove_var("JCODE_OPENROUTER_API_KEY_NAME");
+        crate::env::remove_var("JCODE_OPENROUTER_ENV_FILE");
+        crate::config::Config::invalidate_cache();
+        crate::auth::AuthStatus::invalidate_cache();
+        let provider = crate::provider_catalog::OPENAI_COMPAT_LOGIN_PROVIDER;
+        let paths = generic_credential_paths_for_provider(provider);
+        assert!(
+            paths.is_empty(),
+            "no-auth profiles must not report credential files: {paths:?}"
+        );
+        let mut report = AuthTestProviderReport::new_generic("sushi".to_string(), paths);
+        probe_generic_provider_auth(provider, &mut report);
+        let probe = report
+            .steps
+            .iter()
+            .find(|step| step.name == "credential_probe")
+            .unwrap();
+        assert!(probe.ok);
+        assert!(
+            probe.detail.contains("no authentication"),
+            "{}",
+            probe.detail
+        );
+        assert!(!probe.detail.contains("openrouter.env"));
+    }
 }
 
 async fn probe_claude_auth(report: &mut AuthTestProviderReport) {
