@@ -146,6 +146,11 @@ fn claude_refresh_invalid_scope_detection_matches_anthropic_error() {
     assert!(!err.to_string().contains("requested scope"));
     let nested = claude_refresh_error(400, r#"{"error":{"code":"invalid_scope"}}"#);
     assert!(nested.is::<ClaudeInvalidScope>());
+    let scope = claude_refresh_error(
+        400,
+        r#"{"error":"invalid_scope","error_description":"Invalid scope, not an invalid refresh token"}"#,
+    );
+    assert!(scope.is::<ClaudeInvalidScope>());
 }
 
 fn claude_refresh_error(status: u16, body: &str) -> anyhow::Error {
@@ -207,6 +212,10 @@ fn claude_refresh_transient_or_quoted_errors_do_not_poison_cache() -> Result<()>
         (429, r#"{"error":"invalid_scope"}"#),
         (401, "<html>private invalid_grant invalid_scope</html>"),
         (400, r#"{"error":{"message":"quoted invalid_grant"}}"#),
+        (
+            400,
+            r#"{"error":{"code":"temporarily_unavailable","message":"private: failed to check whether token has been revoked"}}"#,
+        ),
         (400, r#"{"error":"invalid_scope""#),
         (
             403,
