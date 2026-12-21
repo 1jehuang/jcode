@@ -169,7 +169,6 @@ pub(super) async fn handle_clear_session(
     client_session_id: &mut String,
     client_connection_id: &str,
     agent: &Arc<Mutex<Agent>>,
-    provider: &Arc<dyn Provider>,
     registry: &Registry,
     sessions: &SessionAgents,
     shutdown_signals: &Arc<RwLock<HashMap<String, InterruptSignal>>>,
@@ -198,7 +197,7 @@ pub(super) async fn handle_clear_session(
             ("client_selfdev", client_selfdev.to_string()),
         ],
     );
-    let (preserve_debug, working_dir, replacement_lease) = {
+    let (preserve_debug, working_dir, replacement_lease, active_provider) = {
         let agent_guard = agent.lock().await;
         let lease = match agent_guard.claim_runtime_mutation() {
             Ok(lease) => lease,
@@ -215,11 +214,12 @@ pub(super) async fn handle_clear_session(
             agent_guard.is_debug(),
             agent_guard.working_dir().map(str::to_string),
             lease,
+            agent_guard.provider_handle().fork(),
         )
     };
 
     let mut new_agent = Agent::new_with_initial_working_dir(
-        Arc::clone(provider),
+        active_provider,
         registry.clone(),
         working_dir.as_deref(),
     );
