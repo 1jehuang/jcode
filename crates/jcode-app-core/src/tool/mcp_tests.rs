@@ -797,7 +797,9 @@ async fn test_toggle_disable_reports_failure_and_keeps_state_on_save_error() {
 #[tokio::test]
 async fn test_emit_mcp_status_no_connected_servers() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let tool = create_test_tool().with_event_tx(Some(tx));
+    // The caller keeps the strong sender: the tool only holds a weak handle,
+    // so dropping the last strong sender closes the channel.
+    let tool = create_test_tool().with_event_tx(Some(tx.clone()));
 
     tool.emit_mcp_status().await;
 
@@ -887,7 +889,8 @@ async fn test_emit_mcp_status_formats_name_and_tool_count() {
         .expect("fake MCP server must connect");
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let tool = McpManagementTool::new(Arc::clone(&manager)).with_event_tx(Some(tx));
+    // Keep the strong sender alive: the tool holds only a weak handle.
+    let tool = McpManagementTool::new(Arc::clone(&manager)).with_event_tx(Some(tx.clone()));
     tool.emit_mcp_status().await;
 
     let event = rx
@@ -917,7 +920,8 @@ async fn test_with_event_tx_some_sets_event_channel() {
         crate::mcp::McpConfig::default(),
     )));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let tool = McpManagementTool::new(Arc::clone(&manager)).with_event_tx(Some(tx));
+    // Keep the strong sender alive: the tool holds only a weak handle.
+    let tool = McpManagementTool::new(Arc::clone(&manager)).with_event_tx(Some(tx.clone()));
     tool.emit_mcp_status().await;
     match rx
         .try_recv()

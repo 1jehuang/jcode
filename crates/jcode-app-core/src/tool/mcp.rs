@@ -580,10 +580,10 @@ fn validate_remote_url(value: &str) -> Result<()> {
 pub struct McpManagementTool {
     manager: Arc<RwLock<McpManager>>,
     registry: Option<crate::tool::WeakRegistry>,
-    /// Optional channel to emit ServerEvent::McpStatus after a toggle so the
-    /// remote/client UI refreshes immediately. Set by the server path; the
-    /// local TUI path manages its own mcp_server_names from the manager.
-    event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
+    /// Weak handle to the session's event channel for McpStatus emits after a
+    /// toggle. Weak: this tool outlives the session, and a strong sender would
+    /// keep the channel open so startup-completion observers hang.
+    event_tx: Option<tokio::sync::mpsc::WeakUnboundedSender<crate::protocol::ServerEvent>>,
 }
 
 impl McpManagementTool {
@@ -602,20 +602,20 @@ impl McpManagementTool {
 
     /// Set the event channel so the tool can emit McpStatus updates after a
     /// toggle. Used by the server/remote path; the local TUI path passes None
-    /// and refreshes from the manager directly. Accepts an Option so callers
-    /// that already hold one pass it through without an extra match.
+    /// and refreshes from the manager directly. The strong sender is
+    /// downgraded immediately so the tool never extends the channel lifetime.
     pub fn with_event_tx(
         mut self,
         event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>>,
     ) -> Self {
-        self.event_tx = event_tx;
+        self.event_tx = event_tx.map(|tx| tx.downgrade());
         self
     }
 
     /// Emit an McpStatus event reflecting the currently connected servers and
     /// their tool counts, so the UI refreshes after a toggle.
     async fn emit_mcp_status(&self) {
-        let Some(tx) = &self.event_tx else {
+        let Some(tx) = self.event_tx.as_ref().and_then(|tx| tx.upgrade()) else {
             return;
         };
         let manager = self.manager.read().await;
