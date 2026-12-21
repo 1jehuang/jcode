@@ -55,12 +55,111 @@ use history_fingerprint::{
 #[cfg(test)]
 #[path = "server_events/history_dedup_tests.rs"]
 mod history_dedup_tests;
+#[cfg(test)]
+#[path = "server_events/hosted_reopen_tests.rs"]
+mod hosted_reopen_tests;
+
+pub(super) fn hosted_viewer(app: &App, remote: &impl RemoteEventState, session: &str) -> bool {
+    app.is_remote
+        && !app.is_replay
+        && !crate::tui::is_ssh_remote()
+        && app.is_serverless_session()
+        && remote.has_loaded_history()
+        && app.remote_session_id.as_deref() == Some(session)
+        && remote.connected_session_id() == Some(session)
+        && !app.is_processing
+        && app.current_message_id.is_none()
+        && app.remote_turn_fence.active.is_none()
+        && !app.pending_turn
+}
+
+pub(super) fn take_hosted_refresh(app: &mut App, remote: &RemoteConnection) -> bool {
+    let Some((session, witness)) = app.idle_hibernation.hosted_refresh.take() else {
+        return false;
+    };
+    if !hosted_viewer(app, remote, &session)
+        || !crate::serverless_client::verified_history_refresh(&session, &witness)
+    {
+        return false;
+    }
+    app.idle_hibernation.last_hosted_refresh = Some(witness);
+    true
+}
+
+fn show_unknown_turn(app: &mut App, session: &str) {
+    // The warning and its code come from the local, account-bound receipt,
+    // never from the text of a notification or a saved chat message.
+    if let Some(warning) = crate::serverless_client::unknown_turn_warning(session)
+        && app
+            .display_messages()
+            .last()
+            .is_none_or(|row| row.content != warning)
+    {
+        app.push_display_message(DisplayMessage::system(warning));
+    }
+}
+
+fn hosted_notice(
+    app: &mut App,
+    remote: &impl RemoteEventState,
+    event: &ServerEvent,
+) -> Option<bool> {
+    let ServerEvent::Notification {
+        from_session,
+        from_name,
+        message,
+        notification_type:
+            crate::protocol::NotificationType::Message {
+                scope,
+                channel: Some(channel),
+                ..
+            },
+    } = event
+    else {
+        return None;
+    };
+    let (kind, target) = channel.split_once('/')?;
+    if !matches!(kind, "hosted-history" | "hosted-status") {
+        return None;
+    }
+    if from_session != "jcode"
+        || from_name.as_deref() != Some("Serverless")
+        || scope.as_deref() != Some("background_activity")
+    {
+        return Some(false);
+    }
+    if kind == "hosted-status" {
+        if !hosted_viewer(app, remote, target) {
+            return Some(false);
+        }
+        let Some(status) = crate::serverless_client::known_reopen_status(message) else {
+            return Some(false);
+        };
+        app.set_status_notice(status);
+        return Some(true);
+    }
+    let Some((session, witness)) = target.split_once('/') else {
+        return Some(false);
+    };
+    if !hosted_viewer(app, remote, session)
+        || app.idle_hibernation.last_hosted_refresh.as_deref() == Some(witness)
+        || !crate::serverless_client::verified_history_refresh(session, witness)
+    {
+        return Some(false);
+    }
+    app.idle_hibernation.hosted_refresh = Some((session.to_owned(), witness.to_owned()));
+    Some(true)
+}
 
 fn handle_server_event_inner(
     app: &mut App,
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
 ) -> bool {
+    // Invalid control events must not even trigger the transcript-on-wake path.
+    if let Some(redraw) = hosted_notice(app, remote, &event) {
+        return redraw;
+    }
     if let Some(reason) = event_dispatch::wake_reason(&event) {
         app.wake_idle_hibernation_for(reason);
     }
@@ -2170,7 +2269,8 @@ fn handle_server_event_inner(
             let reload_recovery = reload_recovery.or_else(|| {
                 ReloadContext::recovery_directive(None, was_interrupted == Some(true), "", None)
             });
-            if let Some(reload_recovery) = reload_recovery
+            if !hosted
+                && let Some(reload_recovery) = reload_recovery
                 && !app.display_messages.is_empty()
             {
                 crate::logging::info(&format!(
@@ -2212,6 +2312,9 @@ fn handle_server_event_inner(
                 app.push_display_message(DisplayMessage::system(message.to_string()));
             }
 
+            if should_apply_history_payload && hosted_viewer(app, remote, &session_id) {
+                show_unknown_turn(app, &session_id);
+            }
             // History is the completion signal for a session attach/resume and
             // can replace the entire visible transcript. Request a frame now so
             // the new session does not appear stuck until another event arrives.
