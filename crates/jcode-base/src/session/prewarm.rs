@@ -51,12 +51,12 @@ fn stamp(path: &std::path::Path) -> Option<FileStamp> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Fingerprint {
+pub(super) struct Fingerprint {
     snapshot: Option<FileStamp>,
     journal: Option<FileStamp>,
 }
 
-fn fingerprint(session_id: &str) -> Option<Fingerprint> {
+pub(super) fn fingerprint(session_id: &str) -> Option<Fingerprint> {
     let path = session_path(session_id).ok()?;
     let journal = session_journal_path_from_snapshot(&path);
     Some(Fingerprint {
@@ -288,7 +288,7 @@ mod tests {
         fn new() -> Self {
             let lock = crate::storage::lock_test_env();
             let dir = tempfile::tempdir().unwrap();
-            let prev = std::env::var_os("JCODE_HOME");
+            let prev = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", dir.path());
             lock_entries().clear();
             Self {

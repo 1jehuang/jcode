@@ -6,8 +6,13 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_PARALLEL: usize = 10;
+pub(super) const MAX_PARALLEL: usize = 10;
+
+pub(super) fn subcall_label(index: usize, tool: &str) -> String {
+    format!("batch-{}-{tool}", index + 1)
+}
 
 const BATCH_DESCRIPTION: &str = "Run independent tool calls in parallel (1-10). Each tool_calls entry contains tool, intent, and the tool's normal arguments as sibling fields. Do not batch dependent calls or nest batch.";
 
@@ -47,7 +52,7 @@ fn ordered_batch_subcalls(
         .iter()
         .map(|(i, tool_name, parameters)| {
             let tool_call = running.get(i).cloned().unwrap_or_else(|| ToolCall {
-                id: format!("batch-{}-{}", i + 1, tool_name),
+                id: subcall_label(*i, tool_name),
                 name: tool_name.clone(),
                 input: parameters.clone(),
                 intent: ToolCall::intent_from_input(parameters),
@@ -238,13 +243,17 @@ impl Tool for BatchTool {
             })
             .collect();
 
+        // Validate the entire group before a sibling can run on the old worker.
+        for (_, name, input) in &subcalls {
+            super::env::check_subcall(&ctx.session_id, name, input)?;
+        }
         let mut running: HashMap<usize, ToolCall> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {
                 (
                     *i,
                     ToolCall {
-                        id: format!("batch-{}-{}", i + 1, tool_name),
+                        id: subcall_label(*i, tool_name),
                         name: tool_name.clone(),
                         input: parameters.clone(),
                         intent: ToolCall::intent_from_input(parameters),
@@ -266,6 +275,9 @@ impl Tool for BatchTool {
             },
         ));
 
+        // Drain calls already in flight, but do not start a new one after a
+        // sibling has lost its receipt. FuturesUnordered polls lazily.
+        let stopped = AtomicBool::new(false);
         let mut stream: futures::stream::FuturesUnordered<_> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {
@@ -273,9 +285,22 @@ impl Tool for BatchTool {
                 let i = *i;
                 let tool_name = tool_name.clone();
                 let parameters = parameters.clone();
-                let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
+                let sub_ctx = ctx.for_subcall(subcall_label(i, &tool_name));
+                let stopped = &stopped;
                 async move {
-                    let result = registry.execute(&tool_name, parameters, sub_ctx).await;
+                    let result = if stopped.load(Ordering::Acquire) {
+                        Err(anyhow::anyhow!(
+                            "Skipped: a previous subcall lost its worker receipt"
+                        ))
+                    } else {
+                        registry.execute(&tool_name, parameters, sub_ctx).await
+                    };
+                    if result
+                        .as_ref()
+                        .is_err_and(|e| e.is::<super::remote_exec::UnknownToolOutcome>())
+                    {
+                        stopped.store(true, Ordering::Release);
+                    }
                     (i, tool_name, result)
                 }
             })
@@ -311,6 +336,7 @@ impl Tool for BatchTool {
         let mut success_count = 0;
         let mut error_count = 0;
         let mut failed_tools = Vec::new();
+        let mut uncertain = Vec::new();
 
         for (i, tool_name, result) in results {
             output.push_str(&format!("--- [{}] {} ---\n", i + 1, tool_name));
@@ -331,6 +357,9 @@ impl Tool for BatchTool {
                 }
                 Err(e) => {
                     error_count += 1;
+                    if e.is::<super::remote_exec::UnknownToolOutcome>() {
+                        uncertain.push(format!("{} ({tool_name})", i + 1));
+                    }
                     failed_tools.push(tool_name.clone());
                     output.push_str(&format!("Error: {}", e));
                 }
@@ -356,6 +385,12 @@ impl Tool for BatchTool {
 
         let mut result = ToolOutput::new(output);
         result.images = images;
+        if !uncertain.is_empty() {
+            return Err(super::remote_exec::UnknownToolOutcome::new(format!(
+                "Missing batch receipts for {}. Successful subcalls: {success_count}. Do not repeat the batch.",
+                uncertain.join(", ")
+            )).with_partial(result).into());
+        }
         Ok(result)
     }
 }

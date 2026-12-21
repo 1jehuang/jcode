@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn transport_controls_do_not_reinterpret_response_content() {
-    let mut saw_text = false;
+    let mut response_text = Default::default();
     let mut saw_thinking = false;
     let mut calls = HashMap::new();
     let mut completed = HashSet::new();
@@ -10,7 +10,7 @@ fn transport_controls_do_not_reinterpret_response_content() {
     let mut parse = |data: &str| {
         parse_openai_response_event(
             data,
-            &mut saw_text,
+            &mut response_text,
             &mut saw_thinking,
             &mut calls,
             &mut completed,
@@ -21,11 +21,19 @@ fn transport_controls_do_not_reinterpret_response_content() {
         "falling back from websockets to https transport",
         "stream disconnected before completion",
         "FALLING BACK FROM WEBSOCKETS TO HTTPS TRANSPORT",
+        "tool outcome unknown: hosted turn explicitly cancelled",
     ] {
         let data =
             serde_json::json!({"type":"response.output_text.delta","delta":phrase}).to_string();
         assert!(matches!(parse(&data), Some(StreamEvent::TextDelta(text)) if text == phrase));
     }
+    // Typed decoding skips the out-of-range unknown field. Even if Value
+    // cannot materialize the whole frame, the error must not become EOF.
+    assert!(matches!(
+        parse(r#"{"type":"error","error":{"message":"tool outcome unknown: receipt missing"},"unknown":1e999}"#),
+        Some(StreamEvent::Error { message, retry_after_secs: None })
+            if message == jcode_provider_core::recovery::HOSTED_UNKNOWN
+    ));
     assert!(parse("FALLING BACK FROM WEBSOCKETS TO HTTPS TRANSPORT").is_none());
     assert!(matches!(
         parse("stream disconnected before completion"),
@@ -158,7 +166,7 @@ fn service_tier_metadata_is_provider_reported_and_precedes_completion() {
             let mut pending = VecDeque::new();
             let event = parse_openai_response_event(
                 &frame.to_string(),
-                &mut false,
+                &mut Default::default(),
                 &mut false,
                 &mut HashMap::new(),
                 &mut HashSet::new(),
@@ -190,7 +198,7 @@ fn service_tier_metadata_does_not_infer_missing_or_invalid_tiers() {
         assert!(
             parse_openai_response_event(
                 &frame.to_string(),
-                &mut false,
+                &mut Default::default(),
                 &mut false,
                 &mut HashMap::new(),
                 &mut HashSet::new(),
@@ -294,7 +302,7 @@ fn terminal_responses_emit_cache_write_only_usage_before_message_end() {
         let mut pending = VecDeque::new();
         let event = parse_openai_response_event(
             &frame.to_string(),
-            &mut false,
+            &mut Default::default(),
             &mut false,
             &mut HashMap::new(),
             &mut HashSet::new(),
@@ -330,13 +338,43 @@ fn missing_usage_does_not_report_a_cache_miss() {
 }
 
 #[test]
+fn terminal_details_beat_retry_hints_but_quoted_output_is_not_an_error() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    use serde_json::json;
+    let summary = json!({"message":"overloaded", "retry_after": 5});
+    let response = json!({"error":summary,"output":[{"text":"hosted turn explicitly cancelled"}]});
+    assert_eq!(
+        extract_error_with_retry(&json!({"response":response})),
+        ("overloaded".into(), Some(5))
+    );
+    let nested = json!({"message":"Invalid request","details":[{"cause":"tool outcome unknown: missing receipt"}],"retry_after":30});
+    for (response, top_level) in [
+        (None, Some(nested.clone())),
+        (Some(json!({"error":nested})), None),
+        (
+            Some(json!({"error":summary,"status_message":"hosted turn explicitly cancelled"})),
+            Some(nested),
+        ),
+        (
+            Some(json!({"status_message":"tool outcome unknown: missing receipt"})),
+            Some(summary),
+        ),
+    ] {
+        let (message, hint) =
+            extract_error_with_retry(&json!({"response":response, "error":top_level}));
+        assert_eq!(turn_stop(&message), Some(TurnStop::Unknown), "{message}");
+        assert_eq!(hint, None);
+    }
+}
+
+#[test]
 fn structured_stream_read_error_is_extracted_and_classified_as_transient() {
     let error = serde_json::json!({
         "type": "upstream_error",
         "code": "stream_read_error"
     });
 
-    let (message, retry_after) = extract_error_with_retry(&None, &Some(error));
+    let (message, retry_after) = extract_error_with_retry(&serde_json::json!({"error":error}));
 
     assert_eq!(
         message,
@@ -359,7 +397,7 @@ fn tool_call_examples_stay_literal_in_text_events() {
         let mut completed = HashSet::new();
         let event = parse_openai_response_event(
             &serde_json::json!({"type":"response.output_text.delta", "delta":text}).to_string(),
-            &mut false,
+            &mut Default::default(),
             &mut false,
             &mut calls,
             &mut completed,
@@ -374,7 +412,7 @@ fn tool_call_examples_stay_literal_in_text_events() {
 
 #[test]
 fn parse_openai_response_event_ignores_malformed_json_chunks() {
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -382,7 +420,7 @@ fn parse_openai_response_event_ignores_malformed_json_chunks() {
 
     let event = parse_openai_response_event(
         "{not-json}",
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,
@@ -390,7 +428,7 @@ fn parse_openai_response_event_ignores_malformed_json_chunks() {
     );
 
     assert!(event.is_none());
-    assert!(!saw_text_delta);
+    response_text.finish(None, &mut pending);
     assert!(streaming_tool_calls.is_empty());
     assert!(completed_tool_items.is_empty());
     assert!(pending.is_empty());
@@ -402,7 +440,7 @@ fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
     // fallback phrase, that text rides along inside structured events. A
     // `response.completed` frame containing the phrase must still produce a
     // MessageEnd, otherwise the stream "ends before the completion marker".
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -426,7 +464,7 @@ fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
 
     let event = parse_openai_response_event(
         &payload,
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,
@@ -441,7 +479,7 @@ fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
 
 #[test]
 fn function_call_arguments_with_fallback_phrase_still_emit_tool_call() {
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -458,7 +496,7 @@ fn function_call_arguments_with_fallback_phrase_still_emit_tool_call() {
 
     let event = parse_openai_response_event(
         &payload,
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,
@@ -473,7 +511,7 @@ fn function_call_arguments_with_fallback_phrase_still_emit_tool_call() {
 
 #[test]
 fn plain_text_fallback_notice_is_still_dropped() {
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -481,7 +519,7 @@ fn plain_text_fallback_notice_is_still_dropped() {
 
     let event = parse_openai_response_event(
         "falling back from websockets to https transport",
-        &mut saw_text_delta,
+        &mut response_text,
         &mut saw_thinking_delta,
         &mut streaming_tool_calls,
         &mut completed_tool_items,

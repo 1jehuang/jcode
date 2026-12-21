@@ -344,8 +344,7 @@ fn test_anthropic_model_routes_keep_plain_4_6_available_without_extra_usage() {
             })
             .expect("plain opus route");
         assert!(plain_opus.available);
-        let label = crate::auth::claude::active_account_label().expect("saved Claude account");
-        assert_eq!(plain_opus.detail, format!("account {label}"));
+        assert_eq!(plain_opus.detail, "account Email unavailable");
 
         let opus_1m = routes
             .iter()
@@ -360,7 +359,7 @@ fn test_anthropic_model_routes_keep_plain_4_6_available_without_extra_usage() {
         assert!(!opus_1m.available);
         assert_eq!(
             opus_1m.detail,
-            format!("account {label} · requires extra usage")
+            "account Email unavailable · requires extra usage"
         );
     });
 }
@@ -498,12 +497,20 @@ fn test_on_auth_changed_hot_initializes_copilot_and_marks_routes_available() {
             assert!(provider.model_routes().iter().any(|route| {
                 route.provider == "Copilot" && route.api_method == "copilot" && route.available
             }));
+            assert!(!models::is_agent_model_for_failover(
+                "claude-opus-4.6",
+                "copilot"
+            ));
+            let worker = provider.fork();
+            worker.set_model("copilot:gpt-5.4").unwrap();
+            assert_eq!(worker.model(), "gpt-5.4");
+            assert_eq!(provider.model(), copilot::DEFAULT_MODEL);
         })
     });
 }
 
 #[test]
-fn test_startup_initializes_antigravity_when_cached_tokens_are_expired() {
+fn test_startup_initializes_antigravity_from_official_cli() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _enter = runtime.enter();
@@ -522,6 +529,7 @@ fn test_startup_initializes_antigravity_when_cached_tokens_are_expired() {
             project_id: None,
         })
         .expect("save expired antigravity auth");
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", std::env::current_exe().unwrap());
 
         let auth_status = crate::auth::AuthStatus::check_fast();
         let provider = MultiProvider::from_auth_status(auth_status);
@@ -534,7 +542,7 @@ fn test_startup_initializes_antigravity_when_cached_tokens_are_expired() {
 }
 
 #[test]
-fn test_on_auth_changed_hot_initializes_antigravity_when_tokens_exist_but_are_expired() {
+fn test_on_auth_changed_hot_initializes_antigravity_from_official_cli() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _enter = runtime.enter();
@@ -553,6 +561,7 @@ fn test_on_auth_changed_hot_initializes_antigravity_when_tokens_exist_but_are_ex
             project_id: None,
         })
         .expect("save expired antigravity auth");
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", std::env::current_exe().unwrap());
 
         let provider = MultiProvider {
             anthropic: RwLock::new(None),

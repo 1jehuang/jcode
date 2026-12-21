@@ -1,5 +1,5 @@
 use super::display::humanize_key;
-use super::{OpenAIUsageData, OpenAIUsageWindow, UsageLimit};
+use super::{OpenAIUsageData, OpenAIUsageWindow, OpenAiCredits, UsageLimit};
 
 #[cfg(test)]
 #[path = "reset_hint_tests.rs"]
@@ -10,6 +10,7 @@ pub(super) struct ParsedOpenAIUsageReport {
     pub(super) limits: Vec<UsageLimit>,
     pub(super) extra_info: Vec<(String, String)>,
     pub(super) hard_limit_reached: bool,
+    pub(super) credits: Option<OpenAiCredits>,
     pub(super) available_reset_count: Option<u64>,
     pub(super) ordinary_usage_allowed: Option<bool>,
 }
@@ -98,7 +99,10 @@ pub(super) fn classify_openai_limits(limits: &[UsageLimit]) -> OpenAIUsageData {
             spark = Some(window.clone());
         }
 
-        if !is_spark {
+        // `qualify_additional_limit` appends a parenthesized duration. Never
+        // promote a scoped pool into an absent ordinary primary/secondary slot.
+        let supplemental = limit.name.contains(" (") && limit.name.ends_with(')');
+        if !is_spark && !supplemental {
             if limit_mentions_five_hour(&key) && five_hour.is_none() {
                 five_hour = Some(window.clone());
             }
@@ -151,11 +155,14 @@ pub(super) fn classify_openai_limits(limits: &[UsageLimit]) -> OpenAIUsageData {
     }
 }
 
+fn parse_number(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
 fn parse_f32_value(value: &serde_json::Value) -> Option<f32> {
-    if let Some(n) = value.as_f64() {
-        return Some(n as f32);
-    }
-    value.as_str().and_then(|s| s.trim().parse::<f32>().ok())
+    parse_number(value).map(|number| number as f32)
 }
 
 pub(super) fn parse_usage_percent_from_obj(
@@ -245,17 +252,19 @@ pub(super) fn parse_openai_hard_limit_reached(json: &serde_json::Value) -> bool 
         return false;
     };
 
-    if obj.get("limit_reached").and_then(parse_bool_value) == Some(true)
-        || obj.get("limitReached").and_then(parse_bool_value) == Some(true)
-    {
-        return true;
-    }
-
-    obj.get("rate_limit")
-        .and_then(|rate_limit| rate_limit.as_object())
-        .and_then(|rate_limit| rate_limit.get("allowed"))
+    let ordinary = obj.get("rate_limit");
+    if let Some(allowed) = ordinary
+        .and_then(|rl| rl.get("allowed"))
         .and_then(parse_bool_value)
-        == Some(false)
+    {
+        return !allowed;
+    }
+    obj.get("limit_reached").and_then(parse_bool_value) == Some(true)
+        || obj.get("limitReached").and_then(parse_bool_value) == Some(true)
+        || ordinary
+            .and_then(|rl| rl.get("limit_reached"))
+            .and_then(parse_bool_value)
+            == Some(true)
 }
 
 fn parse_window_seconds(obj: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
@@ -291,11 +300,10 @@ fn parse_wham_window(window: &serde_json::Value, fallback_name: &str) -> Option<
         .get("used_percent")
         .and_then(parse_f32_value)
         .map(clamp_percent)?;
-    let resets_at = obj.get("reset_at").and_then(parse_f32_value).map(|ts| {
-        chrono::DateTime::from_timestamp(ts as i64, 0)
-            .map(|dt| dt.to_rfc3339())
-            .unwrap_or_else(|| format!("{}", ts as i64))
-    });
+    // An f32 epoch loses up to a minute at current dates.
+    let resets_at = obj
+        .get("reset_at")
+        .and_then(super::reset_timestamp_from_json_value);
     Some(UsageLimit {
         name: parse_window_seconds(obj)
             .map(window_duration_label)
@@ -336,8 +344,50 @@ fn qualify_additional_limit(limit_name: &str, mut limit: UsageLimit) -> UsageLim
     limit
 }
 
+fn parse_credits(json: &serde_json::Value, plan: Option<&str>) -> Option<OpenAiCredits> {
+    let credits = json.get("credits")?.as_object()?;
+    let balance = credits
+        .get("balance")
+        .and_then(parse_number)
+        .filter(|n| n.is_finite() && *n >= 0.0);
+    let flag = |key| credits.get(key).and_then(serde_json::Value::as_bool);
+    let has_credits = flag("has_credits");
+    let unlimited = flag("unlimited");
+    let overage_limit_reached = flag("overage_limit_reached");
+    let spend_limit_reached = json
+        .pointer("/spend_control/reached")
+        .and_then(serde_json::Value::as_bool);
+    if balance.is_none()
+        && has_credits.is_none()
+        && unlimited != Some(true)
+        && overage_limit_reached != Some(true)
+        && spend_limit_reached != Some(true)
+    {
+        return None;
+    }
+    Some(OpenAiCredits {
+        workspace: plan.is_some_and(|plan| {
+            ["team", "business", "enterprise", "edu"]
+                .iter()
+                .any(|value| plan.eq_ignore_ascii_case(value))
+        }),
+        balance,
+        has_credits,
+        unlimited,
+        overage_limit_reached,
+        spend_limit_reached,
+        observed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    })
+}
+
 pub(super) fn parse_openai_usage_payload(json: &serde_json::Value) -> ParsedOpenAIUsageReport {
+    let plan = json
+        .get("plan_type")
+        .or_else(|| json.get("plan"))
+        .or_else(|| json.get("subscription_type"))
+        .and_then(|v| v.as_str());
     let mut parsed = ParsedOpenAIUsageReport {
+        credits: parse_credits(json, plan),
         hard_limit_reached: parse_openai_hard_limit_reached(json),
         available_reset_count: json
             .get("rate_limit_reset_credits")
@@ -395,7 +445,15 @@ pub(super) fn parse_openai_usage_payload(json: &serde_json::Value) -> ParsedOpen
         && let Some(obj) = json.as_object()
     {
         for (key, value) in obj {
-            if key == "rate_limits" || key == "rate_limit" || key == "additional_rate_limits" {
+            if matches!(
+                key.as_str(),
+                "rate_limits"
+                    | "rate_limit"
+                    | "additional_rate_limits"
+                    | "credits"
+                    | "spend_control"
+                    | "rate_limit_reset_credits"
+            ) {
                 continue;
             }
 
@@ -426,12 +484,7 @@ pub(super) fn parse_openai_usage_payload(json: &serde_json::Value) -> ParsedOpen
         }
     }
 
-    if let Some(plan) = json
-        .get("plan_type")
-        .or_else(|| json.get("plan"))
-        .or_else(|| json.get("subscription_type"))
-        .and_then(|v| v.as_str())
-    {
+    if let Some(plan) = plan {
         parsed
             .extra_info
             .insert(0, ("Plan".to_string(), plan.to_string()));

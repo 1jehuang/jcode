@@ -48,7 +48,7 @@ impl Agent {
     pub async fn debug_context(&self) -> serde_json::Value {
         let prompt = self.build_system_prompt_split(None);
         let current_tools = self.tool_definitions_for_debug().await;
-        let effective_tools = self.locked_tools.as_ref().unwrap_or(&current_tools);
+        let effective_tools = self.locked_tools.as_deref().unwrap_or(&current_tools);
         let locked_tool_names = self.locked_tools.as_ref().map(|tools| {
             tools
                 .iter()
@@ -182,14 +182,20 @@ impl Agent {
     }
 
     fn append_session_system_prompt(&self, mut prompt: String) -> String {
-        if let Some(config) = crate::tool::sdk::config(self.session_id())
-            && let Some(append) = &config.system_prompt_append
-        {
+        let (append, jarvis) = if let Some(mode) = self.hosted_jarvis {
+            (Some(crate::jarvis_voice::prompt(mode)), true)
+        } else if let Some(config) = crate::tool::sdk::config(self.session_id()) {
+            let jarvis = self.is_jarvis_root(&config);
+            (config.system_prompt_append, jarvis)
+        } else {
+            return prompt;
+        };
+        if let Some(append) = append {
             if !prompt.is_empty() {
                 prompt.push_str("\n\n");
             }
-            prompt.push_str(append);
-            if self.is_jarvis_root(&config) {
+            prompt.push_str(&append);
+            if jarvis {
                 prompt.push_str("\n\n");
                 prompt.push_str(include_str!("jarvis_coordinator.md").trim());
             }

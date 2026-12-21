@@ -5,18 +5,26 @@ use super::super::mobile_local::DaemonSessions;
 use super::*;
 use crate::mobile_runner::{LiveSession, LocalSessionHost};
 
-struct Fixture {
+#[path = "mobile_actions_tests.rs"]
+mod actions;
+
+#[path = "mobile_quota_tests.rs"]
+mod quota;
+
+struct Fixture<P = StreamingMockProvider> {
     host: DaemonSessions,
     agent: Arc<Mutex<Agent>>,
     session_id: String,
     events: mpsc::UnboundedReceiver<ServerEvent>,
-    provider: Arc<StreamingMockProvider>,
+    provider: Arc<P>,
 }
 
 async fn fixture() -> Fixture {
-    let provider = Arc::new(StreamingMockProvider::default());
-    let provider_dyn: Arc<dyn Provider> = provider.clone();
-    let agent = test_agent(provider_dyn).await;
+    fixture_with(Arc::new(StreamingMockProvider::default())).await
+}
+
+async fn fixture_with<P: Provider + 'static>(provider: Arc<P>) -> Fixture<P> {
+    let agent = test_agent(provider.fork_for_new_session()).await;
     let session_id = agent.lock().await.session_id().to_string();
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.clone(), agent.clone())]),
@@ -27,6 +35,8 @@ async fn fixture() -> Fixture {
     let members = Arc::new(RwLock::new(HashMap::from([(session_id.clone(), member)])));
     let (swarms_by_id, event_history, event_counter, swarm_event_tx) = empty_swarm_status_state();
     let host = DaemonSessions {
+        provider: provider.clone(),
+        mcp_pool: Arc::new(tokio::sync::OnceCell::new()),
         sessions,
         soft_interrupt_queues: Arc::new(RwLock::new(HashMap::new())),
         swarm: LiveTurnSwarmContext::new(
@@ -71,6 +81,45 @@ async fn transcript(agent: &Arc<Mutex<Agent>>) -> String {
 }
 
 #[tokio::test]
+async fn inline_html_from_phone_runs_once_then_disappears_on_the_same_agent() {
+    let mut f = fixture().await;
+    let html = "<button>XPS</button>".repeat(1200);
+    f.provider.queue_response(vec![
+        StreamEvent::ToolUseStart {
+            id: "diagram".into(),
+            name: "inline_html".into(),
+        },
+        StreamEvent::ToolInputDelta(serde_json::json!({"title":"XPS", "html":html}).to_string()),
+        StreamEvent::ToolUseEnd,
+        StreamEvent::MessageEnd {
+            stop_reason: Some("tool_use".into()),
+        },
+    ]);
+    for answer in ["shown", "ordinary"] {
+        f.provider.queue_response(vec![
+            StreamEvent::TextDelta(answer.into()),
+            StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            },
+        ]);
+    }
+    f.host
+        .deliver_prompt(&f.session_id, "diagram", vec![], true)
+        .await
+        .unwrap();
+    until_done(&mut f.events).await;
+    let saved = transcript(&f.agent).await;
+    assert!(saved.contains(jcode_harness_api::inline_html::RECEIPT));
+    assert!(saved.contains(&html));
+    f.host.deliver(&f.session_id, "plain").await.unwrap();
+    until_done(&mut f.events).await;
+    assert_eq!(
+        *f.provider.html_offers.lock().unwrap(),
+        vec![true, true, false]
+    );
+}
+
+#[tokio::test]
 async fn idle_session_is_reported_live_and_a_phone_message_starts_a_turn() {
     let mut f = fixture().await;
     f.provider.queue_response(vec![
@@ -98,6 +147,57 @@ async fn idle_session_is_reported_live_and_a_phone_message_starts_a_turn() {
     let transcript = transcript(&f.agent).await;
     assert!(transcript.contains("phone: run the tests"), "{transcript}");
     assert!(transcript.contains("on it"), "{transcript}");
+    let agent = f.agent.lock().await;
+    let stored = agent
+        .messages()
+        .iter()
+        .find(|message| {
+            message.content.iter().any(|block| matches!(
+            block,
+            crate::message::ContentBlock::Text { text, .. } if text == "phone: run the tests"
+        ))
+        })
+        .expect("persisted phone prompt");
+    assert_eq!(stored.role, crate::message::Role::User);
+    assert_eq!(
+        stored.display_role, None,
+        "phone prompts must sync as user, not system"
+    );
+}
+
+#[tokio::test]
+async fn busy_context_uses_this_sessions_provider_and_worktree_without_waiting() -> Result<()> {
+    use crate::server::{SessionControlHandle, state::remove_background_tool_signal};
+    let f = fixture().await;
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("worktree");
+    let cwd = repo.join("crates/private-subdir");
+    std::fs::create_dir_all(&cwd)?;
+    std::fs::write(repo.join(".git"), "gitdir: /private/other/path")?;
+    {
+        let mut members = f.host.swarm.members.write().await;
+        let member = members.get_mut(&f.session_id).unwrap();
+        member.status = "running".into();
+        member.working_dir = Some(cwd);
+        member.runtime.provider = Some("serverless".into()); // stale
+    }
+    let busy = f.agent.lock().await;
+    let _control = SessionControlHandle::new(
+        &f.session_id,
+        busy.soft_interrupt_queue(),
+        busy.background_tool_signal(),
+        busy.graceful_shutdown_signal(),
+    )
+    .with_provider(busy.provider_handle());
+    let live = f.host.live_sessions().await;
+    let contexts = timeout(Duration::from_secs(1), f.host.live_contexts(&live, "desk")).await?;
+    remove_background_tool_signal(&f.session_id);
+    assert_eq!(
+        serde_json::to_value(&contexts[&f.session_id])?,
+        serde_json::json!({"runtime":"local", "execution_machine":"desk", "repo":"worktree"})
+    );
+    drop(busy);
+    Ok(())
 }
 
 #[tokio::test]
@@ -135,6 +235,10 @@ async fn message_for_a_session_mid_turn_is_queued_behind_that_turn() {
     let queued = queue.lock().unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].content, "phone: also update the docs");
+    assert_eq!(
+        queued[0].source,
+        jcode_agent_runtime::SoftInterruptSource::User
+    );
     assert!(!queued[0].urgent);
     drop(running_turn);
 }

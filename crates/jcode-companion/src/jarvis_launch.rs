@@ -37,7 +37,7 @@ pub(crate) fn launch(extra: &[String]) -> anyhow::Result<bool> {
         }
     };
     let command = jarvis_command(program, extra);
-    let cwd = std::env::var_os("HOME")
+    let cwd = jcode_env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_dir())
         .unwrap_or_else(|| PathBuf::from("/"));
@@ -69,14 +69,14 @@ fn cmd_exists(cmd: &Command) -> bool {
     if program.components().count() > 1 {
         return program.exists();
     }
-    std::env::var_os("PATH")
+    jcode_env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
 /// `cmd` wrapped as `systemd-run --user --scope --collect --quiet -- <cmd>`,
 /// keeping its working directory and environment.
 pub(crate) fn scoped(cmd: &Command) -> Command {
-    let mut scoped = Command::new("systemd-run");
+    let mut scoped = jcode_env::command("systemd-run");
     scoped
         .args(["--user", "--scope", "--collect", "--quiet", "--"])
         .arg(cmd.get_program())
@@ -103,9 +103,11 @@ mod tests {
 
     #[test]
     fn missing_terminals_are_detected_before_wrapping() {
-        assert!(!cmd_exists(&Command::new("jcode-no-such-terminal-xyz")));
-        assert!(!cmd_exists(&Command::new("/nonexistent/kitty")));
-        assert!(cmd_exists(&Command::new("sh")));
+        assert!(!cmd_exists(&jcode_env::command(
+            "jcode-no-such-terminal-xyz"
+        )));
+        assert!(!cmd_exists(&jcode_env::command("/nonexistent/kitty")));
+        assert!(cmd_exists(&jcode_env::command("sh")));
     }
 
     #[test]
@@ -129,7 +131,7 @@ mod tests {
 
     #[test]
     fn scoped_command_wraps_program_args_cwd_and_env() {
-        let mut cmd = Command::new("kitty");
+        let mut cmd = jcode_env::command("kitty");
         cmd.args(["--title", "Jarvis", "-e", "jcode", "--jarvis-always-on"])
             .current_dir("/tmp")
             .env("JCODE_SPAWN_KIND", "jarvis")

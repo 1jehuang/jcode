@@ -1,6 +1,4 @@
-use super::handle_get_history;
-use super::handle_get_model_catalog;
-use super::session_activity_snapshot;
+use super::{handle_get_history, handle_get_model_catalog, session_activity_snapshot};
 use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
 use crate::provider::{EventStream, Provider};
@@ -21,7 +19,7 @@ struct MockProvider(Option<&'static str>);
 async fn resume_todos_arrive_before_backpressured_large_history() {
     let _env = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     let session_id = "session_early_todo_backpressure";
     let item: crate::todo::TodoItem = serde_json::from_value(serde_json::json!({
@@ -204,7 +202,7 @@ fn model_prefetch_hydrates_capabilities_with_existing_model_names() {
         .expect("test runtime")
         .block_on(async {
             let temp_home = tempfile::TempDir::new().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", temp_home.path());
             let provider: Arc<dyn Provider> = Arc::new(CapabilityRefreshProvider {
                 refreshed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -475,7 +473,7 @@ async fn session_activity_snapshot_uses_fallback_when_no_live_connection_is_mark
 async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     let session_id = "session_identity_busy_history";
     let provider: Arc<dyn Provider> = Arc::new(MockProvider(None));
@@ -510,6 +508,7 @@ async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() 
             "test",
             "test",
             None,
+            super::HistoryPayloadMode::Full,
             false,
             true,
             None,
@@ -571,7 +570,7 @@ async fn handle_get_history_falls_back_to_persisted_snapshot_when_agent_is_busy(
 async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_fresh_busy_history";
@@ -614,6 +613,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
             "test-server",
             "test",
             None,
+            super::HistoryPayloadMode::Full,
             false,
             false,
             None,
@@ -741,7 +741,7 @@ async fn assert_history_service_tier_and_pdf_capability(
 ) {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_busy_history_fallback";
@@ -859,6 +859,7 @@ async fn assert_history_service_tier_and_pdf_capability(
                 "server-name",
                 "🔥",
                 None,
+                super::HistoryPayloadMode::Full,
                 supports_pdf_panels,
                 false,
                 None,
@@ -977,6 +978,9 @@ async fn assert_history_service_tier_and_pdf_capability(
 #[path = "client_state_tests/model_catalog.rs"]
 mod model_catalog;
 
+#[path = "client_state_tests/hosted_identity.rs"]
+mod hosted_identity;
+
 struct ReloadHistoryEnvGuard {
     prev_home: Option<std::ffi::OsString>,
     prev_runtime: Option<std::ffi::OsString>,
@@ -984,8 +988,8 @@ struct ReloadHistoryEnvGuard {
 
 impl ReloadHistoryEnvGuard {
     fn new(home: &std::path::Path, runtime: &std::path::Path) -> Self {
-        let prev_home = std::env::var_os("JCODE_HOME");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home);
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime);
         Self {
@@ -1025,6 +1029,88 @@ fn write_pending_user_session(
         }],
     );
     session.save()
+}
+
+#[test]
+fn history_reload_does_not_resubmit_a_quota_rejected_prompt() -> Result<()> {
+    use crate::session::{Session, SessionStatus};
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _guard = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let id = "session_quota_rejected";
+    write_pending_user_session(id, SessionStatus::Active)?;
+    crate::server::write_reload_state(
+        "reload-after-quota",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        Some(id.into()),
+    );
+    let mut session = Session::load(id)?;
+    session.record_replay_display_message(
+        "error",
+        None,
+        "selected serverless account has exhausted its usage quota",
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.record_replay_display_message("system", None, crate::mobile_sync::AUTO_ACCOUNT_ENABLED);
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.add_message(
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Text {
+            text: "A new, explicitly requested turn".into(),
+            cache_control: None,
+        }],
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    Ok(())
+}
+
+#[test]
+fn history_reload_respects_committed_quota_stop_after_tool_results() -> Result<()> {
+    use crate::message::{ContentBlock, Message, Role};
+    use crate::session::{Session, SessionStatus};
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _guard = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let id = "session_quota_after_tool";
+    write_pending_user_session(id, SessionStatus::Active)?;
+    crate::server::write_reload_state(
+        "reload-after-tool",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        Some(id.into()),
+    );
+    let mut session = Session::load(id)?;
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "clock".into(),
+            content: "08:14".into(),
+            is_error: None,
+        }],
+    );
+    session.record_replay_display_message("error", None, "unrelated diagnostic");
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    session.record_replay_display_message(
+        "error",
+        None,
+        concat!(
+            "turn failed (409 Conflict): turn execution or persistence failed: ",
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota"
+        ),
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_none());
+    session.add_message(Role::User, Message::user("Keep going.").content);
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(id, None).is_some());
+    Ok(())
 }
 
 #[test]

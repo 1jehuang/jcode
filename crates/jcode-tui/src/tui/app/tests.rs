@@ -1,4 +1,6 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
+#[cfg(unix)]
+mod jarvis_command;
 mod tool_duration;
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");
@@ -16,6 +18,7 @@ include!("tests/state_model_poke_02/part_02.rs");
 include!("tests/state_model_poke_03.rs");
 #[path = "tests/daemon_poke.rs"]
 mod daemon_poke;
+mod poke_timing;
 include!("tests/remote_startup_input_01/part_01.rs");
 include!("tests/remote_startup_input_01/part_02.rs");
 include!("tests/remote_startup_input_02/part_01.rs");
@@ -34,6 +37,7 @@ include!("tests/service_tier_dedup.rs");
 include!("tests/remote_events_reload_03/part_01.rs");
 include!("tests/remote_events_reload_03/part_02.rs");
 include!("tests/remote_events_reload_04.rs");
+include!("tests/live_api_cost.rs");
 include!("tests/idle_soft_interrupt_cancel.rs");
 include!("tests/native_citations.rs");
 include!("tests/remote_events_reload_05.rs");
@@ -50,6 +54,8 @@ include!("tests/resize_anchor.rs");
 include!("tests/recent_history.rs");
 include!("tests/input_copy_selection.rs");
 include!("tests/onboarding_flow.rs");
+include!("tests/guided_choice_events.rs");
+mod client_observation;
 include!("tests/onboarding_golden.rs");
 include!("tests/onboarding_eval.rs");
 include!("tests/onboarding_sim.rs");
@@ -85,6 +91,7 @@ include!("tests/slash_command_boundaries.rs");
 include!("tests/prompt_history_cross_session.rs");
 include!("tests/ssh_remote.rs");
 include!("tests/skill_startup.rs");
+include!("tests/serverless_local_resume.rs");
 
 #[test]
 fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
@@ -606,26 +613,6 @@ fn kv_cache_notice_explicit_loss_matrix() {
 }
 
 #[test]
-fn kv_cache_first_fill_without_baseline_is_not_a_miss() {
-    for read in [None, Some(0), Some(5_000)] {
-        let mut app = create_test_app();
-        app.streaming.streaming_input_tokens = 10_000;
-        app.streaming.streaming_cache_read_tokens = read;
-        assert!(record_reported_test_cache_usage(&mut app));
-        assert!(!record_reported_test_cache_usage(&mut app));
-        let count = app
-            .display_messages()
-            .iter()
-            .filter(|message| {
-                message.content.contains("KV cache miss")
-                    || message.content.contains("KV cache cold")
-            })
-            .count();
-        assert_eq!(count, 0);
-    }
-}
-
-#[test]
 fn kv_cache_baseline_from_other_session_is_ignored() {
     // A single App can stream multiple sessions over its lifetime. A baseline
     // captured for a large session must not be diffed against a fresh, smaller
@@ -887,6 +874,10 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 63_762,
             output: 153,
@@ -911,6 +902,10 @@ fn remote_token_usage_records_cache_stats_before_done_and_dedupes_snapshots() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 63_762,
             output: 153,
@@ -953,6 +948,8 @@ fn cache_stats_uses_remote_history_token_usage_totals() {
     app.remote_token_usage_totals = Some(crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(1_000_000),
         messages_with_token_usage: 3,
+        metered_cost_nanos: None,
+        partial: false,
         input_tokens: 1_250_000,
         output_tokens: 200_000,
         cache_reported_input_tokens: 1_000_000,
@@ -1704,7 +1701,7 @@ fn older_server_history_repairs_stale_shared_server_channel_end_to_end() {
     crate::env::remove_var("JCODE_ALLOW_SERVER_VERSION_MISMATCH");
     crate::env::set_var("JCODE_TEST_CLIENT_VERSION_OVERRIDE", "v0.22.0 (abcd1234)");
     let temp = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     // Build the field state: shared-server -> OLD, stable -> NEW (newer mtime).
@@ -1875,69 +1872,6 @@ fn current_release_server_history_is_not_deferred_by_client_check() {
     assert_eq!(app.remote_session_id.as_deref(), Some("session_current"));
 }
 
-#[test]
-fn remote_done_finalizes_resumed_activity_without_current_message_id() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-
-    app.is_remote = true;
-    app.is_processing = true;
-    app.status = ProcessingStatus::RunningTool("bg".to_string());
-    app.remote_resume_activity = Some(RemoteResumeActivity {
-        session_id: "session_resume_cache_stats".to_string(),
-        observed_at: Instant::now(),
-        current_tool_name: Some("bg".to_string()),
-    });
-    app.streaming.streaming_input_tokens = 63_762;
-    app.streaming.streaming_output_tokens = 153;
-    app.streaming.streaming_cache_read_tokens = Some(0);
-    app.stream_message_ended = true;
-
-    app.handle_server_event(crate::protocol::ServerEvent::Done { id: 99 }, &mut remote);
-
-    assert!(!app.is_processing);
-    assert!(matches!(app.status, ProcessingStatus::Idle));
-    assert!(app.remote_resume_activity.is_none());
-    assert!(app.last_api_completed.is_some());
-}
-
-#[test]
-fn oversized_pasted_submit_is_rejected_and_preserves_input() {
-    let mut app = create_test_app();
-    let pasted = format!(
-        "{}tail",
-        "x\n".repeat(crate::tui::app::input::MAX_SUBMITTED_TEXT_BYTES / 2 + 1)
-    );
-
-    crate::tui::app::input::handle_text_paste(&mut app, pasted);
-    let placeholder = app.input.clone();
-    assert!(placeholder.starts_with("[pasted "));
-
-    app.submit_input();
-
-    assert!(
-        !app.is_processing,
-        "oversized input must not enter sending state"
-    );
-    assert_eq!(
-        app.input, placeholder,
-        "placeholder input should be preserved"
-    );
-    assert_eq!(
-        app.pasted_contents.len(),
-        1,
-        "expanded paste should remain recoverable"
-    );
-    assert!(
-        app.display_messages()
-            .iter()
-            .any(|message| message.role == "system"
-                && message.content.contains("Message is too large to send"))
-    );
-}
-
 include!("tests/clear_runtime_state.rs");
 
 include!("tests/kv_cache_provider_identity.rs");
@@ -1948,3 +1882,6 @@ include!("tests/cache_prompt_accounting.rs");
 
 #[path = "tests_additional_tests.rs"]
 mod additional_materialized_provider_messages_share_payload_and_detach_on_edit;
+
+#[path = "tests_turn_finalization.rs"]
+mod turn_finalization;

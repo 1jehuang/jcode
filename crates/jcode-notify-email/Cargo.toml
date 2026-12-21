@@ -27,3 +27,6 @@ mail-parser = "0.9"
 native-tls = { version = "0.2.18", optional = true }
 pulldown-cmark = "0.12"
 urlencoding = "2"
+
+[lints]
+workspace = true

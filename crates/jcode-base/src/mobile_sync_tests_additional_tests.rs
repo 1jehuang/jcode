@@ -33,6 +33,7 @@ async fn benchmark_unchanged_reconciliation() {
                 mtime_ms: session_mtime_ms(&path),
                 revision: Some(session_revision(&path)),
                 fingerprint: Some(42),
+                turn_notice: None,
             },
         );
     }
@@ -87,6 +88,9 @@ async fn upload_failure_does_not_retain_private_server_response() {
         model: None,
         created_at: String::new(),
         updated_at: String::new(),
+        transcript_bytes: None,
+        edit_stats: None,
+        todos: None,
         messages: &[],
     };
     let error = upload(&reqwest::Client::new(), &base, secret, "test", &body)
@@ -370,6 +374,13 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
                 .unwrap();
         }
     });
+    // Explicitly disabled, so the startup entitlement check must not contact
+    // the upload-only fixture before manual enablement.
+    save_state(&MobileSyncState {
+        opted_out: true,
+        ..Default::default()
+    })
+    .unwrap();
     let background = tokio::spawn(background_sync());
     // Consume the initial reconciliation while disabled.
     tokio::time::sleep(Duration::from_millis(30)).await;

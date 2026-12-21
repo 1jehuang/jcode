@@ -658,7 +658,7 @@ mod key_flows;
 use key_flows::*;
 async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
     let label = auth::claude::login_target_label(requested_label)?;
-    eprintln!("Logging in to Claude (account: {})...", label);
+    eprintln!("Logging in to Claude...");
     let tokens = auth::oauth::login_claude(no_browser).await?;
     auth::oauth::save_claude_tokens_for_account(&tokens, &label)?;
     let profile_email =
@@ -675,24 +675,21 @@ async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> R
     eprintln!("Successfully logged in to Claude!");
     eprintln!(
         "Account '{}' stored at {}",
-        label,
+        auth::account_store::masked_account_name(profile_email.as_deref()),
         auth::claude::jcode_path()?.display()
     );
-    if let Some(email) = profile_email {
-        eprintln!("Profile email: {}", email);
-    }
     crate::telemetry::record_auth_success("claude", "oauth");
     Ok(())
 }
 
 async fn login_openai_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
     let label = auth::codex::login_target_label(requested_label)?;
-    eprintln!("Logging in to OpenAI/Codex (account: {})...", label);
+    eprintln!("Logging in to OpenAI/Codex...");
     let tokens = auth::oauth::login_openai(no_browser).await?;
     auth::oauth::save_openai_tokens_for_account(&tokens, &label)?;
     eprintln!(
         "Successfully logged in to OpenAI! Account '{}' saved to {}",
-        label,
+        auth::account_store::provider_account_name("openai", &label),
         crate::storage::jcode_dir()?
             .join("openai-auth.json")
             .display()
@@ -1037,32 +1034,9 @@ fn login_cursor_flow(options: &LoginOptions) -> Result<()> {
 }
 
 async fn login_antigravity_flow(no_browser: bool) -> Result<()> {
-    eprintln!("Starting native Antigravity login...");
-    eprintln!(
-        "jcode will authenticate directly with Google Antigravity; the Antigravity desktop app is not required."
-    );
-    eprintln!(
-        "If browser launch fails, or you pass `--no-browser`, jcode will prompt for the callback URL instead."
-    );
-    eprintln!(
-        "If the browser later shows a loopback/callback error page, copy the full URL from the address bar and re-run with `--no-browser`."
-    );
-    eprintln!();
-
-    let tokens = crate::auth::antigravity::login(no_browser).await?;
-
-    eprintln!("Successfully logged in to Antigravity!");
-    eprintln!(
-        "Tokens saved to {}",
-        crate::auth::antigravity::tokens_path()?.display()
-    );
-    if let Some(email) = tokens.email.as_deref() {
-        eprintln!("Google account: {}", email);
-    }
-    if let Some(project_id) = tokens.project_id.as_deref() {
-        eprintln!("Resolved Antigravity project: {}", project_id);
-    }
-    crate::telemetry::record_auth_success("antigravity", "oauth");
+    eprintln!("Starting official Antigravity CLI login...");
+    crate::auth::antigravity::login_official_cli(no_browser).await?;
+    crate::telemetry::record_auth_success("antigravity", "official_cli");
     Ok(())
 }
 

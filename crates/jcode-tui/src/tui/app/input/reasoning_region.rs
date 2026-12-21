@@ -237,10 +237,9 @@ impl App {
                         continue;
                     }
                     if role == "assistant" && self.display_messages[i].content.contains(sentinel) {
-                        let stripped =
-                            super::reasoning_transcript::strip_reasoning_lines(
-                                &self.display_messages[i].content,
-                            );
+                        let stripped = super::reasoning_transcript::strip_reasoning_lines(
+                            &self.display_messages[i].content,
+                        );
                         if stripped.trim().is_empty() {
                             self.display_messages.remove(i);
                             changed = true;
@@ -271,7 +270,15 @@ impl App {
                     Some(crate::tui::display_messages_from_session(&self.session))
                 } else if let Some(session_id) = self.remote_session_id.as_deref() {
                     crate::session::Session::load(session_id)
-                        .ok()
+                        .map_or_else(
+                            |error| {
+                                crate::logging::debug(&format!(
+                                    "Could not restore reasoning transcript: {error}"
+                                ));
+                                None
+                            },
+                            Some,
+                        )
                         .filter(|session| !session.messages.is_empty())
                         .map(|session| crate::tui::display_messages_from_session(&session))
                 } else {

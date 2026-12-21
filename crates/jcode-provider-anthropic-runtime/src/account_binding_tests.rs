@@ -10,8 +10,8 @@ struct AccountSandbox {
 impl AccountSandbox {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_runtime = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
         let previous_account = auth::claude::get_active_account_override();
         jcode_base::env::set_var("JCODE_HOME", home.path());
         jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", "claude-oauth");
@@ -88,8 +88,16 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
         .unwrap();
     assert_eq!(provider.oauth_account_label(), None);
     assert_eq!(provider.active_oauth_account_email(), None);
+    assert_eq!(
+        provider.implicit_oauth_account_label().as_ref(),
+        Some(&personal)
+    );
     provider.get_access_token().await.unwrap();
     auth::claude::set_active_account(&work).unwrap();
+    assert_eq!(
+        provider.implicit_oauth_account_label().as_ref(),
+        Some(&personal)
+    );
     assert_eq!(
         provider.active_oauth_account_email().as_deref(),
         Some("personal@example.com")
@@ -113,6 +121,28 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
     assert_eq!(provider.active_oauth_account_email(), None);
     provider.request_credential.store(0, Ordering::Release);
     assert_eq!(provider.active_oauth_account_email(), None);
+
+    // A cached external token wins over the global login until it expires.
+    // Never switch it based on the saved login's quota or mark that login spent.
+    {
+        let mut cached = provider.credentials.write().await;
+        let creds = cached.as_mut().unwrap();
+        creds.access_token = "external".into();
+        creds.refresh_token.clear();
+    }
+    assert_eq!(provider.implicit_oauth_account_label(), None);
+    assert_eq!(provider.get_access_token().await.unwrap().0, "external");
+    provider
+        .credentials
+        .write()
+        .await
+        .as_mut()
+        .unwrap()
+        .expires_at = 0;
+    assert_eq!(
+        provider.implicit_oauth_account_label().as_ref(),
+        Some(&work)
+    );
 }
 
 /// Switching to a saved account must identify it immediately, before the

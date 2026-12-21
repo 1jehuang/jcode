@@ -174,7 +174,12 @@ mod tests {
         let mut t = Instant::now();
 
         // 15s sync wait, 15s thinking -> 50% (below 60% and below 20s wait)
-        advance(&mut tracker, &ProcessingStatus::RunningTool("bg".into()), &mut t, 15);
+        advance(
+            &mut tracker,
+            &ProcessingStatus::RunningTool("bg".into()),
+            &mut t,
+            15,
+        );
         advance(&mut tracker, &ProcessingStatus::Thinking(t), &mut t, 15);
         assert!(tracker.row().is_none());
     }
@@ -185,14 +190,24 @@ mod tests {
         let mut t = Instant::now();
 
         // 24s sync wait, 10s thinking -> 71% -> Warning
-        advance(&mut tracker, &ProcessingStatus::RunningTool("bash".into()), &mut t, 24);
+        advance(
+            &mut tracker,
+            &ProcessingStatus::RunningTool("bash".into()),
+            &mut t,
+            24,
+        );
         advance(&mut tracker, &ProcessingStatus::Thinking(t), &mut t, 10);
         let row = tracker.row().expect("expected warning row");
         assert_eq!(row.severity, Severity::Warning);
         assert!(row.label.contains("71%"), "label={}", row.label);
 
         // Add 30s more editing -> 24 / 64 = 37.5% -> clears
-        advance(&mut tracker, &ProcessingStatus::RunningTool("edit".into()), &mut t, 30);
+        advance(
+            &mut tracker,
+            &ProcessingStatus::RunningTool("edit".into()),
+            &mut t,
+            30,
+        );
         assert!(tracker.row().is_none());
     }
 
@@ -201,7 +216,12 @@ mod tests {
         let mut tracker = Tracker::default();
         let mut t = Instant::now();
 
-        advance(&mut tracker, &ProcessingStatus::RunningTool("swarm".into()), &mut t, 45);
+        advance(
+            &mut tracker,
+            &ProcessingStatus::RunningTool("swarm".into()),
+            &mut t,
+            45,
+        );
         advance(&mut tracker, &ProcessingStatus::Streaming, &mut t, 5);
         let row = tracker.row().expect("expected high severity row");
         assert_eq!(row.severity, Severity::High);

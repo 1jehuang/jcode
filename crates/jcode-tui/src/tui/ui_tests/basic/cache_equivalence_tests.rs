@@ -6,10 +6,6 @@ pub(super) fn assert_prepared_equivalent(a: &PreparedMessages, b: &PreparedMessa
     let b_lines: Vec<String> = b.wrapped_lines.iter().map(line_to_plain).collect();
     assert_eq!(a_lines, b_lines, "{ctx}: wrapped_lines text differ");
     assert_eq!(
-        a.wrapped_plain_lines, b.wrapped_plain_lines,
-        "{ctx}: wrapped_plain_lines differ"
-    );
-    assert_eq!(
         a.wrapped_copy_offsets, b.wrapped_copy_offsets,
         "{ctx}: wrapped_copy_offsets differ"
     );
@@ -239,8 +235,8 @@ fn test_prefix_reuse_truncation_matches_full_build() {
 fn test_prepare_body_with_math_never_blocks_on_a_stalled_tex_toolchain() {
     // Earlier tests can cache a missing toolchain. Exercise the real probe and
     // worker in a fresh process, not that process-global cached result.
-    if std::env::var_os("JCODE_STALLED_TEX_TEST_CHILD").is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+    if jcode_env::var_os("JCODE_STALLED_TEX_TEST_CHILD").is_none() {
+        let status = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "tui::ui::tests::basic::test_prepare_body_with_math_never_blocks_on_a_stalled_tex_toolchain",
@@ -261,13 +257,10 @@ fn test_prepare_body_with_math_never_blocks_on_a_stalled_tex_toolchain() {
     file.write_all(b"#!/bin/sh\nsleep 120\nexit 1\n").unwrap();
     drop(file);
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: read only by the render and worker threads spawned below.
-    unsafe {
-        std::env::set_var("JCODE_LATEX_COMMAND", &stub);
-        std::env::set_var("JCODE_DVIPNG_COMMAND", &stub);
-        std::env::set_var("JCODE_PDFLATEX_COMMAND", &stub);
-        std::env::set_var("JCODE_PDFTOCAIRO_COMMAND", &stub);
-    }
+    jcode_env::set_var("JCODE_LATEX_COMMAND", &stub);
+    jcode_env::set_var("JCODE_DVIPNG_COMMAND", &stub);
+    jcode_env::set_var("JCODE_PDFLATEX_COMMAND", &stub);
+    jcode_env::set_var("JCODE_PDFTOCAIRO_COMMAND", &stub);
 
     // Unique formulas so no previously cached artifact short-circuits this.
     let nonce = std::time::SystemTime::now()
@@ -305,12 +298,10 @@ fn test_prepare_body_with_math_never_blocks_on_a_stalled_tex_toolchain() {
          never invalidates the cache and the placeholder stays on screen forever"
     );
 
-    unsafe {
-        std::env::remove_var("JCODE_LATEX_COMMAND");
-        std::env::remove_var("JCODE_DVIPNG_COMMAND");
-        std::env::remove_var("JCODE_PDFLATEX_COMMAND");
-        std::env::remove_var("JCODE_PDFTOCAIRO_COMMAND");
-    }
+    jcode_env::remove_var("JCODE_LATEX_COMMAND");
+    jcode_env::remove_var("JCODE_DVIPNG_COMMAND");
+    jcode_env::remove_var("JCODE_PDFLATEX_COMMAND");
+    jcode_env::remove_var("JCODE_PDFTOCAIRO_COMMAND");
 }
 
 #[test]

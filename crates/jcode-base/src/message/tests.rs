@@ -402,7 +402,7 @@ fn redact_secrets_redacts_env_style_assignments() {
 #[test]
 fn redact_secrets_redacts_runtime_key_assignment() {
     let key_var = "JCODE_OPENAI_COMPAT_API_KEY_NAME";
-    let prev = std::env::var(key_var).ok();
+    let prev = jcode_env::var(key_var).ok();
     crate::env::set_var(key_var, "GROQ_API_KEY");
 
     let input = "GROQ_API_KEY=my_secret_token_value";
@@ -851,6 +851,23 @@ fn description_token_estimate_uses_chars_per_token_heuristic() {
 }
 
 #[test]
+fn parse_background_task_notification_keeps_paragraphs_inside_the_fence() {
+    let preview = "building\n\n_Failure:_ example from a test\n\n_Full output:_ `not a command`\n\n[stderr] error: bad input";
+    let body = format!(
+        "**Background task** `id` · `bash` · ✗ failed · 1.0s · exit 1\n\n_Failure:_ bad input\n\n```text\n{preview}\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"id\"`"
+    );
+    for body in [body.clone(), body.replace('\n', "\r\n")] {
+        let parsed = parse_background_task_notification_markdown(&body).unwrap();
+        assert_eq!(parsed.failure_summary.as_deref(), Some("bad input"));
+        assert_eq!(parsed.preview.as_deref(), Some(preview));
+        assert_eq!(
+            parsed.full_output_command,
+            "bg action=\"output\" task_id=\"id\""
+        );
+    }
+}
+
+#[test]
 fn parse_background_task_notification_markdown_extracts_fields() -> Result<()> {
     let rendered = format_background_task_notification_markdown(&BackgroundTaskCompleted {
         task_id: "abc123".to_string(),
@@ -925,13 +942,7 @@ fn push_reasoning_blocks_anthropic_signed_replay() {
 #[test]
 fn push_reasoning_blocks_claude_route_signed_replay() {
     let mut blocks = Vec::new();
-    push_reasoning_blocks(
-        &mut blocks,
-        "Claude",
-        "signed thought",
-        Some("sig"),
-        true,
-    );
+    push_reasoning_blocks(&mut blocks, "Claude", "signed thought", Some("sig"), true);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         ContentBlock::AnthropicThinking {
@@ -943,7 +954,9 @@ fn push_reasoning_blocks_claude_route_signed_replay() {
         }
         other => panic!("expected AnthropicThinking, got {other:?}"),
     }
-    assert!(crate::provider::stores_reasoning_content_for_context("Claude"));
+    assert!(crate::provider::stores_reasoning_content_for_context(
+        "Claude"
+    ));
 }
 
 #[test]

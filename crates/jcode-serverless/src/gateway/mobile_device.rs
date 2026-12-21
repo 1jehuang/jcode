@@ -1,0 +1,223 @@
+//! A device explicitly shared with mobile Cloud is *not* a native session
+//! worker. Neither the session worker upgrade nor a tenant grant on its own
+//! may publish a device. No worker-supplied string ever selects a tenant.
+use super::*;
+
+#[cfg(test)]
+mod tests;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const MOBILE_DEVICE_PATH: &str = "/v1/mobile/device";
+pub const MOBILE_DEVICE_PROTOCOL: &str = "jcode-mobile-device-v1";
+pub const MOBILE_SHARE_HEADER: &str = "x-jcode-share";
+
+pub fn valid_device_name(name: &str) -> bool {
+    jcode_provider_core::ExecutionEnvironmentKind::Device.valid_name(name)
+}
+
+pub fn valid_mobile_id(id: &str) -> bool {
+    id.strip_prefix("session_exec-")
+        .is_some_and(|suffix| !suffix.is_empty())
+        && valid_session_id(id)
+}
+
+pub type MobileDeviceHandler = Arc<
+    dyn Fn(MobileDevice, TcpStream) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Issued only after a matching account bearer and signed worker grant.
+/// Not serializable, and never contains either credential.
+pub struct MobileDevice {
+    owner: TenantId,
+    chat: Option<String>,
+    name: String,
+    directory: PathBuf,
+    expires: Instant,
+    draining: Arc<AtomicBool>,
+}
+
+impl MobileDevice {
+    pub fn owner(&self) -> &TenantId {
+        &self.owner
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
+    pub fn remaining(&self) -> Duration {
+        self.expires.saturating_duration_since(Instant::now())
+    }
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
+    /// Report only presence, with exactly the scope verified at the upgrade.
+    pub fn presence(&self, alive: &Arc<AtomicBool>) -> impl Drop + use<> {
+        let chat = self.chat.as_deref().unwrap_or("*");
+        EnvironmentActivity::connected(
+            &self.owner.session_key(&format!("mobile::{chat}")),
+            ExecutionTarget::Device(self.name.clone()),
+            alive,
+        )
+    }
+
+    pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
+        self.owner == *workspace.tenant()
+            && workspace
+                .mobile_id()
+                .is_some_and(|id| self.chat.as_deref().is_none_or(|bound| bound == id))
+            && workspace.is_live()
+            && !self.remaining().is_zero()
+    }
+
+    /// The runtime reserves the name and enforces its account cap before 101.
+    pub async fn accept(&self, stream: &mut TcpStream) -> Result<()> {
+        anyhow::ensure!(
+            !self.remaining().is_zero() && !self.draining(),
+            "device registration expired"
+        );
+        let headers = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {MOBILE_DEVICE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
+        );
+        tokio::time::timeout(REQUEST_READ_TIMEOUT, stream.write_all(headers.as_bytes())).await??;
+        Ok(())
+    }
+
+    pub async fn reject(stream: &mut TcpStream) -> Result<()> {
+        respond(
+            stream,
+            "409 Conflict",
+            "text/plain",
+            b"device slot unavailable",
+        )
+        .await
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Headers {
+    grant_seen: bool,
+    upgrade: bool,
+    connection: bool,
+    share: Option<String>,
+    name: Option<String>,
+    directory: Option<PathBuf>,
+}
+
+impl Headers {
+    /// Reject duplicate or ambiguous scope information before any upgrade.
+    /// In particular, missing or malformed chat IDs never mean all chats.
+    pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
+        match key {
+            GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
+            "upgrade" => {
+                val == MOBILE_DEVICE_PROTOCOL && !std::mem::replace(&mut self.upgrade, true)
+            }
+            "connection" => {
+                val.eq_ignore_ascii_case("upgrade")
+                    && !std::mem::replace(&mut self.connection, true)
+            }
+            MOBILE_SHARE_HEADER => {
+                (val == "*" || valid_mobile_id(val)) && self.share.replace(val.to_owned()).is_none()
+            }
+            ENV_NAME_HEADER => {
+                valid_device_name(val) && self.name.replace(val.to_owned()).is_none()
+            }
+            // An opaque working directory on the *laptop*. Never resolve it on the host.
+            WORKDIR_HEADER => {
+                !val.is_empty()
+                    && val.len() <= 4096
+                    && !val.chars().any(char::is_control)
+                    && self.directory.replace(PathBuf::from(val)).is_none()
+            }
+            "content-length" => val == "0",
+            "transfer-encoding" => false,
+            _ => true,
+        }
+    }
+
+    pub(super) async fn upgrade(
+        self,
+        mut stream: TcpStream,
+        tenant: TenantId,
+        account: Option<SecretString>,
+        expires: u64,
+        handlers: GatewayHandlers,
+        metrics: Arc<StdMutex<GatewayMetrics>>,
+    ) -> Result<()> {
+        let (Some(attach), Some(verify)) = (handlers.mobile_device, handlers.account_verifier)
+        else {
+            return respond(
+                &mut stream,
+                "501 Not Implemented",
+                "text/plain",
+                b"sharing unavailable",
+            )
+            .await;
+        };
+        let (true, true, Some(scope), Some(name), Some(directory)) = (
+            self.upgrade,
+            self.connection,
+            self.share,
+            self.name,
+            self.directory,
+        ) else {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid device upgrade",
+            )
+            .await;
+        };
+        let Some(account) = account else {
+            return respond(
+                &mut stream,
+                "401 Unauthorized",
+                "text/plain",
+                b"account required",
+            )
+            .await;
+        };
+        let draining = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .draining
+            .clone();
+        if draining.load(Ordering::Acquire) {
+            return respond(
+                &mut stream,
+                "503 Service Unavailable",
+                "text/plain",
+                b"reconnect",
+            )
+            .await;
+        }
+        let verified =
+            tokio::time::timeout(REQUEST_READ_TIMEOUT, verify(account.expose().to_owned())).await;
+        drop(account);
+        let remaining = expires.saturating_sub(now_unix_s()).min(3600);
+        if !matches!(verified, Ok(Ok(ref owner)) if owner == &tenant) || remaining == 0 {
+            return respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"device authorization failed",
+            )
+            .await;
+        }
+        let device = MobileDevice {
+            owner: tenant,
+            chat: (scope != "*").then_some(scope),
+            name,
+            directory,
+            draining,
+            expires: Instant::now() + Duration::from_secs(remaining),
+        };
+        attach(device, stream).await
+    }
+}

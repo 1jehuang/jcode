@@ -11,7 +11,7 @@ pub(super) fn assistant_aux_data(
     diff_mode: crate::config::DiffDisplayMode,
     align: ratatui::layout::Alignment,
 ) -> std::sync::Arc<AssistantAuxData> {
-    let build = || {
+    let build = |display_rows: bool| {
         // Ordinary assistant rendering returns only markdown lines, with no
         // appended tool footer. Reuse that authoritative count instead of
         // parsing the same markdown again just to discard its rendered lines.
@@ -24,19 +24,18 @@ pub(super) fn assistant_aux_data(
         } else {
             cached.len()
         };
-        let logical_plain_lines: Vec<String> =
-            if content_prefers_display_as_logical_lines(&msg.content) {
-                cached
-                    .iter()
-                    .take(content_line_count)
-                    .map(ui::line_plain_text)
-                    .collect()
-            } else {
-                markdown::render_markdown(&msg.content)
-                    .into_iter()
-                    .map(|line| ui::line_plain_text(&align_if_unset(line, align)))
-                    .collect()
-            };
+        let logical_plain_lines: Vec<String> = if display_rows {
+            cached
+                .iter()
+                .take(content_line_count)
+                .map(ui::line_plain_text)
+                .collect()
+        } else {
+            markdown::render_markdown(&msg.content)
+                .into_iter()
+                .map(|line| ui::line_plain_text(&align_if_unset(line, align)))
+                .collect()
+        };
         AssistantAuxData {
             content_line_count,
             logical_plain_lines,
@@ -44,7 +43,9 @@ pub(super) fn assistant_aux_data(
     };
 
     if cfg!(test) {
-        return std::sync::Arc::new(build());
+        return Arc::new(build(content_prefers_display_as_logical_lines(
+            &msg.content,
+        )));
     }
 
     let key = AssistantAuxKey {
@@ -66,7 +67,14 @@ pub(super) fn assistant_aux_data(
         }
     }
 
-    let data = std::sync::Arc::new(build());
+    let display_rows = content_prefers_display_as_logical_lines(&msg.content);
+    let data = Arc::new(build(display_rows));
+    // Tables already have their logical text in the rendered display.
+    // Caching that projection at each width saves no markdown pass and
+    // duplicates a whole transcript. Plan cards still need a count render.
+    if display_rows && !msg.content.contains("```plan") {
+        return data;
+    }
     let mut cache = match assistant_aux_cache().lock() {
         Ok(c) => c,
         Err(poisoned) => poisoned.into_inner(),
@@ -109,6 +117,35 @@ mod tests {
             content_line_count: count,
             logical_plain_lines,
         }
+    }
+
+    #[test]
+    fn idle_hibernation_releases_cached_assistant_rows_and_capacity() {
+        let _render_lock = ui::render_state_test_lock();
+        // Unit-test renders normally bypass this global memoization cache.
+        let key = AssistantAuxKey {
+            message_hash: 19,
+            content_len: 4096,
+            content_width: 80,
+            centered: false,
+            diff_mode: Default::default(),
+            cached_len: 1,
+        };
+        let data = Arc::new(AssistantAuxData {
+            content_line_count: 1,
+            logical_plain_lines: vec!["a".repeat(key.content_len)],
+        });
+        let weak = Arc::downgrade(&data);
+        {
+            let mut cache = assistant_aux_cache().lock().unwrap();
+            cache.entries.insert(key.clone(), data);
+            cache.order.push_back(key);
+        }
+        ui::release_idle_render_caches();
+        assert!(weak.upgrade().is_none());
+        let cache = assistant_aux_cache().lock().unwrap();
+        assert_eq!(cache.entries.capacity(), 0);
+        assert_eq!(cache.order.capacity(), 0);
     }
 
     #[test]

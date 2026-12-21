@@ -11,14 +11,22 @@ use super::live_turn::{
 };
 use super::state::{fanout_live_client_event, queue_soft_interrupt_with_images_for_session};
 use super::{SessionAgents, SessionInterruptQueues};
-use crate::mobile_runner::{LiveSession, LocalSessionHost};
+use crate::mobile_runner::{
+    LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionActions, LocalSessionHost,
+};
 use crate::protocol::ServerEvent;
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use jcode_agent_runtime::SoftInterruptSource;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[path = "mobile_session_actions.rs"]
+mod actions;
+#[path = "mobile_context.rs"]
+mod context;
 
 /// How long an idle-looking session may hold its agent lock (history load,
 /// attach, save) before the message is queued instead of started.
@@ -26,6 +34,8 @@ const IDLE_START_WAIT: Duration = Duration::from_secs(4);
 const IDLE_START_RETRY: Duration = Duration::from_millis(100);
 
 pub(super) struct DaemonSessions {
+    pub provider: Arc<dyn crate::provider::Provider>,
+    pub mcp_pool: Arc<tokio::sync::OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
     pub sessions: SessionAgents,
     pub soft_interrupt_queues: SessionInterruptQueues,
     pub swarm: LiveTurnSwarmContext,
@@ -39,6 +49,31 @@ impl DaemonSessions {
         let drivable =
             member.is_headless || !member.event_txs.is_empty() || !member.event_tx.is_closed();
         drivable.then(|| member.status == "running")
+    }
+
+    fn enable_account_failover(&self, session_id: &str) -> Result<()> {
+        let _activity = crate::runtime_activity::global().try_enter_session(session_id)?;
+        // Unlike a prompt, consent must never wait behind a turn or revive a
+        // session. Pin the published owner and member through the single save.
+        let sessions = self.sessions.try_read()?;
+        let owner = sessions.get(session_id).context("session closed")?;
+        let mut agent = owner.try_lock()?;
+        let _mutation = agent.claim_runtime_mutation()?;
+        let members = self.swarm.members.try_read()?;
+        let member = members.get(session_id).context("session detached")?;
+        let drivable = member.is_headless
+            || !member.event_tx.is_closed()
+            || member.event_txs.values().any(|tx| !tx.is_closed());
+        ensure!(
+            agent.session_id() == session_id
+                && member.session_id == session_id
+                && drivable
+                && matches!(member.status.as_str(), "ready" | "idle" | "failed")
+                && crate::mobile_runner::local_commands_enabled()
+                && !super::session_manager::another_daemon_owns_session(session_id),
+            "session not available for account switching"
+        );
+        agent.enable_account_failover_from_phone()
     }
 
     async fn live(&self) -> Vec<LiveSession> {
@@ -72,7 +107,21 @@ impl DaemonSessions {
         session_id: &str,
         text: &str,
         images: Vec<(String, String)>,
+        inline_html: bool,
     ) -> Result<()> {
+        if text.trim() == "/model auto-account" {
+            ensure!(images.is_empty(), "send this command without attachments");
+            // Neither the command nor an underlying provider/storage error
+            // belongs in the transcript or the phone's delivery receipt.
+            return super::run_blocking_io(|| self.enable_account_failover(session_id)).map_err(
+                |error| {
+                    crate::logging::warn(&format!("Phone account switching refused: {error:#}"));
+                    anyhow::anyhow!(
+                        "Could not enable account switching. Wait for the session to be idle or check /model on the computer."
+                    )
+                },
+            );
+        }
         if !self.sessions.read().await.contains_key(session_id) {
             anyhow::bail!("that session is no longer running on this computer");
         }
@@ -87,6 +136,7 @@ impl DaemonSessions {
                     LiveTurnInput {
                         message: text.to_string(),
                         images: images.clone(),
+                        inline_html,
                         system_reminder: None,
                         display_role: None,
                         status_detail: None,
@@ -123,6 +173,8 @@ impl DaemonSessions {
         if self.member_state(session_id).await != Some(true) {
             anyhow::bail!("that session cannot take a message right now; try again in a moment");
         }
+        // A soft interrupt joins an already issued turn. Never change the
+        // active issuer or leak this phone's opt-in to a later turn.
         if queue_soft_interrupt_with_images_for_session(
             session_id,
             text.to_string(),
@@ -144,12 +196,38 @@ impl DaemonSessions {
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 impl LocalSessionHost for DaemonSessions {
+    fn session_actions(&self) -> Option<&dyn LocalSessionActions> {
+        Some(self)
+    }
+
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>> {
         Box::pin(self.live())
     }
 
+    fn live_contexts<'a>(
+        &'a self,
+        sessions: &'a [LiveSession],
+        machine: &'a str,
+    ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
+        Box::pin(context::collect(self, sessions, machine))
+    }
+
+    fn cached_account_usage(&self) -> LiveAccountUsage {
+        super::account_usage::cached_mobile_usage()
+    }
+
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, Vec::new()))
+        Box::pin(self.deliver_message(session_id, text, Vec::new(), false))
+    }
+
+    fn deliver_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.deliver_message(session_id, text, images, inline_html))
     }
 
     fn deliver_images<'a>(
@@ -158,7 +236,7 @@ impl LocalSessionHost for DaemonSessions {
         text: &'a str,
         images: Vec<(String, String)>,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, images))
+        Box::pin(self.deliver_message(session_id, text, images, false))
     }
 }
 

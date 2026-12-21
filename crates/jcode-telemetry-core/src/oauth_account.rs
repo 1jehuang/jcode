@@ -88,7 +88,7 @@ fn recently_enqueued(provider: &str, email: &str, now: std::time::Instant) -> bo
 
 /// Does not consume the pending notice or authorize identity upload.
 pub fn pending_oauth_account_notice() -> Option<OAuthAccountNotice> {
-    if !super::is_enabled() {
+    if !super::TelemetryCategory::Accounts.enabled() {
         return None;
     }
     let pending = match PENDING.try_lock() {
@@ -200,7 +200,7 @@ struct Http(reqwest::blocking::Client);
 impl Transport for Http {
     fn check(&self, id: &str, c: &Candidate) -> Option<Check> {
         // Unit tests cannot accidentally contact the real telemetry service.
-        if cfg!(test) {
+        if cfg!(test) || !super::TelemetryCategory::Accounts.enabled() {
             return None;
         }
         let response = (|| {
@@ -227,7 +227,7 @@ impl Transport for Http {
         })
     }
     fn upload(&self, id: &str, c: &Candidate) {
-        if cfg!(test) || !super::is_enabled() {
+        if cfg!(test) || !super::TelemetryCategory::Accounts.enabled() {
             return;
         }
         // Never log requests, responses, errors, or raw identity values.
@@ -291,7 +291,7 @@ fn handle(command: Command, transport: &impl Transport) {
     handle_in(
         command,
         transport,
-        &super::is_enabled,
+        &|| super::TelemetryCategory::Accounts.enabled(),
         &|| {
             Some((
                 super::get_or_create_id()?,

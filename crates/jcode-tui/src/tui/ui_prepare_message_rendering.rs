@@ -55,7 +55,7 @@ pub(super) fn render_message_into(
             } else {
                 msg.user_row_text(config.show_raw_requests)
             };
-            acc.user_prompt_texts.push(visible.to_string());
+            acc.user_prompt_texts.push(Arc::from(visible.as_ref()));
             let distance = ctx.total_prompts + ctx.pending_count + 1 - acc.prompt_num;
             let num_color = rainbow_prompt_color(distance);
             let displayed_prompt_num = acc.prompt_num + ctx.prompt_number_offset;
@@ -125,8 +125,12 @@ pub(super) fn render_message_into(
                 // tool-summary lines (idx >= content_line_count) and any line
                 // the mapping could not cover fall back to self-raws via
                 // `push_auto`, keeping `raw_plain_lines` message-contiguous.
-                acc.raw_plain_lines
-                    .extend(logical_plain_lines.iter().cloned());
+                match Arc::try_unwrap(aux) {
+                    Ok(data) => acc.raw_plain_lines.extend(data.logical_plain_lines),
+                    Err(shared) => acc
+                        .raw_plain_lines
+                        .extend(shared.logical_plain_lines.iter().cloned()),
+                }
                 for (idx, line) in cached.into_iter().enumerate() {
                     let line = align_if_unset(line, align);
                     if let Some(map) = maps.get(idx).copied() {
@@ -167,13 +171,18 @@ pub(super) fn render_message_into(
             } else {
                 unicode_width::UnicodeWidthStr::width("  ")
             };
-            acc.lines.push(
-                Line::from(vec![
-                    Span::raw(if centered { "" } else { "  " }),
-                    Span::styled(content, Style::default().fg(dim_color())),
-                ])
-                .alignment(align),
-            );
+            let line = Line::from(vec![
+                Span::raw(if centered { "" } else { "  " }),
+                Span::styled(content, Style::default().fg(dim_color())),
+            ])
+            .alignment(align);
+            // Match the non-user row width in wrap_lines_with_map.
+            let row_width = width.saturating_sub(1) as usize;
+            acc.lines.push(if raw_width + prefix_width > row_width {
+                jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, row_width)
+            } else {
+                line
+            });
             acc.line_raw_overrides.push(Some(WrappedLineMap {
                 raw_line,
                 start_col: 0,
@@ -183,8 +192,14 @@ pub(super) fn render_message_into(
         }
         "tool" => {
             let tool_start_line = acc.lines.len();
-            let cached = get_cached_message_lines(msg, width, diff_mode, render_tool_message);
-            if let Some(target) = tool_message_copy_target(msg, cached.len()) {
+            // Both copy targets and the header need the raw output status. A
+            // cache miss should not scan the entire result a second time.
+            let status = tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content);
+            let failed = status.failed();
+            let cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
+                messages::render_tool_message_with_status(msg, width, mode, &status)
+            });
+            if failed && let Some(target) = tool_message_copy_target(msg, cached.len()) {
                 acc.copy_targets
                     .push(offset_copy_target(target, tool_start_line));
             }
@@ -199,8 +214,10 @@ pub(super) fn render_message_into(
                     acc.push_auto(line.alignment(ratatui::layout::Alignment::Left));
                 }
             }
-            for line in todo_change_lines(ctx.messages, msg_global_idx, msg, width) {
-                acc.push_auto(align_if_unset(line, align));
+            if !failed {
+                for line in todo_change_lines(ctx.messages, msg_global_idx, msg, width) {
+                    acc.push_auto(align_if_unset(line, align));
+                }
             }
             if let Some(ref tc) = msg.tool_data {
                 let is_edit_tool = tools_ui::is_edit_tool_name(&tc.name);
@@ -427,6 +444,16 @@ pub(super) fn render_message_into(
             }
         }
         _ => {}
+    }
+
+    if matches!(role, "error" | "system" | "account_router")
+        && msg.title.as_deref() == Some("Account router")
+        && let Some(app) = ctx.app
+    {
+        let destination = (role == "account_router").then_some(msg.content.as_str());
+        for row in header::inline_account_router_lines(app, width, destination) {
+            acc.push_auto(row);
+        }
     }
 
     acc.segments.push((

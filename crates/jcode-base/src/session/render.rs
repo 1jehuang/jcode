@@ -1,4 +1,6 @@
 mod response_stats;
+mod video;
+pub use video::RenderedVideoBudget;
 
 #[cfg(test)]
 mod final_text_original;
@@ -65,7 +67,10 @@ fn is_internal_system_reminder(msg: &super::StoredMessage) -> bool {
             ContentBlock::Text { text, .. } => Some(text.trim_start()),
             _ => None,
         })
-        .is_some_and(|text| text.starts_with("<system-reminder>"))
+        .is_some_and(|text| {
+            // Tagged auto-pokes still render as a system notice on reload.
+            text.starts_with("<system-reminder>") && !crate::todo::is_auto_poke_message(text)
+        })
 }
 
 /// True when a stored user message is a synthetic auto-poke continuation
@@ -77,7 +82,7 @@ fn is_internal_system_reminder(msg: &super::StoredMessage) -> bool {
 /// system role.
 fn is_auto_poke_user_message(msg: &super::StoredMessage) -> bool {
     matches!(msg.role, Role::User)
-        && msg.display_role.is_none()
+        && matches!(msg.display_role, None | Some(StoredDisplayRole::System))
         && msg
             .content
             .iter()
@@ -125,29 +130,30 @@ const COMPACTED_HISTORY_MIN_RENDERABLE_TO_TRUNCATE: usize = 80;
 /// tool messages) is never cut off, and short multi-turn histories stay whole.
 const COMPACTED_HISTORY_MIN_TURNS_TO_TRUNCATE: usize = 5;
 
+/// Last human input actually delivered to the model. Background notifications,
+/// automatic continuations and tool results also use the provider's user role.
+pub fn last_user_prompt(messages: &[super::StoredMessage]) -> Option<&str> {
+    let message = messages
+        .iter()
+        .rev()
+        .find(|msg| response_stats::is_user_prompt(msg))?;
+    // An attachment-only prompt must not fall back to the previous question.
+    message.content.iter().find_map(|block| match block {
+        ContentBlock::Text { text, .. } if !is_attached_image_label_text(text) => {
+            let text = text
+                .trim_end_matches(crate::prompt::SWARM_USER_MESSAGE_REMINDER)
+                .trim();
+            (!text.is_empty()).then_some(text)
+        }
+        _ => None,
+    })
+}
+
 fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
-    if !matches!(msg.role, Role::User)
-        || msg.has_context_display_role()
-        || is_auto_poke_user_message(msg)
-        || super::is_scheduled_task_message(msg)
-        || is_internal_system_reminder(msg)
-    {
+    if !response_stats::is_user_prompt(msg) {
         return false;
     }
-    // Tool results use the provider's user role, but render as tool cards,
-    // not prompts. Join the visible text just as the renderer does, then use
-    // the same legacy-wake classification as DisplayMessage::effective_role.
-    let text: String = msg
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } if !is_attached_image_label_text(text) => {
-                Some(text.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    !text.is_empty() && !crate::message::is_background_task_notification_content(&text)
+    msg.content.iter().any(|block| matches!(block, ContentBlock::Text { text, .. } if !text.is_empty() && !is_attached_image_label_text(text)))
 }
 
 fn compacted_history_render_window(
@@ -361,9 +367,19 @@ pub fn render_messages(session: &Session) -> Vec<RenderedMessage> {
 }
 
 pub fn render_messages_and_images(session: &Session) -> (Vec<RenderedMessage>, Vec<RenderedImage>) {
-    let (messages, images, _) = render_messages_and_images_with_compacted_history(
+    render_messages_and_media(session, false)
+}
+
+/// Only clients explicitly advertising video playback may receive video bytes.
+/// Terminal rendering and all other ordinary image callers remain image-only.
+pub fn render_messages_and_media(
+    session: &Session,
+    include_videos: bool,
+) -> (Vec<RenderedMessage>, Vec<RenderedImage>) {
+    let (messages, images, _) = render_history(
         session,
         DEFAULT_VISIBLE_COMPACTED_HISTORY_MESSAGES,
+        include_videos,
     );
     (messages, images)
 }
@@ -376,9 +392,22 @@ pub fn render_messages_and_images_with_compacted_history(
     Vec<RenderedImage>,
     Option<RenderedCompactedHistoryInfo>,
 ) {
+    render_history(session, compacted_history_visible, false)
+}
+
+fn render_history(
+    session: &Session,
+    compacted_history_visible: usize,
+    include_videos: bool,
+) -> (
+    Vec<RenderedMessage>,
+    Vec<RenderedImage>,
+    Option<RenderedCompactedHistoryInfo>,
+) {
     let mut rendered: Vec<RenderedMessage> = Vec::new();
     let mut images: Vec<RenderedImage> = Vec::new();
     let mut tool_map: HashMap<String, ToolCall> = HashMap::new();
+    let mut native_tools = jcode_message_types::provider_native::ProviderNativeTracker::default();
     // 0-based ordinal of the next rendered user prompt, used to anchor pasted
     // user images to their prompt in the transcript.
     let mut user_prompt_count = 0usize;
@@ -393,6 +422,7 @@ pub fn render_messages_and_images_with_compacted_history(
         compacted_history_visible,
     );
     let compacted_info = (compacted_count > 0).then_some(compacted_info);
+    let videos = include_videos.then(|| video::recent_slots(session, render_start_idx));
 
     if compacted_count > 0 {
         let visible_compacted = compacted_info
@@ -490,18 +520,7 @@ pub fn render_messages_and_images_with_compacted_history(
             continue;
         }
 
-        let role = match msg.display_role {
-            Some(StoredDisplayRole::JarvisUser) => "jarvis_user",
-            Some(StoredDisplayRole::System) => "system",
-            Some(StoredDisplayRole::BackgroundTask) => "background_task",
-            Some(StoredDisplayRole::FileActivity) => "file_activity",
-            None if is_auto_poke_user_message(msg) => "system",
-            None if super::is_scheduled_task_message(msg) => "system",
-            None => match msg.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            },
-        };
+        let role = super::display_role(msg);
         // Gate continuations are model-facing instructions naming specific
         // todos and fields. In the transcript the user only wants to know a
         // check happened, so replace the body with a one-liner.
@@ -535,7 +554,7 @@ pub fn render_messages_and_images_with_compacted_history(
         // message actually renders a user prompt, so patch them afterwards.
         let mut pending_prompt_image_indices: Vec<usize> = Vec::new();
 
-        for block in &msg.content {
+        for (block_index, block) in msg.content.iter().enumerate() {
             match block {
                 ContentBlock::Text { text: t, .. } => {
                     // The `[Attached image associated with the preceding tool
@@ -622,7 +641,23 @@ pub fn render_messages_and_images_with_compacted_history(
                     reasoning.push_str(&format_reasoning_markup(t));
                 }
                 ContentBlock::AnthropicThinking { .. } | ContentBlock::OpenAIReasoning { .. } => {}
-                ContentBlock::Image { media_type, data } => {
+                ContentBlock::Video { media_type, data }
+                | ContentBlock::Image { media_type, data } => {
+                    let is_video = matches!(block, ContentBlock::Video { .. });
+                    if is_video {
+                        // Keep the same text even for a client that can play the clip.
+                        if current_tool.is_none() && !msg.content.iter().any(|b| {
+                            matches!(b, ContentBlock::Text { text, .. } if text.contains("[video "))
+                        }) {
+                            text.push_str("[Video] ");
+                        }
+                        if !videos
+                            .as_ref()
+                            .is_some_and(|slots| slots.contains(&(stored_index, block_index)))
+                        {
+                            continue;
+                        }
+                    }
                     let current_tool =
                         current_tool.and_then(|index| rendered[index].tool_data.as_ref());
                     let anchor = image_anchor_for_message(role, current_tool, user_prompt_count);
@@ -636,29 +671,23 @@ pub fn render_messages_and_images_with_compacted_history(
                         source: image_source_for_message(message_role.clone(), current_tool),
                         anchor,
                     });
-                    last_image_idx = Some(images.len().saturating_sub(1));
+                    if !is_video {
+                        last_image_idx = Some(images.len() - 1);
+                    }
                     if is_pending_prompt_anchor {
                         pending_prompt_image_indices.push(images.len() - 1);
                     }
                 }
                 ContentBlock::ProviderNative { provider, item } => {
-                    use jcode_message_types::provider_native::provider_native_display;
-                    let Some(display) = provider_native_display(provider, item) else {
-                        continue;
-                    };
-                    let Some(output) = display.output else {
-                        // Call start: remember the input for the result row.
-                        let input = display.input.unwrap_or(serde_json::Value::Null);
-                        tool_map.insert(
-                            display.id.clone(),
-                            ToolCall {
-                                intent: ToolCall::intent_from_input(&input),
-                                id: display.id,
-                                name: display.name,
-                                input,
-                                thought_signature: None,
-                            },
-                        );
+                    use jcode_message_types::provider_native::ProviderNativeToolEvent;
+                    let Some(ProviderNativeToolEvent::Completed {
+                        id,
+                        name,
+                        input,
+                        output,
+                        ..
+                    }) = native_tools.observe(provider, item)
+                    else {
                         continue;
                     };
                     // Flush text streamed before the search so order matches live.
@@ -676,16 +705,13 @@ pub fn render_messages_and_images_with_compacted_history(
                             stored_index: Some(stored_index),
                         });
                     }
-                    let tool_data = tool_map.get(&display.id).cloned().unwrap_or_else(|| {
-                        let input = display.input.clone().unwrap_or(serde_json::Value::Null);
-                        ToolCall {
-                            intent: ToolCall::intent_from_input(&input),
-                            id: display.id.clone(),
-                            name: display.name.clone(),
-                            input,
-                            thought_signature: None,
-                        }
-                    });
+                    let tool_data = ToolCall {
+                        intent: ToolCall::intent_from_input(&input),
+                        id,
+                        name,
+                        input,
+                        thought_signature: None,
+                    };
                     rendered.push(RenderedMessage {
                         response_stats: None,
                         tool_duration_ms: None,
@@ -735,6 +761,10 @@ pub fn render_messages_and_images_with_compacted_history(
     }
 
     rendered.extend(errors.map(|(_, content)| render_error(content)));
-    response_stats::attach(&session.messages, &mut rendered);
+    response_stats::attach_with_coverage(
+        &session.messages,
+        &session.omitted_response_after,
+        &mut rendered,
+    );
     (rendered, images, compacted_info)
 }

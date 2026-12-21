@@ -1,13 +1,13 @@
-use super::{
-    App, DisplayMessage, ProcessingStatus, handle_terminal_event_while_disconnected,
-    process_remote_followups,
-};
+#[path = "reconnect_input.rs"]
+mod input;
+use super::{App, DisplayMessage, ProcessingStatus, process_remote_followups};
+use crate::bus::BusReceiver;
 use crate::tool::selfdev::ReloadContext;
 use crate::tui::app::PendingReloadReconnectStatus;
 use crate::tui::backend::{RemoteConnection, RemoteDisconnectReason};
 use crate::tui::terminal_events::EventStream;
 use anyhow::Result;
-use futures::StreamExt;
+use input::disconnected_input;
 use ratatui::DefaultTerminal;
 use std::time::{Duration, Instant};
 use tokio::time::MissedTickBehavior;
@@ -199,7 +199,43 @@ pub(super) fn reload_wait_status_message(
     )
 }
 
+static SERVERLESS_CONNECT_ANNOUNCED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True while a serverless launch is still making its first connection.
+pub(crate) fn serverless_quiet_startup_active() -> bool {
+    !SERVERLESS_CONNECT_ANNOUNCED.load(std::sync::atomic::Ordering::Acquire)
+        && crate::tui::serverless_runtime_label().is_some()
+}
+
+/// Replace serverless startup chatter with one line once the session loads.
+pub(crate) fn announce_serverless_connected(app: &mut App) {
+    if !serverless_quiet_startup_active() {
+        return;
+    }
+    SERVERLESS_CONNECT_ANNOUNCED.store(true, std::sync::atomic::Ordering::Release);
+    let secs = app.app_started.elapsed().as_secs_f64();
+    let content = if jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .is_ok_and(|v| !v.trim().is_empty())
+    {
+        format!("Connected to serverless in {secs:.1}s")
+    } else {
+        format!("Serverless unreachable, running locally ({secs:.1}s)")
+    };
+    app.push_display_message(DisplayMessage {
+        role: "system".to_string(),
+        content,
+        tool_calls: Vec::new(),
+        duration_secs: None,
+        title: None,
+        tool_data: None,
+    });
+}
+
 fn set_disconnect_status_message(app: &mut App, state: &mut RemoteRunState, content: String) {
+    if serverless_quiet_startup_active() {
+        return;
+    }
     if let Some(idx) = state.disconnect_msg_idx {
         let _ = app.replace_display_message_content(idx, content);
     } else {
@@ -266,9 +302,10 @@ async fn wait_for_reload_handoff_before_reconnect(
     app: &mut App,
     terminal: &mut DefaultTerminal,
     event_stream: &mut EventStream,
+    bus: &mut BusReceiver,
     state: &mut RemoteRunState,
 ) -> Result<Option<ConnectOutcome>> {
-    if !reload_handoff_active(state) {
+    if app.awaiting_local_history() || !reload_handoff_active(state) {
         return Ok(None);
     }
 
@@ -291,7 +328,7 @@ async fn wait_for_reload_handoff_before_reconnect(
         .as_deref()
         .unwrap_or("server reload in progress");
     set_disconnect_status_message(app, state, reload_wait_status_message(app, state, detail));
-    terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
+    app.draw_connecting(terminal)?;
 
     let socket_path = crate::server::socket_path();
     match crate::server::inspect_reload_wait_status(
@@ -355,11 +392,8 @@ async fn wait_for_reload_handoff_before_reconnect(
             loop {
                 tokio::select! {
                     _ = &mut wait => break,
-                    _ = redraw.tick() => {
-                        terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
-                    }
-                    event = event_stream.next() => {
-                        if handle_terminal_event_while_disconnected(app, terminal, event)? {
+                    quit = disconnected_input(app, terminal, event_stream, bus, &mut redraw) => {
+                        if quit? {
                             return Ok(Some(ConnectOutcome::Quit));
                         }
                     }
@@ -393,10 +427,10 @@ async fn recover_reloading_server(
         app.push_display_message(DisplayMessage::system(content));
         state.disconnect_msg_idx = Some(app.display_messages.len() - 1);
     }
-    terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
+    app.draw_connecting(terminal)?;
 
     crate::logging::warn(&format!(
-        "Reload reconnect failed definitively ({}); spawning a replacement shared server",
+        "Reload reconnect failed definitively ({}); spawning a replacement server",
         detail
     ));
 
@@ -405,7 +439,7 @@ async fn recover_reloading_server(
             state.initial_server_start = true;
             state.last_disconnect_reason =
                 Some("replacement server started; reconnecting".to_string());
-            crate::logging::info("Replacement shared server started after stalled reload");
+            crate::logging::info("Replacement server started after stalled reload");
             Ok(true)
         }
         Err(error) => {
@@ -433,7 +467,8 @@ async fn respawn_dead_server(
     terminal: &mut DefaultTerminal,
     state: &mut RemoteRunState,
 ) -> Result<bool> {
-    if !should_respawn_dead_server(state, crate::tui::is_ssh_remote(), Instant::now())
+    if crate::server_spawn::BACKGROUND_STARTUP.pending()?
+        || !should_respawn_dead_server(state, crate::tui::is_ssh_remote(), Instant::now())
         || reload_handoff_active(state)
         || crate::server_spawn::is_running().await
     {
@@ -443,9 +478,9 @@ async fn respawn_dead_server(
 
     let detail = "server is not running; starting a replacement server";
     set_disconnect_status_message(app, state, reconnect_status_message(app, state, detail));
-    terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
+    app.draw_connecting(terminal)?;
     crate::logging::warn(&format!(
-        "Reconnect: no live server after {} attempts; spawning a replacement shared server",
+        "Reconnect: no live server after {} attempts; spawning a replacement server",
         state.reconnect_attempts
     ));
 
@@ -459,7 +494,7 @@ async fn respawn_dead_server(
             state.initial_server_start = true;
             state.last_disconnect_reason =
                 Some("replacement server started; reconnecting".to_string());
-            crate::logging::info("Replacement shared server started after server loss");
+            crate::logging::info("Replacement server started after server loss");
             Ok(true)
         }
         Err(error) => {
@@ -473,16 +508,64 @@ async fn respawn_dead_server(
     }
 }
 
+/// The first frame is already visible. Keep it interactive, but don't inspect
+/// reload markers or subscribe on the private socket until the CLI has decided
+/// whether to keep it for offline fallback or switch to a pooled daemon.
+async fn wait_for_background_startup<B: ratatui::backend::Backend>(
+    startup: &crate::server_spawn::BackgroundStartup,
+    app: &mut App,
+    terminal: &mut ratatui::Terminal<B>,
+    event_stream: &mut (impl futures::Stream<Item = std::io::Result<crossterm::event::Event>> + Unpin),
+    bus: &mut BusReceiver,
+    state: &RemoteRunState,
+) -> Result<Option<ConnectOutcome>>
+where
+    B::Error: Send + Sync + 'static,
+{
+    if !startup.pending()? {
+        return Ok(None);
+    }
+    let wait = startup.wait();
+    tokio::pin!(wait);
+    let mut redraw = disconnected_redraw_interval(state.reconnect_attempts == 0, state);
+    loop {
+        tokio::select! {
+            result = &mut wait => {
+                result?;
+                return Ok(None);
+            }
+            quit = disconnected_input(app, terminal, event_stream, bus, &mut redraw) => {
+                if quit? {
+                    return Ok(Some(ConnectOutcome::Quit));
+                }
+            }
+        }
+    }
+}
+
 pub(in crate::tui::app) async fn connect_with_retry(
     app: &mut App,
     terminal: &mut DefaultTerminal,
     event_stream: &mut EventStream,
+    bus: &mut BusReceiver,
     state: &mut RemoteRunState,
     session_to_resume: Option<&str>,
     remote_working_dir: Option<&str>,
 ) -> Result<ConnectOutcome> {
+    if let Some(outcome) = wait_for_background_startup(
+        &crate::server_spawn::BACKGROUND_STARTUP,
+        app,
+        terminal,
+        event_stream,
+        bus,
+        state,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
     if let Some(outcome) =
-        wait_for_reload_handoff_before_reconnect(app, terminal, event_stream, state).await?
+        wait_for_reload_handoff_before_reconnect(app, terminal, event_stream, bus, state).await?
     {
         return Ok(outcome);
     }
@@ -516,17 +599,39 @@ pub(in crate::tui::app) async fn connect_with_retry(
     match loop {
         tokio::select! {
             result = &mut connect => break result,
-            _ = redraw.tick() => {
-                terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
-            }
-            event = event_stream.next() => {
-                if handle_terminal_event_while_disconnected(app, terminal, event)? {
+            quit = disconnected_input(app, terminal, event_stream, bus, &mut redraw) => {
+                if quit? {
                     return Ok(ConnectOutcome::Quit);
                 }
             }
         }
     } {
-        Ok(remote) => {
+        Ok(mut remote) => {
+            // A pool never starts the daemon with the first client's model.
+            // Keep input live, but don't enter post-connect (which dispatches
+            // queued prompts) until this session has acknowledged its pin.
+            if crate::serverless_client::daemon_pool::is_pool_path(&crate::server::socket_path())
+                && let Some(model) = app.take_pending_initial_model_spec()
+            {
+                let pin = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    remote.confirm_initial_model(&model),
+                );
+                tokio::pin!(pin);
+                loop {
+                    tokio::select! {
+                        result = &mut pin => {
+                            result.map_err(|_| anyhow::anyhow!("Timed out confirming --model '{model}'"))??;
+                            break;
+                        }
+                        quit = disconnected_input(app, terminal, event_stream, bus, &mut redraw) => {
+                            if quit? {
+                                return Ok(ConnectOutcome::Quit);
+                            }
+                        }
+                    }
+                }
+            }
             // Request IDs are scoped to a connection. Old acknowledgements cannot
             // arrive on this new socket and must not swallow a new turn's Done.
             app.usage_reset.invalidate_requests.clear();
@@ -586,7 +691,7 @@ pub(in crate::tui::app) async fn connect_with_retry(
             };
 
             set_disconnect_status_message(app, state, msg_content);
-            terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
+            app.draw_connecting(terminal)?;
 
             if reload_handoff_active(state) {
                 let socket_path = crate::server::socket_path();
@@ -647,15 +752,8 @@ pub(in crate::tui::app) async fn connect_with_retry(
                         loop {
                             tokio::select! {
                                 _ = &mut wait => break,
-                                _ = redraw.tick() => {
-                                    terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
-                                }
-                                event = event_stream.next() => {
-                                    if handle_terminal_event_while_disconnected(
-                                        app,
-                                        terminal,
-                                        event,
-                                    )? {
+                                quit = disconnected_input(app, terminal, event_stream, bus, &mut redraw) => {
+                                    if quit? {
                                         return Ok(ConnectOutcome::Quit);
                                     }
                                 }
@@ -668,16 +766,10 @@ pub(in crate::tui::app) async fn connect_with_retry(
                 return Ok(ConnectOutcome::Retry);
             }
 
-            let backoff = if (state.initial_server_start && state.reconnect_attempts <= 20)
-                || state.reconnect_attempts <= 2
-            {
-                Duration::from_millis(100)
-            } else {
-                if state.initial_server_start {
-                    state.initial_server_start = false;
-                }
-                Duration::from_secs((1u64 << (state.reconnect_attempts - 2).min(5)).min(30))
-            };
+            let backoff = reconnect_backoff(state.initial_server_start, state.reconnect_attempts);
+            if state.reconnect_attempts > 20 {
+                state.initial_server_start = false;
+            }
             let sleep = tokio::time::sleep(backoff);
             tokio::pin!(sleep);
             let mut redraw = disconnected_redraw_interval(false, state);
@@ -685,15 +777,8 @@ pub(in crate::tui::app) async fn connect_with_retry(
             loop {
                 tokio::select! {
                     _ = &mut sleep => break,
-                    _ = redraw.tick() => {
-                        terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
-                    }
-                    event = event_stream.next() => {
-                        if handle_terminal_event_while_disconnected(
-                            app,
-                            terminal,
-                            event,
-                        )? {
+                    quit = disconnected_input(app, terminal, event_stream, bus, &mut redraw) => {
+                        if quit? {
                             return Ok(ConnectOutcome::Quit);
                         }
                         // Enter must wake the retry timer, while ordinary editing,
@@ -707,6 +792,82 @@ pub(in crate::tui::app) async fn connect_with_retry(
 
             Ok(ConnectOutcome::Retry)
         }
+    }
+}
+
+fn reconnect_backoff(initial_start: bool, attempts: u32) -> Duration {
+    if (initial_start && attempts <= 20) || attempts <= 2 {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs((1u64 << (attempts - 2).min(5)).min(30))
+    }
+}
+
+#[cfg(test)]
+mod startup_backoff_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn slow_cloud_bootstrap_keeps_input_live_without_a_connect_attempt() {
+        use futures::StreamExt;
+        let startup = crate::server_spawn::BackgroundStartup::default();
+        startup.begin();
+        let mut app = App::new_for_remote(None);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let mut events =
+            futures::stream::iter([Ok(crossterm::event::Event::Paste("early draft".into()))])
+                .chain(futures::stream::pending());
+        let source = crate::bus::Bus::new_isolated_for_tests();
+        let mut bus = source.subscribe();
+        let state = RemoteRunState::default();
+        {
+            let mut wait = std::pin::pin!(wait_for_background_startup(
+                &startup,
+                &mut app,
+                &mut terminal,
+                &mut events,
+                &mut bus,
+                &state,
+            ));
+            assert!(futures::poll!(&mut wait).is_pending());
+            startup.finish(Ok(()));
+            assert!(wait.await.unwrap().is_none());
+        }
+        assert_eq!(app.input, "early draft");
+        let frame: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(frame.contains("early draft"));
+
+        startup.begin();
+        app.should_quit = true;
+        let wait = wait_for_background_startup(
+            &startup,
+            &mut app,
+            &mut terminal,
+            &mut events,
+            &mut bus,
+            &state,
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, Some(ConnectOutcome::Quit)));
+        assert!(startup.pending().unwrap());
+    }
+
+    #[test]
+    fn ordinary_disconnects_keep_exponential_backoff() {
+        assert_eq!(reconnect_backoff(false, 2), Duration::from_millis(100));
+        assert_eq!(reconnect_backoff(false, 3), Duration::from_secs(2));
+        assert_eq!(reconnect_backoff(true, 20), Duration::from_millis(100));
+        assert_eq!(reconnect_backoff(true, 22), Duration::from_secs(30));
     }
 }
 
@@ -742,6 +903,7 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         }
 
         let must_reload_client = !crate::tui::is_ssh_remote()
+            && !app.local_resume_needs_snapshot()
             && (state.server_reload_in_progress || app.has_newer_binary());
 
         if must_reload_client {
@@ -778,18 +940,13 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
             return Ok(PostConnectOutcome::Quit);
         }
 
-        let reload_details = if !app.reload_info.is_empty() {
-            format!("\n  {}", app.reload_info.join("\n  "))
+        if !app.reload_info.is_empty() {
+            app.push_display_message(DisplayMessage::system(app.reload_info.join(" · ")));
         } else if has_reload_ctx_for_session {
-            "\n  Reload context restored".to_string()
-        } else {
-            String::new()
-        };
-
-        app.push_display_message(DisplayMessage::system(format!(
-            "✓ Reconnected successfully.{}",
-            reload_details
-        )));
+            app.push_display_message(DisplayMessage::system(
+                "Reload context restored.".to_string(),
+            ));
+        }
     }
 
     let reload_ctx_available = hints.reload_ctx_for_session.is_some();
@@ -799,6 +956,7 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         && !hints.has_client_reload_marker
         && !history_already_loaded;
     let same_session_reload_fast_path = !crate::tui::is_ssh_remote()
+        && !app.local_resume_needs_snapshot()
         && should_use_same_session_fast_path(
             state.reconnect_attempts > 0,
             session_to_resume,
@@ -861,23 +1019,19 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         app.clear_remote_history_wait();
     }
 
-    // Hydrate route metadata as part of connection bootstrap, not when the
-    // user opens `/model`. History intentionally carries names only, so without
-    // this follow-up the public picker exposes generic `remote-catalog` rows.
-    // Request ordering keeps the authoritative History snapshot ahead of this
-    // expanded catalog response on a newly connected transport.
-    //
-    // The catalog is ~1MB. Requesting it alongside the bootstrap made every
-    // reconnecting client compete with every other client's History during a
-    // reload storm. Wait for History first; the tick sends it once loaded.
-    if remote.has_loaded_history() {
-        if let Err(error) = remote.request_model_catalog().await {
-            crate::logging::warn(&format!(
-                "Failed to hydrate model routes during remote bootstrap: {error}"
-            ));
-        }
-    } else {
-        app.model_catalog_after_history = true;
+    // History only carries model names. Hydrate the ~1MB route catalog for
+    // /model once per connection, normally after the first transcript paint.
+    // connect_with_session already sent it in eager mode. Don't carry a
+    // pending tick request from an older connection through a fast reconnect.
+    let eager = jcode_env::var_os("JCODE_REMOTE_BOOTSTRAP_MODEL_CATALOG").is_some();
+    app.model_catalog_after_history = !eager && !remote.has_loaded_history();
+    if !eager
+        && remote.has_loaded_history()
+        && let Err(error) = remote.request_model_catalog().await
+    {
+        crate::logging::warn(&format!(
+            "Failed to hydrate model routes during remote bootstrap: {error}"
+        ));
     }
 
     if let Some(model_spec) = app.take_pending_initial_model_spec() {
@@ -918,7 +1072,9 @@ pub(super) fn load_reload_reconnect_hints(
     app: &mut App,
     session_to_resume: Option<&str>,
 ) -> ReloadReconnectHints {
-    if crate::tui::is_ssh_remote() {
+    if crate::tui::is_ssh_remote()
+        || session_to_resume.is_some_and(|id| app.handles_local_recovery(id))
+    {
         return ReloadReconnectHints::default();
     }
     let reload_ctx_for_session = session_to_resume.and_then(|sid| {
@@ -1032,6 +1188,9 @@ pub(in crate::tui::app) fn finalize_reload_reconnect(
     hints: ReloadReconnectHints,
     reconnected_after_disconnect: bool,
 ) {
+    if session_to_resume.is_some_and(|id| app.handles_local_recovery(id)) {
+        return;
+    }
     let should_queue_reload_continuation = hints.reload_ctx_for_session.is_some();
     crate::logging::info(&format!(
         "Reload continuation check: should_queue={}, reload_info_empty={}, has_ctx={}, has_marker={}",
@@ -1151,36 +1310,5 @@ pub(in crate::tui::app) fn finalize_reload_reconnect(
 }
 
 #[cfg(test)]
-mod reconnect_context_tests {
-    use super::*;
-    use crate::tui::app::tests::create_test_app;
-
-    #[test]
-    fn reconnect_preserves_peeked_context_after_file_is_consumed() {
-        let _env_guard = crate::storage::lock_test_env();
-        let mut app = create_test_app();
-        let session_id = crate::id::new_id("reload_context_race");
-        let ctx = ReloadContext {
-            task_context: None,
-            version_before: "before".to_string(),
-            version_after: "after".to_string(),
-            session_id: session_id.clone(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-        };
-        ctx.save().unwrap();
-        let hints = load_reload_reconnect_hints(&mut app, Some(&session_id));
-        assert!(hints.reload_ctx_for_session.is_some());
-        ReloadContext::load_for_session(&session_id)
-            .unwrap()
-            .unwrap();
-
-        finalize_reload_reconnect(&mut app, Some(&session_id), hints.clone(), true);
-        assert_eq!(app.hidden_queued_system_messages.len(), 1);
-        assert!(app.hidden_queued_system_messages[0].contains("before → after"));
-        assert!(app.reload_recovery_dispatch_pending);
-
-        // A delayed second bootstrap still must not duplicate the recovery.
-        finalize_reload_reconnect(&mut app, Some(&session_id), hints, true);
-        assert_eq!(app.hidden_queued_system_messages.len(), 1);
-    }
-}
+#[path = "reconnect_context_tests.rs"]
+mod reconnect_context_tests;

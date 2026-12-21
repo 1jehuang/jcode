@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 11;
+export const API_VERSION_MINOR = 17;
 
 export type RuntimeCommand = "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout";
 
@@ -102,13 +102,30 @@ export interface TodoEffects {
   mark_long_session_review_delivered?: boolean;
 }
 
-/** Durable raw provider counts summed over all assistant rounds in one user turn.
+/** Provider-reported portions of cache_creation_input, not additional tokens. */
+export interface CacheWriteTtls {
+  five_minutes: number;
+  one_hour: number;
+}
+
+/** API-equivalent estimate for one provider response, not a bill. `nanos` is a
+ * decimal u64 string (billionths of a US dollar), never a JS number. */
+export type UsagePricingStatus =
+  | { status: "metered"; nanos: string }
+  | { status: "unpriced" }
+  | { status: "partial" };
+
+/** Durable usage summed over all assistant rounds in one completed user turn.
  * Missing metrics are unknown, not zero. Cache accounting differs by provider.
  * Restored duration is currently unavailable. */
 export interface ResponseStats {
   duration_secs?: number;
   input_tokens?: number;
   output_tokens?: number;
+  /** Complete sum of normalized prompts, already including cache reads and writes. */
+  prompt_tokens?: number;
+  /** Complete sum of stored API-equivalent estimates, decimal u64 in billionths of a US dollar. */
+  metered_cost_nanos?: string;
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
 }
@@ -140,8 +157,11 @@ export interface RenderedImage {
   history_message_index?: number;
 }
 
-/** Base64 image attachment: [mediaType, base64Data]. */
-export type ImageAttachment = [string, string];
+/** Image or video bytes encoded with standard base64, without a data URL prefix. */
+export type MediaAttachment = [mediaType: string, base64Data: string];
+
+/** Original name retained for compatibility. */
+export type ImageAttachment = MediaAttachment;
 
 /** A tool definition exposed to the model. */
 export interface SessionToolDefinition {
@@ -158,12 +178,12 @@ export interface ToolConfiguration {
 }
 
 export type ApiRequest =
-  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean }
+  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
   | { req: "set_retention_policy"; archive_after_days?: number }
-  | { req: "create_session"; working_dir?: string; system_prompt?: string }
+  | { req: "create_session"; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[] }
   | { req: "attach_session"; session_id: string }
   | { req: "fork_session"; session_id: string }
   | { req: "transfer_session"; session_id: string }
@@ -175,7 +195,7 @@ export type ApiRequest =
       req: "send_message";
       session_id: string;
       content: string;
-      images?: ImageAttachment[];
+      images?: MediaAttachment[];
       no_reply?: boolean;
       system_reminder?: string;
     }
@@ -184,7 +204,7 @@ export type ApiRequest =
       req: "soft_interrupt";
       session_id: string;
       content: string;
-      images?: ImageAttachment[];
+      images?: MediaAttachment[];
       urgent?: boolean;
       /** Opaque id echoed in `soft_interrupt_injected` and accepted by a filtered cancel. */
       client_id?: string;
@@ -302,6 +322,7 @@ export type ApiEvent =
   | { ev: "tool_start"; session_id: string; call_id: string; name: string }
   | { ev: "tool_input_delta"; session_id: string; call_id: string; delta: string }
   | { ev: "tool_exec"; session_id: string; call_id: string; name: string }
+  | { ev: "tool_output_delta"; session_id: string; call_id: string; delta: string }
   | { ev: "tools"; session_id: string; tools: SessionToolDefinition[] }
   | { ev: "tool_call"; session_id: string; call_id: string; name: string; input: unknown }
   | {
@@ -315,13 +336,19 @@ export type ApiEvent =
   | { ev: "side_panel_state"; session_id: string; snapshot: SidePanelSnapshot }
   | { ev: "applet_state"; session_id: string; snapshot: AgentApplets }
   | { ev: "side_pane_images"; session_id: string; images: RenderedImage[] }
+  /** Latest provider request snapshot. Replace previous counts rather than summing events. */
   | {
       ev: "token_usage";
       session_id: string;
       input: number;
       output: number;
+      /** Full prompt including cache hits and writes, when normalized by the daemon. */
+      prompt_tokens?: number;
       cache_read_input?: number;
       cache_creation_input?: number;
+      cache_write_ttls?: CacheWriteTtls;
+      /** Replaces the previous response's estimate. Absence is unknown, not free. */
+      pricing?: UsagePricingStatus;
       effective_budget?: number;
     }
   | { ev: "context_cap_changed"; session_id: string; max_context_tokens: number | null; effective_budget: number }
@@ -338,7 +365,7 @@ export type ApiEvent =
     }
   | { ev: "turn_stopped"; session_id: string; reason: TurnStopReason; message: string; provider_stop_reason?: string }
   /** `pending_soft_interrupts`: queued messages this turn never saw (only when nonzero). */
-  | { ev: "turn_done"; session_id: string; pending_soft_interrupts?: number }
+  | { ev: "turn_done"; session_id: string; success?: boolean; stop_reason?: TurnStopReason; pending_soft_interrupts?: number }
   /**
    * Queued soft interrupts reached the model. Output after this event was written
    * having seen them. Several queued messages arrive as one user message, so
@@ -348,6 +375,8 @@ export type ApiEvent =
   | {
       ev: "soft_interrupt_injected";
       session_id: string;
+      /** Delivered human input only. Use client_ids, not text, to identify local pickups. */
+      content?: string;
       client_ids: string[];
       point: string;
       tools_skipped?: number;
@@ -373,6 +402,8 @@ export type ApiEvent =
       done?: boolean;
     }
   | { ev: "message_accepted"; session_id: string }
+  /** Another client started a turn with this prompt. Not echoed to the sender. */
+  | { ev: "peer_user_message"; session_id: string; content: string }
   | {
       ev: "permission_request";
       session_id: string;
@@ -383,6 +414,7 @@ export type ApiEvent =
   /** Attachment recovery intent. Can precede attached. Never auto-sent by the bridge. */
   | { ev: "session_recovery"; session_id: string; continuation_message: string; reconnect_notice?: string }
   | { ev: "session_status"; session_id: string; status: string; pending_soft_interrupts?: number }
+  | { ev: "mcp_ready"; session_id: string; tool_count: number; failed_servers: string[] }
   | { ev: "connection_phase"; session_id: string; phase: string }
   | {
       ev: "model_info";
@@ -490,6 +522,7 @@ export const KNOWN_EVENT_KINDS = [
   "tool_input_delta",
   "tool_exec",
   "tool_done",
+  "tool_output_delta",
   "token_usage",
   "context_cap_changed",
   "kv_cache_miss",
@@ -501,9 +534,11 @@ export const KNOWN_EVENT_KINDS = [
   "wake_requested",
   "background_progress",
   "message_accepted",
+  "peer_user_message",
   "permission_request",
   "session_status",
   "session_recovery",
+  "mcp_ready",
   "connection_phase",
   "model_info",
   "models",

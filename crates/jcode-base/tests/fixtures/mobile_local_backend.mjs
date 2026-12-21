@@ -2,10 +2,17 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
 const root = process.argv[2];
+// The Worker bundles this as text. Match that import in Node, never run it.
+registerHooks({ load(url, context, next) {
+  if (!url.endsWith('/tools/jcode-cloud-runtime.sh')) return next(url, context);
+  const text = readFileSync(new URL(url), 'utf8');
+  return { format: 'module', source: `export default ${JSON.stringify(text)}`, shortCircuit: true };
+} });
 const { default: worker } = await import(pathToFileURL(resolve(root, 'src/worker.js')));
 const { hashApiKey } = await import(pathToFileURL(resolve(root, 'src/lib.js')));
 const db = new DatabaseSync(':memory:');
@@ -21,7 +28,13 @@ const env = { DB: {
     return { values: [], bind(...values) { this.values = values; return this; },
       async first() { return db.prepare(sql).get(...this.values) ?? null; },
       async all() { return { results: db.prepare(sql).all(...this.values) }; },
-      async run() { return { meta: { changes: Number(db.prepare(sql).run(...this.values).changes) } }; },
+      async run() {
+        // D1 batches also return SELECT and RETURNING rows. SQLite's run()
+        // discards them, and replaying the statement could claim twice.
+        const results = db.prepare(sql).all(...this.values);
+        const { changes } = db.prepare('SELECT changes() AS changes').get();
+        return { results, meta: { changes: Number(changes) } };
+      },
     };
   },
   async batch(statements) {

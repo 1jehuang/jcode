@@ -1,5 +1,11 @@
+#[path = "ui_prepare_logical_lines.rs"]
+mod logical_lines;
+use logical_lines::{map_display_lines_to_logical_lines, semantic_swarm_line_text};
+
 #[path = "ui_prepare/assistant_aux.rs"]
 mod assistant_aux;
+#[path = "ui_prepare/live_rows.rs"]
+mod live_rows;
 use assistant_aux::*;
 #[path = "ui_prepare_message_rendering.rs"]
 mod message_rendering;
@@ -48,6 +54,16 @@ fn assistant_aux_cache() -> &'static std::sync::Mutex<AssistantAuxCacheState> {
     CACHE.get_or_init(|| std::sync::Mutex::new(AssistantAuxCacheState::default()))
 }
 
+/// Release the logical selection rows along with the other render caches.
+/// Drop potentially large markdown strings after releasing the mutex.
+pub(super) fn clear_assistant_aux_cache() {
+    let _old = std::mem::take(
+        &mut *assistant_aux_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()),
+    );
+}
+
 /// Diagnostic-only snapshot of unique auxiliary payload allocations.
 pub(super) fn debug_assistant_aux_memory_profile() -> serde_json::Value {
     let cache = assistant_aux_cache()
@@ -70,56 +86,6 @@ fn content_prefers_display_as_logical_lines(content: &str) -> bool {
         let trimmed = line.trim();
         trimmed.starts_with('|') && trimmed.matches('|').count() >= 2
     })
-}
-
-fn semantic_swarm_line_text(plain: &str) -> (String, usize) {
-    let trimmed = plain.trim_start_matches(' ');
-    if let Some(rest) = trimmed.strip_prefix("│ ") {
-        let prefix_width = unicode_width::UnicodeWidthStr::width(plain)
-            .saturating_sub(unicode_width::UnicodeWidthStr::width(rest));
-        (rest.to_string(), prefix_width)
-    } else {
-        (plain.to_string(), 0)
-    }
-}
-
-fn map_display_lines_to_logical_lines(
-    display_lines: &[Line<'static>],
-    logical_plain_lines: &[String],
-    raw_base: usize,
-) -> Option<Vec<WrappedLineMap>> {
-    let mut maps = Vec::with_capacity(display_lines.len());
-    let mut logical_idx = 0usize;
-    let mut logical_col = 0usize;
-
-    for line in display_lines {
-        while logical_idx < logical_plain_lines.len() {
-            let logical_width =
-                unicode_width::UnicodeWidthStr::width(logical_plain_lines[logical_idx].as_str());
-            if logical_col < logical_width || logical_width == 0 {
-                break;
-            }
-            logical_idx += 1;
-            logical_col = 0;
-        }
-
-        let logical_text = logical_plain_lines.get(logical_idx)?;
-        let logical_width = unicode_width::UnicodeWidthStr::width(logical_text.as_str());
-        let display_width = line.width();
-        let remaining = logical_width.saturating_sub(logical_col);
-        if display_width > remaining {
-            return None;
-        }
-
-        maps.push(WrappedLineMap {
-            raw_line: raw_base + logical_idx,
-            start_col: logical_col,
-            end_col: logical_col + display_width,
-        });
-        logical_col += display_width;
-    }
-
-    Some(maps)
 }
 
 fn user_prompt_number_style(color: Color) -> Style {
@@ -168,9 +134,6 @@ fn todo_change_lines(
     msg: &DisplayMessage,
     width: u16,
 ) -> Vec<Line<'static>> {
-    if tools_ui::tool_output_looks_failed(&msg.content) {
-        return Vec::new();
-    }
     let Some(tc) = msg.tool_data.as_ref() else {
         return Vec::new();
     };
@@ -245,7 +208,6 @@ fn push_user_prompt_lines(
 fn empty_prepared_messages() -> PreparedMessages {
     PreparedMessages {
         wrapped_lines: Vec::new(),
-        wrapped_plain_lines: Arc::new(Vec::new()),
         wrapped_copy_offsets: Arc::new(Vec::new()),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -362,7 +324,7 @@ pub(super) fn active_batch_progress_hash(app: &dyn TuiState) -> u64 {
 
 fn swarm_members_signature(members: &[crate::protocol::SwarmMemberStatus]) -> u64 {
     // Chat only renders a stable one-line identity/status summary. Excluding
-    // elapsed time, age, output tails, todos, tool progress, and runtime details
+    // elapsed time, age, output tails, todos and tool progress
     // prevents high-frequency live swarm updates from invalidating the entire
     // transcript preparation cache.
     let mut ordered: Vec<_> = members.iter().collect();
@@ -373,6 +335,10 @@ fn swarm_members_signature(members: &[crate::protocol::SwarmMemberStatus]) -> u6
         member.friendly_name.hash(&mut hasher);
         member.status.hash(&mut hasher);
         member.task_label.hash(&mut hasher);
+        member.runtime.wait_reason.is_some().hash(&mut hasher);
+        member.runtime.model.hash(&mut hasher);
+        member.runtime.provider.hash(&mut hasher);
+        member.runtime.auth_method.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -457,11 +423,10 @@ fn prepare_active_batch_progress(
             &Line::from(header),
             row_width,
         ));
-        lines.extend(tools_ui::codemode_preview(&tool, row_width));
         if app.centered_mode() {
             super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
-        return wrap_lines_with_map(lines, &[], &[], &[], &[], &[], width, &[], &[], &[]);
+        return wrap_lines_with_map(lines, Vec::new(), &[], &[], &[], &[], width, &[], &[], &[]);
     }
     let Some(progress) = active_batch_progress(app) else {
         return empty_prepared_messages();
@@ -537,7 +502,7 @@ fn prepare_active_batch_progress(
         super::left_pad_lines_to_block_width(&mut lines, width, block_width);
     }
 
-    wrap_lines_with_map(lines, &[], &[], &[], &[], &[], width, &[], &[], &[])
+    wrap_lines_with_map(lines, Vec::new(), &[], &[], &[], &[], width, &[], &[], &[])
 }
 
 pub(super) fn prepare_messages(
@@ -640,23 +605,24 @@ pub(super) fn prepare_messages(
     prepared
 }
 
-/// Top padding used to vertically center the header on the initial empty
-/// screen. Derived only from the persistent header height (not suggestions)
-/// so the same value can be re-applied above the header once messages exist,
-/// keeping the header from jumping when the first prompt is sent.
-pub(crate) fn initial_header_pad_top(height: u16, header_lines: usize) -> usize {
-    // Input chrome plus the always-pinned session status line below it.
-    let input_reserve = 5;
-    let available = (height as usize).saturating_sub(input_reserve);
-    available.saturating_sub(header_lines) / 2
-}
-
-/// Build the lines that fill the top padding above the header. Unseen release
-/// notes (the "Updates" box) render inside this padding, bottom-aligned so any
-/// leftover space stays at the top. With no unseen updates this is just blank
-/// padding. The returned vec is always exactly `pad_top` lines tall so the
-/// header position never shifts.
-fn build_top_pad_lines(width: u16, pad_top: usize) -> Vec<Line<'static>> {
+/// Keep the live header in place across the first prompt. Replay opens at
+/// the top, so use only spare rows and never include local release notes.
+fn header_padding(
+    width: u16,
+    height: u16,
+    header_lines: usize,
+    replay_body: Option<usize>,
+) -> Vec<Line<'static>> {
+    // Reserve the input chrome and pinned session status line.
+    let available = usize::from(height).saturating_sub(5 + header_lines);
+    let pad_top = available / 2;
+    if let Some(body) = replay_body {
+        return if header_lines == 0 {
+            Vec::new()
+        } else {
+            vec![Line::default(); pad_top.min(available.saturating_sub(body))]
+        };
+    }
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(pad_top);
     if pad_top == 0 {
         return lines;
@@ -678,7 +644,7 @@ fn build_top_pad_lines(width: u16, pad_top: usize) -> Vec<Line<'static>> {
 
 fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> PreparedChatFrame {
     let header_start = Instant::now();
-    let header_prepared = prepare_header_cached(app, width);
+    let (header_prepared, header_height) = prepare_header_cached(app, width);
     let header_ms = header_start.elapsed().as_secs_f64() * 1000.0;
 
     let body_start = Instant::now();
@@ -746,13 +712,26 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     };
     let streaming_ms = streaming_start.elapsed().as_secs_f64() * 1000.0;
 
+    let compose_start = Instant::now();
+    let replay_body = app.is_replay().then(|| {
+        body_prepared.wrapped_lines.len()
+            + inline_images_prepared.wrapped_lines.len()
+            + batch_progress_prepared.wrapped_lines.len()
+            + streaming_prepared.wrapped_lines.len()
+    });
+    let padding = header_padding(
+        width,
+        height,
+        header_prepared.wrapped_lines.len(),
+        replay_body,
+    );
+    let pad_top = padding.len();
     let is_initial_empty = app.onboarding_preview_mode()
         || (app.display_messages().is_empty()
             && !app.is_processing()
             && app.streaming_text().is_empty());
 
     if is_initial_empty {
-        let compose_start = Instant::now();
         let suggestions = app.suggestion_prompts();
         let is_centered = app.centered_mode();
         let suggestion_align = if is_centered {
@@ -807,26 +786,13 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             }
         }
 
-        // Vertically center the initial empty screen, but compute the padding
-        // from the header height alone so the exact same padding can be
-        // re-applied above the header once the conversation starts. That keeps
-        // the header at the same screen position when the first prompt
-        // arrives; the padding then simply scrolls away as the transcript
-        // grows instead of vanishing in one jump.
-        let pad_top = if app.is_replay() {
-            0
-        } else {
-            initial_header_pad_top(height, header_prepared.wrapped_lines.len())
-        };
-        let mut centered = build_top_pad_lines(width, pad_top);
+        let mut centered = padding;
         centered.reserve(wrapped_lines.len());
         centered.extend(wrapped_lines);
         let wrapped_lines = centered;
         let wrapped_line_count = wrapped_lines.len();
-        let wrapped_plain_lines = Arc::new(wrapped_lines.iter().map(ui::line_plain_text).collect());
         let prepared = Arc::new(PreparedMessages {
             wrapped_lines,
-            wrapped_plain_lines,
             wrapped_copy_offsets: Arc::new(vec![0; wrapped_line_count]),
             raw_plain_lines: Arc::new(Vec::new()),
             wrapped_line_map: Arc::new(Vec::new()),
@@ -840,7 +806,8 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             message_boundaries: Vec::new(),
             mermaid_pending_epoch: None,
         });
-        let frame = PreparedChatFrame::from_single(prepared);
+        let mut frame = PreparedChatFrame::from_single(prepared);
+        frame.header_rows = pad_top..pad_top + header_height;
         super::note_full_prep_phase_metrics(super::FullPrepPhaseMetrics {
             header_ms,
             body_ms,
@@ -851,24 +818,13 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
         return frame;
     }
 
-    let compose_start = Instant::now();
-    // Re-apply the initial-screen centering pad above the header so the
-    // transition from the empty screen to the first message does not shift
-    // anything. The pad scrolls off naturally as the transcript grows.
-    let pad_top = if app.is_replay() {
-        0
-    } else {
-        initial_header_pad_top(height, header_prepared.wrapped_lines.len())
-    };
     let padded_header = if pad_top > 0 {
-        let mut lines = build_top_pad_lines(width, pad_top);
+        let mut lines = padding;
         lines.reserve(header_prepared.wrapped_lines.len());
         lines.extend(header_prepared.wrapped_lines.iter().cloned());
         let count = lines.len();
-        let plain = Arc::new(lines.iter().map(ui::line_plain_text).collect());
         Arc::new(PreparedMessages {
             wrapped_lines: lines,
-            wrapped_plain_lines: plain,
             wrapped_copy_offsets: Arc::new(vec![0; count]),
             raw_plain_lines: Arc::new(Vec::new()),
             wrapped_line_map: Arc::new(Vec::new()),
@@ -885,7 +841,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     } else {
         header_prepared
     };
-    let frame = PreparedChatFrame::from_sections(vec![
+    let mut frame = PreparedChatFrame::from_sections(vec![
         (PreparedSectionKind::Header, padded_header),
         (PreparedSectionKind::Body, body_prepared),
         (PreparedSectionKind::InlineImages, inline_images_prepared),
@@ -897,6 +853,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             Arc::new(prepare_todo_blockers(app, width)),
         ),
     ]);
+    frame.header_rows = pad_top..pad_top + header_height;
     super::note_full_prep_phase_metrics(super::FullPrepPhaseMetrics {
         header_ms,
         body_ms,
@@ -950,7 +907,7 @@ const HEADER_PREP_CACHE_TTL: std::time::Duration = std::time::Duration::from_sec
 struct HeaderPrepCacheState {
     signature: u64,
     built_at: Instant,
-    prepared: Arc<PreparedMessages>,
+    prepared: (Arc<PreparedMessages>, usize),
 }
 
 fn header_prep_cache() -> &'static std::sync::Mutex<Option<HeaderPrepCacheState>> {
@@ -1011,12 +968,11 @@ fn header_prep_signature(app: &dyn TuiState, width: u16) -> u64 {
     // unrelated field changed (or the 30s TTL lapsed), and a `git switch` did
     // not show in the header at all.
     app.git_branch().hash(&mut hasher);
-    // Credential changes alter the auth inventory lines. Hashing the auth
-    // generation (cheap atomic load) means `/login` and account edits repaint
-    // the header on the very next frame instead of waiting out the TTL, which
-    // is what lets the TTL itself be sized for slow background drift.
+    // Include live hosted identity: an API key and an unknown credential both
+    // have no OAuth label, but must not share an active marker or model tag.
     crate::auth::auth_status_generation().hash(&mut hasher);
     header::account_router_generation().hash(&mut hasher);
+    app.confirmed_serverless_account_key().hash(&mut hasher);
     app.startup_oauth_account_label().hash(&mut hasher);
     // The goal badge renders the focused side-panel page title when a goal
     // page is focused; keying on it keeps focus changes instant.
@@ -1027,11 +983,16 @@ fn header_prep_signature(app: &dyn TuiState, width: u16) -> u64 {
     hasher.finish()
 }
 
-fn prepare_header_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> {
+fn prepare_header_cached(app: &dyn TuiState, width: u16) -> (Arc<PreparedMessages>, usize) {
     let build = || {
         let (mut all_header_lines, secondary_lines) = header::build_header_sections(app, width);
+        let persistent = all_header_lines.len();
         all_header_lines.extend(secondary_lines);
-        Arc::new(wrap_lines(all_header_lines, &[], &[], &[], width))
+        let prepared = Arc::new(wrap_lines(all_header_lines, &[], &[], &[], width));
+        let rows = prepared
+            .wrapped_line_map
+            .partition_point(|line| line.raw_line < persistent);
+        (prepared, rows)
     };
 
     if app.is_replay() || prep_cache_bypassed() {
@@ -1123,15 +1084,21 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
 
     drop(cache);
 
-    if let Some((base, _, _)) = incremental_base.as_ref() {
-        super::release_frame_refs_to_body(base);
+    if let Some(base) = incremental_base.as_ref() {
+        super::release_frame_refs_to_body(&base.prepared);
     }
 
     let build_start = Instant::now();
     let (prepared, build_path) = match incremental_base {
-        Some((prev, prev_count, prev_prompt_offset)) => {
-            build_body_from_base(app, width, prev, prev_count, prev_prompt_offset, msg_count)
-        }
+        Some(base) if key.live_rows_changed(&base.key) => live_rows::refresh(app, &key, base),
+        Some(base) => build_body_from_base(
+            app,
+            width,
+            base.prepared,
+            base.msg_count,
+            base.prompt_offset,
+            msg_count,
+        ),
         None => (Arc::new(prepare_body(app, width, false)), "full"),
     };
 
@@ -1149,6 +1116,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         prepared_bytes,
         msg_count,
         app.compacted_hidden_user_prompts(),
+        app.display_user_message_count() + input_ui::pending_prompt_count(app),
     );
     prepared
 }
@@ -1271,6 +1239,24 @@ struct BodyRenderCtx<'a> {
     swarm_members: Vec<crate::protocol::SwarmMemberStatus>,
 }
 
+impl<'a> BodyRenderCtx<'a> {
+    fn live(app: &'a dyn TuiState, width: u16) -> Self {
+        Self {
+            app: Some(app),
+            diff_mode: app.diff_mode(),
+            width,
+            centered: app.centered_mode(),
+            prompt_number_offset: app.compacted_hidden_user_prompts(),
+            total_prompts: app.display_user_message_count(),
+            pending_count: input_ui::pending_prompt_count(app),
+            anchored_images: super::inline_image_ui::resolve_anchored_items_cached(app),
+            inline_images_visible: app.inline_images_visible(),
+            messages: app.display_messages(),
+            swarm_members: app.swarm_members_for_transcript(),
+        }
+    }
+}
+
 /// Render saved history through the live dispatcher and wrapping pipeline.
 /// No active App is borrowed: expansion state, images and in-flight swarm work
 /// from the session behind the picker must never leak into this transcript.
@@ -1356,18 +1342,7 @@ fn prepare_history_preview_bounded(
                 return None;
             }
         }
-        Some(wrap_lines_with_map(
-            acc.lines,
-            &acc.raw_plain_lines,
-            &acc.line_raw_overrides,
-            &acc.line_copy_offsets,
-            &acc.user_line_indices,
-            &acc.user_prompt_texts,
-            width,
-            &acc.edit_tool_line_ranges,
-            &acc.copy_targets,
-            &acc.segments,
-        ))
+        Some(acc.wrap(width))
     })
 }
 
@@ -1386,7 +1361,7 @@ struct BodyAcc {
     line_raw_overrides: Vec<Option<WrappedLineMap>>,
     line_copy_offsets: Vec<usize>,
     user_line_indices: Vec<usize>,
-    user_prompt_texts: Vec<String>,
+    user_prompt_texts: Vec<Arc<str>>,
     edit_tool_line_ranges: Vec<(usize, String, usize, usize, bool)>,
     copy_targets: Vec<RawCopyTarget>,
     /// One entry per rendered message, in order: `(msg_hash, lines_len_after,
@@ -1408,6 +1383,21 @@ struct BodyAcc {
 }
 
 impl BodyAcc {
+    fn wrap(self, width: u16) -> PreparedMessages {
+        wrap_lines_with_map(
+            self.lines,
+            self.raw_plain_lines,
+            &self.line_raw_overrides,
+            &self.line_copy_offsets,
+            &self.user_line_indices,
+            &self.user_prompt_texts,
+            width,
+            &self.edit_tool_line_ranges,
+            &self.copy_targets,
+            &self.segments,
+        )
+    }
+
     /// Push a fully-rendered display line whose raw selection text is the line
     /// itself (no logical-line mapping). Seeds a contiguous raw entry and an
     /// explicit full-width override so the body's `raw_plain_lines` stays
@@ -1504,18 +1494,7 @@ pub(super) fn prepare_body_incremental(
         render_message_into(&ctx, &mut acc, msg, prev_msg_count + new_msg_offset);
     }
 
-    let new_wrapped = wrap_lines_with_map(
-        acc.lines,
-        &acc.raw_plain_lines,
-        &acc.line_raw_overrides,
-        &acc.line_copy_offsets,
-        &acc.user_line_indices,
-        &acc.user_prompt_texts,
-        width,
-        &acc.edit_tool_line_ranges,
-        &acc.copy_targets,
-        &acc.segments,
-    );
+    let new_wrapped = acc.wrap(width);
 
     let prepared = Arc::make_mut(&mut prev);
     let new_tail_pending = new_wrapped
@@ -1533,8 +1512,6 @@ pub(super) fn prepare_body_incremental(
     let edit_index_base = prepared.edit_tool_ranges.len();
 
     prepared.wrapped_lines.extend(new_wrapped.wrapped_lines);
-    Arc::make_mut(&mut prepared.wrapped_plain_lines)
-        .extend(new_wrapped.wrapped_plain_lines.iter().cloned());
     Arc::make_mut(&mut prepared.wrapped_copy_offsets)
         .extend(new_wrapped.wrapped_copy_offsets.iter().copied());
     Arc::make_mut(&mut prepared.raw_plain_lines)
@@ -1648,7 +1625,6 @@ pub(super) fn truncate_prepared_to_boundary(prepared: &mut PreparedMessages, kee
     };
 
     prepared.wrapped_lines.truncate(wrapped_len);
-    Arc::make_mut(&mut prepared.wrapped_plain_lines).truncate(wrapped_len);
     Arc::make_mut(&mut prepared.wrapped_copy_offsets).truncate(wrapped_len);
     Arc::make_mut(&mut prepared.wrapped_line_map).truncate(wrapped_len);
     Arc::make_mut(&mut prepared.raw_plain_lines).truncate(raw_len);
@@ -1803,7 +1779,6 @@ pub(super) fn prepare_body_prepended(
     // are guaranteed by the shared body renderer, but a synthetic/legacy base
     // could violate it; bail instead of stitching garbage).
     if cut_wrapped > prev.wrapped_lines.len()
-        || cut_wrapped > prev.wrapped_plain_lines.len()
         || cut_wrapped > prev.wrapped_copy_offsets.len()
         || cut_wrapped > prev.wrapped_line_map.len()
         || cut_raw > prev.raw_plain_lines.len()
@@ -1821,19 +1796,7 @@ pub(super) fn prepare_body_prepended(
     let centered = app.centered_mode();
     markdown::set_center_code_blocks(centered);
 
-    let ctx = BodyRenderCtx {
-        app: Some(app),
-        diff_mode: app.diff_mode(),
-        width,
-        centered,
-        prompt_number_offset: app.compacted_hidden_user_prompts(),
-        total_prompts: app.display_user_message_count(),
-        pending_count: input_ui::pending_prompt_count(app),
-        anchored_images: super::inline_image_ui::resolve_anchored_items_cached(app),
-        inline_images_visible: app.inline_images_visible(),
-        messages,
-        swarm_members: app.swarm_members_for_transcript(),
-    };
+    let ctx = BodyRenderCtx::live(app, width);
 
     // The head sits at the very top of the transcript, so it starts with the
     // same blank-separator state as a full rebuild (no content above it).
@@ -1842,18 +1805,7 @@ pub(super) fn prepare_body_prepended(
         render_message_into(&ctx, &mut acc, msg, idx);
     }
 
-    let head = wrap_lines_with_map(
-        acc.lines,
-        &acc.raw_plain_lines,
-        &acc.line_raw_overrides,
-        &acc.line_copy_offsets,
-        &acc.user_line_indices,
-        &acc.user_prompt_texts,
-        width,
-        &acc.edit_tool_line_ranges,
-        &acc.copy_targets,
-        &acc.segments,
-    );
+    let head = acc.wrap(width);
 
     // Blank-separator continuity at the seam: the suffix's first message baked
     // a leading blank iff the dropped prefix rendered content; a full rebuild
@@ -1875,10 +1827,6 @@ pub(super) fn prepare_body_prepended(
     prepared
         .wrapped_lines
         .splice(0..cut_wrapped, head.wrapped_lines);
-    Arc::make_mut(&mut prepared.wrapped_plain_lines).splice(
-        0..cut_wrapped,
-        Arc::try_unwrap(head.wrapped_plain_lines).unwrap_or_else(|arc| (*arc).clone()),
-    );
     Arc::make_mut(&mut prepared.wrapped_copy_offsets).splice(
         0..cut_wrapped,
         Arc::try_unwrap(head.wrapped_copy_offsets).unwrap_or_else(|arc| (*arc).clone()),
@@ -2106,7 +2054,7 @@ fn prepare_streaming_cached(
             };
             CopyTarget {
                 kind: target.kind,
-                content: target.content,
+                content: target.content.into(),
                 start_line: wrapped_row(target.start_raw_line),
                 end_line: wrapped_row(target.end_raw_line),
                 badge_line: wrapped_row(target.badge_raw_line),
@@ -2144,10 +2092,6 @@ fn append_wrapped_tail(head: &PreparedMessages, tail: PreparedMessages) -> Prepa
     wrapped_lines.extend(head.wrapped_lines.iter().cloned());
     wrapped_lines.extend(tail.wrapped_lines);
 
-    let mut wrapped_plain_lines = Vec::with_capacity(wrapped_lines.len());
-    wrapped_plain_lines.extend(head.wrapped_plain_lines.iter().cloned());
-    wrapped_plain_lines.extend(tail.wrapped_plain_lines.iter().cloned());
-
     let mut wrapped_copy_offsets = Vec::with_capacity(wrapped_lines.len());
     wrapped_copy_offsets.extend(head.wrapped_copy_offsets.iter().copied());
     wrapped_copy_offsets.extend(tail.wrapped_copy_offsets.iter().copied());
@@ -2173,7 +2117,6 @@ fn append_wrapped_tail(head: &PreparedMessages, tail: PreparedMessages) -> Prepa
 
     PreparedMessages {
         wrapped_lines,
-        wrapped_plain_lines: Arc::new(wrapped_plain_lines),
         wrapped_copy_offsets: Arc::new(wrapped_copy_offsets),
         raw_plain_lines: Arc::new(raw_plain_lines),
         wrapped_line_map: Arc::new(wrapped_line_map),
@@ -2274,18 +2217,7 @@ pub(super) fn prepare_body(
 
     let render_ms = render_start.elapsed().as_millis();
     let wrap_start = Instant::now();
-    let mut prepared = wrap_lines_with_map(
-        acc.lines,
-        &acc.raw_plain_lines,
-        &acc.line_raw_overrides,
-        &acc.line_copy_offsets,
-        &acc.user_line_indices,
-        &acc.user_prompt_texts,
-        width,
-        &acc.edit_tool_line_ranges,
-        &acc.copy_targets,
-        &acc.segments,
-    );
+    let mut prepared = acc.wrap(width);
     let wrap_ms = wrap_start.elapsed().as_millis();
     if images_ms + ctx_ms + render_ms + wrap_ms >= 100 {
         crate::logging::info(&format!(
@@ -2320,7 +2252,7 @@ fn wrap_lines(
     lines: Vec<Line<'static>>,
     line_copy_offsets: &[usize],
     user_line_indices: &[usize],
-    user_prompt_texts: &[String],
+    user_prompt_texts: &[Arc<str>],
     width: u16,
 ) -> PreparedMessages {
     let full_width = width.saturating_sub(1) as usize;
@@ -2398,11 +2330,8 @@ fn wrap_lines(
     let image_regions = compute_image_regions(&wrapped_lines);
     shrink_wrapped_lines(&mut wrapped_lines);
 
-    let wrapped_plain_lines = Arc::new(wrapped_lines.iter().map(ui::line_plain_text).collect());
-
     PreparedMessages {
         wrapped_lines,
-        wrapped_plain_lines,
         wrapped_copy_offsets: Arc::new(wrapped_copy_offsets),
         raw_plain_lines: Arc::new(raw_plain_lines),
         wrapped_line_map: Arc::new(wrapped_line_map),
@@ -2434,11 +2363,11 @@ fn shrink_wrapped_lines(wrapped_lines: &mut Vec<Line<'static>>) {
 )]
 fn wrap_lines_with_map(
     lines: Vec<Line<'static>>,
-    seeded_raw_plain_lines: &[String],
+    mut raw_plain_lines: Vec<String>,
     line_raw_overrides: &[Option<WrappedLineMap>],
     line_copy_offsets: &[usize],
     user_line_indices: &[usize],
-    user_prompt_texts: &[String],
+    user_prompt_texts: &[Arc<str>],
     width: u16,
     edit_ranges: &[(usize, String, usize, usize, bool)],
     copy_ranges: &[RawCopyTarget],
@@ -2449,7 +2378,6 @@ fn wrap_lines_with_map(
     let mut wrapped_user_indices: Vec<usize> = Vec::new();
     let mut wrapped_user_prompt_starts: Vec<usize> = Vec::new();
     let mut wrapped_user_prompt_ends: Vec<usize> = Vec::new();
-    let mut raw_plain_lines: Vec<String> = seeded_raw_plain_lines.to_vec();
     let mut wrapped_line_map: Vec<WrappedLineMap> = Vec::new();
     let mut wrapped_copy_offsets: Vec<usize> = Vec::new();
     let mut user_line_mask = vec![false; lines.len()];
@@ -2526,6 +2454,15 @@ fn wrap_lines_with_map(
     }
     raw_to_wrapped.push(wrapped_idx);
 
+    // BodyAcc transfers the existing raw strings instead of cloning the full
+    // transcript. Do not retain growth slack in the cached selection data.
+    for row in &mut raw_plain_lines {
+        row.shrink_to_fit();
+    }
+    raw_plain_lines.shrink_to_fit();
+    wrapped_line_map.shrink_to_fit();
+    wrapped_copy_offsets.shrink_to_fit();
+
     let image_regions = compute_image_regions(&wrapped_lines);
 
     let mut edit_tool_ranges = Vec::new();
@@ -2561,7 +2498,7 @@ fn wrap_lines_with_map(
             .unwrap_or(start_line);
         copy_targets.push(CopyTarget {
             kind: target.kind.clone(),
-            content: target.content.clone(),
+            content: Arc::from(target.content.as_str()),
             start_line,
             end_line,
             badge_line,
@@ -2569,7 +2506,6 @@ fn wrap_lines_with_map(
     }
 
     shrink_wrapped_lines(&mut wrapped_lines);
-    let wrapped_plain_lines = Arc::new(wrapped_lines.iter().map(ui::line_plain_text).collect());
 
     // Translate the per-message unwrapped-line boundaries into wrapped-line
     // boundaries. `raw_to_wrapped[i]` is the first wrapped index produced by
@@ -2594,7 +2530,6 @@ fn wrap_lines_with_map(
 
     PreparedMessages {
         wrapped_lines,
-        wrapped_plain_lines,
         wrapped_copy_offsets: Arc::new(wrapped_copy_offsets),
         raw_plain_lines: Arc::new(raw_plain_lines),
         wrapped_line_map: Arc::new(wrapped_line_map),

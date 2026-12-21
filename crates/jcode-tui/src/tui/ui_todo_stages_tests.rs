@@ -595,6 +595,7 @@ fn assigned(mut item: TodoItem, who: &str) -> TodoItem {
 fn agent(name: &str, status: &str, activity: Option<&str>, age: Option<u64>) -> TodoCardAgent {
     TodoCardAgent {
         session_id: format!("session_{name}_1700000000"),
+        gateway_icon: None,
         live_status: None,
         name: Some(name.to_string()),
         status: status.to_string(),
@@ -873,9 +874,18 @@ fn narrow_rows_fold_finished_titles_and_never_wrap() {
     );
     assert!(render(&grid_todos(), &[], 30)[0].contains("1 ●●○●●●  2 ○○○"));
     let narrow_header = &render(&grid_todos(), &[], 18)[0];
-    assert!(narrow_header.contains("1 ") && narrow_header.contains("2 "), "{narrow_header}");
-    assert!(!narrow_header.contains('/'), "should compress dots instead of showing counts: {narrow_header}");
-    assert!(narrow_header.contains('●') && narrow_header.contains('○'), "{narrow_header}");
+    assert!(
+        narrow_header.contains("1 ") && narrow_header.contains("2 "),
+        "{narrow_header}"
+    );
+    assert!(
+        !narrow_header.contains('/'),
+        "should compress dots instead of showing counts: {narrow_header}"
+    );
+    assert!(
+        narrow_header.contains('●') && narrow_header.contains('○'),
+        "{narrow_header}"
+    );
 }
 
 #[test]
@@ -900,11 +910,44 @@ fn stage_pips_compress_proportionally_for_large_stages() {
     let rows = render(&todos, &[], 80);
     assert_fits(&rows, 80);
     let header = &rows[0];
-    assert!(!header.contains('/'), "large stages should compress dots instead of showing counts: {header}");
-    assert!(header.contains("1 ") && header.contains("2 ") && header.contains("3 "), "{header}");
+    assert!(
+        !header.contains('/'),
+        "large stages should compress dots instead of showing counts: {header}"
+    );
+    assert!(
+        header.contains("1 ") && header.contains("2 ") && header.contains("3 "),
+        "{header}"
+    );
     let total_dots = header.chars().filter(|&c| c == '●' || c == '○').count();
-    assert!(total_dots >= 50, "should fill header with compressed dots, got {total_dots}: {header}");
+    assert!(
+        total_dots >= 50,
+        "should fill header with compressed dots, got {total_dots}: {header}"
+    );
     assert!(header.contains('●') && header.contains('○'), "{header}");
+}
+
+#[test]
+fn gateway_lane_icons_survive_missing_member_snapshots() {
+    let mut todos = grid_todos();
+    let a = "gateway-swarm:::11111111-1111-4111-8111-111111111111";
+    let b = "gateway-swarm:::22222222-2222-4222-8222-222222222222";
+    todos[0].assigned_to = Some(a.into());
+    todos[1].assigned_to = Some(a.into());
+    todos[3].assigned_to = Some(b.into());
+    let workers = [b, a].map(|id| TodoCardAgent {
+        session_id: id.into(),
+        status: "completed".into(),
+        ..Default::default()
+    });
+    for snapshot in [&workers[..], &workers[..1], &[]] {
+        let rows = render(&todos, snapshot, 120);
+        assert!(rows[1].contains("parser 🦊"), "{rows:?}");
+        assert!(rows[2].contains("ui 🐼"), "{rows:?}");
+        if snapshot.is_empty() {
+            assert_eq!(rows.len(), render(&grid_todos(), &[], 120).len());
+        }
+        assert_fits(&render(&todos, snapshot, 30), 30);
+    }
 }
 
 #[test]
@@ -1103,95 +1146,6 @@ fn live_lane_todos() -> Vec<TodoItem> {
     todos
 }
 
-#[test]
-fn live_worker_dot_spins_and_quiet_worker_turns_amber() {
-    let agents = vec![
-        agent("fox", "running", Some("justrust test"), Some(12)),
-        agent("sheep", "completed", None, Some(300)),
-    ];
-    let rows = render(&live_lane_todos(), &agents, 120);
-    let parser = rows.iter().find(|r| r.contains("parser")).unwrap();
-    assert!(
-        parser.starts_with("  ●") && parser.contains(LIVE_DOT_SENTINEL),
-        "{rows:?}"
-    );
-    assert!(parser.contains("justrust test · 12s"), "{rows:?}");
-    assert!(
-        !rows
-            .iter()
-            .find(|r| r.contains("ui 🐑"))
-            .unwrap()
-            .contains(LIVE_DOT_SENTINEL),
-        "finished lane does not spin: {rows:?}"
-    );
-
-    // The placeholder is swapped for a spinner frame on draw.
-    crate::tui::markdown::set_center_code_blocks(false);
-    let payload = serde_json::json!({
-        "todos": live_lane_todos(), "plan": {}, "goals": [], "agents": agents
-    });
-    let msg = DisplayMessage::todos(payload.to_string());
-    let mut lines = render_pinned_todos_message(&msg, 120, crate::config::DiffDisplayMode::Off);
-    animate_lane_spinners(&mut lines);
-    let text: String = lines
-        .iter()
-        .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
-        .collect();
-    assert!(!text.contains(LIVE_DOT_SENTINEL), "sentinel replaced");
-
-    // Quiet for over two minutes: amber age instead of a plain one.
-    let quiet = vec![agent("fox", "running", Some("justrust test"), Some(200))];
-    let rows = render(&live_lane_todos(), &quiet, 120);
-    assert!(
-        rows.iter().any(|r| r.contains("justrust test · quiet 3m")),
-        "{rows:?}"
-    );
-}
-
-#[test]
-fn roster_groups_working_agents_before_finished_ones() {
-    let agents = vec![
-        agent("fox", "running", Some("x"), Some(3)),
-        agent("sheep", "completed", None, Some(300)),
-    ];
-    let todos = vec![
-        assigned(todo("1", "queued", "pending", None), "fox"),
-        assigned(todo("2", "finished", "completed", None), "sheep"),
-    ];
-    let rows = render(&todos, &agents, 120);
-    let header = &rows[0];
-    let fox = header.find('🦊').unwrap();
-    let done = header.find("· ✓").unwrap();
-    let sheep = header.find('🐑').unwrap();
-    assert!(fox < done && done < sheep, "{header}");
-    // Nobody working: just the done group.
-    let all_done = vec![
-        agent("fox", "completed", None, None),
-        agent("sheep", "completed", None, None),
-    ];
-    let rows = render(&todos, &all_done, 120);
-    assert!(
-        rows[0].contains("✓ 🦊🐑") && !rows[0].contains('·'),
-        "{:?}",
-        rows[0]
-    );
-}
-
-#[test]
-fn failed_lane_blocks_its_phase_and_offers_retry() {
-    let mut todos = grid_todos();
-    todos[5].status = "in_progress".into(); // docs lane still open
-    todos[5].assigned_to = Some("session_crab_1700000000".into());
-    let agents = vec![agent("crab", "failed", Some("build failed"), Some(5))];
-    let rows = render(&todos, &agents, 120);
-    assert!(rows[0].contains("⏸ phase 1 blocked"), "{rows:?}");
-    let docs = rows.iter().find(|r| r.contains("docs")).unwrap();
-    assert!(docs.contains("✗ build failed · swarm retry"), "{rows:?}");
-    // No failure: no blocked marker.
-    let rows = render(&grid_todos(), &[], 120);
-    assert!(!rows[0].contains("blocked"), "{rows:?}");
-}
-
 #[path = "ui_todo_worker_heading_tests.rs"]
 mod worker_headings;
 
@@ -1200,3 +1154,6 @@ mod lane_display;
 
 #[path = "ui_todo_stages_tests_additional_tests.rs"]
 mod additional_self_owned_todos_have_amber_pips_and_you_badges;
+
+#[path = "ui_todo_lane_status_tests.rs"]
+mod lane_status;

@@ -14,16 +14,29 @@ mod pipeline_tests;
 #[path = "wire_payload_tests.rs"]
 mod tests;
 
+const MAX_ATTACHMENTS: usize = 4;
+const MAX_ATTACHMENT_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_VIDEO_BASE64: usize = MAX_ATTACHMENT_BYTES.div_ceil(3) * 4;
+
 /// Convert stored messages into the mobile wire format. One stored message
 /// becomes at most one wire message; `seq` is the stored index so uploads are
 /// stable and idempotent.
 pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
-    session
-        .messages
+    wire_range(
+        &session.messages[start.min(session.messages.len())..],
+        start,
+    )
+    .collect()
+}
+
+pub(super) fn wire_range(
+    messages: &[crate::session::StoredMessage],
+    offset: usize,
+) -> impl Iterator<Item = WireMessage> + '_ {
+    messages
         .iter()
         .enumerate()
-        .skip(start)
-        .filter_map(|(seq, message)| {
+        .filter_map(move |(index, message)| {
             // Match desktop history visibility, including images accompanying
             // model-only generated-image visual context reminders.
             if message
@@ -37,15 +50,17 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
             {
                 return None;
             }
-            let mut images = attached_images(&message.content);
+            let mut images = indexed_thumbnails(&message.content);
             let mut text = BoundedText::new(MAX_TEXT_CHARS);
             let mut has_parts = false;
             let mut is_tool_result = false;
+            let mut has_video = false;
             for block in &message.content {
-                // Even after the text limit, later tool results change the role.
+                // Roles and attachments still matter after the text limit.
                 if matches!(block, ContentBlock::ToolResult { .. }) {
                     is_tool_result = true;
                 }
+                has_video |= matches!(block, ContentBlock::Video { .. });
                 if text.truncated {
                     continue;
                 }
@@ -64,6 +79,7 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                         has_parts = true;
                         continue;
                     }
+                    ContentBlock::Video { .. } => std::borrow::Cow::Borrowed("[Video]"),
                     ContentBlock::ToolResult { content, .. } => {
                         std::borrow::Cow::Owned(truncate(content, MAX_TOOL_RESULT_CHARS))
                     }
@@ -80,12 +96,11 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
             }
             let role = if is_tool_result {
                 "tool"
-            } else if message.has_context_display_role() {
-                "system"
             } else {
-                match message.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
+                match crate::session::display_role(message) {
+                    "user" | "jarvis_user" => "user",
+                    "assistant" => "assistant",
+                    _ => "system",
                 }
             };
             let structured = structured_tools(&message.content);
@@ -93,36 +108,39 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                 Some((prose, calls, results)) => (Some(prose), calls, results),
                 None => (None, Vec::new(), Vec::new()),
             };
-            if role == "assistant" && images.len() < 4 {
+            if role == "assistant" && images.len() < MAX_ATTACHMENTS {
                 images.extend(
                     generated_images(&text.text)
                         .into_iter()
-                        .take(4 - images.len()),
+                        .take(MAX_ATTACHMENTS - images.len())
+                        .map(|image| (message.content.len(), image)),
                 );
             }
-            Some(WireMessage {
-                seq,
+            let mut wire = WireMessage {
+                seq: offset + index,
                 role,
                 display_text,
                 tool_calls,
                 tool_results,
-                images,
+                images: Vec::new(),
                 text: text.text,
                 created_at: message.timestamp.map(|t| t.to_rfc3339()),
-            })
+            };
+            if has_video && matches!(role, "user" | "assistant" | "tool") {
+                add_videos(&wire, &message.content, &mut images);
+            }
+            wire.images = images.into_iter().map(|(_, image)| image).collect();
+            Some(wire)
         })
-        .collect()
 }
 
-pub(super) fn message_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {
+pub(super) fn message_chunks(messages: &[WireMessage], row_limit: usize) -> Vec<&[WireMessage]> {
     let mut chunks = Vec::new();
     let mut start = 0;
     let mut bytes = 0;
     for (index, message) in messages.iter().enumerate() {
         let size = serialized_byte_len(message).unwrap_or(0);
-        if index > start
-            && (bytes + size > 3 * 1024 * 1024 || index - start >= MAX_MESSAGES_PER_UPLOAD)
-        {
+        if index > start && (bytes + size > 3 * 1024 * 1024 || index - start >= row_limit) {
             chunks.push(&messages[start..index]);
             start = index;
             bytes = 0;
@@ -186,18 +204,26 @@ pub(super) fn generated_images(text: &str) -> Vec<WireImage> {
         if let Some(thumbnail) = image_thumbnail(std::io::BufReader::new(file)) {
             images.push(thumbnail);
         }
-        if images.len() == 4 {
+        if images.len() == MAX_ATTACHMENTS {
             break;
         }
     }
     images
 }
 
+#[cfg(test)]
+pub(super) fn attached_images(blocks: &[ContentBlock]) -> Vec<WireImage> {
+    indexed_thumbnails(blocks)
+        .into_iter()
+        .map(|(_, image)| image)
+        .collect()
+}
+
 // ToolOutput images are persisted as Image blocks following their ToolResult,
 // exactly like user attachments. Never resolve attachment data as a local path.
-pub(super) fn attached_images(blocks: &[ContentBlock]) -> Vec<WireImage> {
+fn indexed_thumbnails(blocks: &[ContentBlock]) -> Vec<(usize, WireImage)> {
     let mut images = Vec::new();
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         let ContentBlock::Image { media_type, data } = block else {
             continue;
         };
@@ -209,13 +235,68 @@ pub(super) fn attached_images(blocks: &[ContentBlock]) -> Vec<WireImage> {
             continue;
         }
         if let Some(image) = thumbnail_cache::attachment_thumbnail(data) {
-            images.push(image);
-            if images.len() == 4 {
+            images.push((index, image));
+            if images.len() == MAX_ATTACHMENTS {
                 break;
             }
         }
     }
     images
+}
+
+// Existing inline and generated thumbnails take priority. Insert clips in block
+// order only if they fit intact. The text retains [Video] even on older clients.
+fn add_videos(wire: &WireMessage, blocks: &[ContentBlock], images: &mut Vec<(usize, WireImage)>) {
+    // Count escaped text and structured tools once, not the base64 blobs.
+    // Reserve room for four attachment envelopes and the API's default fields
+    // (empty tool arrays, null display text and a normalized timestamp).
+    let Ok(message_bytes) = serialized_byte_len(wire) else {
+        return;
+    };
+    let mut encoded = (1800 * 1024_usize - 512).saturating_sub(message_bytes);
+    let mut decoded = MAX_ATTACHMENT_BYTES;
+    images.retain(|(_, thumbnail)| {
+        // Our JPEG encoder always emits standard padded base64. Count the
+        // original bytes without decoding or allocating a second thumbnail.
+        let data = &thumbnail.data;
+        if data.len() > encoded {
+            return false;
+        }
+        encoded -= data.len();
+        let padding = data.ends_with('=') as usize + data.ends_with("==") as usize;
+        decoded -= data.len() / 4 * 3 - padding;
+        true
+    });
+    for (index, block) in blocks.iter().enumerate() {
+        if images.len() == MAX_ATTACHMENTS {
+            break;
+        }
+        let ContentBlock::Video { media_type, data } = block else {
+            continue;
+        };
+        let mime = match media_type.as_str() {
+            "video/mp4" | "video/webm" | "video/quicktime" => media_type.as_str(),
+            "video/mov" => "video/quicktime",
+            _ => continue,
+        };
+        if data.len() > encoded || data.len() > decoded.div_ceil(3) * 4 {
+            continue;
+        }
+        let Ok(size) = crate::message::video::decode(mime, data).map(|bytes| bytes.len()) else {
+            continue;
+        };
+        if size > decoded {
+            continue;
+        }
+        decoded -= size;
+        encoded -= data.len();
+        let position = images.partition_point(|(i, _)| *i < index);
+        let video = WireImage {
+            media_type: mime.into(),
+            data: data.clone(),
+        };
+        images.insert(position, (index, video));
+    }
 }
 
 pub(super) fn image_thumbnail(reader: impl std::io::BufRead + std::io::Seek) -> Option<WireImage> {
@@ -247,7 +328,7 @@ pub(super) fn image_thumbnail(reader: impl std::io::BufRead + std::io::Seek) -> 
             crate::logging::debug(&format!("Cannot encode mobile thumbnail: {error}"));
             return None;
         }
-        if bytes.len() <= 256 * 1024 {
+        if bytes.len() <= MAX_ATTACHMENT_BYTES / MAX_ATTACHMENTS {
             return Some(WireImage {
                 media_type: "image/jpeg".into(),
                 data: base64::engine::general_purpose::STANDARD.encode(bytes),

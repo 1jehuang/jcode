@@ -15,8 +15,7 @@ use jcode_codemode::{Host, Limits, ToolInfo};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Tools never reachable from inside a script: itself (no recursion) and
@@ -27,6 +26,7 @@ const EXCLUDED: &[&str] = &["codemode", "batch"];
 const MAX_REPORT_CHARS: usize = 60_000;
 
 const DESCRIPTION: &str = "Run sandboxed JavaScript to chain, filter, or parallelize tool calls, including MCP. Supply an async function body using await/return; only returned values and console.log reach the conversation.\n\
+For large or repeated searches, filter tools.agentgrep results here and return only relevant paths, line numbers, and matching lines.\n\
 tools.<name>(args) or callTool(name, args) takes normal tool arguments; JSON output becomes objects, and failures throw. Use Promise.all for independent calls.\n\
 listTools(filter?) and describeTool(name) give names and schemas. store(key, value), load(key), storedKeys() persist JSON for the session.\n\
 No direct filesystem, network, timers, or modules. Limits: 64 MB heap, 300 s, 2000 tool calls.";
@@ -50,20 +50,46 @@ struct CodemodeInput {
 struct RegistryHost {
     registry: Registry,
     ctx: ToolContext,
-    counter: AtomicUsize,
+    dispatch: Arc<Mutex<Dispatch>>,
+}
+
+#[derive(Default)]
+struct Dispatch {
+    started: usize,
+    completed: usize,
+    stopped: bool,
 }
 
 impl Host for RegistryHost {
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'static, Result<Value, String>> {
-        let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
         let registry = self.registry.clone();
-        let sub_ctx = self.ctx.for_subcall(format!("codemode-{n}-{name}"));
+        let ctx = self.ctx.clone();
+        let dispatch = self.dispatch.clone();
         Box::pin(async move {
             let args = match args {
                 Value::Object(map) => Value::Object(map),
                 other => return Err(format!("arguments must be an object, got {other}")),
             };
-            match registry.execute(&name, args, sub_ctx).await {
+            super::env::check_subcall(&ctx.session_id, &name, &args)
+                .map_err(|error| error.to_string())?;
+            let n = {
+                let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
+                if state.stopped {
+                    return Err("Script stopped after losing a tool receipt".into());
+                }
+                state.started += 1;
+                state.started
+            };
+            let sub_ctx = ctx.for_subcall(format!("codemode-{n}-{name}"));
+            let result = registry.execute(&name, args, sub_ctx).await;
+            {
+                let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
+                state.completed += 1;
+                state.stopped |= result
+                    .as_ref()
+                    .is_err_and(|err| err.is::<super::remote_exec::UnknownToolOutcome>());
+            }
+            match result {
                 Ok(output) => Ok(jcode_codemode::decode_tool_output(&output.output)),
                 Err(err) => Err(crate::util::format_error_chain(&err)),
             }
@@ -224,14 +250,23 @@ impl Tool for CodemodeTool {
         let host = Arc::new(RegistryHost {
             registry,
             ctx: ctx.clone(),
-            counter: AtomicUsize::new(0),
+            dispatch: Default::default(),
         });
         let store = load_store(&ctx.session_id);
         let limits = Limits {
             timeout: Duration::from_secs(300),
             ..Limits::default()
         };
-        let out = jcode_codemode::run(params.code, host, tools, store, limits).await;
+        let out = jcode_codemode::run(params.code, host.clone(), tools, store, limits).await;
+        // A catch cannot erase a lost receipt. Even after draining sibling
+        // calls, timeouts and task failures can leave outcomes missing. Close
+        // admission under the same lock so a late task cannot start afterward.
+        let uncertain = {
+            let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());
+            let uncertain = state.stopped || state.started != state.completed;
+            state.stopped = true;
+            uncertain
+        };
         save_store(&ctx.session_id, &out.store);
 
         crate::logging::info(&format!(
@@ -242,6 +277,11 @@ impl Tool for CodemodeTool {
             out.error.as_deref().unwrap_or("none")
         ));
 
+        if uncertain {
+            return Err(super::remote_exec::UnknownToolOutcome::new(
+                "Script lost a tool receipt. Earlier subcalls may have completed. Do not rerun the script."
+            ).into());
+        }
         let report = render_report(&out);
         if out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {
             // Nothing happened: surface as a tool error so the model retries.

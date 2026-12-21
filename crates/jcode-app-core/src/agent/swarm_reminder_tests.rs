@@ -128,6 +128,71 @@ async fn swarm_effort_appends_reminder_to_user_message() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn swarm_parallelism_reminder_waits_for_five_minutes_and_a_spare_lane() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut agent = Agent::new(Arc::new(EffortProvider { effort: None }), Registry::empty());
+    let tools = [ToolDefinition::new("swarm", "test", serde_json::json!({}))];
+    let count = Arc::new(AtomicUsize::new(0));
+    let lease = agent.claim_server_turn().unwrap();
+    let nudge = &lease.swarm_nudge;
+    nudge.watch({
+        let count = count.clone();
+        move || Some(count.load(Ordering::Relaxed))
+    });
+    let silent = |agent: &mut Agent, tools: &[ToolDefinition]| {
+        assert!(matches!(
+            agent.take_post_tool_soft_interrupt(nudge, tools),
+            PostToolInterruptOutcome::NoInterrupt
+        ));
+    };
+    tokio::time::advance(Duration::from_secs(299)).await;
+    silent(&mut agent, &tools);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    silent(&mut agent, &[]);
+    agent.session.parent_id = Some("parent".into());
+    silent(&mut agent, &tools);
+    agent.session.parent_id = None;
+    count.store(2, Ordering::Relaxed);
+    silent(&mut agent, &tools);
+    count.store(1, Ordering::Relaxed);
+    assert!(matches!(
+        agent.take_post_tool_soft_interrupt(nudge, &tools),
+        PostToolInterruptOutcome::SoftInterrupt { .. }
+    ));
+    tokio::time::advance(Duration::from_secs(300)).await;
+    silent(&mut agent, &tools);
+    drop(lease);
+    let fresh = agent.claim_server_turn().unwrap();
+    fresh.swarm_nudge.watch(|| Some(0));
+    assert!(matches!(
+        agent.take_post_tool_soft_interrupt(&fresh.swarm_nudge, &tools),
+        PostToolInterruptOutcome::NoInterrupt
+    ));
+    tokio::time::advance(Duration::from_secs(300)).await;
+    agent.request_graceful_shutdown();
+    agent.maybe_queue_swarm_nudge(&fresh.swarm_nudge, &tools);
+    assert!(!agent.has_soft_interrupts());
+}
+
+#[tokio::test]
+async fn swarm_parallelism_reminder_relay_preserves_system_role() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut agent = Agent::new(Arc::new(EffortProvider { effort: None }), Registry::empty());
+    let text = crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE;
+    for (ids, role) in [(vec![], Some("system")), (vec!["user".into()], None)] {
+        let event = agent.record_relayed_soft_interrupt(text.into(), None, ids, vec![]);
+        assert!(
+            matches!(event, ServerEvent::SoftInterruptInjected {display_role, ..} if display_role.as_deref() == role)
+        );
+        assert_eq!(
+            agent.messages().last().unwrap().display_role,
+            role.map(|_| StoredDisplayRole::System)
+        );
+    }
+}
+
 #[tokio::test]
 async fn non_swarm_effort_leaves_user_message_unchanged() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();

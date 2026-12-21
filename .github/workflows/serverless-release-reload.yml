@@ -13,18 +13,19 @@ on:
 jobs:
   reload-runtime:
     runs-on: ubuntu-latest
-    if: ${{ secrets.JCODE_SERVERLESS_ADMIN_TOKEN != '' }}
+    env:
+      ADMIN_TOKEN: ${{ secrets.JCODE_SERVERLESS_ADMIN_TOKEN }}
     steps:
       - name: Trigger event-driven serverless runtime reload
+        if: ${{ env.ADMIN_TOKEN != '' }}
         env:
           GATEWAY_URL: ${{ vars.JCODE_SERVERLESS_GATEWAY_URL || 'https://18.234.83.103' }}
-          ADMIN_TOKEN: ${{ secrets.JCODE_SERVERLESS_ADMIN_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag || 'latest' }}
         run: |
           set -euo pipefail
           curl -skfS -X POST \
             -H "X-Jcode-Admin-Token: ${ADMIN_TOKEN}" \
             -H "Content-Type: application/json" \
-            -d "{\"release_tag\":\"${RELEASE_TAG}\"}" \
+            -d "$(jq -nc --arg tag "$RELEASE_TAG" '{release_tag: $tag}')" \
             "${GATEWAY_URL}/v1/admin/reload"
           echo ""

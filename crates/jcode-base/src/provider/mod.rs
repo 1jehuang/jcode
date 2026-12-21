@@ -18,7 +18,7 @@ pub mod external;
 mod failover;
 mod fingerprint;
 pub mod gemini;
-mod image_clamp;
+pub(crate) mod image_clamp;
 pub mod jcode;
 pub mod models;
 mod multi_provider;
@@ -41,7 +41,7 @@ use account_failover::{
     account_usage_probe, active_account_label_for_provider, maybe_annotate_limit_summary,
     same_provider_account_failover_enabled,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 #[cfg(test)]
 use jcode_provider_core::FailoverDecision;
@@ -65,11 +65,11 @@ pub use jcode_provider_core::{
     JCODE_USER_AGENT, ModelCapabilities, ModelCatalogRefreshSummary, ModelRoute,
     ModelRouteApiMethod, NativeCompactionResult, NativeToolResult, NativeToolResultSender,
     PremiumMode, Provider, RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence,
-    RouteCostSource, RouteSelection, RuntimeKey, dedupe_model_routes,
+    RouteCostSource, RouteSelection, RuntimeKey, SimpleCompletionUsage, dedupe_model_routes,
     explicit_model_provider_prefix, fresh_transport_client, grok_build_model_spec,
     inferred_reasoning_efforts, model_name_for_provider, normalize_copilot_model_name,
-    oauth_account_label, provider_from_model_key, shared_http_client,
-    summarize_model_catalog_refresh,
+    oauth_account_label, provider_from_model_key, reasoning::default_reasoning_effort,
+    shared_http_client, summarize_model_catalog_refresh,
 };
 pub use jcode_provider_core::{
     FallbackPickOptions, error_looks_like_credential_failure, model_route_provider_labels_match,
@@ -128,7 +128,7 @@ fn promote_bedrock_placeholder_default(bedrock: &bedrock::BedrockProvider) {
 /// Build a Bedrock provider whose default is already the newest flagship in its
 /// cached catalog, instead of the stale placeholder.
 pub(crate) fn new_bedrock_provider() -> bedrock::BedrockProvider {
-    let provider = bedrock::BedrockProvider::new();
+    let provider = bedrock::metered_provider();
     promote_bedrock_placeholder_default(&provider);
     provider
 }
@@ -229,8 +229,8 @@ pub use self::models::{
     fetch_openai_context_limits, fetch_openai_model_catalog,
     finish_anthropic_model_catalog_refresh_for_scope, finish_openai_model_catalog_refresh,
     format_account_model_availability_detail, get_best_available_openai_model,
-    is_model_available_for_account, known_anthropic_model_ids, known_anthropic_model_ids_for_scope,
-    known_openai_model_ids, model_availability_for_account,
+    is_model_available_for_account, is_transient_model_access_message, known_anthropic_model_ids,
+    known_anthropic_model_ids_for_scope, known_openai_model_ids, model_availability_for_account,
     model_unavailability_detail_for_account, note_openai_model_catalog_refresh_attempt,
     openai_platform_api_key_configured, persist_anthropic_model_catalog,
     persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
@@ -413,14 +413,18 @@ impl MultiProvider {
         tools: &[ToolDefinition],
         mode: CompletionMode<'_>,
     ) -> Option<ProviderFailoverPrompt> {
-        if !crate::config::Config::load()
-            .provider
-            .auto_reset_only_when_no_routes
-        {
+        let config = crate::config::Config::load().provider;
+        if config.auto_reset_before_priority.is_none() && !config.auto_reset_only_when_no_routes {
             return None;
         }
         let (chars, tokens) = Self::estimate_request_input(messages, tools, mode);
-        self.cross_provider_pool_prompt(provider, provider, reason.to_owned(), chars, tokens)
+        self.pool_prompt_before_priority(
+            provider,
+            reason.to_owned(),
+            chars,
+            tokens,
+            config.auto_reset_before_priority,
+        )
     }
 
     /// Retry only before the stream is accepted, never replay partial output.
@@ -489,6 +493,8 @@ impl MultiProvider {
         // Provider capabilities are authoritative at this request chokepoint.
         // Keep images in persisted history, but replace them in the ephemeral
         // request snapshot when the selected model/provider is text-only (#755).
+        let video_messages = crate::message::video::for_provider(messages, self)?;
+        let messages = video_messages.as_ref();
         let filtered_messages =
             image_clamp::filter_unsupported_outbound_images(messages, self.supports_image_input());
         let messages: &[Message] = filtered_messages.as_deref().unwrap_or(messages);
@@ -529,7 +535,7 @@ impl MultiProvider {
             if !exists {
                 anyhow::bail!(
                     "Saved account '{}' no longer exists. Select an account with /model.",
-                    bound_label
+                    crate::auth::account_store::provider_account_name(key, &bound_label)
                 );
             }
             if let Some(reason) =
@@ -537,7 +543,7 @@ impl MultiProvider {
                     .or_else(|| {
                         account_failover::multi_account_provider_kind(active)
                             .filter(|kind| {
-                                crate::usage::account_known_exhausted(*kind, &bound_label)
+                                crate::usage::request_account_exhausted(*kind, &bound_label)
                             })
                             .map(|_| "OAuth usage exhausted".to_string())
                     })
@@ -557,7 +563,7 @@ impl MultiProvider {
                 anyhow::bail!(
                     "{} ({}) is unavailable: {}",
                     Self::provider_label(active),
-                    bound_label,
+                    crate::auth::account_store::provider_account_name(key, &bound_label),
                     reason
                 );
             }
@@ -605,6 +611,7 @@ impl MultiProvider {
         let sequence = Self::fallback_sequence(active);
         let mut notes: Vec<String> = Vec::new();
         let mut failover_reason: Option<String> = None;
+        let mut active_runtime_missing = false;
         let (estimated_input_chars, estimated_input_tokens) =
             Self::estimate_request_input(messages, tools, mode);
 
@@ -637,15 +644,14 @@ impl MultiProvider {
             }
 
             if !self.provider_is_configured(candidate) {
-                let note = format!("{}: not configured", label);
-                if candidate == active {
-                    crate::logging::warn(&format!(
-                        "Failover{}: skipping active provider {} (not configured)",
-                        mode.log_suffix(),
-                        label
-                    ));
-                }
-                notes.push(note);
+                // Only the reconciled slot check establishes a missing runtime.
+                // Keep looking for an approved route before suggesting login.
+                active_runtime_missing = true;
+                crate::logging::warn(&format!(
+                    "Failover{}: skipping active provider {} (not configured)",
+                    mode.log_suffix(),
+                    label
+                ));
                 continue;
             }
 
@@ -756,6 +762,9 @@ impl MultiProvider {
             }
         }
 
+        if active_runtime_missing {
+            return Err(Self::missing_provider_error());
+        }
         Err(self.no_provider_available_error(&notes))
     }
 
@@ -822,7 +831,7 @@ impl MultiProvider {
                     .active_openrouter_execution_provider()
                     .map(|execution| execution.runtime_display_name())
                     .unwrap_or_else(|| "OpenRouter".to_string());
-                let runtime = std::env::var("JCODE_RUNTIME_PROVIDER").ok();
+                let runtime = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok();
                 crate::provider_activity::source_key_for_provider_label(&label, runtime.as_deref())
             }
             other => Self::provider_key(other).to_string(),
@@ -1055,7 +1064,7 @@ impl MultiProvider {
 
         match provider {
             ActiveProvider::Claude => {
-                let switching_from_named_anthropic = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+                let switching_from_named_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                     .ok()
                     .and_then(|name| crate::config::config().providers.get(&name))
                     .is_some_and(|profile| {
@@ -1429,7 +1438,7 @@ impl MultiProvider {
 
         let already_has_antigravity = self.antigravity_provider().is_some();
         if !already_has_antigravity
-            && crate::auth::antigravity::load_tokens().is_ok()
+            && crate::auth::antigravity::official_cli_available()
             && let Some(antigravity) =
                 external::instantiate_expected_external_provider(external::ANTIGRAVITY_RUNTIME)
         {
@@ -1692,6 +1701,21 @@ impl Default for MultiProvider {
 
 #[async_trait]
 impl Provider for MultiProvider {
+    fn set_working_dir(&self, dir: &std::path::Path) {
+        if self.active_provider() == ActiveProvider::Antigravity
+            && let Some(provider) = self.antigravity_provider()
+        {
+            provider.set_working_dir(dir);
+        }
+    }
+
+    fn owns_agent_loop(&self) -> bool {
+        self.active_provider() == ActiveProvider::Antigravity
+            && self
+                .antigravity_provider()
+                .is_some_and(|provider| provider.owns_agent_loop())
+    }
+
     fn set_session_id(&self, session_id: &str) {
         *self
             .session_id
@@ -1712,22 +1736,19 @@ impl Provider for MultiProvider {
         ))
     }
     async fn prewarm(&self, tools: &[ToolDefinition], system_static: &str) {
-        let provider = match self.active_provider() {
-            ActiveProvider::Claude => self.anthropic_provider(),
-            ActiveProvider::OpenAI => self.openai_provider(),
-            ActiveProvider::Copilot => self.copilot_provider(),
-            ActiveProvider::Antigravity => self.antigravity_provider(),
-            ActiveProvider::Gemini => self.gemini_provider(),
-            ActiveProvider::Cursor => self.cursor_provider(),
-            ActiveProvider::Bedrock => self
-                .bedrock_provider()
-                .map(|provider| provider as Arc<dyn Provider>),
-            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
-        };
-        if let Some(provider) = provider {
+        if let Some(provider) = self.active_execution_provider() {
             self.bind_provider_session(provider.as_ref());
             provider.prewarm(tools, system_static).await;
         }
+    }
+
+    fn ensure_inference_ready(&self) -> Result<()> {
+        // A deferred-auth slot still displays a default model. Reconcile the
+        // selected runtime just as dispatch does, without choosing a fallback.
+        if !self.provider_is_configured(self.active_provider()) {
+            return Err(Self::missing_provider_error());
+        }
+        Ok(())
     }
 
     async fn complete(
@@ -1737,6 +1758,15 @@ impl Provider for MultiProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        if self.owns_agent_loop() {
+            let provider = self
+                .antigravity_provider()
+                .context("Antigravity ACP runtime unavailable")?;
+            self.bind_provider_session(provider.as_ref());
+            return provider
+                .complete(messages, &[], "", resume_session_id)
+                .await;
+        }
         self.complete_with_failover(
             messages,
             tools,
@@ -1755,6 +1785,15 @@ impl Provider for MultiProvider {
         system_dynamic: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        if self.owns_agent_loop() {
+            let provider = self
+                .antigravity_provider()
+                .context("Antigravity ACP runtime unavailable")?;
+            self.bind_provider_session(provider.as_ref());
+            return provider
+                .complete(messages, &[], "", resume_session_id)
+                .await;
+        }
         self.complete_with_failover(
             messages,
             tools,
@@ -1932,17 +1971,8 @@ impl Provider for MultiProvider {
     }
 
     fn active_oauth_account_email(&self) -> Option<String> {
-        let runtime = match self.active_provider() {
-            ActiveProvider::Claude => self.anthropic_provider(),
-            ActiveProvider::OpenAI => self.openai_provider(),
-            ActiveProvider::Copilot => self.copilot_provider(),
-            ActiveProvider::Antigravity => self.antigravity_provider(),
-            ActiveProvider::Gemini => self.gemini_provider(),
-            ActiveProvider::Cursor => self.cursor_provider(),
-            ActiveProvider::Bedrock => self.bedrock_provider().map(|p| p as Arc<dyn Provider>),
-            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
-        }?;
-        runtime.active_oauth_account_email()
+        self.active_execution_provider()?
+            .active_oauth_account_email()
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
@@ -1988,41 +2018,14 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn supports_video_input(&self) -> bool {
+        self.active_execution_provider()
+            .is_some_and(|p| p.supports_video_input())
+    }
+
     fn supports_image_input(&self) -> bool {
-        match self.active_provider() {
-            ActiveProvider::Claude => self
-                .anthropic_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::OpenAI => self
-                .openai_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Copilot => self
-                .copilot_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Antigravity => self
-                .antigravity_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Gemini => self
-                .gemini_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Cursor => self
-                .cursor_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Bedrock => self
-                .bedrock_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::OpenRouter => self
-                .active_openrouter_execution_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-        }
+        self.active_execution_provider()
+            .is_some_and(|p| p.supports_image_input())
     }
 
     fn supports_deferred_tools(&self) -> bool {
@@ -2229,6 +2232,33 @@ impl Provider for MultiProvider {
         // so this orchestrator and every single-runtime provider agree on the
         // spec string. set_model then dispatches it to the right sub-provider.
         self.set_model(&selection.routed_model_spec())
+    }
+
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        if selection.runtime_key != RuntimeKey::Copilot {
+            return self.set_route_selection(selection);
+        }
+        self.reconcile_auth_if_provider_missing(ActiveProvider::Copilot);
+        self.copilot_provider()
+            .context("GitHub Copilot is not available. Run `/login copilot`.")?
+            .set_onboarding_route(selection)?;
+        self.set_active_provider(ActiveProvider::Copilot);
+        Ok(())
+    }
+
+    fn automatic_model_fallback(&self) -> bool {
+        self.active_provider() == ActiveProvider::Copilot
+            && self
+                .copilot_provider()
+                .is_some_and(|p| p.automatic_model_fallback())
+    }
+
+    fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+        if self.active_provider() == ActiveProvider::Copilot
+            && let Some(p) = self.copilot_provider()
+        {
+            p.set_automatic_model_fallback_for(model, method);
+        }
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -2817,11 +2847,7 @@ impl Provider for MultiProvider {
             None
         };
         mark("openai", &mut laps);
-        let copilot_api = self
-            .copilot_api
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let copilot_api = self.copilot_provider().map(|p| p.fork());
         let antigravity_provider = self
             .antigravity
             .read()
@@ -2888,8 +2914,12 @@ impl Provider for MultiProvider {
         provider.spawn_openai_catalog_refresh_if_needed();
         let catalog_ms = catalog_start.elapsed().as_millis();
         let set_model_start = std::time::Instant::now();
-        let switch_request = self.fork_model_switch_request(active, &current_model);
-        let _ = provider.set_model(&switch_request);
+        // Copilot's fork already copied its pin or automatic selection. Replaying
+        // its current model would turn a temporary offline default into a pin.
+        if active != ActiveProvider::Copilot {
+            let switch_request = self.fork_model_switch_request(active, &current_model);
+            let _ = provider.set_model(&switch_request);
+        }
         crate::logging::info(&format!(
             "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, set_model={}ms, total={}ms",
             runtimes_ms,
@@ -2918,7 +2948,7 @@ impl Provider for MultiProvider {
 
         // An explicit CLI initial provider/model remains the starting selection
         // for new sessions, while each session can switch freely afterward.
-        if self.initial_provider.is_some() {
+        if self.initial_provider.is_some() && !self.automatic_model_fallback() {
             let active = self.active_provider();
             let current_model = self.model();
             let switch_request = self.fork_model_switch_request(active, &current_model);
@@ -2968,56 +2998,10 @@ impl Provider for MultiProvider {
     }
 }
 
-/// Get the prompt cache TTL in seconds for a given provider name.
-/// Returns None if the provider doesn't support prompt caching or TTL is unknown.
-pub fn cache_ttl_for_provider(provider: &str) -> Option<u64> {
-    cache_ttl_for_provider_model(provider, None)
-}
-
-/// Whether a reported cache lifetime is an estimate rather than a hard expiry.
-/// OpenAI documents typical, maximum, or minimum lifetimes depending on model.
-/// The generic OpenRouter/subscription/Gemini values are also only heuristics.
-pub fn cache_ttl_is_estimate(provider: &str) -> bool {
-    jcode_provider_core::AuthRoute::parse(provider)
-        .is_some_and(|route| route.provider == jcode_provider_core::DualAuthProvider::OpenAI)
-        || matches!(
-            provider.trim().to_ascii_lowercase().as_str(),
-            "openrouter" | "jcode subscription" | "gemini"
-        )
-}
-
-/// Get the prompt cache TTL in seconds for a given provider/model pair.
-///
-/// This is a cache-retention estimate, not a guaranteed expiry or cache hit.
-/// It depends on the auth route, model and configured request retention.
-pub fn cache_ttl_for_provider_model(provider: &str, model: Option<&str>) -> Option<u64> {
-    if let Some(route) = jcode_provider_core::AuthRoute::parse(provider)
-        && route.provider == jcode_provider_core::DualAuthProvider::OpenAI
-    {
-        // Codex OAuth omits API retention controls. A generic runtime name does
-        // not identify the credential mode, so don't claim an API-only lifetime.
-        return (route.mode == jcode_provider_core::AuthMode::ApiKey).then(|| {
-            openai::prompt_cache_ttl_for_model(
-                model,
-                openai::prompt_cache_retention_from_env().as_deref(),
-            )
-        });
-    }
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "anthropic" | "claude" => Some(if anthropic::is_cache_ttl_1h() {
-            60 * 60
-        } else {
-            300
-        }),
-        "openrouter" => Some(300),
-        "jcode subscription" => Some(300),
-        "gemini" => Some(300),
-        "copilot" => None,
-        "cursor" => None,
-        "antigravity" => None,
-        _ => None,
-    }
-}
+mod cache_retention;
+pub use cache_retention::{
+    cache_ttl_for_provider, cache_ttl_for_provider_model, cache_ttl_is_estimate,
+};
 
 #[cfg(test)]
 mod tests;
@@ -3082,7 +3066,7 @@ mod bedrock_placeholder_default_tests {
             "AWS_REGION",
             "AWS_DEFAULT_REGION",
         ];
-        let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
+        let saved: Vec<_> = keys.iter().map(|k| (*k, jcode_env::var_os(k))).collect();
         for key in &keys[1..] {
             crate::env::remove_var(key);
         }

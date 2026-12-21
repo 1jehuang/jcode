@@ -143,10 +143,7 @@ pub(super) fn voice_waveform_line(
                 Style::default().fg(rgb(70, 70, 80)),
             ));
         }
-        let peak = visible
-            .iter()
-            .copied()
-            .fold(VOICE_MIN_PEAK, f32::max);
+        let peak = visible.iter().copied().fold(VOICE_MIN_PEAK, f32::max);
         let mut i = 0;
         if visible.len() % 2 == 1 {
             let h = voice_level_height(visible[0], peak);

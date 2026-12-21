@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn body_wrap_moves_selection_text_without_flattening_or_copying_it() {
+    let text = "wide 界 selection with combining e\u{301} "
+        .repeat(512)
+        .into_boxed_str()
+        .into_string();
+    let ptr = text.as_ptr();
+    let map = WrappedLineMap {
+        raw_line: 0,
+        start_col: 0,
+        end_col: 4,
+    };
+    let prepared = wrap_lines_with_map(
+        vec![Line::raw("wide")],
+        vec![text],
+        &[Some(map)],
+        &[],
+        &[],
+        &[],
+        80,
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(prepared.raw_plain_lines[0].as_ptr(), ptr);
+    assert!(prepared.raw_plain_lines[0].contains("界 selection"));
+    assert_eq!(prepared.wrapped_line_map[0].end_col, 4);
+}
+
+#[test]
 fn header_invalidation_discards_composed_account_quota_frames() {
     let prepared = Arc::new(PreparedChatFrame::from_single(Arc::new(
         empty_prepared_messages(),
@@ -34,7 +63,7 @@ fn header_invalidation_discards_composed_account_quota_frames() {
     *header_prep_cache().lock().unwrap() = Some(HeaderPrepCacheState {
         signature: 42,
         built_at: Instant::now(),
-        prepared: Arc::new(empty_prepared_messages()),
+        prepared: (Arc::new(empty_prepared_messages()), 0),
     });
     invalidate_header_prep_cache();
     assert!(header_prep_cache().lock().unwrap().is_none());
@@ -115,7 +144,18 @@ fn wrapped_row_map_tiles_raw_line_and_skips_repeated_prefix() {
             .unwrap_or_else(|| panic!("case should render a line wider than 40: {case:?}"));
         let raw_width = unicode_width::UnicodeWidthStr::width(ui::line_plain_text(&line).as_str());
 
-        let prepared = wrap_lines_with_map(vec![line], &[], &[], &[], &[], &[], 40, &[], &[], &[]);
+        let prepared = wrap_lines_with_map(
+            vec![line],
+            Vec::new(),
+            &[],
+            &[],
+            &[],
+            &[],
+            40,
+            &[],
+            &[],
+            &[],
+        );
         let maps = prepared.wrapped_line_map.as_ref();
 
         assert!(maps.len() > 1, "case should wrap at width 40: {case:?}");
@@ -144,18 +184,53 @@ fn wrapped_row_map_tiles_raw_line_and_skips_repeated_prefix() {
     }
 }
 
+#[test]
+fn wrapped_plain_line_borrows_simple_rows_and_joins_only_requested_spans() {
+    let mut header = empty_prepared_messages();
+    header.wrapped_lines = vec![Line::default(), Line::from(String::from("header  "))];
+    let mut body = empty_prepared_messages();
+    body.wrapped_lines = vec![Line::from(vec![
+        Span::raw("│ "),
+        Span::styled("界e", Style::default().fg(Color::Red)),
+        Span::raw("\u{301}  "),
+    ])];
+    body.raw_plain_lines = Arc::new(vec!["界e\u{301}  ".to_string()]);
+    let frame = PreparedChatFrame::from_sections(vec![
+        (PreparedSectionKind::Header, Arc::new(header)),
+        (PreparedSectionKind::Body, Arc::new(body)),
+    ]);
+
+    assert_eq!(frame.wrapped_plain_line_count(), 3);
+    assert!(matches!(
+        frame.wrapped_plain_line(0),
+        Some(Cow::Borrowed(""))
+    ));
+    assert!(matches!(
+        frame.wrapped_plain_line(1),
+        Some(Cow::Borrowed("header  "))
+    ));
+    let row = frame.wrapped_plain_line(2).unwrap();
+    assert!(matches!(row, Cow::Owned(_)));
+    assert_eq!(row, "│ 界e\u{301}  ");
+    assert_eq!(frame.raw_plain_line(0), Some("界e\u{301}  "));
+    assert!(frame.wrapped_plain_line(3).is_none());
+}
+
 /// Every wrapped row must copy its visible content, without prefix drift.
 #[test]
 fn wrapped_copy_rows_match_visible_content_at_reported_widths() {
-    fn check(prepared: &PreparedMessages) {
+    fn check(prepared: PreparedMessages) {
+        let prepared = Arc::new(prepared);
+        let frame = PreparedChatFrame::from_single(prepared.clone());
         assert!(prepared.wrapped_lines.len() > 2);
         for (row, map) in prepared.wrapped_line_map.iter().enumerate() {
-            let displayed = &prepared.wrapped_plain_lines[row];
+            let displayed = frame.wrapped_plain_line(row).unwrap();
+            assert_eq!(displayed, ui::line_plain_text(&prepared.wrapped_lines[row]));
             let offset = prepared.wrapped_copy_offsets[row];
             let visible = ui::display_col_slice(
-                displayed,
+                &displayed,
                 offset,
-                unicode_width::UnicodeWidthStr::width(displayed.as_str()),
+                unicode_width::UnicodeWidthStr::width(displayed.as_ref()),
             );
             let copied = ui::display_col_slice(
                 &prepared.raw_plain_lines[map.raw_line],
@@ -174,10 +249,10 @@ fn wrapped_copy_rows_match_visible_content_at_reported_widths() {
                 .into_iter()
                 .find(|line| line.width() > width as usize)
                 .expect("long source line");
-            check(&wrap_lines(vec![line.clone()], &[], &[], &[], width));
-            check(&wrap_lines_with_map(
+            check(wrap_lines(vec![line.clone()], &[], &[], &[], width));
+            check(wrap_lines_with_map(
                 vec![line],
-                &[],
+                Vec::new(),
                 &[],
                 &[],
                 &[],
@@ -205,9 +280,9 @@ fn wrapped_copy_rows_match_visible_content_at_reported_widths() {
             &text,
             ratatui::layout::Alignment::Left,
         );
-        check(&wrap_lines_with_map(
+        check(wrap_lines_with_map(
             lines,
-            &raws,
+            raws,
             &maps,
             &offsets,
             &users,
@@ -235,7 +310,6 @@ fn matching_suffix_len_detects_prepended_history() {
     // Base prepared from the old transcript: boundaries in transcript order.
     let base = PreparedMessages {
         wrapped_lines: Vec::new(),
-        wrapped_plain_lines: Arc::new(Vec::new()),
         wrapped_copy_offsets: Arc::new(Vec::new()),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),
@@ -337,10 +411,6 @@ fn wrapping_a_streaming_reply_in_two_parts_matches_wrapping_it_whole() {
                 );
                 let context = format!("width {width}, prefix_blank {prefix_blank}, split {split}");
                 assert_eq!(joined.wrapped_lines, whole.wrapped_lines, "{context}");
-                assert_eq!(
-                    joined.wrapped_plain_lines, whole.wrapped_plain_lines,
-                    "{context}"
-                );
                 assert_eq!(
                     joined.wrapped_copy_offsets, whole.wrapped_copy_offsets,
                     "{context}"

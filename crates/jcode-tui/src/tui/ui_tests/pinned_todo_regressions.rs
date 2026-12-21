@@ -19,7 +19,7 @@ fn with_pinned_todos_config(f: impl FnOnce()) {
             crate::config::invalidate_config_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -47,7 +47,7 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     use std::time::{Duration, Instant};
 
     const CHILD: &str = "JCODE_TEST_PINNED_CONFIG_LOCK_ORDER_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         for _ in 0..8 {
             let env = crate::storage::lock_test_env();
             let (started_tx, started_rx) = std::sync::mpsc::channel();
@@ -75,8 +75,10 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     );
     // libtest names omit the crate prefix from module_path!().
     let name = name.split_once("::").unwrap().1;
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = jcode_env::command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
+        // A concurrent picker preview may have temporarily disabled pinning.
+        .env_remove("JCODE_PIN_TODOS")
         .env(CHILD, "1")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -212,10 +214,7 @@ fn sync_wait_ratio_renders_below_todos_and_never_wraps() {
         state.pinned_todos_payload = None;
         let (lines, _) = viewport::pinned_todo_band_lines(&state, 100, 24);
         assert_eq!(lines.len(), 1);
-        assert_eq!(
-            lines[0].spans[1].style.fg,
-            Some(Color::Yellow)
-        );
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Yellow));
 
         state.sync_wait_ratio_row.as_mut().unwrap().severity =
             crate::tui::sync_wait_ratio::Severity::High;
@@ -387,8 +386,7 @@ fn pinned_todo_regression_hidden_message_has_zero_length_cache_boundary() {
             assert_eq!(boundary.user_prompt_len, previous.user_prompt_len);
         }
         assert!(
-            !base
-                .wrapped_plain_lines
+            !wrapped_row_texts(&base)
                 .iter()
                 .any(|line| line.contains("Pinned regression task"))
         );
@@ -404,7 +402,8 @@ fn pinned_todo_regression_hidden_message_has_zero_length_cache_boundary() {
         prepare::truncate_prepared_to_boundary(Arc::make_mut(&mut reused), keep);
         let reused = prepare::prepare_body_incremental(&state, 64, reused, keep);
         let full = prepare::prepare_body(&state, 64, false);
-        assert_eq!(reused.wrapped_plain_lines, full.wrapped_plain_lines);
+        let rows = wrapped_row_texts(&reused);
+        assert_eq!(rows, wrapped_row_texts(&full));
         assert_eq!(reused.raw_plain_lines, full.raw_plain_lines);
         assert_eq!(reused.user_prompt_texts, full.user_prompt_texts);
         let boundaries = |body: &PreparedMessages| {
@@ -415,15 +414,11 @@ fn pinned_todo_regression_hidden_message_has_zero_length_cache_boundary() {
         };
         assert_eq!(boundaries(&reused), boundaries(&full));
         assert!(
-            reused
-                .wrapped_plain_lines
-                .iter()
+            rows.iter()
                 .any(|line| line.contains("Preserve the original prompt"))
         );
         assert!(
-            reused
-                .wrapped_plain_lines
-                .iter()
+            rows.iter()
                 .any(|line| line.contains("Visible completed answer"))
         );
     });
@@ -456,6 +451,65 @@ fn tiny_panes_draw_without_a_recovered_panic() {
                     terminal_text(&terminal)
                 );
             }
+        }
+    });
+}
+
+#[test]
+#[ignore = "large pinned-plan frame benchmark, run with --ignored --nocapture"]
+fn benchmark_large_pinned_plan_frames() {
+    with_pinned_todos_config(|| {
+        use std::time::Instant;
+        let todos: Vec<_> = (0..3925).map(|i| {
+            let lane = i * 1663 / 3925;
+            serde_json::json!({
+                "id": format!("todo_{i:09}"),
+                "content": format!("Task {i}: {}", "testing ".repeat(10)),
+                "status": if i < 3903 { "completed" } else { "in_progress" },
+                "priority": "high",
+                "group": format!("Build lane {lane:04}"),
+                "stage": if i < 3865 { 1 } else { 2 },
+                "assigned_to": if lane < 100 { format!("gateway-swarm:::{lane:036}") } else { format!("session_finch_1234567890123_{lane:016}") },
+                "details": "validation ".repeat(70),
+            })
+        }).collect();
+        let mut state = TestState {
+            display_messages: vec![
+                DisplayMessage::user("large pinned plan"),
+                DisplayMessage::assistant("body\n".repeat(1200)),
+            ],
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(102, 55)).unwrap();
+        for revision in 0..3 {
+            let payload = serde_json::json!({"todos": todos, "revision": revision}).to_string();
+            state.pinned_todos_payload = Some(payload);
+            let start = Instant::now();
+            terminal.draw(|frame| draw(frame, &state)).unwrap();
+            let cold = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..10 {
+                terminal.draw(|frame| draw(frame, &state)).unwrap();
+            }
+            let warm = start.elapsed() / 10;
+            let start = Instant::now();
+            for _ in 0..10 {
+                std::hint::black_box(messages::todo_blocker_footer(
+                    state.pinned_todos_payload(),
+                    102,
+                ));
+            }
+            let footer = start.elapsed() / 10;
+            let start = Instant::now();
+            for _ in 0..10 {
+                std::hint::black_box(viewport::pinned_todo_band_lines(&state, 100, 52));
+            }
+            let band = start.elapsed() / 10;
+            eprintln!(
+                "revision {revision} bytes={} cold={cold:?} warm={warm:?} footer={footer:?} band={band:?}",
+                state.pinned_todos_payload().unwrap().len()
+            );
+            assert!(terminal_text(&terminal).contains("more (todo)"));
         }
     });
 }

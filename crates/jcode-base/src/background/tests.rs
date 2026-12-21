@@ -52,7 +52,12 @@ async fn assert_adopted_owner_cancelled(reload: bool) -> Result<()> {
     });
     let info = manager.adopt("agentgrep", "cancel-owner", handle).await;
     if reload {
-        assert_eq!(manager.abort_live_tasks_for_reload().await, 1);
+        assert_eq!(
+            manager
+                .abort_live_tasks_for_reload_with_grace(Duration::ZERO)
+                .await,
+            1
+        );
     } else {
         assert!(manager.cancel(&info.task_id).await?);
     }
@@ -82,7 +87,10 @@ async fn cancel_publishes_background_task_completed_event() -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        assert!(!remaining.is_zero(), "timed out waiting for BackgroundTaskCompleted");
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for BackgroundTaskCompleted"
+        );
         match tokio::time::timeout(remaining, rx.recv()).await {
             Ok(Ok(BusEvent::BackgroundTaskCompleted(ev))) if ev.task_id == info.task_id => {
                 assert_eq!(ev.status, BackgroundTaskStatus::Failed);
@@ -133,6 +141,36 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
         manager.output(&info.task_id).await.as_deref(),
         Some("complete output\n")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn adopted_task_completion_preserves_open_status_snapshot() -> Result<()> {
+    const OUTPUT: &str = "first line\nlast line\n";
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(async move {
+        finish_rx.await?;
+        Ok(jcode_tool_types::ToolOutput::new(OUTPUT))
+    });
+    let info = manager.adopt("bash", "status-snapshot", handle).await;
+
+    // Pause a reader between open and read so an in-place rewrite always fails this test.
+    let reader = std::fs::File::open(&info.status_file)?;
+    let original = std::fs::read_to_string(&info.status_file)?;
+    assert_eq!(
+        serde_json::from_str::<TaskStatusFile>(&original)?.status,
+        BackgroundTaskStatus::Running
+    );
+    finish_tx.send(()).unwrap();
+    let finished = manager
+        .wait(&info.task_id, Duration::from_secs(5), false)
+        .await
+        .expect("adopted task should exist");
+    assert_eq!(finished.task.status, BackgroundTaskStatus::Completed);
+    assert_eq!(std::fs::read_to_string(&info.output_file)?, OUTPUT);
+    assert_eq!(std::io::read_to_string(reader)?, original);
     Ok(())
 }
 
@@ -727,7 +765,7 @@ async fn reconcile_marks_orphan_from_dead_process_failed() -> Result<()> {
 
     // A child process that has already exited and been reaped gives us a PID
     // that is provably not running.
-    let mut child = std::process::Command::new("true")
+    let mut child = jcode_env::command("true")
         .spawn()
         .map_err(|err| anyhow!("spawn child: {err}"))?;
     let dead_pid = child.id();
@@ -1068,5 +1106,75 @@ async fn sweep_counts_tasks_and_skips_settled_files() -> Result<()> {
     std::fs::remove_file(&info.status_file)?;
     assert_eq!(manager.sweep().await, 0);
     assert!(manager.settled.lock().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_grace_lets_short_tasks_finish_and_redelivers_completion() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+
+    let info = manager
+        .spawn_with_notify(
+            "codemode",
+            None,
+            "session-reload-grace",
+            true,
+            true,
+            |_output_path| async move {
+                sleep(Duration::from_millis(200)).await;
+                Ok(TaskResult::completed(Some(0)))
+            },
+        )
+        .await;
+
+    let aborted = manager
+        .abort_live_tasks_for_reload_with_grace(Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        aborted, 0,
+        "a task finishing within the grace window is not aborted"
+    );
+
+    let status = manager
+        .status(&info.task_id)
+        .await
+        .ok_or_else(|| anyhow!("status should exist"))?;
+    assert_eq!(status.status, BackgroundTaskStatus::Completed);
+
+    let pending = manager
+        .take_reload_pending_completions("session-reload-grace")
+        .await;
+    assert_eq!(pending.len(), 1, "completion must survive the reload");
+    assert_eq!(pending[0].task_id, info.task_id);
+    assert_eq!(pending[0].status, BackgroundTaskStatus::Completed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_grace_does_not_wait_for_selfdev_tasks() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    manager
+        .spawn_with_notify(
+            "selfdev-build",
+            None,
+            "session-reload-selfdev",
+            false,
+            false,
+            |_output_path| async move {
+                sleep(Duration::from_secs(60)).await;
+                Ok(TaskResult::completed(Some(0)))
+            },
+        )
+        .await;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        manager
+            .abort_live_tasks_for_reload_with_grace(Duration::from_secs(30))
+            .await,
+        1
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
     Ok(())
 }

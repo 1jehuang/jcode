@@ -3,6 +3,69 @@
 use super::*;
 
 impl RemoteConnection {
+    /// A runtime directory can contain many daemons. A reload marker only
+    /// applies to this connection when it belongs to the actual socket peer.
+    pub(crate) fn local_peer_pid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            let peer = match self.reader.get_ref().as_ref().peer_cred() {
+                Ok(peer) => peer,
+                Err(err) => {
+                    crate::logging::warn(&format!("Cannot identify local daemon peer: {err}"));
+                    return None;
+                }
+            };
+            let pid = peer.pid()?;
+            match u32::try_from(pid) {
+                Ok(pid) if pid != 0 => Some(pid),
+                _ => {
+                    crate::logging::warn(&format!("Invalid local daemon peer PID: {pid}"));
+                    None
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
+    /// Split off the next complete newline-delimited line (without the trailing
+    /// `\n`) from the persistent read buffer, leaving any partial remainder in
+    /// place for the next read.
+    pub(super) fn take_buffered_line(&mut self) -> Option<Vec<u8>> {
+        // Only inspect bytes appended since the previous unsuccessful scan.
+        // Without this cursor, a 27 MB History line delivered in 8 KB chunks
+        // causes roughly 45 GB of redundant memory scanning.
+        let scan_start = self.read_buffer_scan_start.min(self.read_buffer.len());
+        let unscanned = &self.read_buffer[scan_start..];
+        let relative_newline = unscanned.iter().position(|&b| b == b'\n');
+        #[cfg(test)]
+        {
+            self.protocol_bytes_scanned += relative_newline.map_or(unscanned.len(), |i| i + 1);
+        }
+        let Some(relative_newline) = relative_newline else {
+            self.read_buffer_scan_start = self.read_buffer.len();
+            return None;
+        };
+        let newline = scan_start + relative_newline;
+        let mut line: Vec<u8> = self.read_buffer.drain(..=newline).collect();
+        line.pop(); // drop trailing '\n'
+        // `position` stopped at the first newline, so none of the remaining
+        // bytes have been inspected yet.
+        self.read_buffer_scan_start = 0;
+        // A single oversized line (e.g. a multi-megabyte `History` event)
+        // permanently grows this persistent buffer. Once the line has been
+        // split off, release the excess so each connection returns to a small
+        // steady-state footprint. The mostly-unused check (len < cap/4) plus
+        // the retain floor keep normal streaming from ever reallocating.
+        if self.read_buffer.capacity() > READ_BUFFER_SHRINK_THRESHOLD
+            && self.read_buffer.len() < self.read_buffer.capacity() / 4
+        {
+            self.read_buffer
+                .shrink_to(self.read_buffer.len().max(READ_BUFFER_RETAIN_CAPACITY));
+        }
+        Some(line)
+    }
+
     /// Decide what a single decoded protocol line means: a real event, a line
     /// to skip (blank/stray), or a fatal protocol/transport error.
     pub(super) fn classify_protocol_line(
@@ -120,6 +183,9 @@ impl RemoteConnection {
     /// protocol line" warnings, the real `History` was discarded, and the
     /// session stayed stuck on "loading session…" until a manual `/restart`.
     pub async fn next_event(&mut self) -> RemoteRead {
+        if let Some(event) = self.bootstrap_events.pop_front() {
+            return RemoteRead::Event(*event);
+        }
         let mut stray_lines = 0usize;
         loop {
             // Serve any complete line already buffered before touching the
@@ -192,6 +258,11 @@ impl RemoteConnection {
         request: Request,
         interrupt_trigger: Option<&str>,
     ) -> Result<()> {
+        if let Request::Message { images, .. } | Request::SoftInterrupt { images, .. } = &request
+            && let Some(reason) = self.video_send_error(images)
+        {
+            anyhow::bail!(reason);
+        }
         let control_id = match &request {
             Request::Subscribe { id, .. }
             | Request::GetHistory { id }

@@ -3,6 +3,10 @@
 //! Shows the selected conversation as a full-screen canvas with a compact
 //! session/search panel reserved on the right.
 
+#[path = "session_picker_resume_setup.rs"]
+mod resume_setup;
+use resume_setup::standalone_resume_picker;
+
 #[path = "session_picker_presence.rs"]
 mod presence;
 
@@ -25,6 +29,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Label for the first-run suggested review action.
@@ -144,7 +149,7 @@ fn normalize_dir(dir: &str) -> String {
 }
 
 fn dir_is_home(dir: &str) -> bool {
-    dirs::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
+    jcode_env::home_dir().is_some_and(|home| normalize_dir(&home.to_string_lossy()) == dir)
 }
 
 /// Shared `.git` directory of the repository containing `dir`, resolving
@@ -261,7 +266,7 @@ struct PreviewRenderCache {
     wrapped_lines: Vec<Line<'static>>,
     image_regions: Vec<jcode_tui_messages::ImageRegion>,
     /// (wrapped line index, display number, text) for every user prompt.
-    user_prompt_markers: Vec<(usize, usize, String)>,
+    user_prompt_markers: Vec<(usize, usize, Arc<str>)>,
     /// Whether the content overflows and a scrollbar column is reserved.
     show_scrollbar: bool,
     /// First wrapped-line index that contains a highlighted search match, if
@@ -811,7 +816,7 @@ impl SessionPicker {
         self.preview_fingerprints.get_mut().clear();
         self.hidden_test_count = hidden_test_count;
         self.loading_message = None;
-        self.transcript_search = Default::default();
+        self.transcript_search.restart_for_refreshed_list();
         // Invalidate the cached search pass so the rebuild re-evaluates matches
         // against the new data instead of stale session refs.
         self.cached_search_query.clear();
@@ -1917,11 +1922,7 @@ impl SessionPicker {
                 .map(|(idx, (&line, text))| (line, idx + 1, text.clone()))
                 .collect();
             let tokens = loading::search_query_tokens(&cache.key.search_query);
-            cache.first_match_line = cache.wrapped_lines.iter().position(|line| {
-                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-                let lower = text.to_lowercase();
-                tokens.iter().any(|token| lower.contains(token.as_str()))
-            });
+            cache.first_match_line = cache.match_line(&tokens);
         }
         geometry
     }
@@ -2093,7 +2094,7 @@ impl SessionPicker {
         });
         match dir {
             Some(dir) => {
-                let shown = match dirs::home_dir().map(|h| h.display().to_string()) {
+                let shown = match jcode_env::home_dir().map(|h| h.display().to_string()) {
                     Some(home) if dir == home => "~ (home)".to_string(),
                     Some(home) => match dir.strip_prefix(&home) {
                         Some(rest) if rest.starts_with('/') => format!("~{rest}"),
@@ -2524,14 +2525,6 @@ impl SessionPicker {
     }
 }
 
-fn standalone_resume_picker(current_dir: Option<String>) -> SessionPicker {
-    let mut picker = SessionPicker::loading();
-    picker.activate_search();
-    picker.set_current_dir(current_dir);
-    picker.apply_resume_project_scope_default();
-    picker
-}
-
 /// Run the interactive session picker
 /// Returns the selected session ID, or None if the user cancelled
 pub fn pick_session() -> Result<Option<PickerResult>> {
@@ -2549,7 +2542,7 @@ pub fn pick_session() -> Result<Option<PickerResult>> {
             send_session_list_updates(sender);
         })?;
 
-    let mut picker = standalone_resume_picker(
+    let picker = standalone_resume_picker(
         std::env::current_dir()
             .ok()
             .map(|dir| dir.to_string_lossy().into_owned()),

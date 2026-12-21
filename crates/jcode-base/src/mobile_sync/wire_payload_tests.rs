@@ -15,15 +15,13 @@ fn message(seq: usize, text: String) -> WireMessage {
     }
 }
 
-fn legacy_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {
+fn legacy_chunks(messages: &[WireMessage], row_limit: usize) -> Vec<&[WireMessage]> {
     let mut chunks = Vec::new();
     let mut start = 0;
     let mut bytes = 0;
     for (index, message) in messages.iter().enumerate() {
         let size = serde_json::to_vec(message).map_or(0, |v| v.len());
-        if index > start
-            && (bytes + size > 3 * 1024 * 1024 || index - start >= MAX_MESSAGES_PER_UPLOAD)
-        {
+        if index > start && (bytes + size > 3 * 1024 * 1024 || index - start >= row_limit) {
             chunks.push(&messages[start..index]);
             start = index;
             bytes = 0;
@@ -38,11 +36,20 @@ fn legacy_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {
 
 #[test]
 fn counted_chunk_boundaries_match_allocating_oracle() {
-    for count in [0, 1, MAX_MESSAGES_PER_UPLOAD, MAX_MESSAGES_PER_UPLOAD + 1] {
-        let messages: Vec<_> = (0..count)
-            .map(|seq| message(seq, "é\"\\\n🦀".repeat(30)))
-            .collect();
-        assert_eq!(message_chunks(&messages), legacy_chunks(&messages));
+    let limits = [
+        MAX_MESSAGES_PER_UPLOAD,
+        MAX_INITIAL_PHONE_MESSAGES_PER_UPLOAD,
+    ];
+    for limit in limits {
+        for count in [0, 1, limit, limit + 1] {
+            let messages: Vec<_> = (0..count)
+                .map(|seq| message(seq, "é\"\\\n🦀".repeat(30)))
+                .collect();
+            assert_eq!(
+                message_chunks(&messages, limit),
+                legacy_chunks(&messages, limit)
+            );
+        }
     }
     let empty = message(0, String::new());
     let overhead = serde_json::to_vec(&empty).unwrap().len();
@@ -54,7 +61,12 @@ fn counted_chunk_boundaries_match_allocating_oracle() {
             message(2, "\"\n\u{0}🦀".repeat(1024)),
         ];
         assert_eq!(serialized_byte_len(&messages[0]).unwrap(), target);
-        assert_eq!(message_chunks(&messages), legacy_chunks(&messages));
+        for limit in limits {
+            assert_eq!(
+                message_chunks(&messages, limit),
+                legacy_chunks(&messages, limit)
+            );
+        }
     }
     let mut complex = message(0, "prose".into());
     complex.display_text = Some("visible \n 🦀".into());
@@ -134,19 +146,23 @@ fn benchmark_wire_payload_allocations() {
     let messages: Vec<_> = (0..128)
         .map(|seq| message(seq, "tool output: \"é🦀\"\n".repeat(2000)))
         .collect();
-    assert_eq!(message_chunks(&messages), legacy_chunks(&messages));
+    let limit = MAX_MESSAGES_PER_UPLOAD;
+    assert_eq!(
+        message_chunks(&messages, limit),
+        legacy_chunks(&messages, limit)
+    );
     for pair in 0..5 {
         let legacy = || {
             let start = Instant::now();
             for _ in 0..10 {
-                black_box(legacy_chunks(black_box(&messages)));
+                black_box(legacy_chunks(black_box(&messages), limit));
             }
             start.elapsed()
         };
         let counted = || {
             let start = Instant::now();
             for _ in 0..10 {
-                black_box(message_chunks(black_box(&messages)));
+                black_box(message_chunks(black_box(&messages), limit));
             }
             start.elapsed()
         };

@@ -92,7 +92,6 @@ fn test_prompt_entry_shimmer_color_moves_across_positions() {
 fn test_active_file_diff_context_resolves_visible_edit() {
     let prepared = PreparedMessages {
         wrapped_lines: vec![Line::from("a"); 20],
-        wrapped_plain_lines: Arc::new(vec!["a".to_string(); 20]),
         wrapped_copy_offsets: Arc::new(vec![0; 20]),
         raw_plain_lines: Arc::new(Vec::new()),
         wrapped_line_map: Arc::new(Vec::new()),

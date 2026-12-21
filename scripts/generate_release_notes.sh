@@ -8,7 +8,7 @@ set -euo pipefail
 #
 # Behavior:
 #   1. If changelog/v<version>.json exists (schema in changelog/README.md),
-#      render it into Highlights / Improvements / Fixes markdown sections.
+#      render it into Highlights / Visual & UI / Improvements / Fixes sections.
 #   2. Otherwise, group commit subjects between the previous tag and <tag>
 #      by conventional-commit prefix (feat/fix/perf/docs/other).
 #   Always appends the GitHub compare link at the bottom.
@@ -183,6 +183,7 @@ if title:
 
 for key, heading in (
     ("highlights", "Highlights"),
+    ("visual_ui", "Visual & UI"),
     ("improvements", "Improvements"),
     ("fixes", "Fixes"),
 ):

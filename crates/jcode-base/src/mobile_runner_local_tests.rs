@@ -2,6 +2,7 @@
 
 use super::*;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Request {
@@ -71,13 +72,58 @@ async fn api(
 #[derive(Default)]
 struct FakeHost {
     live: Vec<LiveSession>,
+    contexts: HashMap<String, LiveSessionContext>,
+    usage: LiveAccountUsage,
+    usage_reads: AtomicUsize,
     fail: Option<&'static str>,
     delivered: Mutex<Vec<(String, String)>>,
+    inline_html: Mutex<Vec<bool>>,
+    result_id: Option<&'static str>,
+    created: Mutex<Vec<(String, LocalSessionAction)>>,
+}
+
+impl LocalSessionActions for FakeHost {
+    fn create<'a>(
+        &'a self,
+        source: &'a str,
+        action: LocalSessionAction,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            self.created.lock().unwrap().push((source.into(), action));
+            Ok(self.result_id.unwrap().to_owned())
+        })
+    }
 }
 
 impl LocalSessionHost for FakeHost {
+    fn session_actions(&self) -> Option<&dyn LocalSessionActions> {
+        self.result_id.map(|_| self as &dyn LocalSessionActions)
+    }
+
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>> {
         Box::pin(async { self.live.clone() })
+    }
+    fn live_contexts<'a>(
+        &'a self,
+        sessions: &'a [LiveSession],
+        _machine: &'a str,
+    ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
+        assert!(!sessions.is_empty() && sessions.len() <= MAX_REPORTED_SESSIONS);
+        Box::pin(async { self.contexts.clone() })
+    }
+    fn cached_account_usage(&self) -> LiveAccountUsage {
+        self.usage_reads.fetch_add(1, Ordering::Relaxed);
+        self.usage.clone()
+    }
+    fn deliver_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.inline_html.lock().unwrap().push(inline_html);
+        self.deliver_images(session_id, text, images)
     }
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -116,10 +162,18 @@ async fn assert_legacy_claim_bytes(machine: &str, sessions: &[LiveSession]) {
     .unwrap();
     let (base, server) = api(vec![(200, serde_json::json!({"command": null}))]).await;
     assert!(
-        claim_local(&reqwest::Client::new(), &base, "k", machine, sessions)
-            .await
-            .unwrap()
-            .is_none()
+        claim_local(
+            &reqwest::Client::new(),
+            &base,
+            "k",
+            machine,
+            sessions,
+            &HashMap::new(),
+            false,
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     let requests = server.await.unwrap();
     assert_eq!(requests.len(), 1);
@@ -132,8 +186,12 @@ async fn claim_bytes_match_legacy_empty_sessions() {
     assert_eq!(
         serde_json::to_vec(&ClaimLocalRequest {
             machine: "laptop",
-            sessions: ClaimLocalSessions(&[]),
+            sessions: ClaimLocalSessions {
+                sessions: &[],
+                contexts: &HashMap::new()
+            },
             supports_images: true,
+            supports_session_actions: false,
         })
         .unwrap(),
         br#"{"machine":"laptop","sessions":[],"supports_images":true}"#
@@ -156,6 +214,220 @@ async fn claim_bytes_match_legacy_ninety_sessions() {
         .collect();
     assert_eq!(sessions.len(), MAX_REPORTED_SESSIONS);
     assert_legacy_claim_bytes("laptop", &sessions).await;
+}
+
+#[tokio::test]
+async fn context_stays_with_each_reported_session_without_affecting_claims() {
+    use crate::mobile_runner::MobileRuntime::{Local, Serverless};
+    use jcode_provider_core::ResolvedCredential::{ApiKey, Oauth};
+    use serde_json::json;
+    let (base, server) = api(vec![
+        (200, message("session_api", "still deliver")),
+        (200, json!({})),
+    ])
+    .await;
+    let oauth = LiveSessionContext::new(
+        Some(Serverless),
+        Some("Jcode Cloud".into()),
+        Some("demo".into()),
+        Some("vendor/model".into()),
+        Some(Oauth),
+        Some("s***e@example.test".into()),
+    )
+    .unwrap();
+    let api_context = LiveSessionContext::new(
+        Some(Local),
+        Some("desk".into()),
+        None,
+        None,
+        Some(ApiKey),
+        Some("u*@example.test".into()),
+    )
+    .unwrap();
+    let host = FakeHost {
+        live: vec![
+            live("session_api", false),
+            live("session_empty", false),
+            live("session_oauth", false),
+            live("session_oauth", true),
+        ],
+        contexts: HashMap::from([
+            ("session_api".into(), api_context),
+            ("session_oauth".into(), oauth.clone()),
+            ("not_reported".into(), oauth),
+        ]),
+        ..Default::default()
+    };
+    assert!(
+        run_local_once(&reqwest::Client::new(), &base, "k", "desk", &host)
+            .await
+            .unwrap()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(
+        requests[0].body,
+        json!({"machine":"desk", "supports_images":true, "sessions":[
+            {"session_id":"session_oauth","busy":true,"context":{"runtime":"serverless",
+             "execution_machine":"Jcode Cloud","repo":"demo","model":"vendor/model",
+             "auth_method":"oauth","account_masked_email":"s***e@example.test"}},
+            {"session_id":"session_api","busy":false,"context":{"runtime":"local",
+             "execution_machine":"desk","auth_method":"api_key"}},
+            {"session_id":"session_empty","busy":false}
+        ]})
+    );
+    assert_eq!(
+        requests[1].body,
+        json!({"status":"done","session_id":"session_api"})
+    );
+    assert_eq!(host.delivered.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn context_drops_raw_or_malformed_identity_routes_and_paths() {
+    use jcode_provider_core::ResolvedCredential::Oauth;
+    let masked = |email: &str| {
+        serde_json::to_value(LiveSessionContext::new(
+            None,
+            None,
+            None,
+            None,
+            Some(Oauth),
+            Some(email.into()),
+        ))
+        .unwrap()
+    };
+    for bad in [
+        "nickname",
+        "raw@example.test",
+        "a*@invalid@example.test",
+        "t***z@/tmp/path",
+        "a**@example.test",
+        "a*@example.test\n",
+        &format!("a*@{}", "a".repeat(252)),
+    ] {
+        assert_eq!(masked(bad), serde_json::json!({"auth_method":"oauth"}));
+    }
+    for good in ["a*@test.example", "é***界@example.test"] {
+        assert_eq!(masked(good)["account_masked_email"], good);
+    }
+    for model in [
+        "unknown",
+        "openai (runtime.jcode.sh)",
+        "openai-oauth@private:model",
+        "https://private/model",
+        "sk-private",
+        "model\r",
+        &"m".repeat(201),
+    ] {
+        assert!(
+            LiveSessionContext::new(
+                None,
+                Some("C:\\dir".into()),
+                Some("/private/repo".into()),
+                Some(model.into()),
+                None,
+                Some("a*@example.test".into())
+            )
+            .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn machine_limits_are_read_once_on_the_first_reported_context_and_delivery_continues() {
+    use serde_json::json;
+    let (base, server) = api(vec![
+        (200, message("session_080", "hello")),
+        (200, json!({})),
+    ])
+    .await;
+    let machine = "🖥".repeat(200);
+    let context = LiveSessionContext::new(
+        Some(crate::mobile_runner::MobileRuntime::Local),
+        Some(machine.clone()),
+        Some(machine.clone()),
+        Some(machine.clone()),
+        Some(jcode_provider_core::ResolvedCredential::Oauth),
+        Some(format!("a***b@{}", "界".repeat(248))),
+    )
+    .unwrap();
+    let sessions: Vec<_> = (0..100)
+        .rev()
+        .map(|i| live(&format!("session_{i:03}"), i == 90 || i == 91))
+        .collect();
+    let account = serde_json::from_value(json!({
+        "label":"private-slot", "email":format!("private@{}", "界".repeat(248)),
+        "exhausted":false, "five_hour_ratio":0.25,
+    }))
+    .unwrap();
+    let host = FakeHost {
+        contexts: sessions
+            .iter()
+            .filter(|s| s.session_id != "session_090")
+            .map(|s| (s.session_id.clone(), context.clone()))
+            .collect(),
+        live: sessions,
+        usage: LiveAccountUsage::from_snapshots(&[], &vec![account; 100], &Default::default(), 1),
+        ..Default::default()
+    };
+    assert!(
+        run_local_once(
+            &reqwest::Client::new(),
+            &base,
+            "fixture-key",
+            &machine,
+            &host
+        )
+        .await
+        .unwrap()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(host.usage_reads.load(Ordering::Relaxed), 1);
+    assert_eq!(host.delivered.lock().unwrap().len(), 1);
+    assert!(requests[0].auth.ends_with("Bearer fixture-key"));
+    assert!(requests[0].body_bytes.len() < 4 * 1024 * 1024);
+    let sessions = requests[0].body["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), MAX_REPORTED_SESSIONS);
+    assert_eq!(sessions[0]["session_id"], "session_090");
+    assert!(sessions[0].get("context").is_none());
+    assert_eq!(sessions[1]["session_id"], "session_091");
+    let usage = &sessions[1]["context"]["account_usage"];
+    assert!(serde_json::to_vec(usage).unwrap().len() <= 8192);
+    assert_eq!(usage[0]["windows"], json!([{"label":"5h", "left_pct":75}]));
+    assert!(!usage.to_string().contains("private"));
+    assert!(
+        sessions[2..]
+            .iter()
+            .all(|s| s["context"].get("account_usage").is_none())
+    );
+    assert_eq!(
+        requests[1].body,
+        json!({"status":"done","session_id":"session_080"})
+    );
+}
+
+#[tokio::test]
+async fn inline_html_claim_is_scoped_to_one_local_prompt() {
+    let host = FakeHost {
+        live: vec![live("session_a", false)],
+        ..Default::default()
+    };
+    let mut preview = message("session_a", "draw");
+    preview["command"]["supports_inline_html"] = true.into();
+    for claim in [preview, message("session_a", "plain")] {
+        let (base, server) = api(vec![
+            (200, claim),
+            (200, serde_json::json!({"command":{"status":"done"}})),
+        ])
+        .await;
+        assert!(
+            run_local_once(&reqwest::Client::new(), &base, "key", "laptop", &host)
+                .await
+                .unwrap()
+        );
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+    assert_eq!(*host.inline_html.lock().unwrap(), vec![true, false]);
 }
 
 #[tokio::test]
@@ -206,6 +478,190 @@ async fn reports_live_sessions_and_delivers_the_claimed_message_once() {
 }
 
 #[tokio::test]
+async fn opted_in_actions_complete_with_the_new_session_and_never_deliver_a_prompt() {
+    use serde_json::json;
+    for (kind, expected) in [
+        ("local_repo", LocalSessionAction::Repo),
+        ("local_home", LocalSessionAction::Home),
+        ("local_fork", LocalSessionAction::Fork),
+    ] {
+        let command = json!({"command": {
+            "command_id":"cmd-1", "kind":kind, "session_id":"source", "text":"", "images":[],
+            "target":"local", "status":"running", "result_session_id":null, "error":null,
+            "created_at":"2026-12-19T00:00:00Z", "claimed_at":"2026-12-19T00:00:01Z", "finished_at":null
+        }});
+        let (base, server) = api(vec![(200, command), (200, json!({}))]).await;
+        let host = FakeHost {
+            live: vec![live("source", true)],
+            result_id: Some("new-session"),
+            ..Default::default()
+        };
+        assert!(
+            run_local_once(&reqwest::Client::new(), &base, "k", "desk", &host)
+                .await
+                .unwrap()
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(requests[0].body["supports_session_actions"], true);
+        assert_eq!(
+            requests[1].body,
+            json!({"status":"done", "session_id":"new-session"})
+        );
+        assert_eq!(
+            *host.created.lock().unwrap(),
+            vec![("source".into(), expected)]
+        );
+        assert!(host.delivered.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn blank_phone_child_rechecks_presence_after_initial_upload() -> Result<()> {
+    use jcode_env::EnvVarGuard;
+    use serde_json::json;
+
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (base, server) = api(vec![
+        (
+            200,
+            json!({"command":{"command_id":"create", "kind":"local_home",
+            "session_id":"source", "text":"", "images":[]}}),
+        ),
+        (200, json!({})),
+        (200, json!({"command":null})),
+        (200, json!({})),
+        (200, json!({"command":null})),
+    ])
+    .await;
+    let _base = EnvVarGuard::set("JCODE_API_BASE", &base);
+    let _key = EnvVarGuard::set("JCODE_API_KEY", "fixture-key");
+    assert_eq!(crate::subscription_api::configured_api_base(), base);
+    mobile_sync::save_state(&mobile_sync::MobileSyncState {
+        enabled: true,
+        ..Default::default()
+    })?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let (_commands, mut wakeups) = events::test_channel();
+    let mut host = FakeHost {
+        live: vec![live("source", false)],
+        result_id: Some("child"),
+        ..Default::default()
+    };
+    let mut child = crate::session::Session::create_with_id("child".into(), None, None);
+    child.created_from_phone = true;
+    child.is_debug = false;
+    child.save_prepared()?;
+    assert!(run_local_once(&client, &base, "fixture-key", "desk", &host).await?);
+    host.live.push(live("child", false));
+    // The immediate post-completion claim only updates existing rows. The
+    // child is already live here, but its row does not exist until sync.
+    assert!(!run_local_once(&client, &base, "fixture-key", "desk", &host).await?);
+    let start = tokio::time::Instant::now();
+    let upload = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let report = mobile_sync::sync_once(&client).await.unwrap();
+        assert_eq!(report.sessions_uploaded, 1);
+        assert_eq!(report.messages_uploaded, 0);
+        start.elapsed()
+    };
+    let reclaim = async {
+        wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+        assert!(
+            !run_local_once(&client, &base, "fixture-key", "desk", &host)
+                .await
+                .unwrap()
+        );
+        start.elapsed()
+    };
+    let (uploaded, elapsed) = tokio::join!(upload, reclaim);
+    let seen = server.await?;
+    assert_eq!(seen[1].body, json!({"status":"done", "session_id":"child"}));
+    assert_eq!(seen[3].line, "POST /mobile/sessions/child HTTP/1.1");
+    assert_eq!(seen[3].body["messages"], json!([]));
+    for claim in [&seen[2], &seen[4]] {
+        assert_eq!(claim.line, "POST /mobile/commands/claim-local HTTP/1.1");
+        assert_eq!(claim.body["sessions"][0]["session_id"], "child");
+    }
+    eprintln!("Loopback blank child: uploaded at {uploaded:?}, presence rechecked at {elapsed:?}");
+    assert!(elapsed < uploaded + Duration::from_secs(1));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_upload_hints_coalesce_without_bypassing_error_backoff() {
+    let _lock = crate::storage::lock_test_env();
+    let (commands, mut wakeups) = events::test_channel();
+    for _ in 0..32 {
+        mobile_sync::LOCAL_PHONE_SESSION_UPLOADED.notify_one();
+    }
+    let start = tokio::time::Instant::now();
+    let backoff = Duration::from_secs(20);
+    wait_for_claim(&mut wakeups, backoff).await;
+    assert_eq!(start.elapsed(), backoff);
+    // The backoff neither consumed the hint nor turned the burst into a loop.
+    wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+    assert_eq!(start.elapsed(), backoff);
+    wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+    assert_eq!(start.elapsed(), backoff + POLL_INTERVAL);
+    commands.send(1).unwrap();
+    wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+    assert_eq!(
+        start.elapsed(),
+        backoff + POLL_INTERVAL,
+        "command hint lost"
+    );
+}
+
+#[tokio::test]
+async fn session_actions_reject_payloads_unreported_sources_unknown_kinds_and_reused_ids() {
+    use serde_json::json;
+    let client = reqwest::Client::new();
+    for (patch, result_id, invoked) in [
+        (json!({}), None, false),
+        (json!({"text":" "}), Some("new"), false),
+        (json!({"text":"private"}), Some("new"), false),
+        (json!({"images":[{"data":"private"}]}), Some("new"), false),
+        (json!({"cwd":"/private"}), Some("new"), false),
+        (json!({"target":"cloud"}), Some("new"), false),
+        (json!({"kind":"create"}), Some("new"), false),
+        (json!({"session_id":"session_090"}), Some("new"), false),
+        (json!({"session_id":null}), Some("new"), false),
+        (json!({}), Some("session_000"), true),
+        (json!({}), Some("bad/id"), true),
+    ] {
+        let mut command = json!({"command_id":"cmd-1", "kind":"local_repo", "session_id":"session_000", "text":"", "images":[]});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let (base, server) = api(vec![(200, json!({"command":command})), (200, json!({}))]).await;
+        let host = FakeHost {
+            live: (0..=MAX_REPORTED_SESSIONS)
+                .map(|i| live(&format!("session_{i:03}"), false))
+                .collect(),
+            result_id,
+            ..Default::default()
+        };
+        assert!(
+            run_local_once(&client, &base, "k", "desk", &host)
+                .await
+                .unwrap()
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(
+            requests[0].body.get("supports_session_actions").is_some(),
+            result_id.is_some()
+        );
+        assert_eq!(requests[1].body["status"], "failed");
+        assert!(!requests[1].body.to_string().contains("private"));
+        assert_eq!(!host.created.lock().unwrap().is_empty(), invoked);
+        assert!(host.delivered.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn idle_heartbeat_claims_nothing_and_no_live_sessions_means_no_request() {
     let (base, server) = api(vec![(200, serde_json::json!({"command": null}))]).await;
     let host = FakeHost {
@@ -220,6 +676,7 @@ async fn idle_heartbeat_claims_nothing_and_no_live_sessions_means_no_request() {
     );
     assert_eq!(server.await.unwrap().len(), 1);
     assert!(host.delivered.lock().unwrap().is_empty());
+    assert_eq!(host.usage_reads.load(Ordering::Relaxed), 0);
 
     // An unroutable base proves no request is attempted without live sessions.
     let nothing = FakeHost::default();
@@ -228,6 +685,7 @@ async fn idle_heartbeat_claims_nothing_and_no_live_sessions_means_no_request() {
             .await
             .unwrap()
     );
+    assert_eq!(nothing.usage_reads.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
@@ -255,14 +713,24 @@ async fn failed_delivery_is_reported_instead_of_dropped() {
 }
 
 #[tokio::test]
-async fn photo_validation_and_unsupported_host_fail_explicitly_without_text_delivery() {
-    for (data, expected) in [
-        ("aGk=", "does not support photo messages"),
-        ("bad base64", "invalid image base64"),
+async fn attachment_validation_and_unsupported_host_fail_explicitly_without_text_delivery() {
+    for (media_type, data, expected) in [
+        (
+            "image/png",
+            "aGk=",
+            "does not support photo or video messages",
+        ),
+        ("image/png", "bad base64", "invalid image base64"),
+        ("video/mp4", "aGk=", "Invalid video"),
+        (
+            "video/webm",
+            "GkXfow==",
+            "does not support photo or video messages",
+        ),
     ] {
         let mut command = message("session_a", "look at this");
         command["command"]["images"] =
-            serde_json::json!([{ "media_type":"image/png", "data":data }]);
+            serde_json::json!([{ "media_type":media_type, "data":data }]);
         let (base, server) = api(vec![(200, command), (200, serde_json::json!({}))]).await;
         let host = FakeHost {
             live: vec![live("session_a", false)],

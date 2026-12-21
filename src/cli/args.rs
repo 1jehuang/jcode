@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 use super::provider_init::ProviderChoice;
 
@@ -14,32 +14,55 @@ pub(crate) use cloud_runtime::CloudRuntimeCommand;
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub(crate) enum TranscriptModeArg {
-    Insert,
-    Append,
-    Replace,
-    Send,
-}
+mod telemetry_mobile;
+pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};
+mod value_enums;
+pub(crate) use value_enums::{ProviderAuthArg, TranscriptModeArg};
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub(crate) enum ProviderAuthArg {
-    /// Send the API key as Authorization: Bearer <key> (OpenAI-compatible default)
-    Bearer,
-    /// Send the API key in an API-key header (defaults to api-key)
-    ApiKey,
-    /// Do not send authentication, useful for localhost model servers
-    None,
+pub(crate) type Args = ParsedArgs<Command>;
+
+// The root has options but no positional arguments. For a terminal launch
+// we can skip building every subcommand (including a copy of all global
+// flags for each one). Keep the options and conversion in one place. A
+// subcommand, help, version, or any parse error goes to the full parser.
+#[derive(Subcommand)]
+enum NoSubcommands {}
+
+impl Args {
+    pub(crate) fn parse_launch() -> Self {
+        if std::env::args_os()
+            .nth(1)
+            .is_none_or(|arg| arg.as_encoded_bytes().starts_with(b"-"))
+            && let Some(args) = Self::terminal_from(std::env::args_os())
+        {
+            return args;
+        }
+        Self::parse()
+    }
+
+    fn terminal_from(
+        argv: impl IntoIterator<Item = impl Into<std::ffi::OsString> + Clone>,
+    ) -> Option<Self> {
+        use clap::{CommandFactory, FromArgMatches};
+        let mut matches = ParsedArgs::<NoSubcommands>::command()
+            .try_get_matches_from(argv)
+            .ok()?;
+        Self::from_arg_matches_mut(&mut matches).ok()
+    }
 }
 
 #[derive(Parser, Debug)]
 #[command(name = "jcode")]
 #[command(version = jcode_build_meta::version())]
 #[command(about = "J-Code: A coding agent using Claude Max or ChatGPT Pro subscriptions")]
-pub(crate) struct Args {
+pub(crate) struct ParsedArgs<C: Subcommand> {
     /// Experimental voice conversation mode with local spoken replies
     #[arg(long, global = true)]
     pub(crate) jarvis: bool,
+
+    /// Preserve /jarvis scope when the terminal re-execs to resume a session.
+    #[arg(long, global = true, hide = true, requires = "jarvis")]
+    pub(crate) jarvis_session_only: bool,
 
     /// Experimental continuous microphone capture with actionable-speech gating
     #[arg(long, global = true)]
@@ -129,6 +152,11 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) serverless: bool,
 
+    /// Run plain interactive sessions against the local daemon instead of the
+    /// serverless runtime (default; JCODE_SERVERLESS=1 opts in)
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    pub(crate) no_serverless: bool,
+
     /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
     #[arg(long, global = true)]
     pub(crate) serverless_url: Option<String>,
@@ -166,8 +194,8 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) disable_base_tools: bool,
 
-    /// MCP tool exposure mode: auto, eager, or deferred.
-    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred"])]
+    /// MCP tool exposure mode: auto, eager, deferred, or on-demand.
+    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
@@ -175,7 +203,7 @@ pub(crate) struct Args {
     pub(crate) mcp_tools_token_threshold: Option<usize>,
 
     #[command(subcommand)]
-    pub(crate) command: Option<Command>,
+    pub(crate) command: Option<C>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -222,6 +250,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Set the reasoning effort for this run (overrides a resumed session)
+        #[arg(long, visible_alias = "reasoning-effort", value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -229,6 +261,10 @@ pub(crate) enum Command {
         /// Emit newline-delimited JSON events while the response streams
         #[arg(long, conflicts_with = "json")]
         ndjson: bool,
+
+        /// Attach a local video for a video-capable model (repeatable, 16 MiB per file)
+        #[arg(long, value_name = "PATH")]
+        video: Vec<std::path::PathBuf>,
 
         /// The message to send
         message: String,
@@ -679,6 +715,10 @@ pub(crate) enum Command {
     /// Show a live macOS menu bar indicator with running/streaming session counts
     #[command(alias = "menu-bar", alias = "statusbar")]
     Menubar {
+        /// Start the configured helper if missing, then exit (bundled Desktop).
+        #[arg(long, hide = true, conflicts_with_all = ["once", "json"])]
+        ensure: bool,
+
         /// Print the current counts once as text and exit (no menu bar item)
         #[arg(long)]
         once: bool,
@@ -710,51 +750,15 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
-    },
-}
 
-#[derive(Subcommand, Debug)]
-pub(crate) enum TelemetryCommand {
-    /// Show the current telemetry state without creating an installation ID
-    Status {
-        /// Emit JSON instead of human-readable text
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
+
+        /// Require a serverless relay with native history and explicit Stop support.
+        /// Older companions reject this flag before opening an unsafe relay.
         #[arg(long)]
-        json: bool,
-    },
-    /// Enable usage telemetry, including provider OAuth account emails
-    Enable,
-    /// Disable all telemetry persistently
-    Disable,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MobileMessagesState {
-    On,
-    Off,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum MobileCommand {
-    /// Turn on transcript sync to your Jcode account (requires a subscription)
-    Enable,
-    /// Turn off sync and delete transcripts stored for mobile
-    Disable,
-    /// Show whether mobile sync is on
-    Status,
-    /// Run one sync pass now
-    Sync,
-    /// Allow or stop messages from the phone to sessions running on this
-    /// computer (on by default while mobile sync is enabled)
-    Messages {
-        #[arg(value_enum)]
-        state: MobileMessagesState,
-    },
-    /// Run sessions started or continued from the phone on this machine
-    /// (Jcode Cloud machines do this automatically)
-    Runner {
-        /// Handle queued commands, then exit instead of polling forever
-        #[arg(long)]
-        once: bool,
+        require_serverless_context: bool,
     },
 }
 
@@ -798,6 +802,34 @@ pub(crate) enum ServerCommand {
         #[arg(long)]
         grant: Option<String>,
         /// Local workspace directory to expose to the remote runtime
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
+        /// Execution environment name shown to the agent's `env` tool
+        /// (default: JCODE_EXEC_ENV_NAME or the hostname), e.g. `jcode-cloud`
+        #[arg(long)]
+        env_name: Option<String>,
+        /// Reconnect after disconnects instead of exiting
+        #[arg(long)]
+        persist: bool,
+    },
+
+    /// Share this computer with your Jcode Cloud chats until Ctrl-C.
+    ///
+    /// Sign in first with `jcode account login`. This connects directly to
+    /// https://runtime.jcode.sh. Selected chats get full local shell access
+    /// as your user. The working directory is not a sandbox.
+    #[command(group(clap::ArgGroup::new("scope").required(true).args(["session", "all_chats"])))]
+    Share {
+        /// Allow only this Cloud chat (session_exec-...)
+        #[arg(long, value_name = "ID", value_parser = parse_share_session)]
+        session: Option<String>,
+        /// Allow all current and future Cloud chats on your signed-in account
+        #[arg(long)]
+        all_chats: bool,
+        /// Device name for the env tool (default: this computer's hostname)
+        #[arg(long, value_parser = parse_share_name)]
+        name: Option<String>,
+        /// Local starting directory (default: current directory)
         #[arg(long)]
         workdir: Option<std::path::PathBuf>,
     },
@@ -872,6 +904,18 @@ pub(crate) enum ServerCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+fn parse_share_session(value: &str) -> Result<String, &'static str> {
+    crate::serverless::gateway::valid_mobile_id(value)
+        .then(|| value.to_owned())
+        .ok_or("expected a Cloud chat ID starting with session_exec-")
+}
+
+fn parse_share_name(value: &str) -> Result<String, &'static str> {
+    crate::serverless::gateway::valid_device_name(value)
+        .then(|| value.to_owned())
+        .ok_or("choose a non-reserved name like xps14 (1-48 ASCII letters or digits, with ._- allowed after the first character)")
 }
 
 #[derive(Subcommand, Debug)]
@@ -1206,5 +1250,62 @@ pub(crate) use management::MemoryCommand;
 pub(crate) use management::ModelCommand;
 pub(crate) use management::ProviderCommand;
 pub(crate) use management::SessionCommand;
+
+#[test]
+fn share_mobile_requires_an_explicit_unambiguous_scope() {
+    // As with the other CLI parser tests, the full Clap tree needs a larger
+    // stack in unoptimized test builds.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_share_scope)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[cfg(test)]
+fn check_share_scope() {
+    let parse = |args: &[&str]| {
+        Args::try_parse_from(
+            ["jcode", "server", "share"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .map(|args| args.command)
+    };
+    assert!(matches!(
+        parse(&["--session", "session_exec-abc", "--name", "xps14", "--workdir", "."]),
+        Ok(Some(Command::Server {
+            action: ServerCommand::Share {
+                session: Some(id), all_chats: false, name: Some(name), workdir: Some(dir),
+            },
+        })) if id == "session_exec-abc" && name == "xps14" && dir == std::path::Path::new(".")
+    ));
+    assert!(matches!(
+        parse(&["--all-chats"]),
+        Ok(Some(Command::Server {
+            action: ServerCommand::Share {
+                session: None,
+                all_chats: true,
+                name: None,
+                workdir: None,
+            },
+        }))
+    ));
+    for invalid in [
+        &[][..],
+        &["--session", "session_exec-abc", "--all-chats"],
+        &["--session", "*"],
+        &["--session", "session_exec-"],
+        &["--session", "tenant::mobile::session_exec-abc"],
+        &["--all-chats", "--name", "Sandbox"],
+        &["--all-chats", "--name", "device\nheader"],
+        &["--all-chats", "--connect", "http://localhost"],
+        &["--all-chats", "--grant", "not-accepted"],
+    ] {
+        assert!(parse(invalid).is_err(), "accepted {invalid:?}");
+    }
+}
+
 #[cfg(test)]
 mod tests;

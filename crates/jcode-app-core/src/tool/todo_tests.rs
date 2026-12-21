@@ -1,45 +1,7 @@
-#[test]
-fn hierarchy_preserves_declared_order_and_rejects_empty_ids() {
-    let item = |id: &str| json!({"id":id,"content":id,"status":"pending","priority":"high"});
-    let input = json!({"phases":[
-        {"phase":2,"lanes":[{"lane":"one","items":[item("a"),item("b")]},{"lane":"two","items":[item("c")]}]},
-        {"phase":1,"lanes":[{"lane":"one","items":[item("d")]}]}
-    ]});
-    let todos = parse_todo_input(input).unwrap().todos.unwrap();
-    assert_eq!(
-        todos.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-        ["a", "b", "c", "d"]
-    );
-    assert_eq!(
-        todos.iter().map(|t| t.stage).collect::<Vec<_>>(),
-        [Some(2), Some(2), Some(2), Some(1)]
-    );
-    for id in ["", " "] {
-        assert!(
-            parse_todo_input(
-                json!({"phases":[{"phase":1,"lanes":[{"lane":"work","items":[item(id)]}]}]})
-            )
-            .is_err()
-        );
-    }
-    let patched = apply_todo_patch(
-        json!({"add":[{
-            "id":"a","content":"A","status":"pending","priority":"high",
-            "phase":1,"stage":1,"lane":"work","group":"work"
-        }]}),
-        || json!([]),
-    )
-    .unwrap();
-    assert_eq!(
-        parse_todo_input(patched).unwrap().todos.unwrap()[0].stage,
-        Some(1)
-    );
-}
-
 #[tokio::test]
 async fn hierarchy_invalid_writes_are_atomic() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "hierarchy-atomic";
@@ -323,9 +285,9 @@ fn model_facing_descriptions_stay_compact() {
         schema.to_string().len()
     );
     // Item-field guidance is written once, on add. Other routes are open.
-    assert!(bytes < 2_600, "todo descriptions grew to {bytes} bytes");
+    assert!(bytes < 2_800, "todo descriptions grew to {bytes} bytes");
     assert!(
-        schema.to_string().len() < 6_680,
+        schema.to_string().len() < 7_150,
         "todo schema grew to {} bytes",
         schema.to_string().len()
     );
@@ -411,7 +373,8 @@ fn schema_advertises_intent_and_todos() {
         .get("properties")
         .and_then(|v| v.as_object())
         .expect("todo schema should have properties");
-    assert_eq!(props.len(), 7);
+    assert_eq!(props.len(), 8);
+    assert!(props.contains_key("future_work"));
     assert!(props.contains_key("intent"));
     assert!(props.contains_key("phases"));
     assert!(!props.contains_key("todos"));
@@ -877,6 +840,7 @@ fn goal(group: Option<&str>, state: crate::todo::FeedbackLoopState) -> TodoGoal 
 /// tests observe only closed feedback loop behavior.
 fn aligned_plan() -> TodoPlan {
     TodoPlan {
+        future_work: vec![],
         title: None,
         user_intention: Some("understood".to_string()),
         understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
@@ -1089,6 +1053,7 @@ fn merge_goals_retains_unmentioned_goals() {
 #[test]
 fn merge_plan_retains_stored_intent_when_update_omits_fields() {
     let stored = TodoPlan {
+        future_work: vec![],
         title: None,
         user_intention: Some("make search feel instant".to_string()),
         understands_user_intent: Some(crate::todo::IntentUnderstanding::Partial),
@@ -1207,3 +1172,6 @@ fn goal_updates_for_groups_without_todos_are_reported_not_silently_dropped() {
     let note = ignored_goal_groups_note(&incoming[..1], &flat).unwrap();
     assert!(note.contains("Current groups: (ungrouped)."), "{note}");
 }
+
+#[path = "todo_hierarchy_order_tests.rs"]
+mod todo_hierarchy_order_tests;

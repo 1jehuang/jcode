@@ -44,7 +44,7 @@ fn test_cloud_handoff_defers_turn_end_auto_poke_without_disarming_it() {
             assert!(app.queued_messages.is_empty());
             assert!(!app.pending_queued_dispatch);
             assert!(app.auto_poke_incomplete_todos);
-            assert!(app.last_auto_poke_fingerprint.is_none());
+            assert!(app.peer_poke_fingerprint.is_none());
 
             // Cancellation restores normal scheduling, not a disabled poke.
             super::commands_cloud::handle_cloud_command(&mut app, "/cloud cancel", &session);
@@ -470,65 +470,65 @@ impl Provider for CountingModelRoutesProvider {
 
 #[test]
 fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_temp_jcode_home(|| {
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let calls = StdArc::new(AtomicUsize::new(0));
-    let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
-        calls: StdArc::clone(&calls),
-        route_count: 400,
-        delay: Duration::from_millis(25),
+        let calls = StdArc::new(AtomicUsize::new(0));
+        let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
+            calls: StdArc::clone(&calls),
+            route_count: 400,
+            delay: Duration::from_millis(25),
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.queue_mode = false;
+        app.diff_mode = crate::config::DiffDisplayMode::Inline;
+
+        for c in "/subagent-model".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+                .unwrap();
+        }
+        wait_for_model_picker_load(&mut app);
+
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("subagent model picker should be open");
+        assert!(picker.preview);
+        assert_eq!(picker.entries.len(), 401, "400 models plus inherit");
+        assert!(matches!(
+            picker.entries[0].action,
+            crate::tui::PickerAction::SubagentModelChoice { inherit: true }
+        ));
+        let calls_after_load = calls.load(Ordering::SeqCst);
+
+        for _ in 0..10 {
+            app.handle_key(KeyCode::Down, KeyModifiers::empty())
+                .unwrap();
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            calls_after_load,
+            "navigation must not rebuild or re-query the model catalog"
+        );
+
+        app.handle_key(KeyCode::Char('3'), KeyModifiers::empty())
+            .unwrap();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(
+            !picker.filtered.is_empty(),
+            "typed input should filter models"
+        );
+        assert!(picker.filtered.len() < picker.entries.len());
+
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
+        assert!(app.session.subagent_model.is_some());
+        assert_eq!(app.provider.model(), "counting-a");
     });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    app.queue_mode = false;
-    app.diff_mode = crate::config::DiffDisplayMode::Inline;
-
-    for c in "/subagent-model".chars() {
-        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
-            .unwrap();
-    }
-    wait_for_model_picker_load(&mut app);
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("subagent model picker should be open");
-    assert!(picker.preview);
-    assert_eq!(picker.entries.len(), 401, "400 models plus inherit");
-    assert!(matches!(
-        picker.entries[0].action,
-        crate::tui::PickerAction::SubagentModelChoice { inherit: true }
-    ));
-    let calls_after_load = calls.load(Ordering::SeqCst);
-
-    for _ in 0..10 {
-        app.handle_key(KeyCode::Down, KeyModifiers::empty())
-            .unwrap();
-    }
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        calls_after_load,
-        "navigation must not rebuild or re-query the model catalog"
-    );
-
-    app.handle_key(KeyCode::Char('3'), KeyModifiers::empty())
-        .unwrap();
-    let picker = app.inline_interactive_state.as_ref().unwrap();
-    assert!(
-        !picker.filtered.is_empty(),
-        "typed input should filter models"
-    );
-    assert!(picker.filtered.len() < picker.entries.len());
-
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-    assert!(app.session.subagent_model.is_some());
-    assert_eq!(app.provider.model(), "counting-a");
 }
 
 #[test]
@@ -1608,7 +1608,7 @@ impl AzureLoginEnvGuard {
     fn save(keys: &[&'static str]) -> Self {
         let saved = keys
             .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
+            .map(|key| (*key, jcode_env::var(key).ok()))
             .collect();
         for key in keys {
             crate::env::remove_var(key);
@@ -1697,7 +1697,7 @@ fn test_azure_login_completion_switches_local_model_without_completion() {
     assert_eq!(auth_changed.load(Ordering::SeqCst), 1);
     assert_eq!(complete_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        std::env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+        jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
         Ok("azure-openai")
     );
     assert_eq!(
@@ -1759,15 +1759,10 @@ fn test_local_antigravity_model_picker_selection_preserves_antigravity_provider(
     assert!(app.inline_interactive_state.is_none());
 }
 
-#[test]
-fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
-    let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
-
+fn select_openrouter_openai_effort(app: &mut App) {
     let picker = app
         .inline_interactive_state
-        .as_ref()
+        .as_mut()
         .expect("model picker should be open");
     let model_idx = picker
         .entries
@@ -1780,9 +1775,17 @@ fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_pref
         .position(|&i| i == model_idx)
         .expect("entry should be in filtered list");
 
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
+    picker.selected = filtered_pos;
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .expect("model picker selection should succeed");
+}
+
+#[test]
+fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
+    let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
+    app.open_model_picker();
+    wait_for_model_picker_load(&mut app);
+    select_openrouter_openai_effort(&mut app);
 
     assert_eq!(
         set_model_calls.lock().unwrap().as_slice(),
@@ -1792,28 +1795,16 @@ fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_pref
 
 #[test]
 fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_prefix() {
+    // Selection writes the swarm model to disk. Other onboarding tests swap
+    // temporary homes, so hold the same environment lock through the save.
+    with_temp_jcode_home(check_saved_openrouter_agent_model);
+}
+
+fn check_saved_openrouter_agent_model() {
     let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
 
     app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("agent model picker should be open");
-    let model_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "gpt-5.4 (high)")
-        .expect("openrouter-backed OpenAI effort entry should be in picker");
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == model_idx)
-        .expect("entry should be in filtered list");
-
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("agent model picker selection should succeed");
+    select_openrouter_openai_effort(&mut app);
 
     let last = app.display_messages.last().expect("display message");
     assert_eq!(last.role, "system");
@@ -2707,7 +2698,7 @@ fn test_finish_turn_auto_pokes_again_when_todos_remain() {
 
         assert!(app.pending_queued_dispatch);
         assert_eq!(app.queued_messages().len(), 1);
-        assert!(app.queued_messages()[0].contains("Continue working, or update the todo tool."));
+        assert!(app.queued_messages()[0].contains("Keep working on them."));
     });
 }
 
@@ -3064,133 +3055,30 @@ fn test_finish_turn_without_auto_poke_does_not_queue_confidence_summary() {
     });
 }
 
-#[test]
-fn test_finish_turn_auto_poke_preserves_visible_turn_started() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        crate::todo::save_todos(
-            &app.session.id,
-            &[crate::todo::TodoItem {
-                lane_after: None,
-                lane_owner: None,
-                stage: None,
-                details: None,
-                group: None,
-                id: "todo-1".to_string(),
-                content: "Keep going".to_string(),
-                status: "in_progress".to_string(),
-                priority: "high".to_string(),
-                blocked_by: Vec::new(),
-                assigned_to: None,
-                confidence: None,
-                completion_confidence: None,
-                confidence_history: Vec::new(),
-                waiting_reason: None,
-                requires_user_auth: None,
-                waiting_on: Vec::new(),
-            }],
-        )
-        .expect("save todos");
-
-        let started = Instant::now() - Duration::from_secs(45);
-        app.auto_poke_incomplete_todos = true;
-        app.is_processing = true;
-        app.visible_turn_started = Some(started);
-
-        super::local::finish_turn(&mut app);
-
-        assert_eq!(app.visible_turn_started, Some(started));
-        assert!(app.pending_queued_dispatch);
-    });
-}
-
 include!("overnight_commands.rs");
-
-#[test]
-fn test_finish_turn_does_not_challenge_moderate_or_unrecorded_confidence_jumps() {
-    use crate::todo::ConfidenceState;
-    with_temp_jcode_home(|| {
-        for (planning, completion, history) in [
-            (
-                ConfidenceState::Plausible,
-                ConfidenceState::Verified,
-                vec![ConfidenceState::Plausible, ConfidenceState::Verified],
-            ),
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Validated,
-                vec![ConfidenceState::Speculative, ConfidenceState::Validated],
-            ),
-            // Legacy planning/completion disagreement is not a recorded jump.
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Verified,
-                vec![],
-            ),
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Verified,
-                vec![ConfidenceState::Verified],
-            ),
-            // Stale history must end at the current completion confidence.
-            (
-                ConfidenceState::Speculative,
-                ConfidenceState::Validated,
-                vec![ConfidenceState::Speculative, ConfidenceState::Verified],
-            ),
-        ] {
-            let mut app = create_test_app();
-            app.is_remote = false;
-            app.auto_poke_incomplete_todos = true;
-            app.auto_poke_default_on = false;
-            crate::todo::save_todos(
-                &app.session.id,
-                &[crate::todo::TodoItem {
-                    id: "validated-result".into(),
-                    content: "Validate the requested result".into(),
-                    status: "completed".into(),
-                    confidence: Some(planning),
-                    completion_confidence: Some(completion),
-                    waiting_reason: None,
-                    requires_user_auth: None,
-                    waiting_on: Vec::new(),
-                    confidence_history: history,
-                    ..Default::default()
-                }],
-            )
-            .unwrap();
-            // Missing goal metadata is not unfinished ownership work either.
-            crate::todo::save_goals(&app.session.id, &[]).unwrap();
-            for id in 42..44 {
-                app.is_processing = true;
-                super::local::finish_turn(&mut app);
-                assert!(!app.todo_confidence_spike_challenged);
-                if id == 42 {
-                    assert_eq!(
-                        app.queued_messages,
-                        vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
-                    );
-                    assert!(app.pending_queued_dispatch);
-                } else {
-                    assert!(app.queued_messages.is_empty());
-                    assert!(!app.pending_queued_dispatch);
-                }
-                app.queued_messages.clear();
-                app.pending_queued_dispatch = false;
-            }
-            assert!(!app.auto_poke_incomplete_todos);
-            assert!(app.hidden_queued_system_messages.is_empty());
-            assert!(
-                !app.display_messages()
-                    .iter()
-                    .any(|message| message.content.contains("Double-checking confidence jumps"))
-            );
-        }
-    });
-}
 
 #[path = "state_model_poke_03/prompt_history_keys.rs"]
 mod prompt_history_keys;
 
 #[path = "state_model_poke_03_additional_tests.rs"]
 mod additional_test_open_work_rearms_auto_poke_after_completion_gate_breaker;
+
+#[path = "state_model_poke_03_turn_completion.rs"]
+mod turn_completion;
+
+#[test]
+fn timed_loop_requeues_and_stops() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        assert!(app.handle_timed_loop("/loop 0"));
+        assert!(app.timed_loop.is_none());
+        assert!(app.handle_timed_loop("/loop 0.5 test this"));
+        assert!(app.queued_messages.pop().unwrap().contains("test this"));
+        app.pending_queued_dispatch = false;
+        assert!(app.schedule_turn_end_followups_after_response(true));
+        assert!(app.handle_timed_loop("/loop stop"));
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_queued_dispatch);
+        assert!(app.timed_loop.is_none());
+    });
+}

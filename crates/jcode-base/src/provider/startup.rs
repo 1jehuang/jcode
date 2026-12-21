@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone)]
 struct FreshRouteMemo {
     key: (String, u64, u64, crate::auth::account_pool::AccountPool),
+    usage_generation: u64,
     at: std::time::Instant,
     spec: Option<String>,
 }
@@ -23,18 +24,11 @@ impl MultiProvider {
             return;
         };
 
-        self.post_auth_refreshes_pending
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let pending = Arc::clone(&self.post_auth_refreshes_pending);
-
+        // Own the reservation before spawning. Even a task dropped before
+        // its first poll must decrement the counter and release waiters.
+        let pending = catalog_scheduler::AuthRefreshGuard::start(&self.post_auth_refreshes_pending);
         handle.spawn(async move {
-            struct PendingGuard(Arc<std::sync::atomic::AtomicUsize>);
-            impl Drop for PendingGuard {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-                }
-            }
-            let _pending_guard = PendingGuard(pending);
+            let _pending_guard = pending;
             let refresh_started = std::time::Instant::now();
             crate::logging::auth_event("post_auth_model_refresh_started", provider_label, &[]);
             provider.invalidate_credentials().await;
@@ -79,8 +73,8 @@ impl MultiProvider {
         let initial_provider = Self::initial_provider_from_env();
         let mut default_named_provider_profile: Option<String> = None;
         if initial_provider.is_none()
-            && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-            && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+            && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+            && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
             && let Some(pref) = provider_state.default_provider_key()
         {
             if let Some(profile) =
@@ -109,7 +103,7 @@ impl MultiProvider {
             auth::claude::load_credentials().is_ok() || anthropic::has_anthropic_api_key();
         let has_openai_creds = auth::codex::load_credentials().is_ok();
         let has_copilot_api = provider_state.auth_status().copilot_has_api_token;
-        let has_antigravity_creds = auth::antigravity::load_tokens().is_ok();
+        let has_antigravity_creds = auth::antigravity::official_cli_available();
         let has_gemini_creds = auth::gemini::load_tokens().is_ok() || auth::gemini::has_api_key();
         let has_cursor_creds = provider_state
             .auth_status()
@@ -120,7 +114,7 @@ impl MultiProvider {
         let creds_ms = creds_start.elapsed().as_millis();
         let runtimes_start = std::time::Instant::now();
 
-        if std::env::var_os("JCODE_USE_CLAUDE_CLI").is_some() {
+        if jcode_env::var_os("JCODE_USE_CLAUDE_CLI").is_some() {
             crate::logging::warn(
                 "JCODE_USE_CLAUDE_CLI has been removed and is ignored. Claude uses the direct Anthropic transport.",
             );
@@ -129,7 +123,7 @@ impl MultiProvider {
         let anthropic = if has_claude_creds {
             let provider =
                 external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME);
-            let active_profile_is_anthropic = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            let active_profile_is_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .and_then(|name| cfg.providers.get(&name))
                 .is_some_and(|profile| {
@@ -195,7 +189,7 @@ impl MultiProvider {
             None
         };
 
-        let active_named_profile_is_anthropic = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        let active_named_profile_is_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
             .ok()
             .or_else(|| default_named_provider_profile.clone())
             .and_then(|name| cfg.providers.get(&name))
@@ -206,7 +200,7 @@ impl MultiProvider {
                 )
             });
         let openrouter = if has_openrouter_creds && !active_named_profile_is_anthropic {
-            let named_profile = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            let named_profile = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .or_else(|| default_named_provider_profile.clone());
             let spec = named_profile
@@ -232,7 +226,7 @@ impl MultiProvider {
         };
 
         let copilot_premium_zero = matches!(
-            std::env::var("JCODE_COPILOT_PREMIUM").ok().as_deref(),
+            jcode_env::var("JCODE_COPILOT_PREMIUM").ok().as_deref(),
             Some("0")
         );
         let availability = ProviderAvailability {
@@ -472,8 +466,8 @@ impl MultiProvider {
         // saved credential and pool approval across the whole route catalog, so 40
         // parallel forks took seconds. Identical forks pick the same route, so share
         // one recent decision. The key covers the inputs that matter (pre-selection
-        // provider state, auth and catalog generations). A short TTL bounds how stale
-        // quota and cooldown state can get.
+        // provider state, auth, catalog and usage generations). The TTL also
+        // covers time-based expiry when no new observation has arrived.
         const FRESH_ROUTE_MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(3);
         static FRESH_ROUTE_MEMO: Mutex<Option<FreshRouteMemo>> = Mutex::new(None);
         static FRESH_ROUTE_BUILD_LOCK: Mutex<()> = Mutex::new(());
@@ -488,11 +482,15 @@ impl MultiProvider {
                 .lock()
                 .ok()
                 .and_then(|memo| memo.clone())
-                .filter(|memo| memo.key == key && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL)
+                .filter(|memo| {
+                    memo.key == key
+                        && memo.usage_generation == crate::usage::routing_usage_generation()
+                        && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL
+                })
         };
         let apply = |memo: FreshRouteMemo| match memo.spec {
             None => true,
-            Some(spec) => self.set_model(&spec).is_ok(),
+            Some(spec) => self.apply_fresh_pool_model(&spec).is_ok(),
         };
         if let Some(memo) = cached()
             && apply(memo)
@@ -507,14 +505,28 @@ impl MultiProvider {
         {
             return;
         }
+        // Sample before computing: a racing quota change must invalidate this
+        // decision, not stamp an old choice with the new generation.
+        let usage_generation = crate::usage::routing_usage_generation();
         let spec = self.compute_fresh_session_pool_route(key.3.clone());
         if let Ok(mut memo) = FRESH_ROUTE_MEMO.lock() {
             *memo = Some(FreshRouteMemo {
                 key,
+                usage_generation,
                 at: std::time::Instant::now(),
                 spec,
             });
         }
+    }
+
+    fn apply_fresh_pool_model(&self, spec: &str) -> Result<()> {
+        if let Some(id) = spec.strip_prefix("copilot:") {
+            // The pool binds a login, not a model pin. Tier detection may
+            // still be in flight when a fresh worker sees offline routes.
+            let route = build_copilot_route(id, true, "");
+            return self.set_onboarding_route(&RouteSelection::from_model_route(&route));
+        }
+        self.set_model(spec)
     }
 
     /// Bind the first ready pool route and return its spec (None if nothing bound).
@@ -618,7 +630,7 @@ impl MultiProvider {
                     )
                 });
                 for (_, _, spec, _) in candidates {
-                    if self.set_model(spec).is_ok() {
+                    if self.apply_fresh_pool_model(spec).is_ok() {
                         return Some(spec.clone());
                     }
                 }
@@ -795,7 +807,12 @@ impl MultiProvider {
 
             let notice = format!(
                 "⚡ Auto-switched {} account: **{}** -> **{}** (previous account exhausted)",
-                provider_name, probe.current_label, alternative.label
+                provider_name,
+                crate::auth::account_store::provider_account_name(
+                    Self::provider_key(provider),
+                    &probe.current_label
+                ),
+                crate::auth::account_store::masked_account_name(alternative.email.as_deref())
             );
             self.startup_notices
                 .write()

@@ -26,21 +26,34 @@ pub(super) fn handle_kv_cache_miss(
                     sample.reason,
                     KvCacheMissReason::LowRead | KvCacheMissReason::ZeroRead
                 )
-                && message.contains("] [prefix unchanged]")
+                && let Some((_, tags)) = message.split_once(']')
             {
+                let (prefix, socket, _) = crate::kv_cache_monitor::notice_tags(tags);
                 let marker = format!("turn {turn_number} call {call_index}:");
-                if let Some(idx) = app.display_messages.iter().rposition(|entry| {
-                    entry.role == "system"
-                        && entry.content.contains("KV cache miss [")
-                        && entry.content.contains(&marker)
-                        && !entry.content.contains("] [prefix unchanged]")
-                }) {
-                    let tagged = app.display_messages[idx].content.replacen(
-                        "] ",
-                        "] [prefix unchanged] ",
-                        1,
-                    );
-                    return app.replace_display_message_content(idx, tagged);
+                if (prefix.is_some() || socket.is_some())
+                    && let Some(idx) = app.display_messages.iter().rposition(|entry| {
+                        entry.role == "system"
+                            && entry.content.contains("KV cache miss [")
+                            && entry.content.contains(&marker)
+                    })
+                    && let Some((header, tail)) = app.display_messages[idx].content.split_once(']')
+                {
+                    let (local, transport, rest) = crate::kv_cache_monitor::notice_tags(tail);
+                    let prefix = local
+                        .filter(|p| p.starts_with("wire "))
+                        .or(prefix)
+                        .or(local);
+                    let socket = socket.or(transport);
+                    if prefix != local || socket != transport {
+                        let mut tagged = format!("{header}]");
+                        for tag in [prefix, socket].into_iter().flatten() {
+                            tagged.push_str(" [");
+                            tagged.push_str(tag);
+                            tagged.push(']');
+                        }
+                        tagged.push_str(rest);
+                        return app.replace_display_message_content(idx, tagged);
+                    }
                 }
             }
             // TokenUsage can arrive before the daemon's native-compaction
