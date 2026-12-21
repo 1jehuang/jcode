@@ -568,10 +568,8 @@ function Get-JcodeManifestLockIdentity([string]$LockPath) {
     return $item.CreationTimeUtc.Ticks
 }
 
-function Remove-JcodeStaleManifestLock([string]$LockPath) {
+function Remove-JcodeStaleManifestLock([string]$LockPath, [long]$LockIdentity) {
     $claimPath = Join-Path $LockPath 'reclaim'
-    $lockIdentity = Get-JcodeManifestLockIdentity $LockPath
-    if (-not $lockIdentity) { return }
     $claimed = $false
     try {
         New-Item -ItemType Directory -Path $claimPath -ErrorAction Stop | Out-Null
@@ -588,7 +586,7 @@ function Remove-JcodeStaleManifestLock([string]$LockPath) {
     }
     if (-not $claimed) { return }
     $currentIdentity = Get-JcodeManifestLockIdentity $LockPath
-    if ($currentIdentity -eq $lockIdentity) {
+    if ($currentIdentity -eq $LockIdentity) {
         Remove-Item -LiteralPath $LockPath -Recurse -Force -ErrorAction SilentlyContinue
     } else {
         Remove-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue
@@ -608,7 +606,7 @@ function Sync-JcodeManifestStable([string]$BuildsDir, [string]$VersionNum) {
         } catch {
             $lock = Get-Item -LiteralPath $lockPath -ErrorAction SilentlyContinue
             if ($lock -and ((Get-Date).ToUniversalTime() - $lock.LastWriteTimeUtc).TotalSeconds -ge 10) {
-                Remove-JcodeStaleManifestLock $lockPath
+                Remove-JcodeStaleManifestLock $lockPath $lock.CreationTimeUtc.Ticks
             }
             Start-Sleep -Milliseconds 50
         }

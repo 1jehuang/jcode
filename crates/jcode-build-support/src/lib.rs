@@ -104,14 +104,8 @@ fn manifest_lock_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
 
 /// Reclaim a stale directory lock without deleting a replacement lock another
 /// writer acquired after this process observed the stale timestamp.
-fn recover_stale_manifest_lock(path: &Path) {
+fn recover_stale_manifest_lock(path: &Path, identity: (u64, u64)) {
     let claim = path.join("reclaim");
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    let Some(identity) = manifest_lock_identity(&metadata) else {
-        return;
-    };
     match std::fs::create_dir(&claim) {
         Ok(()) => {
             let current = std::fs::metadata(path)
@@ -152,13 +146,15 @@ impl ManifestLock {
             match std::fs::create_dir(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Ok(modified) =
-                        std::fs::metadata(&path).and_then(|metadata| metadata.modified())
-                        && modified
-                            .elapsed()
-                            .is_ok_and(|age| age > std::time::Duration::from_secs(10))
+                    if let Ok(metadata) = std::fs::metadata(&path)
+                        && let Some(identity) = manifest_lock_identity(&metadata)
+                        && metadata
+                            .modified()
+                            .ok()
+                            .and_then(|modified| modified.elapsed().ok())
+                            .is_some_and(|age| age > std::time::Duration::from_secs(10))
                     {
-                        recover_stale_manifest_lock(&path);
+                        recover_stale_manifest_lock(&path, identity);
                     }
                     if std::time::Instant::now() >= deadline {
                         anyhow::bail!(

@@ -35,9 +35,9 @@ manifest_lock_is_stale() {
 # another writer acquired after this process observed the stale timestamp.
 recover_stale_manifest_lock() {
   local lock_path="$1"
+  local lock_identity="$2"
   local claim_path="$lock_path/reclaim"
-  local lock_identity current_identity claim_mtime
-  lock_identity="$(manifest_lock_identity "$lock_path")"
+  local current_identity claim_mtime
   [ -n "$lock_identity" ] || return 0
   if mkdir "$claim_path" 2>/dev/null; then
     current_identity="$(manifest_lock_identity "$lock_path")"
@@ -69,10 +69,12 @@ sync_manifest_stable() {
   manifest_lock="$manifest.lock"
   manifest_lock_owned=0
   local lock_attempts=0
+  local lock_identity=""
   while ! mkdir "$manifest_lock" 2>/dev/null; do
     lock_attempts=$((lock_attempts + 1))
-    if manifest_lock_is_stale "$manifest_lock"; then
-      recover_stale_manifest_lock "$manifest_lock"
+    lock_identity="$(manifest_lock_identity "$manifest_lock")"
+    if [ -n "$lock_identity" ] && manifest_lock_is_stale "$manifest_lock"; then
+      recover_stale_manifest_lock "$manifest_lock" "$lock_identity"
     fi
     [ "$lock_attempts" -ge 100 ] && return 0
     sleep 0.05 2>/dev/null || sleep 1
