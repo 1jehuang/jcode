@@ -70,20 +70,30 @@ impl TenantStore {
         } else {
             OFlags::RDONLY
         };
-        let fd = openat(
-            &dir,
-            leaf,
-            flags | access | OFlags::NONBLOCK,
-            Mode::RUSR | Mode::WUSR,
-        )?;
-        let file = File::from(fd);
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                "expected private regular file",
-            ));
-        }
+        let open_leaf = |dir: &File| {
+            let fd = openat(
+                dir,
+                leaf,
+                flags | access | OFlags::NONBLOCK,
+                Mode::RUSR | Mode::WUSR,
+            )?;
+            let file = File::from(fd);
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.nlink() != 1 {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "expected private regular file",
+                ));
+            }
+            Ok(file)
+        };
+        let file = match open_leaf(&dir) {
+            Ok(file) => file,
+            // macOS can fail a first concurrent O_CREAT leaf lookup with ENOENT
+            // because the peer lookup creates the entry, so retry once.
+            Err(err) if write && err.kind() == ErrorKind::NotFound => open_leaf(&dir)?,
+            Err(err) => return Err(err),
+        };
         Ok(file)
     }
 

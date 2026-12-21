@@ -98,6 +98,11 @@ impl SessionFiles {
             self.transcripts.push(id.to_owned());
         }
     }
+
+    fn sort(&mut self) {
+        self.checkpoints.sort();
+        self.transcripts.sort();
+    }
 }
 
 fn session_files(tenant_dir: &Path) -> SessionFiles {
@@ -110,6 +115,9 @@ fn session_files(tenant_dir: &Path) -> SessionFiles {
         let Some(name) = name.to_str() else { continue };
         out.observe(name);
     }
+    // Directory enumeration order is filesystem-dependent (APFS is not
+    // insertion order), so classify sessions deterministically.
+    out.sort();
     out
 }
 
@@ -206,6 +214,7 @@ fn scoped_sessions(store: &TenantStore) -> Result<SessionFiles> {
             };
             out.observe(name);
         }
+        out.sort();
         return Ok(out);
     }
     Ok(session_files(store.root()))
