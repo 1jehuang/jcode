@@ -616,6 +616,10 @@ pub(super) async fn dispatch_due_remote_retry(
             "RECOVERY_RETRY_SEND_FAILED",
             "transport_write_failed",
         );
+        if app.hosted_input_guard() {
+            app.hold_hosted_sends(true);
+            return true;
+        }
         // User turns held by a rate limit were explicitly scheduled for retry
         // even if their initial send was not auto-retry.
         if let Some(pending) = app.rate_limit_pending_message.as_mut() {
@@ -1274,9 +1278,11 @@ pub(super) fn handle_disconnect(
     app.soft_interrupt_recovery = None;
     state.last_disconnect_reason = Some(detail.clone());
 
-    let scheduled_retry =
-        app.schedule_pending_remote_retry(&format!("⚡ Connection lost ({detail})."));
-    if !scheduled_retry {
+    if app.hosted_input_guard() {
+        // Losing the daemon socket says nothing about admission at the
+        // gateway. Idle history after reconnect is not proof of rejection.
+        app.hold_hosted_sends(app.hosted_send_in_flight());
+    } else if !app.schedule_pending_remote_retry(&format!("⚡ Connection lost ({detail}).")) {
         // A queued follow-up that was already dispatched (dequeued into an
         // in-flight send) has no auto-retry path. Dropping it here would lose
         // the user's queued message when a reload/disconnect races the
@@ -1691,7 +1697,12 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
                 }
             }
             let stall_desc = format_stall_duration(stall_timeout);
-            if !app.schedule_pending_remote_retry(&format!(
+            if app.hosted_input_guard() {
+                app.hold_hosted_sends(app.rate_limit_pending_message.is_some());
+                app.push_display_message(DisplayMessage::system(format!(
+                    "Stream stalled (no response for {stall_desc}). Cancellation requested. Reopen the chat to check the result. Nothing was resent."
+                )));
+            } else if !app.schedule_pending_remote_retry(&format!(
                 "⚠ Stream stalled (no response for {stall_desc}). Processing cancelled.",
             )) {
                 // Keep a dispatched-but-unfinished queued follow-up on the

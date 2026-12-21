@@ -72,7 +72,7 @@ impl App {
         }
     }
 
-    pub(super) fn clear_pending_soft_interrupt_tracking(&mut self) {
+    pub(in crate::tui::app) fn clear_pending_soft_interrupt_tracking(&mut self) {
         crate::logging::info(&format!(
             "REMOTE_SOFT_INTERRUPT_TRACKING_CLEAR pending_requests={} pending_messages={}",
             self.pending_soft_interrupt_requests.len(),
@@ -190,7 +190,11 @@ impl App {
             };
             self.pending_soft_interrupts.remove(pending);
             let images = self.take_pending_soft_interrupt_images(request_id);
-            if was_queued || unacked {
+            if !was_queued && unacked && self.hosted_input_guard() {
+                // The ACK may have been lost after injection. Only a positive
+                // by-id cancellation establishes that the input was not used.
+                self.hold_hosted_input(content, images);
+            } else if was_queued || unacked {
                 recovered.push((content, images));
             } else {
                 accepted += 1;
@@ -435,6 +439,12 @@ pub(super) async fn recover_stranded_soft_interrupts(
         return false;
     }
 
+    if app.hosted_input_guard() {
+        // A timeout or a legacy server without request IDs cannot attest
+        // that these inputs were never injected or started as their own turn.
+        app.hold_hosted_sends(false);
+        return false;
+    }
     let recovered_interrupts = std::mem::take(&mut app.pending_soft_interrupts);
     if recovered_interrupts.is_empty() {
         return false;

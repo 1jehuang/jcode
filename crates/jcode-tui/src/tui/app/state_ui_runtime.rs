@@ -500,7 +500,16 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
+        if self.recall_hosted_draft() {
+            return;
+        }
         let stash = !self.input.is_empty();
+        // An attachment-only draft isn't an empty composer. Swapping a
+        // previous stash into it would silently discard these attachments.
+        if !stash && !self.pending_images.is_empty() && self.has_hosted_draft() {
+            self.set_status_notice("Clear attachments before reviewing held input");
+            return;
+        }
         let (mut draft, notice) = match (self.stashed_input.take(), stash) {
             (None, false) => return,
             (Some(draft), false) => (draft, "📋 Input restored from stash"),

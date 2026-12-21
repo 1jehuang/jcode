@@ -7,6 +7,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+#[path = "hosted_input_tests.rs"]
+mod input_guard;
+
 const SID: &str = "session_reconnect_test";
 const OTHER: &str = "session_other";
 const WITNESS: &str = "aaaa0000-1111-4222-8333-bbbbbbbbbbbb";
