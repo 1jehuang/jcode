@@ -353,3 +353,54 @@ async fn pairing_retry_preserves_newer_revocations_and_codes() {
     assert_eq!(reloaded.devices[0].id, "new-device");
     assert!(reloaded.pending_codes.is_empty());
 }
+
+#[tokio::test]
+async fn pairing_retry_keeps_fresh_code_reusing_revoked_value() {
+    let _home = TestHome::new();
+    let mut registry = DeviceRegistry::default();
+    let code = registry.generate_pairing_code();
+    let original = registry.pending_codes[0].clone();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..4 {
+        assert!(!registry.validate_code(wrong));
+    }
+
+    let path = crate::storage::jcode_dir()
+        .expect("temp jcode home")
+        .join("devices.json");
+    std::fs::remove_file(&path).expect("remove devices file");
+    std::fs::create_dir(&path).expect("create blocking directory");
+    assert!(!registry.validate_code(wrong));
+    assert!(registry.unsaved_changes);
+    assert!(registry.pending_codes.is_empty());
+    std::fs::remove_dir(&path).expect("remove blocking directory");
+
+    // A new `jcode pair` happens to issue the same six-digit value after the
+    // failed lockout write. Its timestamps identify it as a fresh entry.
+    let mut disk = DeviceRegistry::load();
+    let now = chrono::Utc::now();
+    disk.pending_codes = vec![jcode_gateway_types::PairingCode {
+        code: original.code.clone(),
+        created_at: (now + chrono::Duration::seconds(1)).to_rfc3339(),
+        expires_at: (now + chrono::Duration::minutes(5)).to_rfc3339(),
+    }];
+    disk.failed_pairing_attempts = 0;
+    disk.save().expect("save fresh code");
+
+    let registry = Arc::new(tokio::sync::RwLock::new(registry));
+    let request = serde_json::json!({
+        "code": original.code,
+        "device_id": "fresh-device",
+        "device_name": "Fresh Device",
+    })
+    .to_string();
+    let response = handle_pair_request(&request, &registry).await;
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    let reloaded = DeviceRegistry::load();
+    assert_eq!(reloaded.devices.len(), 1);
+    assert_eq!(reloaded.devices[0].id, "fresh-device");
+    assert!(reloaded.pending_codes.is_empty());
+    assert_eq!(reloaded.failed_pairing_attempts, 0);
+}

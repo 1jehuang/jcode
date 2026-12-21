@@ -15,9 +15,32 @@ const MAX_FAILED_PAIRING_ATTEMPTS: u32 = 5;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnsavedPairingLockout {
-    revoked_codes: Vec<String>,
-    attempted_codes: Vec<String>,
+    revoked_codes: Vec<PairingCode>,
+    attempted_codes: Vec<PairingCode>,
     failed_attempts: u32,
+}
+
+fn same_pairing_code(a: &PairingCode, b: &PairingCode) -> bool {
+    a.code == b.code && a.created_at == b.created_at && a.expires_at == b.expires_at
+}
+
+fn same_pending_codes(a: &[PairingCode], b: &[PairingCode]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut a = a.to_vec();
+    let mut b = b.to_vec();
+    let sort = |codes: &mut Vec<PairingCode>| {
+        codes.sort_by(|a, b| {
+            a.code
+                .cmp(&b.code)
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.expires_at.cmp(&b.expires_at))
+        });
+    };
+    sort(&mut a);
+    sort(&mut b);
+    a.iter().zip(&b).all(|(a, b)| same_pairing_code(a, b))
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -65,22 +88,27 @@ impl DeviceRegistry {
         Ok(())
     }
 
-    fn pending_code_set(&self) -> Vec<String> {
-        let mut codes: Vec<String> = self
-            .pending_codes
-            .iter()
-            .map(|code| code.code.clone())
-            .collect();
-        codes.sort();
+    fn pending_code_snapshot(&self) -> Vec<PairingCode> {
+        let mut codes = self.pending_codes.clone();
+        codes.sort_by(|a, b| {
+            a.code
+                .cmp(&b.code)
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.expires_at.cmp(&b.expires_at))
+        });
         codes
     }
 
-    fn record_unsaved_revocation(&mut self, codes: Vec<String>) {
+    fn record_unsaved_revocation(&mut self, codes: Vec<PairingCode>) {
         let lockout = self
             .unsaved_pairing_lockout
             .get_or_insert_with(UnsavedPairingLockout::default);
         for code in codes {
-            if !lockout.revoked_codes.contains(&code) {
+            if !lockout
+                .revoked_codes
+                .iter()
+                .any(|revoked| same_pairing_code(revoked, &code))
+            {
                 lockout.revoked_codes.push(code);
             }
         }
@@ -88,7 +116,7 @@ impl DeviceRegistry {
         lockout.failed_attempts = 0;
     }
 
-    fn record_unsaved_attempts(&mut self, attempted_codes: Vec<String>, failed_attempts: u32) {
+    fn record_unsaved_attempts(&mut self, attempted_codes: Vec<PairingCode>, failed_attempts: u32) {
         let lockout = self
             .unsaved_pairing_lockout
             .get_or_insert_with(UnsavedPairingLockout::default);
@@ -98,10 +126,16 @@ impl DeviceRegistry {
 
     pub(crate) fn apply_unsaved_pairing_lockout(&mut self, lockout: &UnsavedPairingLockout) {
         if !lockout.revoked_codes.is_empty() {
-            self.pending_codes
-                .retain(|code| !lockout.revoked_codes.contains(&code.code));
+            self.pending_codes.retain(|code| {
+                !lockout
+                    .revoked_codes
+                    .iter()
+                    .any(|revoked| same_pairing_code(code, revoked))
+            });
         }
-        if lockout.failed_attempts > 0 && self.pending_code_set() == lockout.attempted_codes {
+        if lockout.failed_attempts > 0
+            && same_pending_codes(&self.pending_code_snapshot(), &lockout.attempted_codes)
+        {
             self.failed_pairing_attempts =
                 self.failed_pairing_attempts.max(lockout.failed_attempts);
         }
@@ -149,7 +183,7 @@ impl DeviceRegistry {
         }
 
         if let Some(idx) = self.pending_codes.iter().position(|c| c.code == code) {
-            let consumed = self.pending_codes.remove(idx).code;
+            let consumed = self.pending_codes.remove(idx);
             self.failed_pairing_attempts = 0;
             if self.save().is_err() {
                 self.record_unsaved_revocation(vec![consumed]);
@@ -158,7 +192,7 @@ impl DeviceRegistry {
                 true
             }
         } else {
-            let attempted_codes = self.pending_code_set();
+            let attempted_codes = self.pending_code_snapshot();
             self.failed_pairing_attempts = self.failed_pairing_attempts.saturating_add(1);
             if self.failed_pairing_attempts >= MAX_FAILED_PAIRING_ATTEMPTS {
                 self.pending_codes.clear();
