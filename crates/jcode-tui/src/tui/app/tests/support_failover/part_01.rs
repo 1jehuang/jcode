@@ -421,7 +421,7 @@ fn ensure_test_jcode_home_if_unset() {
     // to the caller's own exclusion when this thread already holds it: if
     // try_lock fails because *we* hold the lock, no other thread can race
     // this read-modify-write anyway.
-    let _env_lock = crate::storage::test_env_lock().try_lock();
+    let _env_lock = crate::storage::try_lock_test_env();
 
     if jcode_env::var_os("JCODE_HOME").is_some() {
         return;

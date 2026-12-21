@@ -68,6 +68,21 @@ pub fn lock_test_env() -> MutexGuard<'static, ()> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+pub fn try_lock_test_env() -> Option<MutexGuard<'static, ()>> {
+    match test_env_lock().try_lock() {
+        Ok(guard) => {
+            record_test_env_lock_holder();
+            Some(guard)
+        }
+        Err(TryLockError::Poisoned(poisoned)) => {
+            record_test_env_lock_holder();
+            Some(poisoned.into_inner())
+        }
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 fn test_env_lock_timeout() -> Duration {
     test_env_lock_timeout_from(
         std::env::var("JCODE_TEST_ENV_LOCK_TIMEOUT_SECS")

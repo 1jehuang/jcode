@@ -105,13 +105,13 @@ fn a_contended_env_lock_is_acquired_once_the_holder_releases() {
 
 #[test]
 fn re_entering_the_env_lock_is_reported_instead_of_hanging() {
+    let outer = lock_test_env();
     let started = Instant::now();
     let result = std::panic::catch_unwind(|| {
-        let _outer = lock_test_env();
         let _inner = lock_test_env();
     });
     let elapsed = started.elapsed();
-    test_env_lock().clear_poison();
+    drop(outer);
 
     let panic = result.expect_err("re-entrant acquisition must panic");
     let message = panic
@@ -124,6 +124,25 @@ fn re_entering_the_env_lock_is_reported_instead_of_hanging() {
         elapsed < Duration::from_secs(2),
         "re-entrant detection took {elapsed:?}"
     );
+}
+
+#[test]
+fn try_lock_test_env_records_the_current_holder() {
+    let started = Instant::now();
+    let guard = loop {
+        if let Some(guard) = try_lock_test_env() {
+            break guard;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "test-env lock did not become free"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(try_lock_test_env().is_none(), "lock is already held");
+    let holder = test_env_lock_holder().expect("holder recorded");
+    assert_eq!(holder.id, std::thread::current().id());
+    drop(guard);
 }
 
 #[cfg(unix)]
