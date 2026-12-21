@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -141,6 +142,55 @@ fn preview(input: &str, max: usize) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+// A single gateway-owned metadata file, never a transcript. Startup and
+// live refresh must enforce the same scope and preview redaction rules.
+fn read_record(dir: &Path, name: &str) -> Option<Record> {
+    const LIMIT: u64 = 64 * 1024;
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let parent = open(dir, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
+        let fd = openat(&parent, name, flags | OFlags::NONBLOCK, Mode::empty()).ok()?;
+        fs::File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let path = dir.join(name);
+        if !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        fs::File::open(path).ok()?
+    };
+    let meta = file.metadata().ok()?;
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+        return None;
+    }
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let mut record: Record = serde_json::from_slice(&bytes).ok()?;
+    let row = &mut record.row;
+    if !valid_session_id(&row.tenant_id)
+        || !valid_session_id(&row.session_id)
+        || name != record_name(&row.tenant_id, &row.session_id)
+    {
+        return None;
+    }
+    row.last_prompt = row.last_prompt.as_deref().and_then(|s| preview(s, 160));
+    row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
+    if let Some(error) = &mut row.last_error {
+        error.message = jcode_provider_metadata::redact_key_tokens(&error.message).into_owned();
+    }
+    Some(record)
+}
+
 impl UsageRecords {
     pub(super) fn load(root: &Path) -> Self {
         let dir = root.join("gateway-session-usage");
@@ -152,27 +202,15 @@ impl UsageRecords {
                 {
                     continue;
                 }
-                let Some(mut record) = fs::File::open(entry.path())
-                    .ok()
-                    .and_then(|f| serde_json::from_reader::<_, Record>(f).ok())
+                let Some(record) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| read_record(&dir, n))
                 else {
                     continue;
                 };
-                let row = &mut record.row;
-                // Existing records bypass the normal write-side preview path.
-                row.last_prompt = row.last_prompt.as_deref().and_then(|s| preview(s, 160));
-                row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
-                if let Some(error) = &mut row.last_error {
-                    error.message =
-                        jcode_provider_metadata::redact_key_tokens(&error.message).into_owned();
-                }
-                if valid_session_id(&row.tenant_id)
-                    && valid_session_id(&row.session_id)
-                    && entry.file_name().to_str()
-                        == Some(&record_name(&row.tenant_id, &row.session_id))
-                {
-                    rows.insert((row.tenant_id.clone(), row.session_id.clone()), record);
-                }
+                let row = &record.row;
+                rows.insert((row.tenant_id.clone(), row.session_id.clone()), record);
             }
         }
         Self {
@@ -185,6 +223,27 @@ impl UsageRecords {
     pub(super) fn start_release_refresh(&self) {
         self.releases.start();
     }
+
+    pub(super) fn tracked(&self, tenant: &str, session: &str) -> bool {
+        self.rows.contains_key(&(tenant.into(), session.into()))
+            || fs::symlink_metadata(self.dir.join(record_name(tenant, session)))
+                .is_ok_and(|m| m.is_file())
+    }
+
+    /// Under the session lease, another generation may have accepted a new
+    /// prompt, completed a turn or served an error since this process started.
+    /// A continuation must inherit the original submission, never count it again.
+    pub(super) fn refresh(&mut self, tenant: &str, session: &str) {
+        if let Some(record) = read_record(&self.dir, &record_name(tenant, session))
+            && record.row.tenant_id == tenant
+            && record.row.session_id == session
+        {
+            let key = (tenant.to_owned(), session.to_owned());
+            self.historical_without_record.remove(&key);
+            self.rows.insert(key, record);
+        }
+    }
+
     pub(super) fn snapshot(&self, authenticated_admin: bool) -> Vec<SessionUsageSnapshot> {
         self.rows
             .values()
@@ -345,6 +404,65 @@ impl UsageRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_refresh_is_scoped_and_preserves_unknown_history() {
+        let root = tempfile::tempdir().unwrap();
+        let mut receiver = UsageRecords::load(root.path());
+        let mut owner = UsageRecords::load(root.path());
+        let key = ("a".to_string(), "same".to_string());
+        receiver.historical_without_record.insert(key.clone());
+        receiver.refresh("a", "same");
+        assert!(receiver.historical_without_record.contains(&key));
+        owner.submitted("b", "same", "other tenant", None, None, None);
+        let a = owner.dir.join(record_name("a", "same"));
+        let b = owner.dir.join(record_name("b", "same"));
+        fs::copy(&b, &a).unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+        owner.submitted("a", "same", "first", None, None, None);
+        receiver.refresh("a", "same");
+        assert!(!receiver.historical_without_record.contains(&key));
+        let rows = receiver.snapshot(true);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].last_prompt.as_deref(), Some("first"));
+        let bytes = fs::read_to_string(&a).unwrap();
+        fs::write(&a, bytes.replace("first", "hf_0123456789abcdefghijklmnop")).unwrap();
+        receiver.refresh("a", "same");
+        assert_eq!(
+            receiver.snapshot(true)[0].last_prompt.as_deref(),
+            Some("hf_[redacted]")
+        );
+        assert!(receiver.snapshot(false)[0].last_prompt.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rolling_refresh_rejects_links_and_oversized_records() {
+        let root = tempfile::tempdir().unwrap();
+        let mut owner = UsageRecords::load(root.path());
+        owner.submitted("a", "same", "original", None, None, None);
+        let file = owner.dir.join(record_name("a", "same"));
+        let other = root.path().join("other");
+        fs::rename(&file, &other).unwrap();
+        let mut receiver = UsageRecords::load(root.path());
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+        fs::remove_file(&file).unwrap();
+        fs::hard_link(&other, &file).unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+        fs::remove_file(&file).unwrap();
+        fs::write(
+            &file,
+            fs::read_to_string(&other).unwrap() + &" ".repeat(65536),
+        )
+        .unwrap();
+        receiver.refresh("a", "same");
+        assert!(receiver.snapshot(true).is_empty());
+    }
+
     #[test]
     fn key_previews_are_masked_before_clipping_and_on_legacy_load() {
         let key = "hf_0123456789abcdefghijklmnop";
