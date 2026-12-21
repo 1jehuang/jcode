@@ -5,6 +5,10 @@
 //! messages (or in the same message) keep their own destinations.
 use crate::*;
 
+pub(super) fn is_rendered_link_style(style: Style) -> bool {
+    style.fg == Some(link_fg()) && style.add_modifier.contains(Modifier::UNDERLINED)
+}
+
 /// Resolve a display-cell position in rendered lines against markdown source.
 /// Only blue, underlined spans participate. Ordinary prose and URL suffixes do
 /// not consume source links. A mismatch fails closed rather than opening a
@@ -52,8 +56,7 @@ pub fn markdown_link_target(
     for (row, line) in lines.iter().enumerate() {
         let mut col = 0;
         for span in &line.spans {
-            let is_link = span.style.fg == Some(link_fg())
-                && span.style.add_modifier.contains(Modifier::UNDERLINED);
+            let is_link = is_rendered_link_style(span.style);
             for ch in span.content.chars() {
                 let width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
                 if is_link {
@@ -86,6 +89,33 @@ pub fn markdown_link_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heading_links_and_following_body_links_resolve() {
+        let source = "## Read [Docs](https://docs.example)\n\n[Install](https://install.example)";
+        for lines in [
+            render_markdown_with_width(source, Some(80)),
+            render_markdown_lazy(source, Some(80), 0..10),
+        ] {
+            let heading = lines
+                .iter()
+                .position(|line| line.to_string().starts_with("Read Docs"))
+                .unwrap();
+            let body = lines
+                .iter()
+                .position(|line| line.to_string().starts_with("Install"))
+                .unwrap();
+            assert_eq!(markdown_link_target(source, &lines, heading, 0), None);
+            assert_eq!(
+                markdown_link_target(source, &lines, heading, 5).as_deref(),
+                Some("https://docs.example")
+            );
+            assert_eq!(
+                markdown_link_target(source, &lines, body, 0).as_deref(),
+                Some("https://install.example")
+            );
+        }
+    }
 
     #[test]
     fn labels_resolve_without_visible_destinations() {
