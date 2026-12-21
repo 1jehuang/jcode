@@ -13,10 +13,10 @@ routes = [
 # Hourly retention prune (see RETENTION_DAYS in src/worker.js). Workers Paid
 # hard-caps each D1 database at 10 GB; pruning keeps durable raw history inside
 # the worker's lower storage-budget guardrail.
-# Hourly retention catches up with ingestion without waiting a full day.
+# Five-minute ticks only expire old usage receipts. Hourly retention covers events.
 # Keep the 04:17 nightly job separate for account expiry, rollup repair and pricing.
 [triggers]
-crons = ["17 4 * * *", "17 0-3,5-23 * * *"]
+crons = ["17 4 * * *", "17 0-3,5-23 * * *", "*/5 * * * *"]
 
 [[d1_databases]]
 binding = "DB"

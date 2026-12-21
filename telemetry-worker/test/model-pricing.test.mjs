@@ -437,7 +437,7 @@ const bigCatalog = () => {
   return { ok: true, json: async () => big };
 };
 
-test("nightly cron prices labels before the ledger retention loop", async () => {
+test("nightly cron prices labels independently of receipt retention", async () => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => bigCatalog();
   try {
@@ -445,10 +445,8 @@ test("nightly cron prices labels before the ledger retention loop", async () => 
     const jobs = [];
     await worker.scheduled({ cron: "17 4 * * *" }, env, { waitUntil(p) { jobs.push(p); } });
     await Promise.all(jobs);
-    const price = env.log.indexOf("price");
-    const ledger = env.log.indexOf("ledger");
-    assert.ok(price >= 0, "prices were written");
-    assert.ok(ledger > price, `pricing ran first: ${env.log.slice(0, 6)}`);
+    assert.ok(env.log.includes("price"), "prices were written");
+    assert.ok(!env.log.includes("ledger"), "only the dedicated timer may expire receipts");
   } finally {
     globalThis.fetch = realFetch;
   }
