@@ -7,7 +7,7 @@
 
 pub mod watchdog;
 
-use chrono::Local;
+use chrono::{Local, NaiveDate, NaiveDateTime};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -207,6 +207,8 @@ fn context_prefix_for(ctx: &LogContext) -> String {
 
 pub struct Logger {
     file: File,
+    dir: PathBuf,
+    day: NaiveDate,
 }
 
 fn log_dir() -> Option<PathBuf> {
@@ -215,24 +217,33 @@ fn log_dir() -> Option<PathBuf> {
 
 impl Logger {
     fn new() -> Option<Self> {
-        let log_dir = log_dir()?;
+        let log_dir = std::path::absolute(log_dir()?).ok()?;
         jcode_storage::ensure_dir(&log_dir).ok()?;
+        Self::open(log_dir, Local::now().date_naive()).ok()
+    }
 
-        // Use date-based log file
-        let date = Local::now().format("%Y-%m-%d");
-        let path = log_dir.join(format!("jcode-{}.log", date));
-
+    fn open(dir: PathBuf, day: NaiveDate) -> std::io::Result<Self> {
         let file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)
-            .ok()?;
-
-        Some(Self { file })
+            .open(dir.join(format!("jcode-{day}.log")))?;
+        Ok(Self { file, dir, day })
     }
 
     fn write(&mut self, level: &str, message: &str) {
-        let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+        self.write_at(Local::now().naive_local(), level, message);
+    }
+
+    fn write_at(&mut self, now: NaiveDateTime, level: &str, message: &str) {
+        // Keep the startup directory even when a tenant task has a different
+        // JCODE_HOME. Only release yesterday's handle after a successful open,
+        // so a temporary failure falls back to the old file and retries later.
+        if self.day != now.date()
+            && let Ok(next) = Self::open(self.dir.clone(), now.date())
+        {
+            *self = next;
+        }
+        let timestamp = now.format("%Y-%m-%d %H:%M:%S%.3f");
         let ctx = context_prefix();
         let line = format!("[{}] [{}] {}{}\n", timestamp, level, ctx, message);
         if let Err(err) = self.file.write_all(line.as_bytes()) {
@@ -799,19 +810,69 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cleanup_removes_only_old_jcode_logs() {
-        use std::time::{Duration, SystemTime};
-
+    fn test_log_dir(case: &str) -> PathBuf {
+        use std::time::SystemTime;
         let dir = std::env::temp_dir().join(format!(
-            "jcode-log-cleanup-test-{}-{}",
+            "jcode-log-{case}-test-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
-        fs::create_dir_all(&dir).expect("create temp log dir");
+        fs::create_dir(&dir).expect("create temp log dir");
+        dir
+    }
+
+    #[test]
+    fn daily_rollover_appends_and_retries_without_losing_a_line() {
+        let dir = test_log_dir("rollover");
+        let old = dir.join("jcode-2026-12-31.log");
+        let new = dir.join("jcode-2027-01-01.log");
+        let before = NaiveDate::from_ymd_opt(2026, 12, 31)
+            .unwrap()
+            .and_hms_opt(23, 59, 59)
+            .unwrap();
+        let midnight = before + chrono::Duration::seconds(1);
+        let mut logger = Logger::open(dir.clone(), before.date()).unwrap();
+        logger.write_at(before, "INFO", "before");
+        // A failed open must not discard the message or give up for the day.
+        fs::create_dir(&new).unwrap();
+        logger.write_at(midnight, "WARN", "fallback");
+        fs::remove_dir(&new).unwrap();
+        fs::write(&new, "another generation\n").unwrap();
+        logger.write_at(midnight, "INFO", "after");
+        #[cfg(target_os = "linux")]
+        {
+            // The host compactor skips files with any open descriptor.
+            let old_path = old.canonicalize().unwrap();
+            assert!(
+                !fs::read_dir("/proc/self/fd")
+                    .unwrap()
+                    .flatten()
+                    .filter_map(|entry| fs::read_link(entry.path()).ok())
+                    .any(|path| path == old_path)
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(old).unwrap(),
+            concat!(
+                "[2026-12-31 23:59:59.000] [INFO] before\n",
+                "[2027-01-01 00:00:00.000] [WARN] fallback\n",
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(new).unwrap(),
+            "another generation\n[2027-01-01 00:00:00.000] [INFO] after\n"
+        );
+        drop(logger);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cleanup_removes_only_old_jcode_logs() {
+        use std::time::{Duration, SystemTime};
+        let dir = test_log_dir("cleanup");
 
         let old_mtime = SystemTime::now() - Duration::from_secs(60 * 60 * 24 * 30); // 30 days
 

@@ -6,6 +6,9 @@ workers on demand on a single trusted Docker host. It is not a production pool o
 a migration of existing customers. The November measurements and AWS microVM
 design below give historical context and the direction for the managed service.
 
+If a laptop goes offline, see [Keeping the original serverless chat](SERVERLESS_CONTINUITY.md)
+for phone follow-ups, workspace loss, uncertain writes and desktop recovery.
+
 ## Choosing an execution environment
 
 The agent runs on the serverless gateway, with or without a workspace. Opening
@@ -883,6 +886,11 @@ is needed. Never compress tenant sessions or the durable telemetry outbox.
 install -m 0755 jcode-serverless-compact-logs /usr/local/libexec/
 install -m 0644 jcode-serverless-compact-logs.cron /etc/cron.d/jcode-serverless-compact-logs
 ```
+
+Long-running gateways switch logs on the first write of each new local day.
+If the new file cannot be opened they keep writing to the previous file and
+retry on the next write. Older generations can still hold their startup log
+open until retirement. Do not truncate it or force a disconnect.
 
 The job skips today's file, open or recently written files and files up to
 1 MiB. It compares decompressed bytes before replacing a closed log and keeps

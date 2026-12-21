@@ -900,6 +900,7 @@ async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufRead
         assert!(headers.starts_with(&format!("{turn}/result ")));
         assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
         assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
+        assert_eq!(header(&headers, SESSION_API_COST_HEADER), "1");
         return socket;
     }
 }
@@ -1143,7 +1144,7 @@ async fn live_vault_repair(renewal: bool) -> Result<()> {
                     TenantId::remote("sync-tenant")
                 })
             })),
-            worker_attach: Some(Arc::new(|_, _, mut socket, _, _, _| {
+            worker_attach: Some(Arc::new(|_, _, mut socket, _, _, _, _| {
                 Box::pin(async move {
                     let _ = socket.read_u8().await;
                 })

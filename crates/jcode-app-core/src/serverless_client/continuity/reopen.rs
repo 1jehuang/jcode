@@ -1,0 +1,522 @@
+//! Read-only desktop reattachment. A matching name, prompt, timestamp, or the
+//! last answer in an arbitrary session export is never an anchor.
+use super::{Anchor, Cursor, Fence, UNVERIFIED, desktop_hosted, scope, valid_turn, writable};
+use crate::message::{ContentBlock, Role};
+use crate::serverless_client::{
+    SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
+    credential_lifecycle::GrantLifecycle, handoff, in_flight,
+};
+use crate::session::Session;
+use anyhow::{Context, Result, ensure};
+use jcode_serverless::auth_proxy::GRANT_HEADER;
+use reqwest::StatusCode;
+use serde::Deserialize;
+use std::time::Duration;
+
+#[path = "merge.rs"]
+mod merge;
+
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_COMMITS: usize = 32;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Commit {
+    turn_id: String,
+    prompt: String,
+    response: String,
+    mobile: bool,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Ready,
+    Active,
+    Blocked,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    tenant_id: String,
+    session_id: String,
+    state: State,
+    active_turn_id: Option<String>,
+    failed_turn_id: Option<String>,
+    revision: Option<String>,
+    provider: Option<String>,
+    reason: Option<String>,
+    committed: Vec<Commit>,
+}
+
+impl Snapshot {
+    fn validate(&self, tenant: &str, session: &str) -> Result<()> {
+        ensure!(
+            self.tenant_id == tenant && self.session_id == session,
+            UNVERIFIED
+        );
+        ensure!(
+            self.provider
+                .as_deref()
+                .is_none_or(|p| matches!(p, "openai" | "anthropic")),
+            UNVERIFIED
+        );
+        let mut seen = std::collections::HashSet::new();
+        ensure!(
+            self.committed.len() <= MAX_COMMITS
+                && self.revision.as_ref() == self.committed.last().map(|c| &c.turn_id)
+                && self
+                    .committed
+                    .iter()
+                    .map(|c| &c.turn_id)
+                    .chain(&self.active_turn_id)
+                    .chain(&self.failed_turn_id)
+                    .all(|id| valid_turn(id) && seen.insert(id)),
+            UNVERIFIED
+        );
+        ensure!(
+            (self.state == State::Active) == self.active_turn_id.is_some()
+                && (self.state == State::Blocked) == self.reason.is_some()
+                && (self.state == State::Blocked || self.failed_turn_id.is_none())
+                && (self.state != State::Ready || self.revision.is_some()),
+            UNVERIFIED
+        );
+        Ok(())
+    }
+
+    fn evidence(&self, cursor: &Cursor) -> Result<Evidence> {
+        let evidence = match self.reason.as_deref() {
+            Some("unknown_outcome") => {
+                Evidence::Unknown(self.failed_turn_id.clone().context(UNVERIFIED)?)
+            }
+            Some("failed") => Evidence::Failed(self.failed_turn_id.clone().context(UNVERIFIED)?),
+            Some("interrupted" | "handoff") => Evidence::Interrupted,
+            Some("unsupported") | None
+                if self.active_turn_id.is_none() && self.failed_turn_id.is_none() =>
+            {
+                Evidence::Finished
+            }
+            None if self.state == State::Active => Evidence::Active,
+            _ => anyhow::bail!(UNVERIFIED),
+        };
+        if let Some(pending) = &cursor.pending
+            && !self.committed.iter().any(|c| c.turn_id == pending.turn_id)
+        {
+            // A different active or failed attempt is not evidence about ours.
+            match &evidence {
+                Evidence::Active => ensure!(
+                    self.active_turn_id.as_ref() == Some(&pending.turn_id),
+                    UNVERIFIED
+                ),
+                Evidence::Failed(id) | Evidence::Unknown(id) => {
+                    ensure!(
+                        id == &pending.turn_id
+                            && cursor
+                                .head
+                                .as_ref()
+                                .is_none_or(|h| self.revision.as_ref() == Some(&h.turn_id)),
+                        UNVERIFIED
+                    );
+                }
+                Evidence::Interrupted => (),
+                Evidence::Finished => anyhow::bail!(UNVERIFIED),
+            }
+        }
+        Ok(evidence)
+    }
+}
+
+enum Evidence {
+    Finished,
+    Active,
+    Interrupted,
+    Failed(String),
+    Unknown(String),
+}
+
+// No executable capability. Apply only against the same local revision with
+// the same session lock held, including after a slow GET or a reconnect.
+pub(crate) struct Check {
+    cursor: Cursor,
+    committed: Vec<Commit>,
+    evidence: Evidence,
+    legacy: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Warning {
+    Interrupted,
+    Failed,
+    Unknown,
+    Unverified,
+}
+
+#[derive(Default)]
+pub(crate) struct Outcome {
+    pub changed: bool,
+    pub active: bool,
+    pub warning: Option<Warning>,
+}
+
+pub(crate) struct Recovery {
+    owner: in_flight::Guard,
+    session: String,
+    tenant: String,
+    provider: String,
+    endpoint: String,
+    client: reqwest::Client,
+    credentials: GrantLifecycle,
+    cursor: Cursor,
+    volatile_only: bool,
+}
+
+impl Recovery {
+    pub(crate) fn refresh_witness(&self) -> Option<&str> {
+        self.cursor.refresh.as_deref()
+    }
+
+    pub(crate) fn open(session: &Session, provider: &str) -> Result<Option<Self>> {
+        let sid = &session.id;
+        if provider != "serverless" || !desktop_hosted() || !session.has_serverless_route() {
+            return Ok(None);
+        }
+        ensure!(
+            jcode_serverless::gateway::valid_session_id(sid)
+                && sid
+                    .strip_prefix("session_")
+                    .is_some_and(|s| !s.is_empty() && !s.starts_with("exec-"))
+                && writable(session),
+            UNVERIFIED
+        );
+        let url = jcode_env::var(SERVERLESS_URL_ENV)?;
+        let tenant = jcode_env::var(SERVERLESS_TENANT_ENV)?;
+        let provider = jcode_env::var(SERVERLESS_PROVIDER_ENV)?;
+        let mut owner = in_flight::enter(&url, sid)?.context(UNVERIFIED)?;
+        let mut cursor = Cursor::load(sid, scope(&url, &tenant, sid))?;
+        let mut volatile_only = false;
+        if let Some(turn) = owner.previous()? {
+            let turn_id = turn.to_string();
+            if let Some(anchor) = cursor.pending.as_ref().or(cursor.head.as_ref()) {
+                ensure!(turn_id == anchor.turn_id, UNVERIFIED);
+            } else {
+                // An older daemon left a UUID in the session lock. Bind it only
+                // to an interrupted input tail and only after authenticating.
+                let last = session.messages.last().context(UNVERIFIED)?;
+                ensure!(
+                    last.role == Role::User
+                        && !last.has_context_display_role()
+                        && !last
+                            .content
+                            .iter()
+                            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+                        && cursor.declined.is_none()
+                        && cursor.fence.is_none(),
+                    UNVERIFIED
+                );
+                cursor = cursor.submitting(&last.id, &turn_id)?;
+                volatile_only = true;
+            }
+        }
+        if cursor.pending.is_none() && cursor.head.is_none() {
+            ensure!(cursor.declined.is_none(), UNVERIFIED);
+            return Ok(None);
+        }
+        let base = reqwest::Url::parse(&url)?;
+        ensure!(
+            !tenant.is_empty()
+                && base.username().is_empty()
+                && base.password().is_none()
+                && base.query().is_none()
+                && base.fragment().is_none()
+                && (base.scheme() == "https"
+                    || (base.scheme() == "http"
+                        && matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))),
+            UNVERIFIED
+        );
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        let endpoint = format!("{}/v1/sessions/{sid}", url.trim_end_matches('/'));
+        let credentials = GrantLifecycle::new(
+            url,
+            jcode_env::var(SERVERLESS_GRANT_ENV)?,
+            provider.clone(),
+            tenant.clone(),
+        );
+        Ok(Some(Self {
+            owner,
+            session: sid.clone(),
+            tenant,
+            provider,
+            endpoint,
+            client,
+            credentials,
+            cursor,
+            volatile_only,
+        }))
+    }
+
+    pub(crate) fn transient(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+            e.is_connect()
+                || e.is_timeout()
+                || e.is_body()
+                || e.status()
+                    .is_some_and(|s| s.is_server_error() || s == StatusCode::CONFLICT)
+        })
+    }
+
+    async fn get(&self, path: &str, grant: &str) -> Result<(StatusCode, Vec<u8>)> {
+        let mut response = self
+            .client
+            .get(format!("{}{path}", self.endpoint))
+            .header(GRANT_HEADER, grant)
+            .send()
+            .await?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok((status, Vec::new()));
+        }
+        response.error_for_status_ref()?;
+        ensure!(
+            matches!(status, StatusCode::OK | StatusCode::ACCEPTED)
+                && response
+                    .content_length()
+                    .is_none_or(|n| n <= MAX_BYTES as u64),
+            UNVERIFIED
+        );
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(chunk.len() <= MAX_BYTES - bytes.len(), UNVERIFIED);
+            bytes.extend_from_slice(&chunk);
+        }
+        ensure!(bytes.trim_ascii_start().starts_with(b"{"), UNVERIFIED);
+        Ok((status, bytes))
+    }
+
+    pub(crate) async fn check(&self) -> Result<Check> {
+        ensure!(self.cursor.in_current_scope(&self.session), UNVERIFIED);
+        let grant = self.credentials.grant(&self.provider).await?;
+        let (status, bytes) = self.get("/continuity", &grant).await?;
+        if status == StatusCode::OK {
+            let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+            snapshot.validate(&self.tenant, &self.session)?;
+            if snapshot.reason.as_deref() != Some("legacy") {
+                let evidence = snapshot.evidence(&self.cursor)?;
+                return Ok(Check {
+                    cursor: self.cursor.clone(),
+                    committed: snapshot.committed,
+                    evidence,
+                    legacy: false,
+                });
+            }
+            ensure!(
+                snapshot.failed_turn_id.is_none() && snapshot.committed.is_empty(),
+                UNVERIFIED
+            );
+        } else {
+            ensure!(status == StatusCode::NOT_FOUND, UNVERIFIED);
+        }
+        // Never downgrade a reconciled conversation, or fall back after an
+        // access denial, malformed reply, or wrong tenant/session/turn.
+        ensure!(
+            self.cursor.head.is_none() && !matches!(self.cursor.fence, Some(Fence::Unknown { .. })),
+            UNVERIFIED
+        );
+        let turn_id = &self.cursor.pending.as_ref().context(UNVERIFIED)?.turn_id;
+        let (status, bytes) = self
+            .get(&format!("/turns/{turn_id}/result"), &grant)
+            .await?;
+        let (committed, evidence) = match status {
+            StatusCode::ACCEPTED => {
+                serde_json::from_slice::<jcode_serverless::gateway::LiveTurnProgress>(&bytes)?;
+                (vec![], Evidence::Active)
+            }
+            StatusCode::OK => (
+                vec![Commit {
+                    turn_id: turn_id.clone(),
+                    prompt: String::new(),
+                    mobile: false,
+                    response: handoff::exact_reply(&bytes, &self.session, turn_id)?,
+                }],
+                Evidence::Finished,
+            ),
+            _ => anyhow::bail!(UNVERIFIED),
+        };
+        Ok(Check {
+            cursor: self.cursor.clone(),
+            committed,
+            evidence,
+            legacy: true,
+        })
+    }
+
+    fn verify_owner(&self, session: &Session, check: &Check) -> Result<()> {
+        let mut saved = self.cursor.clone();
+        if self.volatile_only {
+            saved.pending = None;
+        }
+        ensure!(
+            session.id == self.session
+                && self.cursor.in_current_scope(&self.session)
+                && session.has_serverless_route()
+                && writable(session)
+                && self.cursor == check.cursor
+                && Cursor::load(&self.session, self.cursor.scope)? == saved,
+            UNVERIFIED
+        );
+        if let Some(Fence::Unknown { turn_id, .. }) = &self.cursor.fence {
+            ensure!(
+                matches!(&check.evidence, Evidence::Unknown(id) if id == turn_id),
+                UNVERIFIED
+            );
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, next: Cursor) -> Result<()> {
+        // Transcript first. If the process dies between writes, stable imported
+        // row IDs let the next open finish without a second copy.
+        if next != self.cursor || self.volatile_only {
+            next.save(&self.session)?;
+            self.cursor = next;
+            self.volatile_only = false;
+        }
+        if self.cursor.pending.is_none() {
+            self.owner.clear()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply(&mut self, session: &mut Session, check: Check) -> Result<Outcome> {
+        self.verify_owner(session, &check)?;
+        let mut outcome = Outcome {
+            active: matches!(check.evidence, Evidence::Active),
+            ..Default::default()
+        };
+        let mut next = self.cursor.clone();
+        if let Some(input) = &next.pending
+            && !check.committed.iter().any(|c| c.turn_id == input.turn_id)
+        {
+            ensure!(
+                merge::after_receipts(session, input)?.is_empty(),
+                UNVERIFIED
+            );
+            if matches!(&check.evidence, Evidence::Failed(id) if id == &input.turn_id) {
+                next.pending = None;
+            }
+        } else {
+            let anchor = next
+                .pending
+                .as_ref()
+                .or(next.head.as_ref())
+                .context(UNVERIFIED)?;
+            let (rows, head) = merge::plan(
+                session,
+                anchor,
+                next.pending.is_some(),
+                next.declined.as_deref(),
+                &check.committed,
+            )?;
+            if !rows.is_empty() {
+                let before = session.messages.len();
+                for row in rows {
+                    session.append_stored_message(row);
+                }
+                if let Err(error) = session.save() {
+                    session.truncate_messages(before);
+                    return Err(error);
+                }
+                ensure!(writable(session), UNVERIFIED);
+                outcome.changed = true;
+                next.refresh = Some(uuid::Uuid::new_v4().to_string());
+            }
+            if head != *anchor || !outcome.active {
+                next.declined = None;
+            }
+            next.pending = None;
+            next.head = (!check.legacy).then_some(head);
+        }
+        next.fence = match check.evidence {
+            Evidence::Finished => None,
+            Evidence::Active => Some(Fence::Waiting),
+            Evidence::Interrupted => {
+                outcome.warning = Some(Warning::Interrupted);
+                Some(Fence::Waiting)
+            }
+            Evidence::Failed(_) => {
+                outcome.warning = Some(Warning::Failed);
+                None
+            }
+            Evidence::Unknown(turn_id) => match &self.cursor.fence {
+                Some(Fence::Acknowledged { turn_id: seen }) if seen == &turn_id => {
+                    self.cursor.fence.clone()
+                }
+                old => {
+                    outcome.warning = Some(Warning::Unknown);
+                    let code = match old {
+                        Some(Fence::Unknown { code, .. }) => code.clone(),
+                        _ => {
+                            // A delayed terminal warning also needs a verified
+                            // refresh. The notification never carries its code.
+                            next.refresh = Some(uuid::Uuid::new_v4().to_string());
+                            uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+                        }
+                    };
+                    Some(Fence::Unknown { turn_id, code })
+                }
+            },
+        };
+        self.advance(next)?;
+        Ok(outcome)
+    }
+
+    /// This is a local acknowledgement, not evidence that an effect happened.
+    /// A new authenticated GET must still name that exact terminal failure.
+    pub(crate) fn acknowledge(
+        &mut self,
+        session: &Session,
+        check: Check,
+        code: &str,
+    ) -> Result<()> {
+        self.verify_owner(session, &check)?;
+        let Some(Fence::Unknown {
+            turn_id,
+            code: expected,
+        }) = &self.cursor.fence
+        else {
+            anyhow::bail!(UNVERIFIED)
+        };
+        ensure!(
+            code == expected && matches!(&check.evidence, Evidence::Unknown(id) if id == turn_id),
+            UNVERIFIED
+        );
+        if let Some(pending) = &self.cursor.pending {
+            ensure!(
+                pending.turn_id == *turn_id && merge::after_receipts(session, pending)?.is_empty(),
+                UNVERIFIED
+            );
+        }
+        if let Some(head) = &self.cursor.head {
+            head.position(session)?;
+            ensure!(
+                check
+                    .committed
+                    .last()
+                    .is_some_and(|c| c.turn_id == head.turn_id),
+                UNVERIFIED
+            );
+        }
+        self.advance(Cursor {
+            pending: None,
+            refresh: None,
+            fence: Some(Fence::Acknowledged {
+                turn_id: turn_id.clone(),
+            }),
+            ..self.cursor.clone()
+        })
+    }
+}

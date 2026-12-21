@@ -719,8 +719,7 @@ fn session_interrupted_by_reload(session: &Session) -> bool {
     }
     let session_id = session.id.as_str();
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-    let pending_turn =
-        super::client_session::pending_at_reload(session_id, session.messages.last());
+    let pending_turn = super::client_session::pending_at_reload(session_id, session);
     let interrupted = matches!(session.status, SessionStatus::Crashed { .. })
         || (matches!(session.status, SessionStatus::Active) && pending_turn && marker_active)
         || (matches!(session.status, SessionStatus::Closed) && pending_turn && marker_active)
@@ -806,6 +805,11 @@ async fn send_history_from_persisted_session(
         .clone()
         .or_else(|| provider.reasoning_effort());
     let agent_model_overrides = session.agent_model_overrides.clone();
+    // A local streaming marker (or even a stale reload directive) says
+    // nothing about a hosted executor. History must never ask the TUI to
+    // submit a synthetic continuation for this session.
+    let hosted = session.has_serverless_route() || provider.name() == "serverless";
+    let was_interrupted = was_interrupted.map(|value| value && !hosted);
     let inferred_interrupted = was_interrupted
         .is_none()
         .then(|| session_interrupted_by_reload(&session));
@@ -869,9 +873,13 @@ async fn send_history_from_persisted_session(
         server_icon: Some(server_icon.to_string()),
         server_has_update: Some(advertise_reload()),
         was_interrupted,
-        reload_recovery: history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
-            inferred_interrupted.unwrap_or(false)
-        }),
+        reload_recovery: if hosted {
+            None
+        } else {
+            history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
+                inferred_interrupted.unwrap_or(false)
+            })
+        },
         connection_type: None,
         status_detail: None,
         upstream_provider: None,
@@ -1067,6 +1075,9 @@ async fn send_history_with_guard(
     );
     let provider_oauth_email = provider_oauth_email(agent_guard.provider_handle().as_ref());
     let provider_oauth_account_label = agent_guard.provider_handle().serving_oauth_account_label();
+    let hosted = agent_guard.session_for_history().has_serverless_route()
+        || agent_guard.provider_handle().name() == "serverless";
+    let was_interrupted = was_interrupted.map(|value| value && !hosted);
     let inferred_interrupted = was_interrupted
         .is_none()
         .then(|| session_interrupted_by_reload(agent_guard.session_for_history()));
@@ -1146,10 +1157,13 @@ async fn send_history_with_guard(
             let has_update = advertise_reload();
             let update_ms = t.elapsed().as_millis();
             let t = Instant::now();
-            let recovery =
+            let recovery = if hosted {
+                None
+            } else {
                 history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
                     inferred_interrupted.unwrap_or(false)
-                });
+                })
+            };
             let recovery_ms = t.elapsed().as_millis();
             let t = Instant::now();
             let applets = crate::applets::snapshot_for_session(session_id).unwrap_or_default();

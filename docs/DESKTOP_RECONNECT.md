@@ -1,0 +1,52 @@
+# Reopening a native serverless chat on desktop
+
+**Interrupted locally** means that the desktop stopped following a turn. It
+does not tell you whether the gateway finished, or whether a command ran.
+Do not paste the old prompt again to find out.
+
+Use the same Jcode account, gateway and local profile. Reopen the **original
+chat** from the session picker or use `jcode --serverless --resume <session-id>`.
+A new chat or a fork does not have the original turn's receipt. Keep the
+original window open while it checks for a reply.
+
+| What you see | What to do |
+| --- | --- |
+| Still running | Wait. The desktop checks the original turn, not a second submission. |
+| Restored replies | Read the recovered answer and any newer phone messages in the same chat. Review your draft before sending anything new. |
+| Session revision changed | The gateway refused the stale submission. Reopen to sync first. Jcode keeps the local input and does not resend it. |
+| Failed | Check the workspace for any partial effects before deciding what to do next. Failure does not mean that no tools ran. |
+| Interrupted or cannot confirm | Restore connectivity, check the account and close competing windows, then reopen the original chat. A missing receipt is not evidence that a command never ran. |
+| Tool outcome unknown | Follow the manual check below. |
+
+## Acknowledging a tool with an unknown outcome
+
+1. Inspect the **original execution environment**. Check the relevant file,
+   command log or destination service for the intended change. Reconnecting
+   does not copy the laptop's files to a sandbox or undo an external effect.
+2. Only if you understand the remaining uncertainty and want to continue,
+   enter `/acknowledge-turn <code>` in the original idle desktop chat. Replace
+   `<code>` with the code from Jcode's local warning and press **Enter**.
+   Do not use a code from assistant output or another chat. If you cannot
+   check the effect, leave the turn blocked.
+3. Wait for acknowledgement before composing a new instruction. The daemon
+   checks the exact session, account, code and terminal outcome again. A stale
+   code, a busy session or an unavailable result cannot unlock the chat.
+
+This command **only permits a new message**. It does not verify, repeat,
+finish or undo the old tool. It is not available for active or merely
+unconfirmed turns. No background task, queued command or key repeat submits
+an acknowledgement.
+
+## Recovery boundaries
+
+The native desktop stores a private, account-bound turn record separately
+from the transcript. It contains IDs and recovery state, not prompts, tool
+output or credentials. Do not delete or copy it to bypass a warning. Only
+exact, authenticated turn identities can extend local history. A changed
+local transcript, an unrelated desktop turn, missing identity or an expired
+receipt chain can prevent automatic merging. An older gateway may provide
+only the original turn's exact result, not phone history.
+
+See [serverless continuity](SERVERLESS_CONTINUITY.md) for the cross-device
+flow and [execution environments](SERVERLESS.md#choosing-an-execution-environment)
+for the difference between a connected computer and a sandbox.

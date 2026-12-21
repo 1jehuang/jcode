@@ -74,7 +74,25 @@ impl Guard {
         Ok(Self(file))
     }
 
-    pub(super) fn record(mut self, id: &str) -> std::io::Result<(Recorded, Option<Uuid>)> {
+    // Duplicating an already locked handle retains the very same reservation
+    // while the provider task and the agent have different cancellation paths.
+    pub(super) fn duplicate(&self) -> std::io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
+    pub(super) fn previous(&mut self) -> std::io::Result<Option<Uuid>> {
+        if self.0.metadata()?.len() == 0 {
+            return Ok(None);
+        }
+        let previous = self.read_marker()?;
+        if previous.is_none_or(|id| id.is_nil()) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(previous)
+    }
+
+    fn read_marker(&mut self) -> std::io::Result<Option<Uuid>> {
+        self.0.rewind()?;
         let mut bytes = [0; 36];
         let previous = if self.0.metadata()?.len() == bytes.len() as u64 {
             self.0.read_exact(&mut bytes)?;
@@ -88,6 +106,15 @@ impl Guard {
         } else {
             None
         };
+        Ok(previous)
+    }
+
+    pub(super) fn clear(&self) -> std::io::Result<()> {
+        self.0.set_len(0)
+    }
+
+    pub(super) fn record(mut self, id: &str) -> std::io::Result<(Recorded, Option<Uuid>)> {
+        let previous = self.read_marker()?;
         self.0.rewind()?;
         self.0.set_len(0)?;
         self.0.write_all(id.as_bytes())?;

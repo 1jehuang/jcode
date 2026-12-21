@@ -85,13 +85,6 @@ impl ResponseUsage {
     }
 }
 
-// Receipts use an integer to keep session/history arithmetic exact. Do not
-// saturate out-of-range amounts or round a positive price down to a free call.
-fn usd_nanos(usd: f64) -> Option<u64> {
-    let nanos = (usd * 1_000_000_000.0).round();
-    (usd == 0.0 || (1.0..u64::MAX as f64).contains(&nanos)).then_some(nanos as u64)
-}
-
 impl UsageDestination {
     pub fn openai(creds: &CodexCredentials) -> Option<Self> {
         if creds.refresh_token.is_empty() && creds.id_token.is_none() {
@@ -188,7 +181,7 @@ impl UsageDestination {
     }
 }
 
-use jcode_provider_core::SimpleCompletionUsage;
+use jcode_provider_core::{SimpleCompletionUsage, usd_nanos};
 
 /// Snapshot collector for streams that can report partial or repeated usage.
 /// A retry starts a new instance, even if its assistant output is rolled back.

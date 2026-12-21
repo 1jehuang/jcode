@@ -63,6 +63,7 @@ fn context(route: Route) -> Value {
     let source = Source {
         id: "context-fixture".into(),
         provider: Some(Arc::new(route)),
+        receipts: None,
         cwd: None,
         member_model: Some("stale".into()),
         member_provider: None,
@@ -171,6 +172,7 @@ async fn hosted_execution_environments_reach_phone_before_output_and_survive_idl
     let source = Source {
         id: "presence".into(),
         provider: Some(provider.clone()),
+        receipts: None,
         cwd: None,
         member_model: None,
         member_provider: None,
@@ -208,7 +210,21 @@ async fn hosted_execution_environments_reach_phone_before_output_and_survive_idl
         assert_eq!(phone()["execution_environments"], rows);
         assert!(provider.execution_environments("different").is_none());
         assert!(provider.fork().execution_environments("presence").is_none());
-        let end = json!({"type":"end","status":"200 OK","body":json!({"response":"done"}).to_string()});
+        let receipt = json!({"type":"progress","seq":6,"served_account":"anthropic-api",
+            "served_model":"claude-actual-2099","session_api_cost":{"nanos":"12345678","partial":true}});
+        turn.write_all(format!("data: {receipt}\n\n").as_bytes()).await?;
+        for _ in 0..2 { stream.next().await.unwrap()?; }
+        let busy = phone();
+        assert_eq!(busy["provider"], "anthropic");
+        assert_eq!(busy["model"], "claude-actual-2099");
+        assert_eq!(busy["auth_method"], "api_key");
+        assert_eq!(busy["session_api_cost"], receipt["session_api_cost"]);
+        assert!(!busy.to_string().contains("anthropic-api"));
+        assert!(provider.session_api_cost("different").is_none());
+        assert!(provider.fork().session_api_cost("presence").is_none());
+        let end = json!({"type":"end","status":"200 OK","body":json!({"response":"done",
+            "served_account":"anthropic-api","served_model":"claude-final-2099",
+            "session_api_cost":{"nanos":"22345678"}}).to_string()});
         turn.write_all(format!("data: {end}\n\n").as_bytes()).await?;
         while let Some(event) = stream.next().await { event?; }
         drop(worker);
@@ -217,8 +233,11 @@ async fn hosted_execution_environments_reach_phone_before_output_and_survive_idl
         idle[0]["state"] = json!("idle");
         assert_eq!(phone()["execution_machine"], "owner");
         assert_eq!(phone()["execution_environments"], idle);
+        assert_eq!(phone()["model"], "claude-final-2099");
+        assert_eq!(phone()["session_api_cost"], json!({"nanos":"22345678","partial":false}));
         provider.set_session_id("rebound");
         assert!(phone().get("execution_environments").is_none());
+        assert!(phone().get("session_api_cost").is_none());
         Ok::<_, anyhow::Error>(())
     }).await??;
     Ok(())
@@ -233,7 +252,7 @@ fn local_identity_is_only_the_effective_oauth_credential() {
     assert_eq!(
         context(route.clone()),
         json!({"runtime":"local", "execution_machine":"laptop",
-        "model":"gpt-future", "auth_method":"oauth", "account_masked_email":"e***e@example.test"})
+        "model":"gpt-future", "provider":"openai", "auth_method":"oauth", "account_masked_email":"e***e@example.test"})
     );
     for credential in [Some(ApiKey), None] {
         assert!(
@@ -342,6 +361,7 @@ async fn git_only_follows_this_computers_worktree_even_on_cache_hits() -> Result
         let source = Source {
             id: "git-context-fixture".into(),
             provider: Some(Arc::new(route)),
+            receipts: None,
             cwd: Some(cwd.clone()),
             member_model: None,
             member_provider: None,
@@ -364,7 +384,7 @@ async fn git_only_follows_this_computers_worktree_even_on_cache_hits() -> Result
     assert_eq!(
         local,
         json!({"runtime":"local", "execution_machine":"laptop",
-        "model":"gpt-future", "repo":"project", "git": {"branch":"topic/mobile",
+        "model":"gpt-future", "provider":"openai", "repo":"project", "git": {"branch":"topic/mobile",
         "changed":0, "untracked":1, "ahead":0, "behind":0}})
     );
     let mut hosted = Route {

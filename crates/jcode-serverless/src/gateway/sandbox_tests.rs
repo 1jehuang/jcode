@@ -324,6 +324,112 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
 }
 
 #[tokio::test]
+async fn mobile_cost_is_scoped_and_passive_info_does_not_authorize_or_renew() {
+    use serde_json::{Value, json};
+    use tokio::sync::Notify;
+    let ready = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let f = Fixture::start(|handlers| {
+        handlers.mobile_models = Some(|_| panic!("a passive read must not refresh the catalog"));
+        let (ready, finish) = (ready.clone(), finish.clone());
+        handlers.turn_executor = Some(Arc::new(move |_, _, _| {
+            let (ready, finish) = (ready.clone(), finish.clone());
+            Box::pin(async move {
+                let serving = |key: &str| {
+                    drop(live_serving_reporter(
+                        Some(&jcode_provider_core::VaultAccountRoute {
+                            account_key: key.into(),
+                            ..Default::default()
+                        }),
+                        Some("claude-sonnet-4-5"),
+                    ));
+                };
+                serving("anthropic-api");
+                live_api_cost_reporter().unwrap()(jcode_provider_core::SessionApiCost {
+                    nanos: 12_345_678,
+                    partial: false,
+                });
+                ready.notify_one();
+                finish.notified().await;
+                serving("claude:private-login");
+                Ok(TurnResult {
+                    response: "ok".into(),
+                    context: None,
+                    served_account: None,
+                    usage: None,
+                })
+            })
+        }));
+    })
+    .await;
+    let cloud = async |input: Value| -> Value {
+        let raw = f
+            .post("/v1/mobile/cloud", "anthropic", "", &input.to_string())
+            .await;
+        assert!(!raw.contains("private-login") && !raw.contains("served_account"));
+        serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let create = || cloud(json!({"req":"create_session"}));
+    let id = create().await["event"]["session"]["session_id"].take();
+    let other = create().await["event"]["session"]["session_id"].take();
+    let info = |id: &Value| {
+        cloud(json!({"req":"runtime_command","command":"info","args":[],"session_id":id}))
+    };
+    let expected = json!({"nanos":"12345678","partial":false});
+    let turn = async {
+        let input = json!({"req":"send_message","session_id":id,"content":"test"});
+        let raw = f
+            .post(
+                "/v1/mobile/turn",
+                "anthropic",
+                &format!("{ID}{AUTH}"),
+                &input.to_string(),
+            )
+            .await;
+        let result: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(result["session_api_cost"], expected);
+    };
+    let probe = async {
+        tokio::time::timeout(Duration::from_secs(5), ready.notified())
+            .await
+            .unwrap();
+        let runtime = info(&id).await;
+        assert_eq!(runtime["event"]["ev"], "runtime_info");
+        assert_eq!(runtime["event"]["routes"], json!([]));
+        assert_eq!(runtime["session_api_cost"], expected);
+        assert_eq!(runtime["auth_method"], "api_key");
+        assert!(runtime.get("active_turn_id").is_none());
+        assert!(info(&other).await.get("session_api_cost").is_none());
+        finish.notify_one();
+    };
+    tokio::join!(turn, probe);
+    for out in [
+        info(&id).await,
+        cloud(json!({"req":"attach_session","session_id":id})).await,
+        cloud(json!({"req":"get_history","session_id":id})).await,
+    ] {
+        assert_eq!(out["session_api_cost"], expected);
+        assert_eq!(out["execution_environments"], json!([]));
+        assert_eq!(out["auth_method"], "oauth");
+        assert_eq!(out["served_model"], "claude-sonnet-4-5");
+    }
+    let fork = cloud(json!({"req":"fork_session","session_id":id})).await;
+    assert!(
+        info(&fork["event"]["session"]["session_id"])
+            .await
+            .get("session_api_cost")
+            .is_none()
+    );
+    assert_eq!(
+        cloud(json!({"req":"clear","session_id":id})).await["event"]["ev"],
+        "ok"
+    );
+    let cleared = info(&id).await;
+    assert!(cleared.get("session_api_cost").is_none() && cleared.get("auth_method").is_none());
+    assert_eq!(f.checks.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn reject_ambiguous_or_invalid_authority_before_account_verification() {
     let mut f = Fixture::start(|_| {}).await;
     let full = format!("{CAPS}{ID}{AUTH}");

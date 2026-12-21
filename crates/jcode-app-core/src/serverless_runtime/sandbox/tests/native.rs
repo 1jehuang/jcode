@@ -9,8 +9,11 @@ pub(super) struct Driver {
     pub(super) steps: Mutex<VecDeque<(&'static str, Value)>>,
     pub(super) observed: Mutex<Vec<String>>,
     pub(super) before_list: Mutex<Option<Arc<tokio::sync::Barrier>>>,
-    offered: Mutex<Vec<bool>>,
-    serial: AtomicUsize,
+    pub(super) offered: Mutex<Vec<bool>>,
+    pub(super) native_guidance: Mutex<Vec<bool>>,
+    pub(super) sandbox_only: Mutex<Vec<bool>>,
+    pub(super) serial: AtomicUsize,
+    pub(super) pause_after_first: Option<Arc<tokio::sync::Barrier>>,
 }
 
 #[async_trait]
@@ -19,7 +22,7 @@ impl Provider for Driver {
         &self,
         messages: &[Message],
         tools: &[ToolDefinition],
-        _: &str,
+        system: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
         let env = tools
@@ -27,13 +30,35 @@ impl Provider for Driver {
             .find(|t| t.name == "env")
             .context("missing env")?;
         let actions = &env.input_schema["properties"]["action"]["enum"];
-        let managed = actions == &json!(["list", "switch", "wait", "sandbox"]);
+        let sandbox_only = actions == &json!(["list", "sandbox"]);
+        self.sandbox_only.lock().unwrap().push(sandbox_only);
+        if sandbox_only {
+            ensure!(env.description.contains("no device access"));
+            ensure!(!env.description.contains("jcode server share"));
+            ensure!(env.input_schema["properties"].get("name").is_none());
+            ensure!(
+                env.input_schema["properties"]
+                    .get("timeout_seconds")
+                    .is_none()
+            );
+        }
+        let managed = actions == &json!(["list", "switch", "wait", "sandbox"]) || sandbox_only;
         ensure!(managed || actions == &json!(["list", "switch", "wait"]));
         self.offered.lock().unwrap().push(managed);
+        self.native_guidance
+            .lock()
+            .unwrap()
+            .push(system.contains(worker::DEVICE_RECOVERY));
         self.observed
             .lock()
             .unwrap()
             .push(serde_json::to_string(messages.last().unwrap())?);
+        if self.serial.load(Ordering::SeqCst) == 1
+            && let Some(gate) = &self.pause_after_first
+        {
+            gate.wait().await;
+            gate.wait().await;
+        }
         let call = self.steps.lock().unwrap().pop_front();
         let events = if let Some((name, mut input)) = call {
             if name == "env" && input["action"] == "list" {
@@ -74,7 +99,7 @@ impl Provider for Driver {
     }
 }
 
-async fn laptop(session: &str, calls: Arc<AtomicUsize>) {
+pub(super) async fn laptop(session: &str, calls: Arc<AtomicUsize>) -> tokio::task::AbortHandle {
     let (channel, peer) = tokio::io::duplex(65536);
     let (read, write) = tokio::io::split(channel);
     let _closed = remote_exec::attach_named_session_worker_stream(
@@ -86,6 +111,53 @@ async fn laptop(session: &str, calls: Arc<AtomicUsize>) {
         Some("/work/repo".into()),
     )
     .await;
+    serve_laptop(peer, calls, false)
+}
+
+pub(super) async fn upgraded_laptop(
+    addr: std::net::SocketAddr,
+    id: &str,
+    grant: &str,
+    scope: &str,
+    calls: Arc<AtomicUsize>,
+    lose_receipt: bool,
+) -> Result<tokio::task::AbortHandle> {
+    use jcode_serverless::gateway::{
+        CAP_EXEC_WORKER_V1, CAP_PROBE_ENV_V1, ENV_NAME_HEADER, WORKDIR_HEADER,
+        WORKER_UPGRADE_PROTOCOL,
+    };
+    let mut peer = BufReader::new(tokio::net::TcpStream::connect(addr).await?);
+    peer.get_mut().write_all(format!(
+        "POST /v1/sessions/{id}/worker HTTP/1.1\r\nHost: {addr}\r\n\
+         {GRANT_HEADER}: {grant}\r\n{CAPABILITIES_HEADER}: {CAP_EXEC_WORKER_V1},{CAP_PROBE_ENV_V1}\r\n\
+         {WORKDIR_HEADER}: /work/repo\r\n{ENV_NAME_HEADER}: laptop\r\n\
+         Upgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
+    ).as_bytes()).await?;
+    let mut line = String::new();
+    peer.read_line(&mut line).await?;
+    ensure!(line.starts_with("HTTP/1.1 101 "), "worker upgrade failed");
+    loop {
+        line.clear();
+        ensure!(peer.read_line(&mut line).await? > 0, "truncated upgrade");
+        if line == "\r\n" {
+            break;
+        }
+    }
+    ensure!(
+        matches!(
+            remote_exec::wait_for_env(scope, Some("laptop"), Duration::from_secs(2)).await,
+            remote_exec::EnvWaitOutcome::Online(_)
+        ),
+        "worker not attached"
+    );
+    Ok(serve_laptop(peer.into_inner(), calls, lose_receipt))
+}
+
+fn serve_laptop(
+    peer: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    calls: Arc<AtomicUsize>,
+    lose_receipt: bool,
+) -> tokio::task::AbortHandle {
     tokio::spawn(async move {
         let (reader, mut writer) = tokio::io::split(peer);
         let mut lines = BufReader::new(reader).lines();
@@ -97,8 +169,13 @@ async fn laptop(session: &str, calls: Arc<AtomicUsize>) {
                     json!({"type":"env_info","id":id,"info":{"os":"linux","arch":"test","working_dir":"/work/repo"}})
                 }
                 Some("call") => {
-                    calls.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(frame["working_dir"], "/work/repo");
+                    if lose_receipt {
+                        assert_eq!(frame["name"], "write");
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    calls.fetch_add(1, Ordering::SeqCst);
                     json!({"type":"result","id":id,"output":"device-output"})
                 }
                 _ => panic!("unexpected device request"),
@@ -108,7 +185,271 @@ async fn laptop(session: &str, calls: Arc<AtomicUsize>) {
                 .await
                 .unwrap();
         }
+    }).abort_handle()
+}
+
+// Contrast with foreground_worker_eof_after_dispatch_is_a_terminal_session_conflict:
+// here every laptop dispatch has a receipt before the connection goes away.
+#[tokio::test]
+async fn losing_both_streams_between_tools_keeps_the_same_authorized_turn() -> Result<()> {
+    disconnect(false).await
+}
+
+#[tokio::test]
+async fn missing_nested_write_receipt_stops_even_a_sandbox_authorized_turn() -> Result<()> {
+    disconnect(true).await
+}
+
+async fn disconnect(lose_receipt: bool) -> Result<()> {
+    let _guard = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let root = tempfile::tempdir()?;
+    let signer = TenantGrantSigner::new(SecretString::new("disconnect-test"));
+    let tenant = TenantId::remote("disconnect-test")?;
+    let id = if lose_receipt {
+        "session_otter_1770000000000_cafe000000000001"
+    } else {
+        "session_otter_1770000000000_cafe000000000000"
+    };
+    let scope = tenant.session_key(id);
+    let grant = signer.issue(&tenant, "anthropic", 120);
+    let connector = Arc::new(Fixture::default());
+    let pool = Arc::new(Pool {
+        connector: connector.clone(),
+        ..Default::default()
     });
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let driver = Arc::new(Driver {
+        pause_after_first: (!lose_receipt).then(|| gate.clone()),
+        ..Default::default()
+    });
+    let first = if lose_receipt {
+        (
+            "batch",
+            json!({"tool_calls":[{"tool":"functions.write","intent":"write once","file_path":"marker","content":"once"}]}),
+        )
+    } else {
+        ("bash", json!({"command":"pwd"}))
+    };
+    driver.steps.lock().unwrap().extend([
+        first,
+        ("env", json!({"action":"list"})),
+        ("bash", json!({"command":"pwd"})),
+        ("env", json!({"action":"sandbox"})),
+        ("bash", json!({"command":"pwd"})),
+    ]);
+    let provider = driver.clone();
+    let gateway = super::super::super::start_gateway_with(
+        "127.0.0.1:0".parse()?,
+        root.path().into(),
+        "http://127.0.0.1:1".into(),
+        signer.clone(),
+        Arc::new(move |_, _| Ok(provider.clone())),
+        Arc::new(|token| {
+            Box::pin(async move {
+                ensure!(token == "test-account" || token == "account-disconnect-test");
+                TenantId::remote("disconnect-test")
+            })
+        }),
+        pool,
+    )
+    .await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let device = timeout(
+        Duration::from_secs(5),
+        upgraded_laptop(
+            gateway.addr(),
+            id,
+            grant.expose(),
+            &scope,
+            calls.clone(),
+            lose_receipt,
+        ),
+    )
+    .await??;
+    let turn = uuid::Uuid::new_v4().to_string();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let session = format!("http://{}/v1/sessions/{id}", gateway.addr());
+    let exercise = async {
+        let stream = client
+            .post(format!("{session}/turn"))
+            .header(GRANT_HEADER, grant.expose())
+            .header(TURN_ID_HEADER, &turn)
+            .header(STREAM_TURN_HEADER, "1")
+            .header(
+                CAPABILITIES_HEADER,
+                format!("turns.v1,turns.recovery.v1,{CAP_ENV_SANDBOX_V1}"),
+            )
+            .bearer_auth("test-account")
+            .json(&json!({"provider":"anthropic","prompt":"Check which workspace is active"}))
+            .send()
+            .await?
+            .error_for_status()?;
+        if lose_receipt {
+            use jcode_provider_core::recovery::{TurnStop, turn_stop};
+            let body = stream.text().await?;
+            assert!(body.contains("409 Conflict"), "{body}");
+            assert_eq!(turn_stop(&body), Some(TurnStop::Unknown), "{body}");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(driver.serial.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.opens.load(Ordering::SeqCst), 0);
+            return Ok::<_, anyhow::Error>(());
+        }
+        gate.wait().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.opens.load(Ordering::SeqCst), 0);
+        drop(stream);
+        device.abort();
+        while remote_exec::list_envs(&scope).iter().any(|e| e.online) {
+            tokio::task::yield_now().await;
+        }
+        gate.wait().await;
+        loop {
+            let reply = client
+                .get(format!("{session}/turns/{turn}/result"))
+                .header(GRANT_HEADER, grant.expose())
+                .send()
+                .await?;
+            if reply.status() == 202 {
+                sleep(Duration::from_millis(30)).await;
+                continue;
+            }
+            assert_eq!(reply.status(), 200);
+            let value: Value = reply.json().await?;
+            assert_eq!(value["session_id"], id);
+            assert_eq!(value["turn_id"], turn);
+            assert_eq!(value["response"], "done");
+            break;
+        }
+        // A reminder can follow a tool result in the same model input. Look up
+        // each saved receipt by call ID, not by its position in that input.
+        let saved: Value = client
+            .get(&session)
+            .header(GRANT_HEADER, grant.expose())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(saved["last_turn_id"], turn);
+        assert_eq!(saved["turns"].as_array().unwrap().len(), 1);
+        let receipt = |id: &str| saved_receipt(&saved, id);
+        assert!(receipt("route_0").contains("device-output"));
+        assert!(receipt("route_1").contains("laptop (active): offline"));
+        assert!(receipt("route_1").contains("Environment lost"));
+        assert!(receipt("route_1").contains("env action=sandbox"));
+        assert!(receipt("route_2").contains("Environment lost"));
+        assert!(receipt("route_2").contains("not run"));
+        assert!(receipt("route_2").contains("env action=wait"));
+        assert!(receipt("route_2").contains("env action=sandbox"));
+        assert!(receipt("route_2").contains("Device files are not copied"));
+        assert!(!receipt("route_2").contains("outcome unknown"));
+        assert!(receipt("route_3").contains("Sandbox online (active)"));
+        assert!(receipt("route_4").contains("10001:/home/jcode"));
+        assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
+
+        // A phone continuing this exact turn gets neither the desktop's warm
+        // workspace selection nor even an all-chats share. No implicit start.
+        let (status, share) = devices::register(
+            gateway.addr(),
+            &signer,
+            "disconnect-test",
+            "*",
+            "other-computer",
+            "/other",
+            120,
+        )
+        .await?;
+        assert_eq!(status, 101);
+        driver.sandbox_only.lock().unwrap().clear();
+        driver.steps.lock().unwrap().extend([
+            ("env", json!({"action":"list"})),
+            (
+                "env",
+                json!({"action":"wait", "name":"other-computer", "timeout_seconds":1}),
+            ),
+            ("env", json!({"action":"switch", "name":"other-computer"})),
+            ("bash", json!({"command":"pwd"})),
+            ("env", json!({"action":"sandbox"})),
+            ("bash", json!({"command":"pwd"})),
+        ]);
+        let phone = uuid::Uuid::new_v4().to_string();
+        let accepted = client
+            .post(format!("http://{}/v1/mobile/native-turn", gateway.addr()))
+            .header(GRANT_HEADER, grant.expose())
+            .header(TURN_ID_HEADER, &phone)
+            .header(CAPABILITIES_HEADER, "native.continuity.v1")
+            .bearer_auth("test-account")
+            .json(&json!({"session_id":id,"revision":turn,"content":"Check availability"}))
+            .send()
+            .await?;
+        assert_eq!(accepted.status(), 202);
+        assert_eq!(accepted.json::<Value>().await?["turn_id"], phone);
+        loop {
+            let progress: Value = client
+                .get(format!("{session}/continuity"))
+                .header(GRANT_HEADER, grant.expose())
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if progress["state"] == "ready" {
+                assert_eq!(progress["revision"], phone);
+                break;
+            }
+            assert_eq!(progress["state"], "active");
+            assert_eq!(progress["active_turn_id"], phone);
+            sleep(Duration::from_millis(30)).await;
+        }
+        let saved: Value = client
+            .get(&session)
+            .header(GRANT_HEADER, grant.expose())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(saved["last_turn_id"], phone);
+        assert!(
+            driver
+                .sandbox_only
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|offered| *offered)
+        );
+        for id in ["route_5", "route_6", "route_7"] {
+            let result = saved_receipt(&saved, id);
+            assert!(result.contains("no device access"), "{id}: {result}");
+            assert!(!result.contains("jcode server share") && !result.contains("other-computer"));
+        }
+        assert!(saved_receipt(&saved, "route_8").contains("not run"));
+        assert!(saved_receipt(&saved, "route_9").contains("Sandbox online (active)"));
+        assert!(saved_receipt(&saved, "route_10").contains("10001:/home/jcode"));
+        assert_eq!(
+            share.try_read(&mut [0]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.opens.load(Ordering::SeqCst), 2);
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = timeout(Duration::from_secs(15), exercise).await;
+    remote_exec::unregister_session_worker(&scope).await;
+    remote_exec::unregister_session_worker(&tenant.session_key(&format!("mobile::{id}"))).await;
+    result?
+}
+
+fn saved_receipt<'a>(saved: &'a Value, id: &str) -> &'a str {
+    saved["context"]["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .find(|block| block["type"] == "tool_result" && block["tool_use_id"] == id)
+        .unwrap_or_else(|| panic!("missing result for {id}"))["content"]
+        .as_str()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -159,6 +500,7 @@ pub(super) async fn exercise_mixed(docker: bool) -> Result<()> {
         driver.steps.lock().unwrap().extend(actions);
         driver.observed.lock().unwrap().clear();
         driver.offered.lock().unwrap().clear();
+        driver.native_guidance.lock().unwrap().clear();
         let mut post = client
             .post(format!("http://{}/v1/sessions/{id}/turn", gateway.addr()))
             .header(GRANT_HEADER, grant.expose())
@@ -182,6 +524,15 @@ pub(super) async fn exercise_mixed(docker: bool) -> Result<()> {
             "{text}"
         );
         ensure!(driver.steps.lock().unwrap().is_empty());
+        ensure!(
+            driver
+                .native_guidance
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|v| *v == authorized),
+            "native recovery prompt must be turn-scoped"
+        );
         ensure!(
             driver
                 .offered

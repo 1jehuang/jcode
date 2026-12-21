@@ -85,6 +85,7 @@ impl Server {
             };
 
             let previous_status = session.status.clone();
+            let hosted = session.has_serverless_route() || self.provider.name() == "serverless";
             let provider = self.provider.fork();
             let registry = crate::tool::Registry::new(provider.clone()).await;
             if session.is_canary {
@@ -131,14 +132,15 @@ impl Server {
                 .as_ref()
                 .map(|record| record.status == reload_recovery::ReloadRecoveryStatus::Pending)
                 .unwrap_or(false);
-            let should_resume = has_stored_recovery_intent || {
-                let agent_guard = agent.lock().await;
-                self::client_session::restored_session_was_interrupted(
-                    &session_id,
-                    &previous_status,
-                    &agent_guard,
-                )
-            };
+            let should_resume = !hosted
+                && (has_stored_recovery_intent || {
+                    let agent_guard = agent.lock().await;
+                    self::client_session::restored_session_was_interrupted(
+                        &session_id,
+                        &previous_status,
+                        &agent_guard,
+                    )
+                });
             if let Some(record) = stored_recovery_record.as_ref() {
                 reload_trace::record_value(
                     &record.reload_id,

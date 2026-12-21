@@ -50,6 +50,7 @@ fn transient(error: &anyhow::Error) -> bool {
 pub(super) struct Prepared {
     pub grant: String,
     pub progress: conversation::ProgressMode,
+    pub continuity: bool,
     pub sandbox: Option<Enrollment>,
     pub device_offline: bool,
 }
@@ -182,6 +183,7 @@ impl NativeTurn<'_> {
             Ok(Prepared {
                 grant,
                 progress: support.progress,
+                continuity: support.continuity,
                 sandbox,
                 device_offline,
             })
@@ -297,6 +299,7 @@ mod tests {
             let attempt = tokio::spawn(async move {
                 let (session, generation) = execution.session_binding();
                 let native = NativeTurn {
+                    local_input: None,
                     execution: &execution,
                     generation,
                     progress: &progress,

@@ -194,7 +194,8 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     app.maybe_capture_runtime_memory_heartbeat();
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();
-    if std::mem::take(&mut app.idle_hibernation.history_reload_needed) {
+    let hosted_refresh = server_events::take_hosted_refresh(app, remote);
+    if std::mem::take(&mut app.idle_hibernation.history_reload_needed) || hosted_refresh {
         // A discarded transcript or unusable delta needs a full replay. The
         // ordinary request leaves history loaded, so the reply gets discarded.
         match remote.refresh_ssh_history().await {

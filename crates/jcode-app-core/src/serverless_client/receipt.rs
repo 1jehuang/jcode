@@ -1,7 +1,8 @@
 //! A lost event stream is not a failed turn. Read the original result only.
 use super::{
     FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, RESPONSE_USAGE_HEADER,
-    ResponseUsage, SERVING_MODEL_HEADER, Submission, TurnOutcome,
+    ResponseUsage, SERVING_MODEL_HEADER, SESSION_API_COST_HEADER, SessionApiCost, Submission,
+    TurnOutcome,
 };
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
@@ -26,11 +27,33 @@ struct Receipt {
     served_account: Option<String>,
     served_model: Option<String>,
     response_usage: Option<ResponseUsage>,
+    #[serde(
+        default,
+        deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
+    )]
+    session_api_cost: Option<SessionApiCost>,
 }
 
 enum Lookup {
     Pending(LiveTurnProgress),
     Finished(Receipt),
+}
+
+pub(in crate::serverless_client) fn exact_reply(
+    bytes: &[u8],
+    session: &str,
+    turn: &str,
+) -> Result<String> {
+    ensure!(
+        bytes.trim_ascii_start().starts_with(b"{"),
+        "expected a result object"
+    );
+    let receipt: Receipt = serde_json::from_slice(bytes)?;
+    ensure!(
+        receipt.session_id == session && receipt.turn_id == turn,
+        "receipt does not match the original turn"
+    );
+    Ok(receipt.response)
 }
 
 async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) -> Result<Lookup> {
@@ -172,6 +195,7 @@ impl Submission<'_> {
             served_account: receipt.served_account,
             served_model: receipt.served_model,
             response_usage: receipt.response_usage,
+            session_api_cost: receipt.session_api_cost,
         }))
     }
 
@@ -196,6 +220,7 @@ impl Submission<'_> {
                 client
                     .get(&url)
                     .header(SERVING_MODEL_HEADER, "1")
+                    .header(SESSION_API_COST_HEADER, "1")
                     .header(RESPONSE_USAGE_HEADER, "1"),
             )
             .await;

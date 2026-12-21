@@ -73,6 +73,7 @@ fn checkpoint() -> TurnCheckpoint {
         in_flight: true,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
+        continuity: None,
         updated_at_unix_s: 1,
     }
 }
@@ -109,18 +110,73 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
 fn positional_session_upload_cannot_supply_a_response_receipt() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
-    let data = br#"[[{"prompt":"old","response":"reply"}],"t",null,"native",null,null,{"input_tokens":999}]"#;
+    let data = br#"[[{"prompt":"old","response":"reply"}],"t",null,"native",null,null,{"input_tokens":999},null,{"nanos":"999","partial":false}]"#;
     ctx.store()
         .write_scoped("sessions/session.json", data)
         .unwrap();
     let transcript = load_transcript(&ctx, "session").unwrap();
     assert_eq!(transcript.last_response_usage, None);
+    assert_eq!(transcript.last_session_api_cost, None);
     assert!(
         serde_json::from_str::<StoredTranscript>(
             r#"{"turns":[],"last_response_usage":[1,2,3,4,true]}"#
         )
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn boot_recovery_includes_failed_api_attempts_but_preserves_exact_reply_receipts() {
+    use jcode_provider_core::SessionApiCost;
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    ctx.store()
+        .write_scoped(
+            "sessions/session.json",
+            br#"{"turns":[{"prompt":"old","response":"legacy"}]}"#,
+        )
+        .unwrap();
+    let metrics = recovery_metrics(root.path());
+    for (id, nanos, failed, expected_id, expected) in [
+        ("first", 10, false, "first", 10),
+        ("error", 20, true, "first", 10),
+        ("oauth", 0, false, "oauth", 30),
+    ] {
+        let mut cp = checkpoint();
+        cp.pending_turn_id = Some(id.into());
+        store_checkpoint(&ctx, &cp).unwrap();
+        let executor: TurnExecutor = Arc::new(move |_, _, _| {
+            Box::pin(async move {
+                live_api_cost_reporter().unwrap()(SessionApiCost {
+                    nanos,
+                    partial: false,
+                });
+                anyhow::ensure!(!failed, "failed after inference");
+                Ok(TurnResult {
+                    usage: None,
+                    served_account: None,
+                    context: None,
+                    response: "ok".into(),
+                })
+            })
+        });
+        let result = resume_checkpoint(ctx.clone(), cp.clone(), &executor, None, &metrics).await;
+        assert_eq!(result.is_err(), failed);
+        let saved = load_transcript(&ctx, "session").unwrap();
+        assert_eq!(saved.last_turn_id.as_deref(), Some(expected_id));
+        assert_eq!(
+            saved.last_session_api_cost,
+            Some(SessionApiCost {
+                nanos: expected,
+                partial: true
+            })
+        );
+        assert!(
+            resume_checkpoint(ctx.clone(), cp, &executor, None, &metrics)
+                .await
+                .is_err()
+        );
+    }
 }
 
 #[tokio::test]
@@ -355,7 +411,7 @@ async fn boot_dispatch_requires_the_current_unclaimed_queue_entry_and_lease() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     // Simulate a crash immediately after permission to execute was consumed.
-    seal_dispatch(&ctx, &cp, true).unwrap();
+    seal_dispatch(&ctx, &cp, Outcome::Executing).unwrap();
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     assert!(
         resume_checkpoint(ctx, cp, &executor, None, &recovery_metrics(root.path()))

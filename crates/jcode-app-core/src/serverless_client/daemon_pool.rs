@@ -77,7 +77,9 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
     };
-    field(b"jcode-interactive-relay-v1");
+    // A v1 relay ignores SetRoute.retry_failed_input and cannot distinguish
+    // pinned quota failures. Let existing clients drain on their own relay.
+    field(b"jcode-interactive-relay-v2");
     field(runtime.as_os_str().as_encoded_bytes());
     field(home.as_os_str().as_encoded_bytes());
     field(provider.as_bytes());

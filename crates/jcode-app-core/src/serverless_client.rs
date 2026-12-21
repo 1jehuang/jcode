@@ -10,7 +10,7 @@
 //! 4. Send turns to `POST /v1/sessions/<id>/turn` authenticated with that grant.
 
 use anyhow::{Context, Result};
-use jcode_provider_core::ExecutionEnvironment;
+use jcode_provider_core::{ExecutionEnvironment, SessionApiCost};
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -18,6 +18,9 @@ use std::time::Duration;
 
 mod cancellation;
 pub mod client_view;
+pub(crate) mod continuity;
+pub use continuity::notice::known_reopen_status;
+pub use continuity::{unknown_turn_code, unknown_turn_warning, verified_history_refresh};
 pub mod conversation;
 mod credential_lifecycle;
 pub mod daemon_pool;
@@ -486,6 +489,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
         let (sid, generation, observation) = execution.observe_turn();
+        let local_input = continuity::Tracking::current();
         // The gateway builds its own definitions. Only forward restrictions and the renderer marker.
         conversation::apply_tool_scope(&mut context, &sid, self.inference.as_deref())?;
         context.supports_inline_html = crate::tool::inline_html::enabled(&sid)
@@ -518,7 +522,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     if matches!(p, Progress::Handoff)
                         && forward_tx.send(RelayItem::Reset).await.is_err()
                     {
-                        return;
+                        return observation;
                     }
                     let events = streamed_fwd
                         .lock()
@@ -539,10 +543,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                                 fwd.confirm(content, display_role.as_deref(), client_ids);
                         }
                         if forward_tx.send(RelayItem::Event(Ok(event))).await.is_err() {
-                            return;
+                            return observation;
                         }
                     }
                 }
+                observation
             });
             let outcome = async {
                 if context.inference_binding.is_none() {
@@ -560,6 +565,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 }
                 context.reasoning_effort = selection.reasoning_effort.take();
                 let native = NativeTurn {
+                    local_input: local_input.as_deref(),
                     execution: &execution,
                     generation,
                     grant_lifecycle: grant_lifecycle.as_ref(),
@@ -634,9 +640,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 outcome = outcome => outcome,
             };
             drop(progress_tx);
-            if forward.await.is_err() {
+            match forward.await {
+                Ok(observation) => {
+                    if let Ok(result) = &outcome {
+                        observation.finish(result.session_api_cost);
+                    }
+                }
                 // Never log the panic payload: the task handles private turn text.
-                crate::logging::warn("Hosted turn progress task ended unexpectedly");
+                Err(_) => crate::logging::warn("Hosted turn progress task ended unexpectedly"),
             }
             // Interleaves the remote loop never reached go back to the local
             // queue and run as the next turn, as before forwarding existed.
@@ -705,6 +716,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn execution_environments(&self, session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
         self.execution.environments(session_id)
+    }
+
+    fn session_api_cost(&self, session_id: &str) -> Option<SessionApiCost> {
+        // Delegated inference has local receipt evidence, never a gateway bill.
+        if self.inference.is_some() {
+            return None;
+        }
+        self.execution.session_api_cost(session_id)
     }
 
     fn model(&self) -> String {
@@ -1424,6 +1443,11 @@ async fn read_turn_events(
                 deserialize_with = "jcode_provider_core::deserialize_execution_environments"
             )]
             execution_environments: Option<Vec<ExecutionEnvironment>>,
+            #[serde(
+                default,
+                deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
+            )]
+            session_api_cost: Option<SessionApiCost>,
             #[serde(default)]
             seq: u64,
             #[serde(default)]
@@ -1493,6 +1517,7 @@ async fn read_turn_events(
                 served_model,
                 execution_machine,
                 execution_environments,
+                session_api_cost,
                 seq,
                 vault_sync_requested,
                 silent_video_preview,
@@ -1509,6 +1534,7 @@ async fn read_turn_events(
                     served_model,
                     execution_machine,
                     execution_environments,
+                    session_api_cost,
                     seq,
                     committed,
                     silent_video_preview,

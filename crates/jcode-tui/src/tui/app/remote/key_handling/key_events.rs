@@ -5,12 +5,15 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
     event: KeyEvent,
     remote: &mut RemoteConnection,
 ) -> Result<()> {
-    handle_remote_key_internal(
+    handle_key_with_origin(
         app,
         event.code,
         event.modifiers,
         remote,
         input::text_input_for_key_event(&event),
+        event.kind == KeyEventKind::Press
+            && event.code == KeyCode::Enter
+            && event.modifiers.is_empty(),
     )
     .await
 }
@@ -21,6 +24,17 @@ pub(super) async fn handle_remote_key_internal(
     modifiers: KeyModifiers,
     remote: &mut RemoteConnection,
     text_input: Option<String>,
+) -> Result<()> {
+    handle_key_with_origin(app, code, modifiers, remote, text_input, false).await
+}
+
+async fn handle_key_with_origin(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    remote: &mut RemoteConnection,
+    text_input: Option<String>,
+    terminal_enter: bool,
 ) -> Result<()> {
     app.wake_idle_hibernation();
     let mut code = code;
@@ -660,6 +674,33 @@ pub(super) async fn handle_remote_key_internal(
             }
             _ => {}
         }
+    }
+
+    // Never let a queued command, replay, key repeat, or synthetic Enter
+    // acknowledge a tool effect, nor send the acknowledgement as a prompt.
+    if (code == KeyCode::Enter || input::is_alternate_enter(code, modifiers))
+        && app.input.split_whitespace().next() == Some("/acknowledge-turn")
+    {
+        let session = remote.session_id().unwrap_or_default().to_owned();
+        if terminal_enter
+            && code == KeyCode::Enter
+            && modifiers.is_empty()
+            && crate::tui::app::remote::server_events::hosted_viewer(app, remote, &session)
+            && app.pending_images.is_empty()
+            && !app.submit_input_on_startup
+            && let Some(challenge) = crate::serverless_client::unknown_turn_code(&session)
+            && app.input.trim() == format!("/acknowledge-turn {challenge}")
+        {
+            remote
+                .runtime_command("acknowledge_turn", vec![session, challenge])
+                .await?;
+            app.input.clear();
+            app.cursor_pos = 0;
+            app.set_status_notice("Checking the original serverless turn. Nothing was resent.");
+        } else {
+            app.set_status_notice("Check the workspace, then enter the exact acknowledgement in the original idle chat.");
+        }
+        return Ok(());
     }
 
     if input::is_alternate_enter(code, modifiers) && input::try_queue_command(app) {

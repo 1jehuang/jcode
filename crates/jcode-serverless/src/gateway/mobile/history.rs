@@ -211,7 +211,11 @@ fn window(rows: &mut Vec<Row>, limit: usize, mut budget: usize) {
     rows.drain(..first);
 }
 
-pub(super) fn event(session_id: String, saved: StoredTranscript, limit: usize) -> ApiEvent {
+pub(in crate::gateway) fn event(
+    session_id: String,
+    saved: StoredTranscript,
+    limit: usize,
+) -> ApiEvent {
     let mut rows = display_rows(saved);
     // Apply the window before assigning zero-based prompt ordinals and tool
     // boundaries so a peek cannot attach a photo to a different message.

@@ -237,6 +237,11 @@ const ACCOUNT_USAGE_POLL: Duration = Duration::from_secs(30);
 const ACCOUNT_USAGE_POLL_UNFOCUSED: Duration = Duration::from_secs(300);
 
 pub(crate) trait RemoteEventState {
+    /// Replayed events have no live connection and cannot request a refresh.
+    fn connected_session_id(&self) -> Option<&str> {
+        None
+    }
+
     fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> Option<bool> {
         None
     }

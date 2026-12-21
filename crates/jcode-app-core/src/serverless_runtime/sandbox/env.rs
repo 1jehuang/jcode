@@ -4,6 +4,8 @@ use super::*;
 use crate::tool::env::EnvTool;
 use jcode_serverless::TenantStore;
 
+const CONTINUATION: &str = "This phone continuation has no device access. Use env action=sandbox only for self-contained work needing an isolated workspace. Device files and changes are not copied. If the task needs the original laptop or its state, wait to resume there.";
+
 struct Selection {
     store: TenantStore,
     path: PathBuf,
@@ -42,7 +44,15 @@ impl Pool {
                     registry.unregister(&name).await;
                 }
             }
-            (None, Some(worker::enter(&session, false, true)))
+            (
+                None,
+                Some(worker::enter(
+                    &session,
+                    false,
+                    true,
+                    registry.turn_allows("env"),
+                )),
+            )
         } else {
             let selection = Selection {
                 store: ctx.store().clone(),
@@ -52,7 +62,12 @@ impl Pool {
             if workspace.is_none() && !selected && !worker::selected(&session) {
                 return Ok(None);
             }
-            let permit = worker::enter(&session, selected, workspace.is_some());
+            let permit = worker::enter(
+                &session,
+                selected,
+                workspace.is_some(),
+                registry.turn_allows("env"),
+            );
             (Some(selection), Some(permit))
         };
         registry
@@ -82,6 +97,14 @@ struct CloudEnv {
 }
 
 impl CloudEnv {
+    fn sandbox_only(&self) -> bool {
+        self.selection.is_none()
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.mobile_id().is_none())
+    }
+
     fn status(&self) -> ToolOutput {
         let slot = remote_exec::list_envs(&self.session)
             .into_iter()
@@ -108,7 +131,6 @@ impl CloudEnv {
             .workspace
             .as_ref()
             .context("No Cloud authorization for this turn.")?;
-        let id = workspace.mobile_id().context("Not a Cloud chat")?;
         ensure!(
             workspace.is_live(),
             "Cloud authorization expired. Start a new turn."
@@ -127,6 +149,15 @@ impl CloudEnv {
                 ),
             "Unexpected Cloud environment arguments."
         );
+        let Some(id) = workspace.mobile_id() else {
+            // A native session continued on a phone has no direct share ID.
+            // Never enumerate, wait on, or select an account device here.
+            ensure!(action == "list", CONTINUATION);
+            return Ok(ToolOutput::new(format!(
+                "{}\n{CONTINUATION}",
+                self.status().output
+            )));
+        };
         if action == "list" {
             let (devices, warning) = self.pool.devices.list(workspace);
             let sandbox = if remote_exec::list_envs(&self.session)
@@ -253,10 +284,13 @@ impl Tool for CloudEnv {
         if self.workspace.is_none() {
             return "List, switch or wait for connected environments. Sandbox access needs a signed-in, supported client. Select a connected device explicitly to leave the sandbox.";
         }
+        if self.sandbox_only() {
+            return CONTINUATION;
+        }
         if self.selection.is_none() {
             return "Use action=list to check shared computers and sandbox without starting anything. Only when the user requests their computer, use action=switch with its name for this turn (full local shell). action=wait requires a name and does not switch. Otherwise use action=sandbox for workspace access. No files are copied. Verify the result before issuing tools.";
         }
-        "List, switch or wait for execution devices. Serverless chat needs no workspace. Use action=list to check. Keep the current selection. Use a connected device unless isolation is requested. Do not switch back automatically. If workspace access is needed and no suitable device is available, call action=sandbox alone to connect or reuse the managed sandbox. No checkout is copied. Use action=switch with a device name to switch back."
+        "Use action=list to check devices. Keep the active workspace. For a requested device or local files, use action=wait with its name. Do not substitute a different machine. Use action=sandbox separately for requested isolation or self-contained work needing a workspace when the device is unavailable. Verify the result first. No checkout is copied. Use action=switch only for an explicit device choice. Chat needs no workspace."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -265,7 +299,16 @@ impl Tool for CloudEnv {
             return schema;
         }
         schema["properties"]["action"]["enum"] = json!(["list", "switch", "wait", "sandbox"]);
-        if self.selection.is_none() {
+        if self.sandbox_only() {
+            let properties = schema["properties"]
+                .as_object_mut()
+                .expect("env properties");
+            properties.remove("name");
+            properties.remove("timeout_seconds");
+            properties["action"]["enum"] = json!(["list", "sandbox"]);
+            properties["action"]["description"] =
+                json!("List sandbox status or manage the isolated sandbox.");
+        } else if self.selection.is_none() {
             schema["properties"]["name"]["description"] =
                 json!("Shared computer from list. Required for switch and wait.");
         }
@@ -287,7 +330,9 @@ impl Tool for CloudEnv {
             "sandbox" if operation != Some("status") => Some(self.change.lock().await),
             _ => None,
         };
-        if self.selection.is_none()
+        if self.sandbox_only() {
+            ensure!(matches!(action, "list" | "sandbox"), CONTINUATION);
+        } else if self.selection.is_none()
             && (action == "switch"
                 || (action == "sandbox" && !matches!(operation, Some("status" | "release"))))
         {
@@ -322,11 +367,23 @@ impl Tool for CloudEnv {
                 "Use env action=list, switch, wait, or sandbox."
             );
         }
-        if action == "list"
-            && self.workspace.is_some()
-            && remote_exec::list_envs(&self.session).is_empty()
-        {
-            return Ok(ToolOutput::new(worker::NO_ENV));
+        if action == "list" && worker::native_recovery(&self.session) {
+            worker::refresh_device(&self.session).await;
+            let mut result = EnvTool::new().execute(input, ctx).await?;
+            let envs = remote_exec::list_envs(&self.session);
+            if !envs.iter().any(|e| e.active && e.online) {
+                if envs.iter().any(|e| e.active) {
+                    result.output.push_str("Environment lost. ");
+                } else {
+                    result.output.push('\n');
+                }
+                result.output.push_str(if worker::selected(&self.session) {
+                    worker::SANDBOX_RECOVERY
+                } else {
+                    worker::DEVICE_RECOVERY
+                });
+            }
+            return Ok(result);
         }
         EnvTool::new().execute(input, ctx).await
     }

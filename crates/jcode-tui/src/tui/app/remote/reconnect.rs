@@ -956,6 +956,9 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         && !hints.has_client_reload_marker
         && !history_already_loaded;
     let same_session_reload_fast_path = !crate::tui::is_ssh_remote()
+        // This daemon can have recovered a reply or a phone turn between
+        // connections. Do not mark the old display as authoritative.
+        && !app.is_serverless_session()
         && !app.local_resume_needs_snapshot()
         && should_use_same_session_fast_path(
             state.reconnect_attempts > 0,
@@ -1128,6 +1131,11 @@ pub(in crate::tui::app) fn queue_reload_continuation_once(
     directive: crate::tool::selfdev::ReloadRecoveryDirective,
     notice: &str,
 ) -> bool {
+    // A local marker can outlive the process that submitted a hosted turn.
+    // Neither this marker nor an older daemon's History authorizes a retry.
+    if app.is_serverless_session() {
+        return false;
+    }
     // Initiator notices identify the build even if background-task notes were
     // regenerated between the local context and the server snapshot. Legacy
     // interrupted-peer recovery has no notice and uses its stable prompt.

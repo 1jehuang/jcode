@@ -9,6 +9,8 @@ mod idle_hibernation;
 mod inline_tail;
 mod interrupts;
 mod messages;
+mod mobile_receipts;
+pub(crate) use mobile_receipts::MobileReceipts;
 #[cfg(test)]
 mod model_usage_tests;
 mod prompting;
@@ -155,6 +157,8 @@ pub struct Agent {
     kv_cache_monitor: crate::kv_cache_monitor::KvCacheMonitor,
     /// Last token usage from API request (for debug socket queries)
     last_usage: TokenUsage,
+    /// Only published daemon sessions need live receipt observations.
+    mobile_receipts: std::sync::OnceLock<MobileReceipts>,
     /// Locked tool list: once the first API request is sent, freeze the tool list
     /// to avoid cache invalidation when MCP tools arrive asynchronously.
     /// Cleared on compaction/reset.
@@ -242,7 +246,11 @@ impl Agent {
     }
 
     pub(crate) fn claim_server_turn(&self) -> Result<TurnLease> {
-        self.turn_ownership.claim()
+        let hosted =
+            crate::serverless_client::continuity::admit(&self.session, self.provider.name())?;
+        let mut lease = self.turn_ownership.claim()?;
+        lease.hosted = hosted;
+        Ok(lease)
     }
 
     pub(crate) fn validate_server_turn(&self, lease: &TurnLease) -> Result<()> {
@@ -338,6 +346,7 @@ impl Agent {
             cache_tracker: CacheTracker::new(),
             kv_cache_monitor: Default::default(),
             last_usage: TokenUsage::default(),
+            mobile_receipts: Default::default(),
             locked_tools: None,
             mcp_late_register_resolved: false,
             last_recovery_compaction: None,
@@ -662,6 +671,7 @@ impl Agent {
     }
 
     fn reset_runtime_state_for_session_change(&mut self) {
+        self.reset_mobile_receipts();
         self.active_skill = None;
         self.last_upstream_provider = None;
         self.last_connection_type = None;

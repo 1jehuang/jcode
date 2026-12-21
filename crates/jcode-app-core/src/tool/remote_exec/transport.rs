@@ -11,6 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
 pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
+// A fresh upgrade or valid reply is sufficient for a burst of tools. Only
+// an idle native device needs an extra round trip before a new dispatch.
+const PROBE_IDLE: Duration = Duration::from_secs(5);
+const PROBE_LIMIT: Duration = Duration::from_secs(8);
 
 /// Do not interpret a valid JSON prefix from a dropped connection as a receipt.
 pub(super) async fn read_frame<R: AsyncRead + Unpin>(
@@ -100,6 +104,7 @@ impl Drop for Slot {
 #[derive(Default)]
 struct Pending {
     active: HashMap<u64, Slot>,
+    last_response: Option<tokio::time::Instant>,
     // Idle time begins on *completion*, including cancellation, not submission.
     idle_since: Option<tokio::time::Instant>,
     // A cancellation can race with already queued frames. Only these IDs are
@@ -113,6 +118,7 @@ pub(super) struct Client {
     pub(super) frames: mpsc::UnboundedSender<Frame>,
     pub(super) alive: Arc<AtomicBool>,
     pub(super) guest: std::sync::OnceLock<[u8; 32]>,
+    probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
 }
@@ -128,6 +134,69 @@ pub(super) struct Request {
 }
 
 impl Client {
+    pub(super) fn enable_probes(&self) {
+        self.lock().last_response = Some(tokio::time::Instant::now());
+        self.probe_gate.get_or_init(Default::default);
+    }
+
+    pub(super) fn invalidate_probe(&self) {
+        if self.probe_gate.get().is_some() {
+            self.lock().last_response = None;
+        }
+    }
+
+    pub(super) fn online(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && !self.frames.is_closed()
+    }
+
+    /// Probe only the exact negotiated reverse connection, never its current
+    /// replacement, a command worker, a guest, or a device share. Concurrent
+    /// batch calls share the first probe's result. No Call has been queued yet.
+    pub(super) async fn reachable(self: &Arc<Self>) -> bool {
+        let Some(gate) = self.probe_gate.get() else {
+            return self.online();
+        };
+        let _probe = gate.lock().await;
+        if !self.online() {
+            return false;
+        }
+        if self
+            .lock()
+            .last_response
+            .is_some_and(|t| t.elapsed() < PROBE_IDLE)
+        {
+            return true;
+        }
+        let started = tokio::time::Instant::now();
+        let Ok(mut request) = self.submit(Frame::ProbeEnv {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            working_dir: None,
+            health_only: true,
+        }) else {
+            return false;
+        };
+        let result = request.recv(PROBE_LIMIT).await;
+        drop(request);
+        if matches!(result, Ok(Frame::EnvInfo { .. })) {
+            return self.online();
+        }
+        let pending = self.lock();
+        if pending.last_response.is_none_or(|t| t < started) {
+            // Reject further submissions, but let earlier dispatched calls
+            // drain on their original socket, even if a new worker attaches.
+            self.alive.store(false, Ordering::Release);
+            self.finish_draining(&pending);
+            ENV_CHANGED.notify_waiters();
+        }
+        false
+    }
+
+    fn finish_draining(&self, pending: &Pending) {
+        if !self.alive.load(Ordering::Acquire) && pending.active.is_empty() {
+            self.released.cancel();
+        }
+    }
+
     pub(super) fn activity_target(&self) -> Option<jcode_serverless::gateway::ExecutionTarget> {
         use jcode_serverless::gateway::ExecutionTarget;
         Some(match self.guest.get() {
@@ -154,7 +223,7 @@ impl Client {
     pub(super) fn touch(&self) -> bool {
         let mut pending = self.lock();
         pending.idle_since = Some(tokio::time::Instant::now());
-        self.alive.load(Ordering::Acquire) && !self.frames.is_closed()
+        self.online()
     }
 
     /// A release cannot race a new submit or abort a tool that still owns a reply.
@@ -251,9 +320,13 @@ impl Client {
         } else if slot.replies.send(frame).is_err() {
             anyhow::bail!("worker reply receiver closed");
         }
+        if self.probe_gate.get().is_some() {
+            pending.last_response = Some(tokio::time::Instant::now());
+        }
         if terminal {
             pending.active.remove(&id);
             pending.idle_since = Some(tokio::time::Instant::now());
+            self.finish_draining(&pending);
         }
         Ok(())
     }
@@ -332,6 +405,7 @@ impl Drop for Request {
             if client.frames.send(Frame::Cancel { id: self.id }).is_err() {
                 crate::logging::debug("Worker already disconnected during cancellation");
             }
+            client.finish_draining(&pending);
         }
     }
 }
@@ -354,6 +428,7 @@ where
         frames,
         alive: Arc::new(AtomicBool::new(true)),
         guest: Default::default(),
+        probe_gate: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
     });

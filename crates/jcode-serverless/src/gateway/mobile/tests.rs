@@ -306,6 +306,62 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
 }
 
 #[test]
+fn passive_info_is_tenant_local_and_never_attributes_a_new_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Client::new(root.path(), "a");
+    let b = Client::new(root.path(), "b");
+    for client in [&a, &b] {
+        client.save(OLD, prior("chat"));
+        client.event(json!({"req":"attach_session", "session_id":OLD}));
+    }
+    let stored = json!({"turns":1,"total":{"nanos":"123","partial":false},"handoff":false,
+        "serving":{"provider":"anthropic", "selected_model":null, "served_model":"claude-sonnet-4-5", "oauth":true}});
+    a.ctx
+        .store()
+        .replace_scoped(
+            format!("session-display-v1/{OLD}"),
+            &serde_json::to_vec(&stored).unwrap(),
+        )
+        .unwrap();
+    let runtime = json!({"req":"get_runtime_info", "session_id":OLD});
+    let info = json!({"req":"runtime_command", "session_id":OLD, "command":"info", "args":[]});
+    let full = a.request(runtime.clone()).unwrap();
+    assert_eq!(full["session_api_cost"], stored["total"]);
+    assert_eq!(full["execution_environments"], json!([]));
+    assert_eq!(full["served_model"], "claude-sonnet-4-5");
+    assert_eq!(full["auth_method"], "oauth");
+    assert!(
+        b.request(runtime)
+            .unwrap()
+            .get("session_api_cost")
+            .is_none()
+    );
+    assert!(
+        b.request(info.clone())
+            .unwrap()
+            .get("served_model")
+            .is_none()
+    );
+    a.event(json!({"req":"set_model","session_id":OLD,"model":"anthropic:claude-sonnet-4-6"}));
+    // A passive read must not decode the (potentially huge) history.
+    a.ctx
+        .store()
+        .replace_scoped(format!("sessions/{OLD}.json"), b"unreadable")
+        .unwrap();
+    let changed = a.request(info).unwrap();
+    assert_eq!(changed["event"]["model"], "claude-sonnet-4-6");
+    assert_eq!(changed["event"]["routes"], json!([]));
+    assert!(changed.get("served_model").is_none() && changed.get("auth_method").is_none());
+    assert_eq!(changed["session_api_cost"], stored["total"]);
+    assert!(
+        a.request(
+            json!({"req":"runtime_command", "session_id":OLD, "command":"info", "args":["extra"]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_internal_context() {
     let root = tempfile::tempdir().unwrap();
     let client = Client::new(root.path(), "a");

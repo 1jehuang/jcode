@@ -122,6 +122,7 @@ impl Agent {
     }
 
     fn reset_after_rewind(&mut self) {
+        self.reset_mobile_receipts();
         crate::session_telemetry::clear_context(&self.session.id);
         crate::session_metrics::invalidate_context(&self.session.id);
         self.last_usage = TokenUsage {

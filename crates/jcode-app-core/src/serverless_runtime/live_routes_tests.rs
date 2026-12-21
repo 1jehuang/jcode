@@ -641,6 +641,7 @@ async fn byok_gateway_exhausted_oauth_default_requires_pool_consent() -> Result<
                 assert_eq!(result["served_account"], "openai:b");
                 assert_eq!(result["served_model"], "gpt-6.3-astra");
                 assert_eq!(result["response"], "ok");
+                assert!(result.get("session_api_cost").is_none());
             }
             429 => assert!(
                 body.contains("selected serverless account has exhausted its usage quota"),
@@ -1006,6 +1007,12 @@ async fn byok_gateway_api_fallback_preserves_local_clock_history() -> Result<()>
     assert_eq!(result["served_account"], "openai-api");
     assert_eq!(result["served_model"], "gpt-6.3-astra");
     assert_eq!(result["response"], "ok");
+    // The selected OAuth route failed over to an API key. Only the new
+    // response (3 input, 2 output) is covered, not the submitted history.
+    assert_eq!(
+        result["session_api_cost"],
+        json!({"nanos":"104000", "partial":true})
+    );
     Ok(())
 }
 
@@ -1137,6 +1144,7 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
             assert_eq!(receipt["response"], "API fallback reply");
             assert_eq!(receipt["served_account"], "openai-api");
             assert_eq!(receipt["served_model"], "gpt-actual-2077");
+            assert!(receipt.get("session_api_cost").is_none(), "unknown model");
             assert_eq!(receipt["response_usage"], measured);
             assert!(receipt.get("usage").is_none());
             assert!(receipt.get("api_cost_usd").is_none());

@@ -201,6 +201,134 @@ async fn busy_context_uses_this_sessions_provider_and_worktree_without_waiting()
 }
 
 #[tokio::test]
+async fn mobile_session_info_and_heartbeat_share_busy_local_api_receipts() -> Result<()> {
+    use crate::server::mobile_local::mobile_session_info;
+    use jcode_provider_core::ServingAuth;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone, Default)]
+    struct Api {
+        calls: Arc<AtomicUsize>,
+        started: Arc<tokio::sync::Notify>,
+        resume: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl Provider for Api {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let control = self.clone();
+            Ok(Box::pin(async_stream::stream! {
+                yield Ok(StreamEvent::ServingRoute {
+                    model: "gpt-accepted".into(),
+                    auth_method: if call == 2 { ServingAuth::Oauth } else { ServingAuth::ApiKey },
+                });
+                yield Ok(StreamEvent::ResolvedModel { model: format!("gpt-actual-{call}") });
+                if call == 1 {
+                    control.started.notify_one();
+                    control.resume.notified().await;
+                }
+                yield Ok(StreamEvent::TextDelta("done".into()));
+                yield Ok(StreamEvent::InputIncludesCache(true));
+                yield Ok(StreamEvent::TokenUsage {
+                    input_tokens: Some(123), output_tokens: Some(45),
+                    cache_read_input_tokens: None, cache_creation_input_tokens: None,
+                });
+                if call != 2 {
+                    yield Ok(StreamEvent::MeteredCost((call != 1).then_some(111222)));
+                }
+                yield Ok(StreamEvent::MessageEnd { stop_reason: Some("end_turn".into()) });
+            }))
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        fn name(&self) -> &str {
+            "OpenAI"
+        }
+        fn model(&self) -> String {
+            "gpt-selected".into()
+        }
+        fn credential_mode(&self) -> jcode_provider_core::CredentialMode {
+            jcode_provider_core::CredentialMode::ApiKey
+        }
+    }
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let mut f = fixture_with(Arc::new(Api::default())).await;
+    let id = &f.session_id;
+    let info = || mobile_session_info(&f.host.sessions, id);
+    let before = info().await?.0;
+    assert_eq!(before["auth_method"], "api_key");
+    assert!(before.get("session_api_cost").is_none());
+    f.host.deliver(id, "first").await?;
+    until_done(&mut f.events).await;
+    f.host.deliver(id, "second").await?;
+    timeout(Duration::from_secs(5), f.provider.started.notified()).await?;
+    assert!(f.agent.try_lock().is_err());
+    let (data, message) = timeout(Duration::from_secs(1), info()).await??;
+    assert!(message.is_empty());
+    let known = json!({"nanos":"111222","partial":false});
+    assert_eq!(
+        data,
+        json!({"mobile_session":true,"session_id":id,"runtime":"local",
+        "provider":"openai","model":"gpt-actual-1","auth_method":"api_key","session_api_cost":known})
+    );
+    let live = f.host.live_sessions().await;
+    let contexts = timeout(Duration::from_secs(1), f.host.live_contexts(&live, "desk")).await?;
+    let synced = serde_json::to_value(&contexts[id])?;
+    assert_eq!(synced["session_api_cost"], known);
+    assert_eq!(synced["provider"], "openai");
+    assert_eq!(synced["model"], "gpt-actual-1");
+    assert!(
+        mobile_session_info(&f.host.sessions, "different")
+            .await
+            .is_err()
+    );
+    f.provider.resume.notify_one();
+    until_done(&mut f.events).await;
+    assert_eq!(
+        info().await?.0["session_api_cost"],
+        json!({"nanos":"111222","partial":true})
+    );
+    f.host.deliver(id, "subscription").await?;
+    until_done(&mut f.events).await;
+    let oauth = info().await?.0;
+    assert_eq!(oauth["auth_method"], "oauth");
+    assert!(oauth.get("session_api_cost").is_none());
+    f.host.deliver(id, "metered again").await?;
+    until_done(&mut f.events).await;
+    assert_eq!(
+        info().await?.0["session_api_cost"],
+        json!({"nanos":"222444","partial":true})
+    );
+    assert_eq!(f.provider.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(f.agent.lock().await.provider_model(), "gpt-selected");
+    f.agent.lock().await.rewind_to_message(2).unwrap();
+    let rewound = info().await?.0;
+    assert_eq!(rewound["model"], "gpt-selected");
+    assert_eq!(rewound["session_api_cost"], known);
+    f.agent.lock().await.undo_rewind().unwrap();
+    assert_eq!(
+        info().await?.0["session_api_cost"],
+        json!({"nanos":"222444","partial":true})
+    );
+    f.agent.lock().await.clear();
+    assert!(
+        info().await.is_err(),
+        "old ID during rekey must fail closed"
+    );
+    assert_eq!(f.provider.calls.load(Ordering::SeqCst), 4);
+    Ok(())
+}
+
+#[tokio::test]
 async fn message_for_a_session_mid_turn_is_queued_behind_that_turn() {
     let f = fixture().await;
     let queue = f.agent.lock().await.soft_interrupt_queue();

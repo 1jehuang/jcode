@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use tokio::net::TcpStream;
 use tokio_util::task::AbortOnDropHandle;
 
-async fn register(
+pub(super) async fn register(
     addr: SocketAddr,
     signer: &TenantGrantSigner,
     owner: &str,

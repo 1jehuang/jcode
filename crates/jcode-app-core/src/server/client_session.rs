@@ -29,6 +29,10 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::SessionAgents;
 
+#[path = "hosted_reopen.rs"]
+mod hosted_reopen;
+pub(super) use hosted_reopen::acknowledge_hosted_turn;
+
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
@@ -59,11 +63,29 @@ pub(super) fn failed_user_tail(session: &crate::session::Session) -> bool {
     })
 }
 
-pub(super) fn pending_at_reload(id: &str, last: Option<&crate::session::StoredMessage>) -> bool {
-    let Some(m) = last else { return false };
+pub(super) fn pending_at_reload(id: &str, session: &crate::session::Session) -> bool {
+    let Some(m) = session.messages.last() else {
+        return false;
+    };
     match m.role {
         crate::message::Role::User => {
-            !m.has_context_display_role() && !super::runtime_upgrade::checkpointed_user_tail(id, m)
+            if m.has_context_display_role() || super::runtime_upgrade::checkpointed_user_tail(id, m)
+            {
+                return false;
+            }
+            // Older relays saved the input but not the quota rejection. An
+            // Active snapshot alone is not evidence of interrupted work, nor
+            // is the shared runtime marker of a different running daemon.
+            !crate::mobile_sync::pinned_hosted_subscription(session)
+                || crate::server::recent_reload_state(RELOAD_RESTORE_MARKER_MAX_AGE).is_some_and(
+                    |state| {
+                        state.pid == std::process::id()
+                            && matches!(
+                                state.phase,
+                                super::ReloadPhase::Starting | super::ReloadPhase::SocketReady
+                            )
+                    },
+                )
         }
         // A tool request at the tail never persisted its result.
         crate::message::Role::Assistant => m
@@ -104,7 +126,7 @@ pub(super) fn restored_session_was_interrupted(
         return false;
     }
     let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
-    let pending_turn = pending_at_reload(session_id, agent.messages().last());
+    let pending_turn = pending_at_reload(session_id, agent.session_for_history());
     let closed_pending_turn_during_reload =
         matches!(previous_status, crate::session::SessionStatus::Closed)
             && pending_turn
@@ -1520,6 +1542,7 @@ pub(super) async fn handle_resume_session(
 
         switch_client_session(client_session_id, client_connection_id, &session_id);
 
+        let hosted = hosted_reopen::Reopen::start(live_target_agent, false).await;
         send_resume_todos(&session_id, writer).await?;
         handle_get_history(
             id,
@@ -1540,6 +1563,13 @@ pub(super) async fn handle_resume_session(
             history_base,
         )
         .await?;
+        hosted.after_history(
+            &session_id,
+            live_target_agent,
+            sessions,
+            swarm_members,
+            client_event_tx,
+        );
         let _ = client_event_tx.send(ServerEvent::Done { id });
         // Resolve project-local MCP config against the resumed session's
         // working dir, not the server process cwd (issue #420).
@@ -1983,6 +2013,7 @@ pub(super) async fn handle_resume_session(
                 ));
             }
             let pre_history_ms = resume_start.elapsed().as_millis();
+            let hosted = hosted_reopen::Reopen::start(agent, was_interrupted).await;
             let history_result = async {
                 send_resume_todos(&session_id, writer).await?;
                 handle_get_history(
@@ -2014,6 +2045,7 @@ pub(super) async fn handle_resume_session(
                 super::run_blocking_io(|| guard.persist_restored_session());
             });
             history_result?;
+            hosted.after_history(&session_id, agent, sessions, swarm_members, client_event_tx);
             let history_sent_ms = resume_start.elapsed().as_millis();
             let _ = client_event_tx.send(ServerEvent::Done { id });
             // Re-send the swarm plan AFTER the History payload: the client

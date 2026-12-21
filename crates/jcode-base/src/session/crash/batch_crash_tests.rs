@@ -76,6 +76,42 @@ fn leftover_streaming_marker_means_interrupted() {
 }
 
 #[test]
+fn crash_hint_excludes_idle_sessions_of_the_same_dead_owner() -> Result<()> {
+    let _guard = storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+
+    // Reap a real process instead of assuming a platform PID limit.
+    let mut child = jcode_env::command(std::env::current_exe()?)
+        .arg("--help")
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    let pid = child.id();
+    child.wait()?;
+
+    let idle = "session_idle_1770000000000";
+    let busy = "session_busy_1770000000001";
+    for id in [idle, busy] {
+        let mut session = Session::create_with_id(id.into(), None, None);
+        session.mark_active_with_pid(pid);
+        session.save()?;
+    }
+    let markers = storage::streaming_pids_dir().expect("test marker directory");
+    std::fs::create_dir_all(&markers)?;
+    std::fs::write(markers.join(busy), pid.to_string())?;
+
+    let hints = find_recent_crashed_sessions();
+    assert!(matches!(Session::load(idle)?.status, SessionStatus::Closed));
+    assert!(matches!(
+        Session::load(busy)?.status,
+        SessionStatus::Crashed { .. }
+    ));
+    assert_eq!(hints, vec![(busy.into(), "busy".into())]);
+    assert!(find_recent_crashed_sessions().is_empty());
+    Ok(())
+}
+
+#[test]
 fn exact_resume_resolution_defers_corruption_to_authoritative_load() -> anyhow::Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir()?;

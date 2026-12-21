@@ -64,6 +64,14 @@ impl Fixture {
                 let context = request.context.unwrap();
                 let resume = take_resume();
                 let usage = measured_usage(&request.prompt, resume.is_some());
+                let cost = live_api_cost_reporter().unwrap();
+                if request.prompt == "metered" {
+                    cost(jcode_provider_core::SessionApiCost {
+                        nanos: 7,
+                        partial: true,
+                    });
+                }
+                let resumed = resume.is_some();
                 let response = if let Some(state) = resume {
                     assert_eq!(state, json!({"completed": 1}));
                     if request.prompt == "missing after handoff" {
@@ -81,6 +89,12 @@ impl Fixture {
                     assert_eq!(requested(), yield_state(json!({"completed": 1})));
                     "finished here".into()
                 };
+                if request.prompt == "metered" {
+                    cost(jcode_provider_core::SessionApiCost {
+                        nanos: if resumed { 23 } else { 19 },
+                        partial: false,
+                    });
+                }
                 Ok(TurnResult {
                     response,
                     usage: Some(usage),
@@ -217,6 +231,85 @@ fn native_request() -> Value {
         "submitting_client_env":"laptop", "route":{"model":"original"},
         "history":[{"role":"user","content":[{"type":"text","text":"prior"}]}]
     }})
+}
+
+#[tokio::test]
+async fn session_cost_only_progress_and_strict_receipt_are_full_snapshots() {
+    let f = Fixture::new(600).await;
+    let request = json!({"provider":"openai", "prompt":"metered", "context":{},
+        "session_api_cost":{"nanos":"99999","partial":false}});
+    let mut stream = f.start_round(&request).await;
+    let mut wire = Vec::new();
+    // Hold the executor open. A progress frame flushed only at turn end fails.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !wire.ends_with(b"\n\n") {
+            wire.extend_from_slice(&stream.chunk().await.unwrap().unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    let frame: Value = serde_json::from_slice(wire.strip_prefix(b"data: ").unwrap()).unwrap();
+    let first = json!({"nanos":"7", "partial":true});
+    assert_eq!(frame["type"], "progress");
+    assert_eq!(frame["session_api_cost"], first);
+    assert!(frame["seq"].as_u64().unwrap() > 0);
+    let poll = f.lookup("same-turn", "result").await;
+    assert_eq!(poll.status(), 202);
+    let pending = poll.json::<LiveTurnProgress>().await.unwrap();
+    assert!(!pending.observed_work());
+    assert_eq!(serde_json::json!(pending.session_api_cost), first);
+
+    f.finish_round.notify_one();
+    let expected = json!({"nanos":"19", "partial":false});
+    assert_eq!(terminal_body(stream).await["session_api_cost"], expected);
+    let read = || f.read("same-turn", "result");
+    for old in [
+        read(),
+        read().header(SESSION_API_COST_HEADER, "true"),
+        read()
+            .header(SESSION_API_COST_HEADER, "1")
+            .header(SESSION_API_COST_HEADER, "1"),
+    ] {
+        assert!(response_json(old).await.get("session_api_cost").is_none());
+    }
+    assert_eq!(
+        response_json(read().header(SESSION_API_COST_HEADER, "1")).await["session_api_cost"],
+        expected
+    );
+    assert_eq!(f.lookup("wrong-turn", "result").await.status(), 404);
+    f.finish_round.notify_one();
+    let another = response_json(f.post_turn("next", None, &request)).await;
+    assert_eq!(
+        another["session_api_cost"],
+        json!({"nanos":"38", "partial":false})
+    );
+    assert_eq!(f.lookup("same-turn", "result").await.status(), 404);
+}
+
+#[tokio::test]
+async fn session_cost_survives_handoff_once_without_equivalent_usage_or_resend() {
+    let f = Fixture::new(600).await;
+    let request = json!({"provider":"openai","prompt":"metered","context":{}});
+    let first = f.drain_during_round(&request).await;
+    let token = first["handoff"].as_str().unwrap();
+    assert_eq!(first, json!({"handoff":token}));
+    let post = response_json(f.post(Some(token), &request)).await;
+    let get = response_json(
+        f.read("same-turn", "result")
+            .header(SESSION_API_COST_HEADER, "1"),
+    )
+    .await;
+    assert_eq!(
+        post["session_api_cost"],
+        json!({"nanos":"42", "partial":false})
+    );
+    assert_eq!(get["session_api_cost"], post["session_api_cost"]);
+    assert_eq!(
+        f.post(Some(token), &request).send().await.unwrap().status(),
+        409
+    );
+    let rows = session_usage::UsageRecords::load(f.root.path()).snapshot(true);
+    assert_eq!(rows[0].api_cost_usd, Some(0.5));
 }
 
 #[tokio::test]

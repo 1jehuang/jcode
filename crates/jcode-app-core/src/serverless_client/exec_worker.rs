@@ -3,7 +3,7 @@ use crate::tool::remote_exec::{
     ReceiptImages, WorkerLifecycle, connect_worker_to_gateway_controlled,
 };
 use anyhow::{Context, Result};
-use jcode_provider_core::{ExecutionEnvironment, ExecutionEnvironmentState};
+use jcode_provider_core::{ExecutionEnvironment, ExecutionEnvironmentState, SessionApiCost};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -44,6 +44,9 @@ struct State {
     // Hosted sandbox turns can proceed without this computer's reverse worker.
     // Keep their history until the next turn, auth change or workspace rebind.
     environments: Option<(u64, Vec<ExecutionEnvironment>)>,
+    // The amount is session-scoped. Only its progress sequence is per leg.
+    session_api_cost: Option<SessionApiCost>,
+    cost_seq: Option<u64>,
     attachment: Option<(String, String)>,
 }
 
@@ -53,10 +56,13 @@ impl State {
         self.draining.clear();
         self.attachment = None;
         self.environments = None;
+        self.session_api_cost = None;
+        self.cost_seq = None;
     }
 
     fn clear_display(&mut self) {
         self.environments = None;
+        self.cost_seq = None;
         if let Some(worker) = &mut self.worker {
             worker.machine = None;
         }
@@ -99,7 +105,10 @@ impl TurnObservation {
             Progress::Snapshot(frame) | Progress::Delta { frame, .. } => frame,
             Progress::Connection(..) => return,
         };
-        if frame.execution_machine.is_none() && frame.execution_environments.is_none() {
+        if frame.execution_machine.is_none()
+            && frame.execution_environments.is_none()
+            && frame.session_api_cost.is_none()
+        {
             return;
         }
         // Clear and replacement are ordered per field, not per frame. A sparse
@@ -122,7 +131,18 @@ impl TurnObservation {
             {
                 state.environments = Some((frame.seq, rows.clone()));
             }
+            if let Some(cost) = frame.session_api_cost
+                && state.cost_seq.is_none_or(|prior| prior < frame.seq)
+            {
+                state.session_api_cost = Some(cost);
+                state.cost_seq = Some(frame.seq);
+            }
         });
+    }
+
+    // The receiver is drained before this authoritative terminal snapshot.
+    pub(super) fn finish(&self, cost: Option<SessionApiCost>) {
+        self.update(|state| state.session_api_cost = cost);
     }
 }
 
@@ -152,6 +172,8 @@ impl ExecutionWorker {
                 generation: 0,
                 display_epoch: 0,
                 environments: None,
+                session_api_cost: None,
+                cost_seq: None,
                 attachment: None,
             }),
             startup: tokio::sync::Mutex::new(()),
@@ -184,6 +206,11 @@ impl ExecutionWorker {
         (state.session_id == session_id).then(|| rows.clone())
     }
 
+    pub(super) fn session_api_cost(&self, session_id: &str) -> Option<SessionApiCost> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.session_id == session_id).then_some(state.session_api_cost?)
+    }
+
     pub(super) fn take_images(
         &self,
         call: &crate::message::ToolCall,
@@ -200,6 +227,7 @@ impl ExecutionWorker {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.display_epoch = state.display_epoch.wrapping_add(1);
         state.environments = None;
+        state.cost_seq = None;
         let observation = TurnObservation {
             execution: self.clone(),
             generation: state.generation,
@@ -212,6 +240,7 @@ impl ExecutionWorker {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.display_epoch = state.display_epoch.wrapping_add(1);
         state.clear_display();
+        state.session_api_cost = None;
     }
 
     pub(super) fn fork(&self) -> Arc<Self> {
@@ -442,6 +471,49 @@ mod tests {
         let (_, _, next) = execution.observe_turn();
         next.progress(&Progress::Snapshot(Default::default()));
         assert!(execution.machine().is_none());
+    }
+
+    #[tokio::test]
+    async fn session_api_cost_is_display_only_and_scoped_to_the_observed_session() {
+        use super::super::Progress;
+        use serde_json::json;
+        let execution = ExecutionWorker::new(PathBuf::new());
+        let frame = |seq: u64, nanos: &str| {
+            let progress = serde_json::from_value::<jcode_serverless::gateway::LiveTurnProgress>(
+                json!({"seq":seq, "session_api_cost":{"nanos":nanos}}),
+            )
+            .unwrap();
+            assert!(!progress.observed_work());
+            Progress::Snapshot(progress)
+        };
+        let (session, _, first) = execution.observe_turn();
+        let current = || execution.session_api_cost(&session).map(|v| v.nanos);
+        first.progress(&frame(9, "400"));
+        first.progress(&frame(9, "399"));
+        first.progress(&frame(8, "398"));
+        first.progress(&frame(10, "0401"));
+        assert_eq!(current(), Some(400));
+        assert_eq!(execution.session_api_cost("other"), None);
+        first.progress(&Progress::Handoff);
+        first.progress(&frame(1, "560"));
+        assert_eq!(current(), Some(560));
+        let (_, _, second) = execution.observe_turn();
+        first.finish(None);
+        assert_eq!(current(), Some(560));
+        second.progress(&frame(1, "600"));
+        first.progress(&frame(20, "999"));
+        assert_eq!(current(), Some(600));
+        execution.clear_display();
+        second.progress(&frame(10, "700"));
+        assert_eq!(current(), None);
+        let (_, _, third) = execution.observe_turn();
+        third.progress(&frame(1, "800"));
+        execution.set_session_id("other");
+        third.finish(Some(SessionApiCost {
+            nanos: 900,
+            partial: false,
+        }));
+        assert_eq!(execution.session_api_cost("other"), None);
     }
 
     #[tokio::test]
