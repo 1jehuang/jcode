@@ -283,6 +283,10 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
 
 #[tokio::test]
 async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
+    // This fixture models an unscoped turn on a pre-tool_scope gateway.
+    // A developer's tool policy would reject it before the simulated stream stall.
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::config::invalidate_config_cache();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = ServerlessGatewayProvider {
         inference: None,
@@ -292,7 +296,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
         serving: Default::default(),
         interrupts: Default::default(),
-        execution: exec_worker::ExecutionWorker::new(std::env::current_dir().unwrap()),
+        execution: exec_worker::ExecutionWorker::new(home.root().to_owned()),
     };
     let session = "pending-reconnect";
     provider.set_session_id(session);
