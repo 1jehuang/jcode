@@ -11,6 +11,9 @@ impl App {
         &mut self,
         restored: RestoredReloadInput,
     ) {
+        let legacy = restored.hosted_drafts.is_none();
+        self.hosted_drafts
+            .extend(restored.hosted_drafts.unwrap_or_default());
         self.input = restored.input;
         self.cursor_pos = restored.cursor;
         self.pending_images = restored.pending_images;
@@ -75,6 +78,19 @@ impl App {
 
         self.queued_messages = queued_messages;
         self.queued_images = restored.queued_images;
+        // Old clients promoted dispatched prompts to startup submissions
+        // with an immediate deadline. A fresh headed launch has no deadline.
+        let ambiguous = legacy
+            && (self.rate_limit_reset.is_some()
+                || self.rate_limit_pending_message.is_some()
+                || !self.queued_messages.is_empty()
+                || !self.hidden_queued_system_messages.is_empty());
+        self.legacy_reload_unclassified =
+            ambiguous && self.is_remote && self.remote_provider_name.is_none();
+        if ambiguous && self.hosted_input_guard() {
+            self.legacy_reload_unclassified = false;
+            self.hold_legacy_hosted_reload();
+        }
         self.queued_commands = restored.queued_commands;
         self.queued_command_attachments = restored.queued_command_attachments;
         if self.has_queued_followups() {
@@ -94,5 +110,18 @@ impl App {
                 self.pending_turn = true;
             }
         }
+    }
+
+    pub(in crate::tui::app) fn hold_legacy_hosted_reload(&mut self) {
+        self.submit_input_on_startup = false;
+        self.set_status_notice("Earlier input may have run. Check the chat before resending.");
+        // Sent continuations and interleaves shared the waiting queue. There
+        // is no safe boundary, so preserve their attachment order for review.
+        self.hold_hosted_sends(self.rate_limit_pending_message.is_some());
+        self.rate_limit_reset = None;
+        self.hidden_queued_system_messages.clear();
+        let text = std::mem::take(&mut self.queued_messages).join("\n\n");
+        let images = std::mem::take(&mut self.queued_images);
+        self.hold_hosted_input(text, images);
     }
 }
