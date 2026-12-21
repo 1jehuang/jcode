@@ -8,11 +8,21 @@ use jcode_gateway_types::{PairedDevice, PairingCode};
 // Device registry (persisted to ~/.jcode/devices.json)
 // ---------------------------------------------------------------------------
 
+/// Failed guesses while a pairing code is pending that revoke all pending
+/// codes. Keeps the 6-digit code space from being enumerated over the gateway
+/// port.
+const MAX_FAILED_PAIRING_ATTEMPTS: u32 = 5;
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeviceRegistry {
     pub devices: Vec<PairedDevice>,
     #[serde(default)]
     pub pending_codes: Vec<PairingCode>,
+    /// Consecutive failed pairing-code guesses since the last issued code or
+    /// successful pair. Persisted because each gateway request reloads the
+    /// registry from disk.
+    #[serde(default)]
+    pub failed_pairing_attempts: u32,
 }
 
 impl DeviceRegistry {
@@ -55,23 +65,40 @@ impl DeviceRegistry {
             created_at: now.to_rfc3339(),
             expires_at: expires.to_rfc3339(),
         });
+        self.failed_pairing_attempts = 0;
 
         let _ = self.save();
         code
     }
 
     /// Validate a pairing code and consume it. Returns true if valid.
+    ///
+    /// Failed guesses while a code is pending are counted; after
+    /// [`MAX_FAILED_PAIRING_ATTEMPTS`] failures all pending codes are revoked
+    /// so an attacker cannot enumerate the 6-digit code space.
     pub fn validate_code(&mut self, code: &str) -> bool {
         let now = chrono::Utc::now().to_rfc3339();
-        if let Some(idx) = self
-            .pending_codes
-            .iter()
-            .position(|c| c.code == code && c.expires_at > now)
-        {
+        self.pending_codes.retain(|c| c.expires_at > now);
+        if self.pending_codes.is_empty() {
+            if self.failed_pairing_attempts != 0 {
+                self.failed_pairing_attempts = 0;
+                let _ = self.save();
+            }
+            return false;
+        }
+
+        if let Some(idx) = self.pending_codes.iter().position(|c| c.code == code) {
             self.pending_codes.remove(idx);
+            self.failed_pairing_attempts = 0;
             let _ = self.save();
             true
         } else {
+            self.failed_pairing_attempts = self.failed_pairing_attempts.saturating_add(1);
+            if self.failed_pairing_attempts >= MAX_FAILED_PAIRING_ATTEMPTS {
+                self.pending_codes.clear();
+                self.failed_pairing_attempts = 0;
+            }
+            let _ = self.save();
             false
         }
     }
@@ -106,6 +133,7 @@ impl DeviceRegistry {
             paired_at: now.clone(),
             last_seen: now,
         });
+        self.failed_pairing_attempts = 0;
 
         let _ = self.save();
         token

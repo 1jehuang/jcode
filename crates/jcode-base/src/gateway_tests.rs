@@ -1,8 +1,28 @@
 use super::*;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
 
+struct TestHome {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    _home: jcode_env::EnvVarGuard,
+    _dir: tempfile::TempDir,
+}
+
+impl TestHome {
+    fn new() -> Self {
+        let lock = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().expect("temp jcode home");
+        let home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+        Self {
+            _lock: lock,
+            _home: home,
+            _dir: dir,
+        }
+    }
+}
+
 #[test]
 fn test_device_registry_pairing() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Generate pairing code
@@ -20,6 +40,7 @@ fn test_device_registry_pairing() {
 
 #[test]
 fn test_device_registry_token_auth() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Pair a device
@@ -40,6 +61,7 @@ fn test_device_registry_token_auth() {
 
 #[test]
 fn test_device_re_pairing() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Pair same device twice
@@ -136,6 +158,7 @@ fn test_find_header_end() {
 
 #[test]
 fn test_authorize_ws_device_valid_token() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
     let token = registry.pair_device("dev-1".to_string(), "iPhone".to_string(), None);
 
@@ -146,6 +169,7 @@ fn test_authorize_ws_device_valid_token() {
 
 #[test]
 fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
     let token = registry.pair_device("dev-1".to_string(), "iPhone".to_string(), None);
 
@@ -167,4 +191,51 @@ fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
     let err =
         auth::authorize_ws_device(&registry, &token).expect_err("revoked token must be rejected");
     assert_eq!(err.status(), 401);
+}
+
+#[test]
+fn failed_pairing_attempts_revoke_pending_codes() {
+    let _home = TestHome::new();
+    let mut registry = DeviceRegistry::default();
+    let code = registry.generate_pairing_code();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+
+    for attempt in 1..5 {
+        assert!(!registry.validate_code(wrong));
+        assert_eq!(registry.pending_codes.len(), 1, "attempt {attempt}");
+        assert_eq!(registry.failed_pairing_attempts, attempt);
+    }
+
+    // The fifth miss revokes every pending code, including the real one.
+    assert!(!registry.validate_code(wrong));
+    assert!(registry.pending_codes.is_empty());
+    assert!(!registry.validate_code(&code));
+
+    let reloaded = DeviceRegistry::load();
+    assert!(reloaded.pending_codes.is_empty());
+    assert_eq!(reloaded.failed_pairing_attempts, 0);
+}
+
+#[test]
+fn pairing_attempt_counter_persists_and_resets_on_success() {
+    let _home = TestHome::new();
+    let mut registry = DeviceRegistry::default();
+    let code = registry.generate_pairing_code();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+
+    for _ in 0..4 {
+        assert!(!registry.validate_code(wrong));
+    }
+    let mut reloaded = DeviceRegistry::load();
+    assert_eq!(reloaded.failed_pairing_attempts, 4);
+    assert_eq!(reloaded.pending_codes.len(), 1);
+    assert!(reloaded.validate_code(&code));
+    assert_eq!(reloaded.failed_pairing_attempts, 0);
+
+    // Misses without a pending code are not accumulated.
+    assert!(!reloaded.validate_code(wrong));
+    assert_eq!(reloaded.failed_pairing_attempts, 0);
+    let fresh = reloaded.generate_pairing_code();
+    assert_eq!(reloaded.failed_pairing_attempts, 0);
+    assert!(reloaded.validate_code(&fresh));
 }
