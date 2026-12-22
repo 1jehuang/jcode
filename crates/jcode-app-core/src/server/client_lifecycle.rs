@@ -299,6 +299,7 @@ pub(super) async fn handle_client(
     let mut supports_user_response = false;
     let mut supports_server_failover = false;
     let mut account_retry = account_retry::AccountRetry::default();
+    let mut stopped_submission = None;
     // Client selfdev status is determined by Subscribe request, not server's env
     let mut client_selfdev = false;
 
@@ -795,6 +796,9 @@ pub(super) async fn handle_client(
                         | Request::ResumeAllSessions { .. }
                         | Request::Clear { .. }
                 );
+            if identity_change {
+                stopped_submission = None;
+            }
             let gate = crate::runtime_activity::global();
             let activity = if identity_change || client_session_id.trim().is_empty() {
                 gate.try_enter()
@@ -873,6 +877,8 @@ pub(super) async fn handle_client(
                 request_decoded_at.elapsed().as_millis()
             ));
             let cancel_dispatch_start = Instant::now();
+            let stopping_own_turn = processing_task.is_some()
+                && processing_session_id.as_deref() == Some(client_session_id.as_str());
             cancel_processing_message(
                 &mut ProcessingState {
                     client_is_processing: &mut client_is_processing,
@@ -896,6 +902,11 @@ pub(super) async fn handle_client(
                 request_decoded_at.elapsed().as_millis()
             ));
             if !client_is_processing {
+                if stopping_own_turn {
+                    stopped_submission = super::run_blocking_io(|| {
+                        crate::serverless_client::continuity::StoppedSubmission::capture(&client_session_id)
+                    });
+                }
                 let mut connections = client_connections.write().await;
                 if let Some(info) = connections.get_mut(&client_connection_id) {
                     info.is_processing = false;
@@ -1079,6 +1090,15 @@ pub(super) async fn handle_client(
         {
             connection_client_name = Some(name.clone());
         }
+        // Only a fresh request on this connection can prompt a check. Never
+        // replay the stopped input or let a reminder consume the stop hint.
+        if !client_is_processing
+            && matches!(&request, Request::Message { no_reply: false, system_reminder: None, .. }
+                | Request::SoftInterrupt { .. })
+            && let Some(stopped) = stopped_submission.take()
+        {
+            super::client_session::settle_stopped_submission(stopped, &client_session_id, &agent).await;
+        }
         match request {
             Request::ScreenContext { .. } => unreachable!("Passive screen control dispatched before acknowledgment"),
             Request::ConfigureTools { .. } | Request::ListTools { .. } | Request::ToolResult { .. } => unreachable!("SDK controls dispatched before acknowledgment"),
@@ -1146,6 +1166,13 @@ pub(super) async fn handle_client(
                     &swarm_status,
                 )
                 .await;
+                // Admission can refuse a fenced input without spawning a
+                // task. There will be no completion to clear this busy flag.
+                if !client_is_processing
+                    && let Some(info) = client_connections.write().await.get_mut(&client_connection_id)
+                {
+                    info.is_processing = false;
+                }
                 // Other windows attached to this session only see the turn's
                 // stream events, never the message that started it. Tell them
                 // so the prompt (or auto-poke notice) shows up everywhere.

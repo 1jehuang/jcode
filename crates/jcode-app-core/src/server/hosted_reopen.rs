@@ -3,9 +3,46 @@
 //! replace its worker, or start a competing observer.
 use super::*;
 use crate::serverless_client::continuity::{
-    Outcome, Recovery, Warning,
+    Outcome, Recovery, StoppedSubmission, Warning,
     notice::{CHECKING, IDLE, VERIFY, describe},
 };
+
+fn idle_recovery(agent: &Arc<Mutex<Agent>>, session: &str) -> Option<Recovery> {
+    let owner = agent.try_lock().ok()?;
+    if owner.session_id() != session {
+        return None;
+    }
+    let _lease = owner.claim_runtime_mutation().ok()?;
+    super::super::run_blocking_io(|| {
+        Recovery::open(owner.session_for_history(), owner.provider_handle().name())
+    })
+    .ok()?
+}
+
+/// Stop drops the local stream before the gateway can report its result.
+/// Check on the next input, after the old publication pins have drained. No
+/// agent lock spans the GET and normal admission still owns the new message.
+pub(in crate::server) async fn settle_stopped_submission(
+    stopped: StoppedSubmission,
+    session: &str,
+    agent: &Arc<Mutex<Agent>>,
+) {
+    let Some(mut recovery) = idle_recovery(agent, session) else {
+        return;
+    };
+    let Ok(Ok(check)) =
+        tokio::time::timeout(Duration::from_secs(2), stopped.confirm_failure(&recovery)).await
+    else {
+        return;
+    };
+    let Ok(mut owner) = agent.try_lock() else {
+        return;
+    };
+    if super::super::run_blocking_io(|| owner.apply_serverless_check(&mut recovery, check)).is_err()
+    {
+        crate::logging::warn("Could not reconcile the stopped serverless turn before new input");
+    }
+}
 
 pub(in crate::server) async fn acknowledge_hosted_turn(
     agent: &Arc<Mutex<Agent>>,
@@ -21,17 +58,7 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
             && crate::serverless_client::unknown_turn_code(session).as_ref() == Some(code),
         DENIED
     );
-    let mut recovery = {
-        let owner = agent.try_lock().map_err(|_| anyhow::anyhow!(DENIED))?;
-        anyhow::ensure!(owner.session_id() == session, DENIED);
-        let _lease = owner.claim_runtime_mutation()?;
-        super::super::run_blocking_io(|| {
-            Recovery::open(owner.session_for_history(), owner.provider_handle().name())
-        })
-        .ok()
-        .flatten()
-        .ok_or_else(|| anyhow::anyhow!(DENIED))?
-    };
+    let mut recovery = idle_recovery(agent, session).ok_or_else(|| anyhow::anyhow!(DENIED))?;
     let check = tokio::time::timeout(Duration::from_secs(8), recovery.check())
         .await
         .ok()

@@ -319,6 +319,77 @@ async fn interrupted_is_neither_active_nor_permission_to_send_but_exact_failure_
 }
 
 #[tokio::test]
+async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let mut recovery = f.open(&session)?;
+    let stale = StoppedSubmission::capture(SID).unwrap();
+    let check = f
+        .check(&recovery, snapshot("ready", &[(FIRST, false)]))
+        .await?;
+    recovery.apply(&mut session, check)?;
+    drop(recovery);
+    assert!(StoppedSubmission::capture(SID).is_none());
+
+    session.add_message(Role::User, Message::user("stopped input").content);
+    session.save()?;
+    seed_pending_for_test(&session, SECOND)?;
+    let saved = std::fs::read(path(SID)?)?;
+    let mut recovery = f.open(&session)?;
+    // A hint from before the previous commit cannot even start a GET.
+    assert!(stale.confirm_failure(&recovery).await.is_err());
+    let stopped = || StoppedSubmission::capture(SID).unwrap();
+    let mut failed = snapshot("blocked", &[(FIRST, false)]);
+    failed["reason"] = "failed".into();
+    failed["failed_turn_id"] = SECOND.into();
+    let mut unknown = failed.clone();
+    unknown["reason"] = "unknown_outcome".into();
+    let mut later = snapshot("blocked", &[(FIRST, false), (SECOND, false)]);
+    later["reason"] = "failed".into();
+    later["failed_turn_id"] = THIRD.into();
+    for body in [
+        unknown,
+        later,
+        blocked("interrupted", None),
+        blocked("failed", Some(SECOND)), // Missing the previously confirmed revision.
+        snapshot("ready", &[(FIRST, false), (SECOND, false)]),
+    ] {
+        let body = body.to_string();
+        let (served, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                f.respond("/continuity", "200 OK", &body),
+                stopped().confirm_failure(&recovery),
+            )
+        })
+        .await?;
+        served?;
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(path(SID)?)?, saved);
+    }
+
+    // Fast input can race Stop's independent POST and checkpoint publication.
+    let mut active = snapshot("active", &[(FIRST, false)]);
+    active["active_turn_id"] = SECOND.into();
+    let serve = async {
+        f.respond("/continuity", "200 OK", &active.to_string())
+            .await?;
+        f.respond("/continuity", "409 Conflict", "transitioning")
+            .await?;
+        f.respond("/continuity", "200 OK", &failed.to_string())
+            .await
+    };
+    let ((), check) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::try_join!(serve, stopped().confirm_failure(&recovery))
+    })
+    .await??;
+    assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Failed));
+    drop(recovery);
+    assert_eq!(session.messages.len(), 3);
+    assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
 async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observation() -> Result<()>
 {
     let f = Fixture::new().await?;
