@@ -361,7 +361,7 @@ async fn resume_under_lease(
                 executor(ctx.clone(), checkpoint.session_id.clone(), request).await
             })).await
         } => result,
-    };
+    }.map_err(|error| active.progress.preserve_failure(error));
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
         m.active_turns = m.active_turns.saturating_sub(1);
@@ -874,8 +874,9 @@ pub(super) async fn handle_live_turn(
             biased;
             _ = active.signal.wait_for(|cancelled| *cancelled) => {
                 // Do not recover an explicitly stopped turn after a restart.
-                seal_dispatch(ctx, &checkpoint, Outcome::Failed).map_err(|error| ("500 Internal Server Error", error))?;
-                return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
+                let error = active.progress.preserve_failure(anyhow::anyhow!("turn explicitly cancelled"));
+                seal_dispatch(ctx, &checkpoint, Outcome::failure(&error)).map_err(|error| ("500 Internal Server Error", error))?;
+                return Err(("409 Conflict", error));
             }
             result = async {
                 // Waiting for a draining generation is cancellable and not billable.
@@ -894,6 +895,7 @@ pub(super) async fn handle_live_turn(
                 // A returned failure is terminal, not an interrupted process.
                 // Boot recovery must not re-run the original prompt, even when
                 // this client used a non-streaming submission.
+                let result = result.map_err(|error| active.progress.preserve_failure(error));
                 if let Err(error) = &result {
                     seal_dispatch(ctx, &checkpoint, Outcome::failure(error)).map_err(|error| ("500 Internal Server Error", error))?;
                 }

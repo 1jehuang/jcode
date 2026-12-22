@@ -439,6 +439,12 @@ pub(super) async fn execute(
         });
     }
     let result = agent.continue_turn_after_failover(&lease, None, tx).await;
+    // The gateway may stop polling us at either cleanup await below.
+    if let Err(error) = &result
+        && let Some(report) = jcode_serverless::gateway::LiveTurnProgress::failure_reporter()
+    {
+        report(error);
+    }
     if !pumps.is_empty() {
         pumps.shutdown().await;
         // Interleaves that arrived after the last safe point were not
