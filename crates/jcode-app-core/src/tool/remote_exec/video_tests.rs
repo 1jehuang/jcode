@@ -278,6 +278,9 @@ fn remote_metadata_and_inline_media_are_bounded_and_checked() {
     result["audio"]["audio_url"] = json!("https://private");
     assert!(!inline_reply(&result, Some(&native)));
     let metadata = json!({"type":"video_metadata_call"});
+    let diagnostic = json!("Could not decode the video.");
+    assert!(inline_reply(&diagnostic, Some(&native)));
+    assert!(!inline_reply(&diagnostic, Some(&metadata)));
     let mut info =
         json!({"duration_seconds":2.0,"source_fps":12.0,"width":100,"height":50,"has_audio":true});
     assert!(inline_reply(&info, Some(&metadata)));
@@ -296,6 +299,41 @@ fn remote_metadata_and_inline_media_are_bounded_and_checked() {
         "A".repeat(MAX_SAMPLE_BYTES)
     ));
     assert!(!inline_reply(&invalid, None));
+}
+
+#[tokio::test]
+async fn invalid_video_metadata_is_not_a_successful_decoder_receipt() {
+    // Invalid call shape fails before any local decoder dependency is required.
+    let call = json!({"type":"video_metadata_call", "execution":"client", "id":"m1",
+        "video_id":"v1", "call_id":"c1", "status":"completed"});
+    let result = Local.sample(MIME, CLIP, Some(&call)).await;
+    assert!(
+        result.is_err(),
+        "metadata must be an object, not an error string"
+    );
+}
+
+#[tokio::test]
+async fn legacy_metadata_diagnostic_stops_at_the_submitting_worker_boundary() {
+    let key = "video-metadata-error::clip";
+    let mut peer = attach(key, "client", ORIGIN).await;
+    let reader = reader(key);
+    let call = json!({"type":"video_metadata_call", "execution":"client", "id":"m1",
+        "video_id":"v1", "call_id":"c1"});
+    let mut sample = reader.sample(MIME, CLIP, Some(&call));
+    assert!(futures::poll!(&mut sample).is_pending());
+    let Frame::Call { id, .. } = receive(&mut peer).await else {
+        panic!()
+    };
+    reply(
+        &mut peer,
+        id,
+        Some(json!("private decoder diagnostic")),
+        None,
+    )
+    .await;
+    assert_eq!(sample.await.unwrap_err().to_string(), METADATA_ERROR);
+    unregister_session_worker(key).await;
 }
 
 #[tokio::test]

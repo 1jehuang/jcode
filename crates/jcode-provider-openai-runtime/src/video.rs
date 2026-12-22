@@ -199,10 +199,14 @@ impl Exchange {
                 reply["status"] = "completed".into();
             }
             let output = turn.reader.sample(mime, data, Some(item)).await?;
-            ensure!(
-                output.is_object() || output.is_string(),
-                "Invalid video reader output"
-            );
+            if item["type"] == "video_metadata_call" {
+                ensure!(media::valid_metadata(&output), media::METADATA_ERROR);
+            } else {
+                ensure!(
+                    output.is_object() || output.is_string(),
+                    "Invalid video reader output"
+                );
+            }
             // The bounded reader produces only inline images, audio or a small
             // diagnostic. Do not serialize a second multi-MiB copy to count it.
             let frame_bytes = output["frames"]
