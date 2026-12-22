@@ -94,7 +94,9 @@ mod history_provider_label;
 use history_provider_label::*;
 #[path = "history_serving.rs"]
 mod history_serving;
-use history_serving::{busy_provider, snapshot_model, write_history_snapshot};
+use history_serving::{
+    busy_provider, busy_supports_compaction, snapshot_model, write_history_snapshot,
+};
 
 pub(super) async fn handle_get_state(
     id: u64,
@@ -317,7 +319,7 @@ async fn build_model_catalog(
                                 .map(str::to_string)
                                 .collect(),
                         ),
-                        Some(provider.supports_compaction()),
+                        busy_supports_compaction(&session_id, None),
                         provider.reasoning_effort(),
                         "fallback",
                         provider_oauth_email(provider.as_ref()),
@@ -899,7 +901,7 @@ async fn send_history_from_persisted_session(
         // can be read without waiting for the busy agent's mutex.
         service_tier: provider.service_tier(),
         compaction_mode: crate::config::config().compaction.mode.clone(),
-        supports_compaction: Some(provider.supports_compaction()),
+        supports_compaction: busy_supports_compaction(session_id, Some(sessions)),
         activity,
         side_panel,
         applets: crate::applets::snapshot_for_session(session_id).unwrap_or_default(),

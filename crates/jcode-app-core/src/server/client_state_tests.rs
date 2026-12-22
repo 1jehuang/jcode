@@ -797,11 +797,12 @@ async fn assert_history_service_tier_and_pdf_capability(
     // older transcript rather than a metadata-only journal update.
     session.replace_messages(session.messages.clone());
     session.save().expect("restore persisted history snapshot");
-    let busy_guard = if busy { Some(agent.lock().await) } else { None };
 
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.to_string(), Arc::clone(&agent))]),
     ));
+    // Publication captures the running provider from an idle Agent.
+    let busy_guard = if busy { Some(agent.lock().await) } else { None };
     let client_connections = Arc::new(RwLock::new(HashMap::<String, ClientConnectionInfo>::new()));
     let client_count = Arc::new(RwLock::new(1usize));
 
@@ -988,6 +989,9 @@ mod model_catalog;
 
 #[path = "client_state_tests/hosted_identity.rs"]
 mod hosted_identity;
+
+#[path = "client_state_tests/busy_compaction.rs"]
+mod busy_compaction;
 
 struct ReloadHistoryEnvGuard {
     prev_home: Option<std::ffi::OsString>,
