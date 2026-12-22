@@ -11,10 +11,12 @@ use crate::serverless_client::{
 use crate::session::Session;
 use tokio::time::timeout;
 
+type Submission = (String, serde_json::Value);
+
 #[derive(Clone)]
 enum Hosted {
     ReadOnly,
-    Pending(mpsc::UnboundedSender<String>),
+    Pending(mpsc::UnboundedSender<Submission>),
 }
 
 #[async_trait]
@@ -41,8 +43,8 @@ impl Provider for Hosted {
         let Self::Pending(requests) = self else {
             panic!("a reconnect must not submit another model request")
         };
-        let (prompt, _) = conversation::prepare_turn(messages, system)?;
-        requests.send(prompt)?;
+        let (prompt, context) = conversation::prepare_turn(messages, system)?;
+        requests.send((prompt, context.current_message.expect("native input")))?;
         Ok(Box::pin(stream::pending()))
     }
 }
@@ -50,11 +52,16 @@ impl Provider for Hosted {
 type Reader = BufReader<crate::transport::ReadHalf>;
 
 async fn history(reader: &mut Reader) -> Vec<String> {
+    history_with_images(reader, &[]).await
+}
+
+async fn history_with_images(reader: &mut Reader, expected: &[(String, String)]) -> Vec<String> {
     loop {
         match receive(reader).await {
             ServerEvent::History {
                 session_id,
                 messages,
+                images,
                 was_interrupted,
                 reload_recovery,
                 ..
@@ -62,6 +69,8 @@ async fn history(reader: &mut Reader) -> Vec<String> {
                 assert_eq!(session_id, SID);
                 assert_ne!(was_interrupted, Some(true));
                 assert!(reload_recovery.is_none());
+                let images: Vec<_> = images.into_iter().map(|i| (i.media_type, i.data)).collect();
+                assert_eq!(images, expected);
                 return messages.into_iter().map(|m| m.content).collect();
             }
             event @ (ServerEvent::Error { .. } | ServerEvent::TurnStarted { .. }) => {
@@ -109,12 +118,17 @@ async fn attach(f: &Fixture, response: serde_json::Value) -> Result<TestConnecti
 async fn submit(
     reader: &mut Reader,
     writer: &mut crate::transport::WriteHalf,
-    requests: &mut mpsc::UnboundedReceiver<String>,
+    requests: &mut mpsc::UnboundedReceiver<Submission>,
     id: u64,
     prompt: &str,
+    images: &[(String, String)],
 ) -> Result<crate::protocol::TurnIdentity> {
     assert!(requests.is_empty(), "unsolicited model request");
-    send(writer, json!({"type":"message", "id":id, "content":prompt})).await;
+    send(
+        writer,
+        json!({"type":"message", "id":id, "content":prompt, "images":images}),
+    )
+    .await;
     let started = loop {
         match turn_payload(receive(reader).await) {
             ServerEvent::TurnStarted { identity } => break identity,
@@ -122,8 +136,12 @@ async fn submit(
             _ => (),
         }
     };
-    let submitted = timeout(Duration::from_secs(10), requests.recv()).await?;
-    assert_eq!(submitted.as_deref(), Some(prompt));
+    let (submitted, current) = timeout(Duration::from_secs(10), requests.recv())
+        .await?
+        .expect("provider submission");
+    let expected = Message::user_with_images(prompt, images.to_vec());
+    assert_eq!(submitted, prompt);
+    assert_eq!(current["content"], json!(expected.content));
     Ok(started)
 }
 
@@ -142,12 +160,18 @@ async fn cancel(reader: &mut Reader, writer: &mut crate::transport::WriteHalf, i
 
 const ORIGINAL: &str = "cancel this desktop turn";
 const FRESH: &str = "new desktop request";
+const IMAGE_ONLY: &str = "[image 1]";
+
+fn png() -> Vec<(String, String)> {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAACCAIAAAClqwlqAAAAEklEQVR4nGMQUDAYEMQwUBYDACXEHgHR+y+wAAAAAElFTkSuQmCC";
+    vec![("image/png".into(), PNG.into())]
+}
 
 async fn pending_stream(
     clients: Clients,
 ) -> Result<(
     TestConnection,
-    mpsc::UnboundedReceiver<String>,
+    mpsc::UnboundedReceiver<Submission>,
     crate::protocol::TurnIdentity,
     String,
 )> {
@@ -159,7 +183,7 @@ async fn pending_stream(
     let (tx, mut requests) = mpsc::unbounded_channel();
     let (task, mut reader, mut writer) = subscribe(Hosted::Pending(tx), clients).await;
     assert!(history(&mut reader).await.is_empty());
-    let first = submit(&mut reader, &mut writer, &mut requests, 2, ORIGINAL).await?;
+    let first = submit(&mut reader, &mut writer, &mut requests, 2, ORIGINAL, &[]).await?;
     // Model the pre-POST witness on the actual input row while its stream is open.
     let before = Session::load(SID)?;
     seed_pending_for_test(&before, FIRST)?;
@@ -173,6 +197,15 @@ async fn pending_stream(
 
 #[tokio::test]
 async fn cancel_then_exact_failure_admits_only_fresh_input_on_the_same_socket() -> Result<()> {
+    exact_failure_admits(FRESH, vec![]).await
+}
+
+#[tokio::test]
+async fn cancel_then_exact_failure_admits_image_only_input_once_on_the_same_socket() -> Result<()> {
+    exact_failure_admits(IMAGE_ONLY, png()).await
+}
+
+async fn exact_failure_admits(fresh: &str, images: Vec<(String, String)>) -> Result<()> {
     let f = Fixture::new().await?;
     let ((task, mut reader, mut writer), mut requests, first, original_id) =
         pending_stream(Clients::default()).await?;
@@ -183,7 +216,7 @@ async fn cancel_then_exact_failure_admits_only_fresh_input_on_the_same_socket() 
     let second = timeout(Duration::from_secs(10), async {
         let follow_up = async {
             cancel(&mut reader, &mut writer, 3).await;
-            submit(&mut reader, &mut writer, &mut requests, 4, FRESH).await
+            submit(&mut reader, &mut writer, &mut requests, 4, fresh, &images).await
         };
         tokio::pin!(follow_up);
         tokio::select! {
@@ -199,7 +232,10 @@ async fn cancel_then_exact_failure_admits_only_fresh_input_on_the_same_socket() 
 
     cancel(&mut reader, &mut writer, 5).await;
     send(&mut writer, json!({"type":"get_history", "id":6})).await;
-    assert_eq!(history(&mut reader).await, [ORIGINAL, FRESH]);
+    assert_eq!(
+        history_with_images(&mut reader, &images).await,
+        [ORIGINAL, fresh]
+    );
     drop((reader, writer));
     timeout(Duration::from_secs(10), task).await???;
     assert!(requests.is_empty(), "duplicate model request");
@@ -208,8 +244,14 @@ async fn cancel_then_exact_failure_admits_only_fresh_input_on_the_same_socket() 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, original_id);
     assert_ne!(rows[0].id, rows[1].id);
-    assert_eq!(rows[0].content_preview(), ORIGINAL);
-    assert_eq!(rows[1].content_preview(), FRESH);
+    assert_eq!(
+        rows[0].content.as_slice(),
+        Message::user(ORIGINAL).content.as_slice()
+    );
+    assert_eq!(
+        rows[1].content.as_slice(),
+        Message::user_with_images(fresh, images).content.as_slice()
+    );
     Ok(())
 }
 
@@ -221,10 +263,10 @@ async fn cancel_with_unknown_effect_keeps_new_input_out_of_history_and_releases_
     let ((task, mut reader, mut writer), requests, _, original_id) =
         pending_stream(clients.clone()).await?;
     cancel(&mut reader, &mut writer, 3).await;
-    for id in [4, 5] {
+    for (id, prompt, images) in [(4, IMAGE_ONLY, png()), (5, FRESH, vec![])] {
         send(
             &mut writer,
-            json!({"type":"message", "id":id, "content":FRESH}),
+            json!({"type":"message", "id":id, "content":prompt, "images":images}),
         )
         .await;
         if id == 4 {
@@ -260,11 +302,12 @@ async fn cancel_with_unknown_effect_keeps_new_input_out_of_history_and_releases_
             .unwrap()
             .is_processing
     );
-    assert!(requests.is_empty());
     drop((reader, writer));
     timeout(Duration::from_secs(10), task).await???;
+    assert!(requests.is_empty());
     let session = Session::load(SID)?;
     assert_eq!(session.messages.last().unwrap().id, original_id);
+    assert!(!crate::session::has_rendered_images(&session));
     assert!(crate::serverless_client::continuity::admit(&session, "serverless").is_err());
     Ok(())
 }
