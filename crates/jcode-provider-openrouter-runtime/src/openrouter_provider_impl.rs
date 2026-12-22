@@ -987,19 +987,14 @@ impl OpenRouterProvider {
     /// The disk-cache namespace this provider's *foreground* catalog reads and
     /// writes should use.
     ///
-    /// Every `new_named_openai_compatible()` constructor sets the process-global
-    /// `JCODE_OPENROUTER_CACHE_NAMESPACE` env var, so with several named
-    /// profiles in one process the last one constructed wins and all profiles
-    /// collide on a single `<last-profile>_models.json`. The background refresh
-    /// path already passes an explicit namespace; the foreground paths did not.
-    /// See issue #607.
-    ///
-    /// Standard/direct OpenRouter and built-in profiles keep the existing
-    /// env-var-driven `cache_path()` semantics.
+    /// Every direct profile owns its own namespace (`profile_id`), even when
+    /// the process-global `JCODE_OPENROUTER_CACHE_NAMESPACE` env var is later
+    /// rewritten by a runtime `default_provider` change. Otherwise an in-flight
+    /// catalog fetch for one profile writes into the newly active profile's
+    /// cache file (issue #1422). Standard OpenRouter keeps the env-var-driven
+    /// `cache_path()` semantics because it has no profile id.
     pub(crate) fn foreground_cache_namespace(&self) -> Option<String> {
-        (self.is_user_named_profile() || self.profile_id.as_deref() == Some("grok-build"))
-            .then(|| self.profile_id.clone())
-            .flatten()
+        self.profile_id.clone()
     }
 
     /// The disk cache entry usable for this provider, i.e. its own namespace

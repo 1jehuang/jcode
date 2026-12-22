@@ -363,3 +363,42 @@ fn named_profiles_keep_distinct_disk_cache_namespaces() {
         .expect("second profile should find its own cache");
     assert_eq!(second_entry.models[0].id, "second-only-model");
 }
+
+/// Regression for issue #1422: a built-in direct profile's foreground catalog
+/// fetch must persist to its own namespace even after a runtime
+/// `default_provider` change rewrites `JCODE_OPENROUTER_CACHE_NAMESPACE`.
+#[tokio::test]
+async fn builtin_profile_foreground_catalog_write_ignores_rewritten_global_namespace() {
+    let _lock = ENV_LOCK.lock();
+    let temp = tempfile::tempdir().expect("temp jcode home");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path().to_str().expect("utf8 temp path"));
+    let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "nvidia-nim");
+    let nvidia = jcode_base::provider_catalog::openai_compatible_profile_by_id("nvidia-nim")
+        .expect("NVIDIA NIM profile exists");
+    let _key = EnvVarGuard::set(nvidia.api_key_env, "test-nvidia-key");
+    let api_base = spawn_models_server(r#"{"data":[{"id":"nvidia/live-model"}]}"#);
+
+    let mut provider = OpenRouterProvider::new_openai_compatible_profile_runtime(nvidia)
+        .expect("NVIDIA NIM provider initializes");
+    provider.api_base = api_base;
+
+    // Simulate a config hot-reload switching the active default profile while
+    // this provider instance is still alive.
+    jcode_base::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", "deepseek");
+
+    let models = provider.refresh_models().await.expect("catalog refresh");
+    assert!(
+        models.iter().any(|model| model.id == "nvidia/live-model"),
+        "live catalog should be returned: {models:?}"
+    );
+
+    let cache_dir = temp.path().join("cache");
+    assert!(
+        cache_dir.join("nvidia-nim_models.json").exists(),
+        "built-in profile catalog must persist under its own namespace"
+    );
+    assert!(
+        !cache_dir.join("deepseek_models.json").exists(),
+        "another profile's cache file must not be overwritten"
+    );
+}
