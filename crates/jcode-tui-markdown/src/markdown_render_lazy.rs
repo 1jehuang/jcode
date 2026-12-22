@@ -1,3 +1,4 @@
+use super::render_support::push_link_url;
 use super::*;
 
 pub fn render_markdown_lazy(
@@ -221,10 +222,8 @@ fn render_markdown_lazy_with_link_urls(
                     && show_link_urls
                     && !url.is_empty()
                 {
-                    current_spans.push(Span::styled(
-                        format!(" ({})", url),
-                        Style::default().fg(md_dim_color()),
-                    ));
+                    let cell = in_table.then_some(&mut current_cell);
+                    push_link_url(&mut current_spans, cell, &url);
                 }
             }
 
@@ -1015,5 +1014,21 @@ mod link_url_tests {
                 .iter()
                 .any(|line| line.to_string().contains("https://"))
         );
+    }
+
+    #[test]
+    fn link_url_stays_in_its_table_cell() {
+        let markdown = "| Name |\n| --- |\n| [Docs](https://example.com) |";
+        for lines in [
+            crate::render_full::render_markdown_with_link_urls(markdown, Some(100), true),
+            render_markdown_lazy_with_link_urls(markdown, Some(100), 0..100, true),
+        ] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.to_string().contains("Docs (https://example.com)")),
+                "{lines:?}"
+            );
+        }
     }
 }
