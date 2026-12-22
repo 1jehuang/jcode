@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn always_on_rejection_keeps_bound_summaries_and_retries_only_once() {
-        for model in ["claude-opus-5-5", "claude-fable-5-1"] {
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-1"] {
             for oauth in [false, true] {
                 let mut request = request();
                 settings(Some("high")).reshape(&mut request, model, oauth);
