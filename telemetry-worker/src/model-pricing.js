@@ -124,6 +124,8 @@ const LOCAL_LABEL_PATTERNS = [
 
 const EFFORT = "xhigh|x-high|max-effort|max|high|medium|low|none|minimal";
 
+const OLLAMA_CLOUD_TAG = /:(?:[\w.]+-)?cloud$/i;
+
 // Normalize a telemetry model label toward models.dev model ids. Users reach
 // the same model through many gateways that prefix or rename it. Returns
 // candidates in priority order, most literal first.
@@ -140,7 +142,7 @@ export function normalizeLabel(label) {
   s = s.replace(/(.)@[^@/]+$/, "$1");
   // Ollama cloud tags (`deepseek-v4.1-flash:cloud`, `...:1017-cloud`) name the
   // hosting route, not a different model. The base model keeps its list price.
-  s = s.replace(/:(?:[\w.]+-)?cloud$/i, "");
+  s = s.replace(OLLAMA_CLOUD_TAG, "");
   // Reasoning-effort suffixes (`-xhigh`, `-high`) never change price.
   s = s.replace(/-(xhigh|x-high|max-effort)$/i, "");
   const candidates = new Set([s]);
@@ -246,16 +248,18 @@ function tokenEstimate(candidates, tokenIndex) {
 }
 
 export function isFreeLabel(label) {
+  const trimmed = String(label ?? "").trim();
   // Ollama cloud inference is not established as free by its route prefix.
-  if (/:cloud$/i.test(label)) return false;
-  return FREE_LABEL_PATTERNS.some((re) => re.test(label));
+  if (OLLAMA_CLOUD_TAG.test(trimmed)) return false;
+  return FREE_LABEL_PATTERNS.some((re) => re.test(trimmed));
 }
 
 // Checked only after an exact catalog match fails, so a hosted model whose id
 // happens to carry a quantization tag keeps its real price.
 export function isLocalLabel(label) {
-  if (/[:-]cloud$/i.test(label)) return false;
-  return LOCAL_LABEL_PATTERNS.some((re) => re.test(label));
+  const trimmed = String(label ?? "").trim();
+  if (/[:-]cloud$/i.test(trimmed)) return false;
+  return LOCAL_LABEL_PATTERNS.some((re) => re.test(trimmed));
 }
 
 // Router placeholders say nothing about the model behind them. Some gateways

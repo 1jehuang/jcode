@@ -102,7 +102,9 @@ test("opaque router aliases stay unpriced rather than guessed", () => {
 test("unknown and subscription routes do not masquerade as free inference", () => {
   for (const label of [
     "unknown", "default", "auto", "auto/router", "pool", "pool12",
-    "mystery:cloud", "ollama/mystery:cloud", "vendor-coding-plan/mystery",
+    "mystery:cloud", "ollama/mystery:cloud", "ollama/mystery:cloud ",
+    "ollama/mystery:1017-cloud", "ollama/gpt-oss:120b-cloud",
+    "ollama/mystery:1017-cloud ", "vendor-coding-plan/mystery",
     "mystery-token-plan",
   ]) {
     const row = priceOf(label);
@@ -111,7 +113,20 @@ test("unknown and subscription routes do not masquerade as free inference", () =
   }
   assert.equal(priceOf("vendor-coding-plan/claude-opus-5-5").input, 4,
     "subscription-backed inference retains its underlying model's list price");
-  for (const label of ["mock", "free", "openrouter/free", "model:free", "ollama/local-model"]) {
+  const cloudIndex = buildPriceIndex({
+    deepseek: { models: { "deepseek-v4.1-flash": { cost: { input: 0.5, output: 1.5 } } } },
+  });
+  for (const label of [
+    "ollama/deepseek-v4.1-flash:cloud",
+    "ollama/deepseek-v4.1-flash:cloud ",
+    "ollama/deepseek-v4.1-flash:1017-cloud",
+  ]) {
+    const row = resolvePriceRows([{ model: label, provider: "ollama" }], cloudIndex).get(label);
+    assert.equal(row.kind, "catalog", label);
+    assert.equal(row.sourceModel, "deepseek-v4.1-flash", label);
+    assert.equal(row.input, 0.5, label);
+  }
+  for (const label of ["mock", "free", "openrouter/free", "model:free", "ollama/local-model", " ollama/local-model "]) {
     assert.equal(priceOf(label).kind, "free", label);
   }
 });
