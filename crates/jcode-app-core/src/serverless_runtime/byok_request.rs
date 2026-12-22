@@ -36,6 +36,7 @@ pub(super) fn legacy_plan_offer(
 /// The prompt and requested model stay fixed across account and credential retries.
 pub(super) struct Completion<'a> {
     pub(super) model: &'a str,
+    pub(super) cache_key: Option<String>,
     pub(super) messages: &'a [crate::message::Message],
     pub(super) tools: &'a [crate::message::ToolDefinition],
     pub(super) system: &'a str,
@@ -370,6 +371,9 @@ impl ByokTenantProvider {
             credential.account_id.clone(),
             self.native_endpoint.clone(),
         )?;
+        if let Some(key) = &request.cache_key {
+            provider.set_session_id(key);
+        }
         if let Some(effort) = self.reasoning_effort() {
             provider.set_reasoning_effort(&effort)?;
         }
