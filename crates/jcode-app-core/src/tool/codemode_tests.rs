@@ -50,6 +50,9 @@ impl Tool for JsonTool {
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        if input["panic"] == true {
+            panic!("test panic after dispatch");
+        }
         if input["lost"] == true {
             return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
         }
@@ -83,6 +86,65 @@ async fn a_caught_javascript_error_cannot_hide_lost_dispatch() {
         "{error:#}"
     );
     assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn compound_caught_host_panic_closes_admission_before_the_next_call() {
+    let registry = registry().await;
+    let counter = Arc::new(JsonTool::default());
+    registry.register("lookup".into(), counter.clone()).await;
+    let error = registry
+        .execute(
+            "codemode",
+            json!({"code": r#"
+                try { await tools.lookup({panic:true}); } catch (_) {}
+                try { await tools.lookup({id:2}); } catch (_) {}
+                return 'done';
+            "#}),
+            ctx("codemode-caught-panic"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.is::<crate::tool::remote_exec::UnknownToolOutcome>());
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn compound_env_waits_share_one_deadline_without_changing_standalone_defaults() -> Result<()>
+{
+    let registry = registry().await;
+    let session = "codemode-env-budget";
+    registry
+        .register("env".into(), Arc::new(crate::tool::env::EnvTool::new()))
+        .await;
+    let start = tokio::time::Instant::now();
+    let report = registry
+        .execute(
+            "codemode",
+            json!({"code": r#"
+                const wait = {action:'wait', name:'missing', intent:'wait for test device'};
+                return [await tools.env({...wait, timeout_seconds:230}),
+                        await tools.env(wait),
+                        await tools.env({...wait, timeout_seconds:3600})];
+            "#}),
+            ctx(session),
+        )
+        .await?;
+    assert!(report.output.contains("Timed out after 230s"), "{report:?}");
+    assert!(
+        (280..290).contains(&start.elapsed().as_secs()),
+        "{report:?}"
+    );
+    assert!(report.output.contains("Timed out after 0s"), "{report:?}");
+    let standalone = registry
+        .execute(
+            "env",
+            json!({"action":"wait", "name":"missing", "intent":"wait for test device"}),
+            ctx(session),
+        )
+        .await?;
+    assert!(standalone.output.contains("Timed out after 600s"));
+    Ok(())
 }
 
 struct ParallelTool {

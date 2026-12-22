@@ -1,15 +1,125 @@
 use super::*;
 
-fn ctx(session: &str) -> ToolContext {
-    ToolContext {
-        session_id: session.into(),
-        message_id: "test".into(),
-        tool_call_id: "bg".into(),
-        working_dir: None,
-        stdin_request_tx: None,
-        graceful_shutdown_signal: None,
-        execution_mode: crate::tool::ToolExecutionMode::Direct,
+#[tokio::test(start_paused = true)]
+async fn compound_bg_waits_use_remaining_time_even_for_inferred_actions() -> Result<()> {
+    use crate::tool::{Registry, codemode::CodemodeTool};
+    use std::sync::Arc;
+    // Route the actual bg implementation to an isolated task directory.
+    struct IsolatedBg(background::BackgroundTaskManager);
+    #[async_trait]
+    impl Tool for IsolatedBg {
+        fn name(&self) -> &str {
+            "bg"
+        }
+        fn description(&self) -> &str {
+            "Wait on isolated background tasks"
+        }
+        fn parameters_schema(&self) -> Value {
+            BgTool::new().parameters_schema()
+        }
+        async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+            BgTool::execute_with_manager(&self.0, input, ctx).await
+        }
     }
+    let dir = tempfile::tempdir()?;
+    let tool = Arc::new(IsolatedBg(
+        background::BackgroundTaskManager::with_output_dir(dir.path().into()),
+    ));
+    let manager = &tool.0;
+    let session = "codemode-bg-budget";
+    let a = manager
+        .spawn("a", session, |_| std::future::pending())
+        .await;
+    let b = manager
+        .spawn("b", session, |_| std::future::pending())
+        .await;
+    let registry = Registry::empty();
+    registry.register("bg".into(), tool.clone()).await;
+    registry
+        .register(
+            "codemode".into(),
+            Arc::new(CodemodeTool::new(registry.downgrade())),
+        )
+        .await;
+    let code = format!(
+        r#"
+        const wait = {{intent:'wait for pending tasks', task_id:'{}'}};
+        return [await tools.bg(wait),
+                await tools.bg({{...wait, action:'wait', max_wait_seconds:3600, task_ids:['{}','{}']}}),
+                await tools.bg(wait)];
+    "#,
+        a.task_id, a.task_id, b.task_id
+    );
+    let start = tokio::time::Instant::now();
+    let report = registry
+        .execute("codemode", json!({"code":code}), ctx(session))
+        .await?;
+    assert!(report.output.contains("max wait of 60s"), "{report:?}");
+    assert!(
+        report.output.contains("Multi-task wait returned: timeout"),
+        "{report:?}"
+    );
+    assert!(
+        (280..290).contains(&start.elapsed().as_secs()),
+        "{report:?}"
+    );
+    assert!(report.output.contains("max wait of 0s"), "{report:?}");
+    let direct = BgTool::execute_with_manager(
+        manager,
+        json!({"action":"wait", "intent":"wait for task", "task_id":a.task_id, "max_wait_seconds":3601}),
+        ctx(session),
+    ).await?;
+    assert_eq!(direct.metadata.unwrap()["max_wait_seconds"], 3600);
+    assert!(manager.cancel(&a.task_id).await?);
+    assert!(manager.cancel(&b.task_id).await?);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn compound_all_wait_propagates_unknown_without_waiting_for_pending_sibling() -> Result<()> {
+    use crate::tool::{ToolExecutionMode, remote_exec::UnknownToolOutcome};
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let sid = "bg-all::receipt";
+    let mut agent = ctx(sid);
+    agent.execution_mode = ToolExecutionMode::AgentTurn;
+    let pending = manager.spawn("test", sid, |_| std::future::pending()).await;
+    let (lose, lost) = tokio::sync::oneshot::channel();
+    let failed = tokio::spawn(async move {
+        lost.await.unwrap();
+        Err(UnknownToolOutcome::new("missing reply").into())
+    });
+    let unknown = manager.adopt("bash", sid, failed).await;
+    let input = json!({"action":"wait", "intent":"wait for both", "wait_mode":"all",
+        "task_ids":[pending.task_id, unknown.task_id], "return_on_progress":false});
+    let wait = || BgTool::execute_with_manager(&manager, input.clone(), agent.clone());
+    let mut changes = crate::wait_registry::subscribe_changes();
+    let mut first = std::pin::pin!(wait());
+    while crate::wait_registry::current(sid).is_none() {
+        tokio::select! {
+            _ = &mut first => panic!("both tasks should still be running"),
+            changed = changes.changed() => changed?,
+        }
+    }
+    let start = tokio::time::Instant::now();
+    lose.send(()).unwrap();
+    // Both an event during a wait and an already-persisted unknown must stop it.
+    for result in [first.await, wait().await] {
+        let error = result.unwrap_err();
+        assert!(error.is::<UnknownToolOutcome>(), "{error:#}");
+        assert!(error.to_string().contains(&unknown.task_id));
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(crate::wait_registry::current(sid).is_none());
+    let direct = BgTool::execute_with_manager(&manager, input.clone(), ctx(sid)).await?;
+    assert_eq!(direct.metadata.unwrap()["wait_reason"], "timeout");
+    assert!(manager.is_live_task(&pending.task_id));
+    assert!(manager.cancel(&pending.task_id).await?);
+    Ok(())
 }
 
 #[tokio::test]

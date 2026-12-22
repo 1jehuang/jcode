@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// Tools never reachable from inside a script: itself (no recursion) and
 /// `batch` (pointless inside a script that already has `Promise.all`).
@@ -25,11 +26,28 @@ const EXCLUDED: &[&str] = &["codemode", "batch"];
 /// Maximum characters of the final report returned to the model.
 const MAX_REPORT_CHARS: usize = 60_000;
 
+// Leave time for the final status read, post-tool feedback and JS settlement.
+const WAIT_SETTLEMENT_MARGIN: Duration = Duration::from_secs(15);
+
+tokio::task_local! {
+    static WAIT_DEADLINE: Instant;
+}
+
+/// Apply the shared script budget at the actual built-in wait, after hooks,
+/// action inference and defaults. Outside a script the tool's own limit wins.
+pub(super) fn cap_wait_seconds(seconds: u64) -> u64 {
+    WAIT_DEADLINE
+        .try_with(|deadline| {
+            seconds.min(deadline.saturating_duration_since(Instant::now()).as_secs())
+        })
+        .unwrap_or(seconds)
+}
+
 const DESCRIPTION: &str = "Run sandboxed JavaScript to chain, filter, or parallelize tool calls, including MCP. Supply an async function body using await/return; only returned values and console.log reach the conversation.\n\
 For large or repeated searches, filter tools.agentgrep results here and return only relevant paths, line numbers, and matching lines.\n\
 tools.<name>(args) or callTool(name, args) takes normal tool arguments; JSON output becomes objects, and failures throw. Use Promise.all for independent calls.\n\
 listTools(filter?) and describeTool(name) give names and schemas. store(key, value), load(key), storedKeys() persist JSON for the session.\n\
-No direct filesystem, network, timers, or modules. Limits: 64 MB heap, 300 s, 2000 tool calls.";
+No direct filesystem, network, timers, or modules. Limits: 64 MB heap, 300 s, 2000 tool calls. bg/env waits are capped.";
 
 pub struct CodemodeTool {
     registry: WeakRegistry,
@@ -51,6 +69,7 @@ struct RegistryHost {
     registry: Registry,
     ctx: ToolContext,
     dispatch: Arc<Mutex<Dispatch>>,
+    wait_deadline: Instant,
 }
 
 #[derive(Default)]
@@ -60,11 +79,30 @@ struct Dispatch {
     stopped: bool,
 }
 
+// A host task panic becomes a catchable JS rejection. Stop subsequent dispatches
+// during unwind, before the script can handle that rejection and call again.
+struct PendingReceipt<'a> {
+    dispatch: &'a Mutex<Dispatch>,
+    received: bool,
+}
+
+impl Drop for PendingReceipt<'_> {
+    fn drop(&mut self) {
+        let mut state = self.dispatch.lock().unwrap_or_else(|e| e.into_inner());
+        if self.received {
+            state.completed += 1;
+        } else {
+            state.stopped = true;
+        }
+    }
+}
+
 impl Host for RegistryHost {
     fn call_tool(&self, name: String, args: Value) -> BoxFuture<'static, Result<Value, String>> {
         let registry = self.registry.clone();
         let ctx = self.ctx.clone();
         let dispatch = self.dispatch.clone();
+        let wait_deadline = self.wait_deadline;
         Box::pin(async move {
             let args = match args {
                 Value::Object(map) => Value::Object(map),
@@ -80,19 +118,24 @@ impl Host for RegistryHost {
                 state.started += 1;
                 state.started
             };
+            let mut receipt = PendingReceipt {
+                dispatch: &dispatch,
+                received: false,
+            };
             let sub_ctx = ctx.for_subcall(format!("codemode-{n}-{name}"));
-            let result = registry.execute(&name, args, sub_ctx).await;
-            {
-                let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
-                state.completed += 1;
-                state.stopped |= result
-                    .as_ref()
-                    .is_err_and(|err| err.is::<super::remote_exec::UnknownToolOutcome>());
-            }
-            match result {
+            let result = WAIT_DEADLINE
+                .scope(wait_deadline, registry.execute(&name, args, sub_ctx))
+                .await;
+            let reply = match result {
                 Ok(output) => Ok(jcode_codemode::decode_tool_output(&output.output)),
+                Err(err) if err.is::<super::remote_exec::UnknownToolOutcome>() => {
+                    drop(receipt);
+                    return Err(crate::util::format_error_chain(&err));
+                }
                 Err(err) => Err(crate::util::format_error_chain(&err)),
-            }
+            };
+            receipt.received = true;
+            reply
         })
     }
 }
@@ -247,16 +290,17 @@ impl Tool for CodemodeTool {
             })
             .collect();
 
-        let host = Arc::new(RegistryHost {
-            registry,
-            ctx: ctx.clone(),
-            dispatch: Default::default(),
-        });
         let store = load_store(&ctx.session_id);
         let limits = Limits {
             timeout: Duration::from_secs(300),
             ..Limits::default()
         };
+        let host = Arc::new(RegistryHost {
+            registry,
+            ctx: ctx.clone(),
+            dispatch: Default::default(),
+            wait_deadline: Instant::now() + limits.timeout.saturating_sub(WAIT_SETTLEMENT_MARGIN),
+        });
         let out = jcode_codemode::run(params.code, host.clone(), tools, store, limits).await;
         // A catch cannot erase a lost receipt. Even after draining sibling
         // calls, timeouts and task failures can leave outcomes missing. Close

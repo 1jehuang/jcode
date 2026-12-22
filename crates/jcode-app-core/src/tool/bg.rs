@@ -730,7 +730,8 @@ impl BgTool {
             "wait" => {
                 let task_ids = resolve_task_ids(manager, &ctx, &params, "wait", true).await?;
                 let requested_wait = params.max_wait_seconds.unwrap_or(DEFAULT_WAIT_SECONDS);
-                let capped_wait = requested_wait.min(MAX_WAIT_SECONDS);
+                let capped_wait =
+                    super::codemode::cap_wait_seconds(requested_wait.min(MAX_WAIT_SECONDS));
                 let wait_duration = Duration::from_secs(capped_wait);
                 // watch/delivery only updates notification settings and does not
                 // block. Only the actual wait action owns foreground metadata.
@@ -745,7 +746,7 @@ impl BgTool {
                     let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
                     let wait = wait_many(
                         manager,
-                        &ctx.session_id,
+                        &ctx,
                         &task_ids,
                         wait_duration,
                         params
@@ -756,23 +757,22 @@ impl BgTool {
                     let (reason, tasks) = tokio::select! {
                         result = wait => result?,
                         _ = user_input, if capped_wait > 0 => {
-                            let mut tasks = Vec::new();
-                            for task_id in &task_ids {
-                                if let Some(task) = manager.status(task_id).await {
-                                    tasks.push(task);
-                                }
-                            }
+                            let tasks = wait::wait_snapshot(manager, &ctx, &task_ids).await?;
                             ("user_message".to_string(), tasks)
                         }
                     };
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
+                    if capped_wait < requested_wait.min(MAX_WAIT_SECONDS) {
+                        output.push_str(&format!(
+                            "Wait capped at {capped_wait}s by the script time limit.\n"
+                        ));
+                    }
                     if reason == "user_message" {
                         output.push_str(USER_INPUT_WAIT_NOTE);
                         output.push_str("\n\n");
                     }
                     for task in &tasks {
-                        require_wait_receipt(&ctx, task)?;
                         output.push_str(&format!(
                             "- {} · {} · {}\n",
                             task.task_id,
@@ -851,10 +851,10 @@ impl BgTool {
                             ),
                         };
                         output.push_str(&format_task_details(&task));
-                        if requested_wait > MAX_WAIT_SECONDS {
+                        if requested_wait > capped_wait {
                             output.push_str(&format!(
                                 "Requested wait was capped from {}s to {}s.\n",
-                                requested_wait, MAX_WAIT_SECONDS
+                                requested_wait, capped_wait
                             ));
                         }
 
@@ -919,6 +919,19 @@ impl BgTool {
 }
 
 #[cfg(test)]
+fn ctx(session: &str) -> ToolContext {
+    ToolContext {
+        session_id: session.into(),
+        message_id: "test".into(),
+        tool_call_id: "bg".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    }
+}
+
+#[cfg(test)]
 #[path = "bg_ownership_tests.rs"]
 mod ownership_tests;
 
@@ -932,13 +945,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
         let sid = "bg_multi_wait_metadata";
+        let ctx = ctx(sid);
         let task = manager
             .spawn("test", sid, |_| async {
                 std::future::pending::<Result<background::TaskResult>>().await
             })
             .await;
         let ids = vec![task.task_id.clone()];
-        let result = wait_many(&manager, sid, &ids, Duration::ZERO, false, "all")
+        let result = wait_many(&manager, &ctx, &ids, Duration::ZERO, false, "all")
             .await
             .unwrap();
         assert_eq!(result.0, "timeout");
@@ -946,7 +960,7 @@ mod tests {
 
         let mut future = Box::pin(wait_many(
             &manager,
-            sid,
+            &ctx,
             &ids,
             Duration::from_secs(30),
             false,
