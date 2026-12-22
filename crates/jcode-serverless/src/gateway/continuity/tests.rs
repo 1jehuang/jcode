@@ -45,6 +45,26 @@ impl Fixture {
                 Box::pin(async move {
                     ensure!(id == ID && ctx.tenant_id().as_key() == "owner");
                     let mut context = request.context.unwrap();
+                    if let Some(kind) = request.prompt.strip_prefix("cleanup-") {
+                        let error = match kind {
+                            "tool" => anyhow::Error::new(
+                                jcode_tool_types::UnknownToolOutcome::new("private tool detail"),
+                            ),
+                            "inference" => anyhow::anyhow!(
+                                "hosted turn outcome unknown: private inference detail"
+                            )
+                            .context("hosted turn not replayable"),
+                            _ => anyhow::anyhow!("hosted turn not replayable: out of quota"),
+                        };
+                        // Stop after the failure is known but before the event drain finishes.
+                        let report = LiveTurnProgress::failure_reporter().unwrap();
+                        tokio::spawn(async move {
+                            report(&error);
+                        })
+                        .await?;
+                        entered.notify_one();
+                        return std::future::pending().await;
+                    }
                     if request.prompt == "pause" {
                         let report = live_event_reporter().unwrap();
                         report(LiveTurnEvent::Reasoning {
@@ -309,6 +329,45 @@ fn ordinary_errors_and_known_stops_do_not_require_unknown_outcome_acknowledgemen
     ] {
         assert_eq!(Outcome::failure(&anyhow::anyhow!(detail)), Outcome::Failed);
     }
+}
+
+#[tokio::test]
+async fn stop_during_cleanup_preserves_only_known_lost_receipts() -> Result<()> {
+    use jcode_provider_core::recovery::HOSTED_UNKNOWN;
+    for (prompt, reason) in [
+        ("cleanup-known", "failed"),
+        ("cleanup-tool", "unknown_outcome"),
+        ("cleanup-inference", "unknown_outcome"),
+    ] {
+        let f = Fixture::start().await?;
+        f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+        let turn = tokio::spawn(f.desktop(SECOND, prompt).send());
+        tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+        let stop = f
+            .client
+            .post(f.url(&format!("/v1/sessions/{ID}/turns/{SECOND}/cancel")))
+            .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+            .send()
+            .await?;
+        assert_eq!(stop.status(), 202);
+        let response = turn.await??;
+        assert_eq!(response.status(), 409);
+        let body = response.text().await?;
+        let data = f.wait_for("blocked").await?;
+        assert_eq!(data["reason"], reason, "{prompt}: {body}");
+        assert_eq!(data["revision"], FIRST);
+        assert_eq!(data["failed_turn_id"], SECOND);
+        assert_eq!(body.contains(HOSTED_UNKNOWN), reason == "unknown_outcome");
+        assert_eq!(
+            body.contains("turn explicitly cancelled"),
+            reason == "failed"
+        );
+        assert!(!body.contains("private"));
+        assert_eq!(f.desktop(SECOND, prompt).send().await?.status(), 409);
+        assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    }
+    Ok(())
 }
 
 #[tokio::test]

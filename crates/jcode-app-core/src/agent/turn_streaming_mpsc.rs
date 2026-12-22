@@ -13,7 +13,7 @@ use tool_handoff::{
     auto_background_allowed, incomplete_turn_stop, reload_interrupted_tool_result,
     wait_for_tool_handoff,
 };
-pub(super) use tool_handoff::{execute_with_background, has_user_prompt};
+pub(super) use tool_handoff::{execute_with_background, has_user_prompt, requires_receipt};
 #[path = "stream_request_preparation.rs"]
 mod stream_request_preparation;
 
@@ -1655,22 +1655,15 @@ impl Agent {
                 }
                 let tool_start = Instant::now();
 
-                let foreground = tool_handoff::requires_receipt(self.session_id(), &tc.name);
+                let foreground = requires_receipt(self.session_id(), &tc.name);
                 // Spawn independently so eligible Alt+B handoffs keep running.
-                let registry_clone = self.registry.clone();
-                let tool_name_for_spawn = tc.name.clone();
-                let tool_input_for_spawn = tc.input.clone();
-                let tool_handle = crate::runtime_activity::spawn_session(
-                    &self.session.id,
-                    crate::tool::inline_html::for_call(&self.session.id, &tc.name, async move {
-                        registry_clone
-                            .execute(&tool_name_for_spawn, tool_input_for_spawn, ctx)
-                            .await
-                    }),
-                )
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Session transfer in progress; tool not accepted")
-                })?;
+                let tool_handle = tool_handoff::spawn_tool(
+                    self.registry.clone(),
+                    &tc.name,
+                    tc.input.clone(),
+                    ctx,
+                    foreground,
+                )?;
 
                 // Reset background signal before waiting
                 self.background_tool_signal.reset();
