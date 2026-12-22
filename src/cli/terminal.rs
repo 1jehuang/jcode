@@ -177,12 +177,12 @@ pub fn get_current_session() -> Option<String> {
 
 /// Whether a panic in this process should relabel the on-disk session as crashed.
 ///
-/// Only an `Active` session can legitimately make that transition. A dying
+/// Only an `Active` session owned by this process can make that transition. A dying
 /// client (closed terminal window, dropped SSH) must not relabel a session that
 /// the shared server still owns, nor write its stale snapshot over the server's
 /// newer one. See #599; `mark_current_session_crashed` already had this guard.
-fn should_record_panic_as_crash(status: &session::SessionStatus) -> bool {
-    matches!(status, session::SessionStatus::Active)
+fn should_record_panic_as_crash(status: &session::SessionStatus, owner_pid: Option<u32>) -> bool {
+    matches!(status, session::SessionStatus::Active) && owner_pid == Some(std::process::id())
 }
 
 pub fn install_panic_hook() {
@@ -199,7 +199,7 @@ pub fn install_panic_hook() {
 
             if jcode_env::var_os("JCODE_SSH_REMOTE").is_none()
                 && let Ok(mut session) = session::Session::load(&session_id)
-                && should_record_panic_as_crash(&session.status)
+                && should_record_panic_as_crash(&session.status, session.last_pid)
             {
                 session.mark_crashed(Some(format!("Panic: {}", info)));
                 let _ = session.save();
@@ -217,7 +217,7 @@ pub fn mark_current_session_crashed(message: String) {
             telemetry::record_crash(&provider, &model, telemetry::SessionEndReason::Signal);
         }
         if let Ok(mut session) = session::Session::load(&session_id)
-            && matches!(session.status, session::SessionStatus::Active)
+            && should_record_panic_as_crash(&session.status, session.last_pid)
         {
             session.mark_crashed(Some(message));
             let _ = session.save();
@@ -1007,7 +1007,8 @@ mod panic_crash_labeling_tests {
     #[test]
     fn active_session_is_still_labeled_crashed_on_panic() {
         assert!(should_record_panic_as_crash(
-            &session::SessionStatus::Active
+            &session::SessionStatus::Active,
+            Some(std::process::id())
         ));
     }
 
@@ -1016,7 +1017,8 @@ mod panic_crash_labeling_tests {
         assert!(!should_record_panic_as_crash(
             &session::SessionStatus::Crashed {
                 message: Some("earlier crash".to_string())
-            }
+            },
+            Some(std::process::id())
         ));
     }
 
@@ -1034,9 +1036,34 @@ mod panic_crash_labeling_tests {
             },
         ] {
             assert!(
-                !should_record_panic_as_crash(&status),
+                !should_record_panic_as_crash(&status, Some(std::process::id())),
                 "non-active status {status:?} must not be relabeled as crashed"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod server_owned_crash_tests {
+    use super::*;
+
+    #[test]
+    fn dying_client_leaves_a_server_owned_session_alone() {
+        let _guard = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().expect("tempdir");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        let id = "session_served_1770000000000";
+        let mut session = session::Session::create_with_id(id.into(), None, None);
+        session.mark_active();
+        // Another process (the server) owns it.
+        session.last_pid = Some(std::process::id().wrapping_add(1));
+        session.save_prepared().expect("save");
+
+        set_current_session(id);
+        mark_current_session_crashed("terminal closed".into());
+
+        let status = session::Session::load(id).expect("load").status;
+        crate::env::remove_var("JCODE_HOME");
+        assert_eq!(status, session::SessionStatus::Active);
     }
 }

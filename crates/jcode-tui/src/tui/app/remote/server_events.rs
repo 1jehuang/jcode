@@ -753,7 +753,7 @@ fn handle_server_event_inner(
             not_queued,
         } => app.finish_soft_interrupt_recovery(id, &cancelled, &not_queued),
         ServerEvent::Interrupted => {
-            session_persistence::flush_pending_improve_mode(app);
+            session_persistence::flush_pending_improve_mode(app, remote);
             app.finish_failed_remote_call();
             crate::logging::info(&format!(
                 "REMOTE_INTERRUPT_EVENT_RECEIVED kind=interrupted session={:?} current_message_id={:?} is_processing={} status={:?} streaming_text_bytes={} pending_soft_interrupts={} queued_messages={}",
@@ -879,7 +879,7 @@ fn handle_server_event_inner(
             let completes_resumed_turn =
                 app.current_message_id.is_none() && app.is_processing && has_resumed_turn_evidence;
             if app.current_message_id == Some(id) || completes_resumed_turn {
-                session_persistence::flush_pending_improve_mode(app);
+                session_persistence::flush_pending_improve_mode(app, remote);
                 app.cost.settle_remote_call();
                 app.deferred_stream_done_id = None;
                 // A delivery acknowledgement is not proof that an AI turn ran.

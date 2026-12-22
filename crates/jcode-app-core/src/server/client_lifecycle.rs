@@ -2159,6 +2159,26 @@ pub(super) async fn handle_client(
                 });
             }
 
+            Request::SetImproveMode { id: _, mode } => {
+                // Wait off the request loop: if a queued turn takes the lock
+                // first, Cancel must still be read. The generic Ack is the only
+                // reply, so a failure cannot be mistaken for a turn error.
+                let agent = Arc::clone(&agent);
+                let session_id = client_session_id.clone();
+                tokio::spawn(async move {
+                    let mut agent = agent.lock().await;
+                    if agent.session_id() != session_id {
+                        return;
+                    }
+                    if let Err(error) = agent.set_improve_mode(mode) {
+                        crate::logging::warn(&format!(
+                            "Failed to save loop mode for {session_id}: {}",
+                            crate::util::format_error_chain(&error)
+                        ));
+                    }
+                });
+            }
+
             Request::RenameSession { id, title } => {
                 if reject_if_agent_busy_for_request(
                     id,

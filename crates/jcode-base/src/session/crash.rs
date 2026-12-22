@@ -131,6 +131,8 @@ fn recover_loaded_crashed_sessions(mut crashed: Vec<Session>) -> Result<Vec<Stri
         new_session.model = old.model.clone();
         new_session.improve_mode = old.improve_mode;
         new_session.is_canary = old.is_canary;
+        new_session.tool_allowlist = old.tool_allowlist.clone();
+        new_session.system_prompt = old.system_prompt.clone();
         new_session.is_debug = old.is_debug;
         new_session.testing_build = old.testing_build.clone();
         new_session.runtime = old.runtime.clone();
@@ -152,7 +154,10 @@ fn recover_loaded_crashed_sessions(mut crashed: Vec<Session>) -> Result<Vec<Stri
             }],
         );
 
-        for msg in old.messages.drain(..) {
+        let compacted = old.compaction.as_ref().map_or(0, |c| c.compacted_count);
+        // The header sits in front, so it joins the summarised prefix.
+        let mut new_compacted = 1;
+        for (index, msg) in old.messages.drain(..).enumerate() {
             let kept_blocks: Vec<ContentBlock> = msg
                 .content
                 .into_iter()
@@ -162,6 +167,13 @@ fn recover_loaded_crashed_sessions(mut crashed: Vec<Session>) -> Result<Vec<Stri
                 continue;
             }
             new_session.add_message(msg.role, kept_blocks);
+            if index < compacted {
+                new_compacted += 1;
+            }
+        }
+        if let Some(mut compaction) = old.compaction.take() {
+            std::sync::Arc::make_mut(&mut compaction).compacted_count = new_compacted;
+            new_session.compaction = Some(compaction);
         }
 
         new_session.save()?;
@@ -471,7 +483,7 @@ fn find_crashed_legacy_scan() -> Vec<(String, String)> {
         };
 
         let has_crashed = content.contains("\"Crashed\"");
-        let is_recovery = content.contains("\"session_recovery_\"");
+        let is_recovery = content.contains("\"session_recovery_");
 
         if !has_crashed && !is_recovery {
             continue;
@@ -602,7 +614,7 @@ pub fn find_session_by_name_or_id(name_or_id: &str) -> Result<String> {
     // Resolution is not validation. Reading a multi-MB snapshot here repeats
     // startup metadata reads and server restore, and can trigger client-side
     // backup recovery. Leave corruption detection to the authoritative load.
-    if is_stem && session_path(name_or_id)?.is_file() {
+    if is_stem && session_path(name_or_id).is_ok_and(|path| path.is_file()) {
         return Ok(name_or_id.to_string());
     }
 

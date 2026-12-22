@@ -526,6 +526,16 @@ pub enum Request {
     #[serde(rename = "persist_session")]
     PersistSession { id: u64 },
 
+    /// Record the active session's `/improve` or `/refactor` loop mode.
+    /// Routed through the daemon so its in-memory session, which owns later
+    /// writes, does not overwrite the client's value.
+    #[serde(rename = "set_improve_mode")]
+    SetImproveMode {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<jcode_session_types::SessionImproveMode>,
+    },
+
     /// Split the current session — clone conversation into a new session
     #[serde(rename = "split")]
     Split { id: u64 },

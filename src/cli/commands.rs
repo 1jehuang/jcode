@@ -1521,6 +1521,7 @@ pub fn run_session_rename_command(
     }
 
     session.save()?;
+    session.publish_rename_to_owner()?;
     crate::tui::session_picker::invalidate_session_list_cache();
 
     let output = SessionRenameOutput {
