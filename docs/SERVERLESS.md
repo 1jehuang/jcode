@@ -897,6 +897,13 @@ The job skips today's file, open or recently written files and files up to
 its modification time. `jcode-YYYY-MM-DD.zst.log` keeps the normal `jcode-*.log`
 seven-day expiry rule. Use `zstd -dc` for these archives, not a plain text reader.
 
+Before each file, the job requires more than twice its size plus 128 MiB
+of free disk. Above 512 MiB `MemAvailable` it can run without kernel pressure
+metrics. Between 320 and 512 MiB it also requires `/proc/pressure/memory`
+to show `some` avg10 of 0.00% and avg60 below 0.50%. At or below 320 MiB it
+defers. Each compression or verification process is limited to 32 MiB of
+address space. A failed comparison leaves the source file in place.
+
 The second entry is for the host daemon, not a tenant. It passes `--memory`
 on the log owner's `$HOME/.jcode/logs/memory` directory. It only archives past
 UTC dates of `server-runtime-memory-` and `client-runtime-memory-` diagnostics.
