@@ -36,7 +36,14 @@ pub(super) enum Outcome {
 
 impl Outcome {
     pub(super) fn failure(error: &anyhow::Error) -> Self {
-        if error.is::<jcode_tool_types::UnknownToolOutcome>() {
+        use jcode_provider_core::recovery::{TurnStop, turn_stop};
+
+        // Reverse inference can lose its receipt without a local tool error.
+        // Match the wire's strongest stop across wrappers: reopening must not
+        // turn an uncertain dispatch into an ordinary, acknowledged failure.
+        if error.is::<jcode_tool_types::UnknownToolOutcome>()
+            || turn_stop(&format!("{error:#}")) == Some(TurnStop::Unknown)
+        {
             Self::UnknownOutcome
         } else {
             Self::Failed

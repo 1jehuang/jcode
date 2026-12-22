@@ -61,6 +61,11 @@ impl Fixture {
                             jcode_tool_types::UnknownToolOutcome::new("lost receipt"),
                         ));
                     }
+                    if request.prompt == "lost-inference" {
+                        return Err(anyhow::anyhow!("execution worker disconnected")
+                            .context("hosted turn outcome unknown: inference worker disconnected or silent")
+                            .context("hosted turn not replayable"));
+                    }
                     if request.prompt == "phone" {
                         let workspace = ctx.mobile_workspace(&id).unwrap();
                         ensure!(workspace.mobile_id().is_none() && workspace.is_live());
@@ -267,6 +272,43 @@ async fn scope_and_missing_receipt_never_promote_an_older_success() -> Result<()
     assert!(data.get("history").is_none());
     assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     Ok(())
+}
+
+#[tokio::test]
+async fn inference_disconnect_keeps_the_wire_uncertainty_on_reopen() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let response = f.desktop(SECOND, "lost-inference").send().await?;
+    assert!(!response.status().is_success());
+    assert!(
+        response
+            .text()
+            .await?
+            .contains("hosted turn outcome unknown:")
+    );
+    let data = f.wait_for("blocked").await?;
+    assert_eq!(data["reason"], "unknown_outcome");
+    assert_eq!(data["failed_turn_id"], SECOND);
+    assert_eq!(data["revision"], FIRST);
+    assert_eq!(
+        f.desktop(SECOND, "lost-inference").send().await?.status(),
+        409
+    );
+    assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[test]
+fn ordinary_errors_and_known_stops_do_not_require_unknown_outcome_acknowledgement() {
+    for detail in [
+        "provider unavailable",
+        "hosted turn explicitly cancelled",
+        "hosted turn not replayable: out of quota",
+        "hosted inference retries exhausted",
+    ] {
+        assert_eq!(Outcome::failure(&anyhow::anyhow!(detail)), Outcome::Failed);
+    }
 }
 
 #[tokio::test]
