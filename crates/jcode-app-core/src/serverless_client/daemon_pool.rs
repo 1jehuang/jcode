@@ -63,12 +63,15 @@ pub fn select(provider: &str) -> Result<()> {
 // the same account, a quota update, a different --model nor a different cwd
 // changes the identity. Slot order matters for implicit OAuth selection.
 fn pool_path(provider: &str) -> Result<PathBuf> {
-    // An older desktop relay can accept the same Subscribe but send the
-    // prompt without a durable witness. Let its existing windows drain.
+    // Older desktop relays either lack a durable witness or only check it
+    // on reattach, stranding fresh input after Stop. Let their windows drain.
     // This identifies the local relay, not the gateway's live capabilities.
     pool_path_for_relay(
         provider,
-        &[jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1],
+        &[
+            jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
+            "desktop.stop-check.v1",
+        ],
     )
 }
 
@@ -352,9 +355,14 @@ mod tests {
                 // Before continuity, the relay already supported scoped tools
                 // and the managed native sandbox. Neither proves receipt support.
                 let old = pool_path_for_relay("auto", &[])?;
+                let reattach_only = pool_path_for_relay(
+                    "auto",
+                    &[jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1],
+                )?;
                 select("auto")?;
                 let fresh = crate::server::socket_path();
                 assert_eq!(old == fresh, provider == "worker");
+                assert_eq!(reattach_only == fresh, provider == "worker");
                 let _renewed = Env::set(SERVERLESS_GRANT_ENV, "another-grant");
                 assert_eq!(launch_provider(&fresh)?, "auto");
                 if provider != "worker" {
