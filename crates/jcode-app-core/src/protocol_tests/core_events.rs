@@ -254,6 +254,7 @@ fn test_history_event_roundtrip_preserves_side_panel_snapshot() -> Result<()> {
         autoreview_enabled: None,
         autojudge_enabled: None,
         compaction_mode: crate::config::CompactionMode::Reactive,
+        supports_compaction: None,
         activity: None,
         applets: Default::default(),
         side_panel: crate::side_panel::SidePanelSnapshot {

@@ -1572,6 +1572,7 @@ fn handle_server_event_inner(
             service_tier,
             available_service_tiers,
             compaction_mode,
+            supports_compaction,
             activity,
             token_usage_totals,
             side_panel,
@@ -1895,6 +1896,9 @@ fn handle_server_event_inner(
             let catalog_outcome = app.replace_remote_model_catalog_snapshot(model_catalog_snapshot);
             if let Some(tiers) = available_service_tiers {
                 app.remote_available_service_tiers = Some(tiers);
+            }
+            if supports_compaction.is_some() {
+                app.remote_supports_compaction = supports_compaction;
             }
             // History is authoritative from here on: a later ModelChanged is a
             // real switch and must announce itself.
@@ -2652,6 +2656,7 @@ fn handle_server_event_inner(
                         .is_some_and(|name| app.remote_provider_name.as_ref() != Some(name))
                 {
                     app.remote_available_service_tiers = None;
+                    app.remote_supports_compaction = None;
                     app.usage_reset.openai_quota_rejected = false;
                     app.remote_serverless_account_confirmed = false;
                     app.serving_route = None;

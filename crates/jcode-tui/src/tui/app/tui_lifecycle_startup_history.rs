@@ -32,6 +32,7 @@ impl App {
         self.set_side_panel_snapshot(side_panel);
         if self.remote_session_id.as_deref() != Some(session_id) {
             self.remote_available_service_tiers = None;
+            self.remote_supports_compaction = None;
         }
         self.remote_session_id = Some(session_id.to_string());
         let totals = session.token_usage_totals();

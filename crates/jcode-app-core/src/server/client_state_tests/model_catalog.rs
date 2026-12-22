@@ -76,6 +76,7 @@ async fn assert_model_catalog_service_tier(tier: Option<&'static str>, busy: boo
             provider_model,
             service_tier,
             available_service_tiers,
+            supports_compaction,
             reasoning_effort,
             provider_oauth_account_label,
             ..
@@ -96,6 +97,7 @@ async fn assert_model_catalog_service_tier(tier: Option<&'static str>, busy: boo
                 })
             );
             assert_eq!(service_tier.as_deref(), tier);
+            assert_eq!(supports_compaction, Some(tier.is_some()));
             assert_eq!(
                 available_service_tiers,
                 Some(if tier.is_some() {

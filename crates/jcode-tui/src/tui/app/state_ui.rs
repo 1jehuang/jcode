@@ -1850,14 +1850,17 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
             };
 
         // In remote/shared-server mode the local provider is InertRuntimeProvider,
-        // whose supports_compaction() is always false. Report what the server told us
-        // via remote_compaction_mode instead of masquerading as "supported: no".
+        // whose supports_compaction() is always false. Report the capability the server
+        // sent. remote_compaction_mode is only a setting, present even when unsupported.
         let compaction_summary = if app.is_remote {
-            match app.remote_compaction_mode.as_ref() {
-                Some(mode) => format!(
+            match app.remote_supports_compaction {
+                Some(true) => format!(
                     "- supported: yes\n- mode: {}\n- jcode-managed: server-authoritative",
-                    mode.as_str()
+                    app.remote_compaction_mode
+                        .as_ref()
+                        .map_or("unknown", |mode| mode.as_str())
                 ),
+                Some(false) => "- supported: no".to_string(),
                 None => "- supported: unknown".to_string(),
             }
         } else if app.provider.supports_compaction() {

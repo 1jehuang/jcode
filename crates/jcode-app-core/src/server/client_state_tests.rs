@@ -388,6 +388,10 @@ impl Provider for MockProvider {
         "mock-model".to_string()
     }
 
+    fn supports_compaction(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn available_service_tiers(&self) -> Vec<&'static str> {
         if self.0.is_some() {
             vec!["priority", "flex"]
@@ -675,6 +679,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
                 reasoning_effort,
                 service_tier,
                 available_service_tiers,
+                supports_compaction,
                 activity,
                 all_sessions,
                 client_count,
@@ -688,6 +693,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
                 assert_eq!(provider_oauth_account_label.as_deref(), Some("daemon-work"));
                 assert_eq!(reasoning_effort.as_deref(), Some("high"));
                 assert_eq!(service_tier.as_deref(), Some("priority"));
+                assert_eq!(supports_compaction, Some(true));
                 assert_eq!(
                     available_service_tiers,
                     Some(vec!["priority".to_string(), "flex".to_string()])
@@ -920,6 +926,7 @@ async fn assert_history_service_tier_and_pdf_capability(
             activity,
             service_tier,
             available_service_tiers,
+            supports_compaction,
             side_panel,
             provider_oauth_account_label,
             ..
@@ -940,6 +947,7 @@ async fn assert_history_service_tier_and_pdf_capability(
                 }
             );
             assert_eq!(service_tier.as_deref(), tier);
+            assert_eq!(supports_compaction, Some(tier.is_some()));
             assert_eq!(
                 available_service_tiers,
                 Some(if tier.is_some() {

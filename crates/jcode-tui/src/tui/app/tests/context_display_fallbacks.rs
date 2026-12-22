@@ -8,7 +8,7 @@
 
 #[test]
 fn context_snapshot_does_not_fabricate_unmeasured_tool_defs() {
-    let mut app = create_test_app();
+    let app = create_test_app();
     let snap = app.context_snapshot();
     let info = snap.info.expect("context_snapshot should return info");
     assert_eq!(
@@ -51,57 +51,99 @@ fn context_report_omits_fabricated_tool_def_fallback() {
     });
 }
 
-#[test]
-fn context_report_in_remote_mode_reports_server_compaction_as_supported() {
+// Deliver `History` as wire JSON, the way a server does. `supports_compaction` is
+// omitted when None, matching servers that predate the field.
+fn context_report_after_history(
+    app: &mut App,
+    remote: &mut crate::tui::backend::RemoteConnection,
+    provider: &str,
+    supports_compaction: Option<bool>,
+) -> String {
+    let mut history = serde_json::json!({
+        "type": "history",
+        "id": 1,
+        "session_id": "ses_context_compaction",
+        "messages": [],
+        "provider_name": provider,
+        "provider_model": format!("{provider}-model"),
+        "compaction_mode": "semantic",
+    });
+    if let Some(supported) = supports_compaction {
+        history["supports_compaction"] = supported.into();
+    }
+    app.handle_server_event(serde_json::from_value(history).unwrap(), remote);
+    remote_context_report(app)
+}
+
+fn remote_context_report(app: &mut App) -> String {
+    app.input = "/context".to_string();
+    app.submit_input();
+    app.display_messages()
+        .last()
+        .expect("missing /context report")
+        .content
+        .clone()
+}
+
+fn with_remote_context_app(
+    check: impl FnOnce(&mut App, &mut crate::tui::backend::RemoteConnection),
+) {
     with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
         let mut app = create_test_app();
         app.is_remote = true;
-        app.remote_compaction_mode = Some(crate::config::CompactionMode::Semantic);
-        app.input = "/context".to_string();
-        app.submit_input();
-        let msg = app
-            .display_messages()
-            .last()
-            .expect("missing /context report");
-        assert!(
-            !msg.content.contains("supported: no"),
-            "remote compaction (mode Semantic) must not be reported as supported: no: {}",
-            msg.content,
-        );
-        assert!(
-            msg.content.contains("supported: yes"),
-            "remote compaction must be reported as supported: yes when the server advertised a mode: {}",
-            msg.content,
-        );
-        assert!(
-            msg.content.contains("semantic"),
-            "the advertised server compaction mode should appear in /context: {}",
-            msg.content,
+        check(
+            &mut app,
+            &mut crate::tui::backend::RemoteConnection::dummy(),
         );
     });
 }
 
 #[test]
+fn context_report_in_remote_mode_reports_supported_server_compaction() {
+    with_remote_context_app(|app, remote| {
+        let report = context_report_after_history(app, remote, "openai", Some(true));
+        assert!(report.contains("supported: yes"), "{report}");
+        assert!(report.contains("mode: semantic"), "{report}");
+    });
+}
+
+// Cursor's supports_compaction() is false, but its server still sends a mode.
+#[test]
+fn context_report_in_remote_mode_reports_unsupported_server_compaction() {
+    with_remote_context_app(|app, remote| {
+        let report = context_report_after_history(app, remote, "cursor", Some(false));
+        assert!(!report.contains("supported: yes"), "{report}");
+        assert!(report.contains("supported: no"), "{report}");
+    });
+}
+
+#[test]
 fn context_report_in_remote_mode_without_server_capability_reports_unknown() {
-    with_temp_jcode_home(|| {
-        let mut app = create_test_app();
-        app.is_remote = true;
-        app.remote_compaction_mode = None;
-        app.input = "/context".to_string();
-        app.submit_input();
-        let msg = app
-            .display_messages()
-            .last()
-            .expect("missing /context report");
-        assert!(
-            !msg.content.contains("supported: no"),
-            "remote mode with no server capability info must not claim 'supported: no': {}",
-            msg.content,
-        );
-        assert!(
-            msg.content.contains("supported: unknown"),
-            "remote mode without a server-advertised compaction mode should report 'supported: unknown': {}",
-            msg.content,
-        );
+    with_remote_context_app(|app, remote| {
+        let report = context_report_after_history(app, remote, "cursor", None);
+        assert!(report.contains("supported: unknown"), "{report}");
+    });
+}
+
+#[test]
+fn context_report_in_remote_mode_drops_compaction_support_on_provider_switch() {
+    with_remote_context_app(|app, remote| {
+        let report = context_report_after_history(app, remote, "openai", Some(true));
+        assert!(report.contains("supported: yes"), "{report}");
+
+        let model_changed = serde_json::json!({
+            "type": "model_changed",
+            "id": 2,
+            "model": "cursor-model",
+            "provider_name": "cursor",
+        });
+        app.handle_server_event(serde_json::from_value(model_changed).unwrap(), remote);
+        let report = remote_context_report(app);
+        assert!(report.contains("supported: unknown"), "{report}");
+
+        let report = context_report_after_history(app, remote, "cursor", Some(false));
+        assert!(report.contains("supported: no"), "{report}");
     });
 }
