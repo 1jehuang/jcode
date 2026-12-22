@@ -113,6 +113,7 @@ fn checkpoint() -> TurnCheckpoint {
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         continuity: None,
         updated_at_unix_s: 1,
+        recent_attempt_ids: vec![],
     }
 }
 

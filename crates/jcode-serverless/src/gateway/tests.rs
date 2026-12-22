@@ -814,6 +814,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         continuity: None,
         updated_at_unix_s: now_unix_s(),
+        recent_attempt_ids: vec![],
     };
     ctx.store()
         .write_scoped(

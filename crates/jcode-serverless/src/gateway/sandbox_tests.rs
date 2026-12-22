@@ -247,6 +247,16 @@ async fn mobile_keeps_its_private_scope_and_directory() {
     assert_eq!(workspace.session(), ctx.execution_scope(id));
     assert_eq!(workspace.directory(), "/home/jcode/project");
     assert!(!workspace.is_live());
+    let duplicate = f
+        .post(
+            "/v1/mobile/turn",
+            "anthropic",
+            &format!("{ID}{AUTH}"),
+            &body.to_string(),
+        )
+        .await;
+    assert!(duplicate.starts_with("HTTP/1.1 409"), "{duplicate}");
+    assert!(f.executed.try_recv().is_err());
 }
 
 #[tokio::test]
