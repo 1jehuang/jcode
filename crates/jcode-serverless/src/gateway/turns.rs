@@ -608,7 +608,7 @@ pub(super) async fn handle_live_turn(
             && continuity::uuid(id)
     });
     let registered = if let Some(previous) = supersede_stale {
-        if continuity::native_id(session_id) && !continuity::can_supersede(ctx, session_id, token) {
+        if !continuity::can_supersede(ctx, session_id, token) {
             return errors
                 .plain(
                     stream,
@@ -658,6 +658,19 @@ pub(super) async fn handle_live_turn(
         .resume
         .as_deref()
         .map(|receipt| (receipt, body, req.tool_scope()));
+    // Check even if the last turn failed and has no transcript row. Read
+    // before consuming a handoff so a storage error cannot burn its proof.
+    let Ok((previous, recent_attempt_ids)) =
+        continuity::prepare_attempt(ctx, session_id, token, resume.is_some())
+    else {
+        return errors
+            .plain(
+                stream,
+                "409 Conflict",
+                "session revision changed; reopen to sync the original chat",
+            )
+            .await;
+    };
     let Ok(resumed) = lease.admit(token, resume).await else {
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
@@ -682,7 +695,11 @@ pub(super) async fn handle_live_turn(
     let (prepared, submitted) = if resumed.is_none()
         && (continuity::native_id(session_id) || migration.expected_revision.is_some())
     {
-        if supersede_stale.is_some() && continuity::unresolved_attempt(ctx, session_id) {
+        if supersede_stale.is_some()
+            && previous
+                .as_ref()
+                .is_some_and(continuity::unresolved_attempt)
+        {
             let marker = jcode_provider_core::recovery::HOSTED_UNKNOWN;
             return errors.plain(stream, "409 Conflict", &format!(
                 "{marker} The previous turn could not be verified. Reopen the original chat and check the workspace before continuing."
@@ -702,6 +719,7 @@ pub(super) async fn handle_live_turn(
             session_id,
             token,
             migration.expected_revision.as_deref(),
+            previous,
             &mut saved,
             &mut req,
         ) else {
@@ -715,6 +733,7 @@ pub(super) async fn handle_live_turn(
         };
         (Some(saved), submitted)
     } else {
+        drop(previous);
         (None, original_history)
     };
     let outgoing = Arc::new(StdMutex::new(None));
@@ -792,6 +811,7 @@ pub(super) async fn handle_live_turn(
             && admission.is_some())
         .then(|| uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
+        recent_attempt_ids,
     };
     if native_phone {
         // Never acknowledge a phone prompt before its identity is on disk.

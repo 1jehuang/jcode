@@ -14,6 +14,9 @@ mod tests;
 pub(super) use observe::{Viewer, observe};
 
 const MAX_COMMITS: usize = 32;
+// Independent of the visible commit tail. Even failed turns and turns that
+// never returned a receipt can have side effects. Keep the last 64 UUIDs.
+const MAX_ATTEMPTS: usize = 64;
 
 pub(super) fn native_id(id: &str) -> bool {
     id.strip_prefix("session_")
@@ -103,7 +106,10 @@ pub(super) fn record(saved: &mut StoredTranscript, cp: &TurnCheckpoint, mobile: 
 }
 
 fn checkpoint(ctx: &TenantContext, id: &str) -> Result<Option<TurnCheckpoint>> {
-    ensure!(native_id(id), "invalid native session");
+    ensure!(
+        native_id(id) || super::valid_mobile_id(id),
+        "invalid session"
+    );
     let Some(raw) = ctx
         .store()
         .read_optional(format!("sessions/{id}.checkpoint.json"))?
@@ -116,6 +122,52 @@ fn checkpoint(ctx: &TenantContext, id: &str) -> Result<Option<TurnCheckpoint>> {
         "wrong checkpoint scope"
     );
     Ok(Some(cp))
+}
+
+/// Read once under the turn lease. Return the old checkpoint for native
+/// continuation checks and the IDs to include in the next atomic write.
+/// A rejected submission never consumes an ID. A resume must still present
+/// its one-use handoff proof to the lease before it can run.
+pub(super) fn prepare_attempt(
+    ctx: &TenantContext,
+    id: &str,
+    token: &str,
+    resume: bool,
+) -> Result<(Option<TurnCheckpoint>, Vec<String>)> {
+    // Legacy opaque session keys do not participate in chat continuity.
+    if !native_id(id) && !super::valid_mobile_id(id) {
+        return Ok((None, Vec::new()));
+    }
+    let mut previous = checkpoint(ctx, id)?;
+    let mut ids = Vec::new();
+    if let Some(cp) = previous.as_mut() {
+        ids = std::mem::take(&mut cp.recent_attempt_ids);
+        ensure!(
+            ids.len() <= MAX_ATTEMPTS && ids.iter().all(|id| uuid(id)),
+            "invalid attempt history"
+        );
+        // Older writers have only the pending ID or the final seal.
+        for prior in [
+            cp.pending_turn_id.as_deref(),
+            cp.continuity.as_ref().map(|s| s.turn_id.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if uuid(prior) && !ids.iter().any(|id| id.eq_ignore_ascii_case(prior)) {
+                ids.push(prior.into());
+            }
+        }
+    }
+    if uuid(token) {
+        if ids.iter().any(|id| id.eq_ignore_ascii_case(token)) {
+            ensure!(resume, "duplicate attempt");
+        } else {
+            ids.push(token.into());
+        }
+    }
+    ids.drain(..ids.len().saturating_sub(MAX_ATTEMPTS));
+    Ok((previous, ids))
 }
 
 fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {
@@ -140,29 +192,32 @@ fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {
 /// Reject a duplicate or a missing phone revision *before* signalling Stop.
 /// This read is not admission. `admit` repeats the checks under the lease.
 pub(super) fn can_supersede(ctx: &TenantContext, id: &str, token: &str) -> bool {
+    if prepare_attempt(ctx, id, token, false).is_err() {
+        return false;
+    }
+    if !native_id(id) {
+        return true;
+    }
     let Ok(saved) = super::turns::load_transcript(ctx, id) else {
         return false;
     };
     revision(&saved).is_ok()
-        && !saved.native_commits.iter().any(|c| c.turn_id == token)
+        && !saved
+            .native_commits
+            .iter()
+            .any(|c| c.turn_id.eq_ignore_ascii_case(token))
         && !saved.native_commits.last().is_some_and(|c| c.mobile)
 }
 
 /// Call under the lease after the named executor stopped. A stale-owner
 /// header is never acknowledgement of missing or interrupted work.
-pub(super) fn unresolved_attempt(ctx: &TenantContext, id: &str) -> bool {
-    match checkpoint(ctx, id) {
-        Ok(None) => false,
-        Err(_) => true,
-        Ok(Some(cp)) => {
-            cp.in_flight
-                || cp.pending_dispatch.is_some()
-                || cp.pending_turn_id.is_some()
-                || cp.continuity.is_some_and(|seal| {
-                    matches!(seal.outcome, Outcome::UnknownOutcome | Outcome::Executing)
-                })
-        }
-    }
+pub(super) fn unresolved_attempt(cp: &TurnCheckpoint) -> bool {
+    cp.in_flight
+        || cp.pending_dispatch.is_some()
+        || cp.pending_turn_id.is_some()
+        || cp.continuity.as_ref().is_some_and(|seal| {
+            matches!(seal.outcome, Outcome::UnknownOutcome | Outcome::Executing)
+        })
 }
 
 /// This check is repeated under the turn lease. A completed transcript on

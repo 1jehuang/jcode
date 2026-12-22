@@ -86,6 +86,10 @@ pub struct TurnCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) continuity: Option<super::continuity::Seal>,
     pub updated_at_unix_s: u64,
+    /// Replay fence only. An attempt need not have committed a reply, and
+    /// its identity never authorizes recovery or continuation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) recent_attempt_ids: Vec<String>,
 }
 
 impl TurnCheckpoint {
