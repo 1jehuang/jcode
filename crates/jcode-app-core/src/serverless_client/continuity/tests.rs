@@ -486,6 +486,83 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
 }
 
 #[tokio::test]
+async fn missing_result_needs_the_original_scope_and_unchanged_submission() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = Session::create_with_id(SID.to_owned(), None, None);
+    session.provider_key = Some("serverless".into());
+    let permit = admit(&session, "serverless")?;
+    session.add_message(Role::User, Message::user("check only").content);
+    session.save()?;
+    let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), FIRST)?;
+    let saved = std::fs::read(path(SID)?)?;
+    let exact = blocked("unknown_outcome", Some(FIRST));
+    let mut other_revision = snapshot("blocked", &[(SECOND, false)]);
+    other_revision["reason"] = "unknown_outcome".into();
+    other_revision["failed_turn_id"] = FIRST.into();
+    let mut invalid = vec![
+        ("403 Forbidden", exact.clone()),
+        ("404 Not Found", exact.clone()),
+        ("200 OK", blocked("legacy", None)),
+        ("200 OK", other_revision),
+    ];
+    for (field, value) in [
+        ("tenant_id", "another-tenant"),
+        ("session_id", "session_else"),
+        ("provider", "openai"),
+        ("failed_turn_id", SECOND),
+        ("reason", "failed"),
+    ] {
+        let mut mismatch = exact.clone();
+        mismatch[field] = value.into();
+        invalid.push(("200 OK", mismatch));
+    }
+    let confirm = || input.confirm_tool_loss(&f.url, GRANT, FIRST, "anthropic");
+    for (status, body) in invalid {
+        let body = body.to_string();
+        let (peer, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(f.respond("/continuity", status, &body), confirm())
+        })
+        .await?;
+        peer?;
+        assert!(result.is_err(), "accepted {status}: {body}");
+        assert_eq!(std::fs::read(path(SID)?)?, saved);
+    }
+    // A previously exact response must not install a fence over a newer send.
+    let replace = async {
+        f.respond("/continuity", "200 OK", &exact.to_string())
+            .await?;
+        input.before.submitting(&input.message, SECOND)?.save(SID)
+    };
+    let (peer, result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(replace, confirm())
+    })
+    .await?;
+    peer?;
+    assert!(result.is_err() && input.pending(SECOND));
+    assert!(unknown_turn_code(SID).is_none());
+
+    std::fs::write(path(SID)?, saved)?;
+    let body = exact.to_string();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::try_join!(f.respond("/continuity", "200 OK", &body), confirm())
+    })
+    .await??;
+    drop((tracking, permit));
+    let code = unknown_turn_code(SID).expect("verified terminal result");
+    assert!(admit(&session, "serverless").is_err());
+    let mut recovery = f.open(&session)?;
+    let check = f.check(&recovery, exact).await?;
+    recovery.acknowledge(&session, check, &code)?;
+    drop(recovery);
+    assert!(unknown_turn_code(SID).is_none());
+    assert!(admit(&session, "serverless")?.is_some());
+    assert_eq!(Session::load(SID)?.messages.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observation() -> Result<()>
 {
     use crate::session::StoredDisplayRole;

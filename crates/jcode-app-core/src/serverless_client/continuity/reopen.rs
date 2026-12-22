@@ -218,11 +218,17 @@ pub(crate) struct Recovery {
     session: String,
     tenant: String,
     provider: String,
-    endpoint: String,
-    client: reqwest::Client,
+    reader: ReceiptReader,
     credentials: GrantLifecycle,
     cursor: Cursor,
     volatile_only: bool,
+}
+
+fn native_session(sid: &str) -> bool {
+    jcode_serverless::gateway::valid_session_id(sid)
+        && sid
+            .strip_prefix("session_")
+            .is_some_and(|s| !s.is_empty() && !s.starts_with("exec-"))
 }
 
 impl Recovery {
@@ -235,14 +241,7 @@ impl Recovery {
         if provider != "serverless" || !desktop_hosted() || !session.has_serverless_route() {
             return Ok(None);
         }
-        ensure!(
-            jcode_serverless::gateway::valid_session_id(sid)
-                && sid
-                    .strip_prefix("session_")
-                    .is_some_and(|s| !s.is_empty() && !s.starts_with("exec-"))
-                && writable(session),
-            UNVERIFIED
-        );
+        ensure!(native_session(sid) && writable(session), UNVERIFIED);
         let url = jcode_env::var(SERVERLESS_URL_ENV)?;
         let tenant = jcode_env::var(SERVERLESS_TENANT_ENV)?;
         let provider = jcode_env::var(SERVERLESS_PROVIDER_ENV)?;
@@ -276,24 +275,8 @@ impl Recovery {
             ensure!(cursor.declined.is_none(), UNVERIFIED);
             return Ok(None);
         }
-        let base = reqwest::Url::parse(&url)?;
-        ensure!(
-            !tenant.is_empty()
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.query().is_none()
-                && base.fragment().is_none()
-                && (base.scheme() == "https"
-                    || (base.scheme() == "http"
-                        && matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))),
-            UNVERIFIED
-        );
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(5))
-            .build()?;
-        let endpoint = format!("{}/v1/sessions/{sid}", url.trim_end_matches('/'));
+        ensure!(!tenant.is_empty(), UNVERIFIED);
+        let reader = ReceiptReader::new(&url, sid)?;
         let credentials = GrantLifecycle::new(
             url,
             jcode_env::var(SERVERLESS_GRANT_ENV)?,
@@ -305,8 +288,7 @@ impl Recovery {
             session: sid.clone(),
             tenant,
             provider,
-            endpoint,
-            client,
+            reader,
             credentials,
             cursor,
             volatile_only,
@@ -321,6 +303,34 @@ impl Recovery {
                 || e.status()
                     .is_some_and(|s| s.is_server_error() || s == StatusCode::CONFLICT)
         })
+    }
+}
+
+struct ReceiptReader {
+    endpoint: String,
+    client: reqwest::Client,
+}
+
+impl ReceiptReader {
+    fn new(url: &str, sid: &str) -> Result<Self> {
+        let base = reqwest::Url::parse(url)?;
+        ensure!(
+            base.username().is_empty()
+                && base.password().is_none()
+                && base.query().is_none()
+                && base.fragment().is_none()
+                && (base.scheme() == "https"
+                    || (base.scheme() == "http"
+                        && matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))),
+            UNVERIFIED
+        );
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        let endpoint = format!("{}/v1/sessions/{sid}", url.trim_end_matches('/'));
+        Ok(Self { client, endpoint })
     }
 
     async fn get(&self, path: &str, grant: &str) -> Result<(StatusCode, Vec<u8>)> {
@@ -351,21 +361,13 @@ impl Recovery {
         Ok((status, bytes))
     }
 
-    pub(crate) async fn check(&self) -> Result<Check> {
-        ensure!(self.cursor.in_current_scope(&self.session), UNVERIFIED);
-        let grant = self.credentials.grant(&self.provider).await?;
-        let (status, bytes) = self.get("/continuity", &grant).await?;
+    async fn snapshot(&self, grant: &str, tenant: &str, session: &str) -> Result<Option<Snapshot>> {
+        let (status, bytes) = self.get("/continuity", grant).await?;
         if status == StatusCode::OK {
             let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
-            snapshot.validate(&self.tenant, &self.session)?;
+            snapshot.validate(tenant, session)?;
             if snapshot.reason.as_deref() != Some("legacy") {
-                let evidence = snapshot.evidence(&self.cursor)?;
-                return Ok(Check {
-                    cursor: self.cursor.clone(),
-                    committed: snapshot.committed,
-                    evidence,
-                    legacy: false,
-                });
+                return Ok(Some(snapshot));
             }
             ensure!(
                 snapshot.failed_turn_id.is_none() && snapshot.committed.is_empty(),
@@ -373,6 +375,73 @@ impl Recovery {
             );
         } else {
             ensure!(status == StatusCode::NOT_FOUND, UNVERIFIED);
+        }
+        Ok(None)
+    }
+}
+
+impl Fence {
+    fn unknown(turn_id: String) -> Self {
+        Self::Unknown {
+            turn_id,
+            code: uuid::Uuid::new_v4().simple().to_string()[..12].to_owned(),
+        }
+    }
+}
+
+impl super::LocalInput {
+    // /result only knows live and committed turns. A terminal tool failure
+    // returns 404 there. Ask for the authenticated checkpoint while we still
+    // own this exact submission. This can only *add* a review requirement,
+    // never advance the transcript, acknowledge an effect or permit a retry.
+    pub(in crate::serverless_client) async fn confirm_tool_loss(
+        &self,
+        url: &str,
+        grant: &str,
+        turn: &str,
+        provider: &str,
+    ) -> Result<()> {
+        let (tenant, _) = grant.split_once(':').context(UNVERIFIED)?;
+        ensure!(
+            native_session(&self.session)
+                && !tenant.is_empty()
+                && self.before.scope == scope(url, tenant, &self.session)
+                && self.pending(turn),
+            UNVERIFIED
+        );
+        let snapshot = ReceiptReader::new(url, &self.session)?
+            .snapshot(grant, tenant, &self.session)
+            .await?
+            .context(UNVERIFIED)?;
+        let mut cursor = self.before.submitting(&self.message, turn)?;
+        ensure!(
+            snapshot.provider.as_deref() == Some(provider)
+                && snapshot.revision.as_ref() == cursor.head.as_ref().map(|h| &h.turn_id)
+                && matches!(snapshot.evidence(&cursor)?, Evidence::Unknown(id) if id == turn)
+                && self.pending(turn),
+            UNVERIFIED
+        );
+        cursor.fence = Some(Fence::unknown(turn.to_owned()));
+        cursor.save(&self.session)
+    }
+}
+
+impl Recovery {
+    pub(crate) async fn check(&self) -> Result<Check> {
+        ensure!(self.cursor.in_current_scope(&self.session), UNVERIFIED);
+        let grant = self.credentials.grant(&self.provider).await?;
+        if let Some(snapshot) = self
+            .reader
+            .snapshot(&grant, &self.tenant, &self.session)
+            .await?
+        {
+            let evidence = snapshot.evidence(&self.cursor)?;
+            return Ok(Check {
+                cursor: self.cursor.clone(),
+                committed: snapshot.committed,
+                evidence,
+                legacy: false,
+            });
         }
         // Never downgrade a reconciled conversation, or fall back after an
         // access denial, malformed reply, or wrong tenant/session/turn.
@@ -382,6 +451,7 @@ impl Recovery {
         );
         let turn_id = &self.cursor.pending.as_ref().context(UNVERIFIED)?.turn_id;
         let (status, bytes) = self
+            .reader
             .get(&format!("/turns/{turn_id}/result"), &grant)
             .await?;
         let (committed, evidence) = match status {
@@ -511,16 +581,15 @@ impl Recovery {
                 }
                 old => {
                     outcome.warning = Some(Warning::Unknown);
-                    let code = match old {
-                        Some(Fence::Unknown { code, .. }) => code.clone(),
+                    match old {
+                        Some(Fence::Unknown { .. }) => old.clone(),
                         _ => {
                             // A delayed terminal warning also needs a verified
                             // refresh. The notification never carries its code.
                             next.refresh = Some(uuid::Uuid::new_v4().to_string());
-                            uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+                            Some(Fence::unknown(turn_id))
                         }
-                    };
-                    Some(Fence::Unknown { turn_id, code })
+                    }
                 }
             },
         };
