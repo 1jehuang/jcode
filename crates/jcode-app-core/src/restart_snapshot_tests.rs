@@ -1,6 +1,7 @@
 use super::{
-    AUTO_RESTORE_CRASH_MAX_AGE_HOURS, arm_auto_restore_from_recent_crashes,
-    capture_current_snapshot, clear_snapshot, load_snapshot, save_current_snapshot,
+    AUTO_RESTORE_CRASH_MAX_AGE_HOURS, RestartSnapshot, RestartSnapshotSession,
+    arm_auto_restore_from_recent_crashes, capture_current_snapshot, clear_snapshot, load_snapshot,
+    restore_sessions_with, save_current_snapshot,
 };
 use crate::session::Session;
 use chrono::Utc;
@@ -176,4 +177,31 @@ fn arm_auto_restore_from_recent_crashes_ignores_old_crashes() {
             .is_none()
     );
     assert!(load_snapshot().is_err());
+}
+
+#[test]
+fn one_failed_launch_does_not_stop_the_other_sessions() {
+    let session = |id: &str| RestartSnapshotSession {
+        session_id: id.to_string(),
+        display_name: id.to_string(),
+        working_dir: None,
+        is_selfdev: false,
+    };
+    let snapshot = RestartSnapshot {
+        version: 1,
+        created_at: Utc::now(),
+        auto_restore_on_next_start: false,
+        sessions: vec![session("first"), session("second")],
+    };
+
+    let result = restore_sessions_with(snapshot, std::path::Path::new("jcode"), |session| {
+        if session.session_id == "first" {
+            anyhow::bail!("terminal failed to start");
+        }
+        Ok(true)
+    })
+    .expect("a failed launch is reported per session");
+
+    let launched: Vec<bool> = result.outcomes.iter().map(|o| o.launched).collect();
+    assert_eq!(launched, [false, true]);
 }

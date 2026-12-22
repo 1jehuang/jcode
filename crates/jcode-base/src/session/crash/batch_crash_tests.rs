@@ -629,3 +629,28 @@ fn legacy_scan_skips_already_recovered_sessions() -> anyhow::Result<()> {
     assert!(find_crashed_legacy_scan().is_empty());
     Ok(())
 }
+
+#[test]
+fn unreadable_session_keeps_its_crash_marker() -> anyhow::Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+    std::fs::create_dir_all(temp.path().join("sessions"))?;
+    let broken = "session_broken_1770000000000";
+    std::fs::write(session_path(broken)?, b"not JSON")?;
+    let gone = "session_gone_1770000000000";
+    let markers = active_pids_dir().expect("marker dir");
+    std::fs::create_dir_all(&markers)?;
+    for id in [broken, gone] {
+        std::fs::write(markers.join(id), "999999")?;
+    }
+
+    find_crashed_via_pid_files();
+
+    assert!(
+        markers.join(broken).exists(),
+        "still on disk, so retry later"
+    );
+    assert!(!markers.join(gone).exists(), "nothing left to recover");
+    Ok(())
+}

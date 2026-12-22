@@ -393,8 +393,16 @@ fn find_crashed_via_pid_files() -> Option<Vec<(String, String)>> {
                     .to_string();
                 crashed.push((session_id, name, ts));
             }
-            Err(_) => {
-                let _ = std::fs::remove_file(entry.path());
+            Err(error) => {
+                // A load can fail for a passing reason. Drop the marker only
+                // when there is no snapshot left to recover.
+                if session_path(&session_id).is_ok_and(|path| !path.exists()) {
+                    let _ = std::fs::remove_file(entry.path());
+                } else {
+                    crate::logging::warn(&format!(
+                        "Keeping crash marker for unreadable session {session_id}: {error}"
+                    ));
+                }
             }
         }
     }
