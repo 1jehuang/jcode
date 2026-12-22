@@ -220,6 +220,60 @@ const DONE: &str = concat!(
 );
 
 #[tokio::test]
+async fn opus_56_follow_up_allows_mismatched_thinking_without_dropping_history() {
+    // Older sessions put the answer before the block that was signed before it.
+    // Anthropic must decide which blocks are still valid, not the local client.
+    let mut previous = Message::assistant_text("previous answer");
+    previous.content.push(ContentBlock::AnthropicThinking {
+        thinking: "summary".into(),
+        signature: "bound-signature".into(),
+    });
+    let messages = [Message::user("first"), previous, Message::user("next")];
+    for oauth in [true, false] {
+        let (endpoint, server) = mock([("200 OK", DONE)]);
+        let mut injected = spec("tenant-secret", oauth, Some(endpoint));
+        injected.model = "claude-opus-5-6".into();
+        let provider = AnthropicProvider::new_tenant(injected).unwrap();
+        let events: Vec<_> = provider
+            .complete_split(&messages, &[], "static", "dynamic", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+        assert_eq!(requests_sent(&events), 1);
+        let [(headers, body)] = server.join().unwrap();
+        assert!(headers.contains(if oauth {
+            "authorization: bearer tenant-secret"
+        } else {
+            "x-api-key: tenant-secret"
+        }));
+        assert_eq!(body["model"], "claude-opus-5-6");
+        assert_eq!(body["messages"][1]["content"][0]["text"], "previous answer");
+        assert_eq!(
+            body["messages"][1]["content"][1]["signature"],
+            "bound-signature"
+        );
+        assert_eq!(
+            body["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+            "drop_block"
+        );
+        let betas = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("anthropic-beta: "))
+            .unwrap();
+        assert_eq!(
+            betas
+                .split(',')
+                .filter(|b| b.trim() == "thinking-binding-controls-2026-08-01")
+                .count(),
+            1
+        );
+        assert_eq!(betas.contains("oauth-2025-04-20"), oauth);
+    }
+}
+
+#[tokio::test]
 async fn tenant_pinned_model_repairs_reasoning_and_search_history_before_acceptance() {
     let (endpoint, server) = mock([
         ("400 Bad Request", EFFORT_REJECTED),

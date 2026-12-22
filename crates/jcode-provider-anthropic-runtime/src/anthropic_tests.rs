@@ -1858,9 +1858,9 @@ fn configured_swarm_root_effort_reads_real_config() {
 }
 
 #[test]
-fn opus_55_request_json_supports_api_and_oauth_without_forced_tools() {
+fn always_on_thinking_request_json_supports_api_and_oauth_without_forced_tools() {
     let provider = AnthropicProvider::new();
-    for model in ["claude-opus-5-5", "claude-fable-5-1"] {
+    for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-1"] {
         for is_oauth in [false, true] {
             for show_thinking in [false, true] {
                 for effort in [None, Some("none"), Some("low"), Some("xhigh"), Some("max")] {
