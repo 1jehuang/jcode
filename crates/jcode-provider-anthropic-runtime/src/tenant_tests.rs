@@ -9,6 +9,7 @@ fn spec(token: &str, oauth: bool, endpoint: Option<String>) -> TenantNativeProvi
         model: "claude-future-tenant-model".into(),
         allow_model_fallback: false,
         account_id: Some("tenant-account".into()),
+        session_id: None,
         endpoint,
     }
 }

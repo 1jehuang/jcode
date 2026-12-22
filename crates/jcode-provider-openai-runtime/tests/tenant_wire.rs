@@ -56,6 +56,7 @@ async fn turn(token: &str, account: Option<&str>) -> (String, Value) {
         access_token: token.into(),
         oauth: account.is_some(),
         account_id: account.map(str::to_owned),
+        session_id: Some("tenant-session-key".into()),
         endpoint: Some(endpoint),
     })
     .unwrap();
@@ -93,6 +94,7 @@ async fn turn(token: &str, account: Option<&str>) -> (String, Value) {
     assert_eq!(body["model"], "gpt-future-tenant");
     assert_eq!(body["stream"], true);
     assert_eq!(body["instructions"], "tenant-specific system");
+    assert_eq!(body["prompt_cache_key"], "tenant-session-key");
     assert!(
         body["tools"]
             .as_array()
@@ -121,6 +123,7 @@ async fn concurrent_tenants_keep_tokens_accounts_images_and_tools_isolated() {
     );
     assert!(!api.0.contains("tenant-oauth-token"));
     assert!(!api.0.to_lowercase().contains("chatgpt-account-id:"));
+    assert!(!api.0.to_lowercase().contains("session-id:"));
     assert!(
         oauth
             .0
@@ -132,6 +135,12 @@ async fn concurrent_tenants_keep_tokens_accounts_images_and_tools_isolated() {
             .0
             .to_lowercase()
             .contains("chatgpt-account-id: tenant-account")
+    );
+    assert!(
+        oauth
+            .0
+            .to_lowercase()
+            .contains("session-id: tenant-session-key")
     );
     assert!(!oauth.0.contains("tenant-api-key"));
 }

@@ -468,6 +468,7 @@ pub(super) fn instantiate(
     token: &str,
     oauth: bool,
     account_id: Option<String>,
+    session_id: Option<String>,
     endpoint: Option<String>,
 ) -> anyhow::Result<Arc<dyn Provider>> {
     let key = match provider {
@@ -483,6 +484,7 @@ pub(super) fn instantiate(
             access_token: token.to_owned(),
             oauth,
             account_id,
+            session_id,
             endpoint,
         },
     )

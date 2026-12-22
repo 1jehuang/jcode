@@ -14,6 +14,7 @@ fn spec(oauth: bool) -> TenantNativeProviderSpec {
         access_token: "injected-token".to_owned(),
         oauth,
         account_id: Some("injected-account".to_owned()),
+        session_id: None,
         endpoint: None,
     }
 }
