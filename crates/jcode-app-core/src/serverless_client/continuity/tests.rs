@@ -488,10 +488,49 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
 #[tokio::test]
 async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observation() -> Result<()>
 {
+    use crate::session::StoredDisplayRole;
+
     let f = Fixture::new().await?;
     let mut session = f.pending()?;
+    // A long hosted turn can checkpoint machine notices between complete
+    // tool rounds. They belong to this turn, not a later human submission.
+    add_tool_round(&mut session, "tool-1");
+    for role in [
+        StoredDisplayRole::System,
+        StoredDisplayRole::BackgroundTask,
+        StoredDisplayRole::FileActivity,
+    ] {
+        session.add_message_with_display_role(
+            Role::User,
+            Message::user("notice").content,
+            Some(role),
+        );
+    }
+    add_tool_round(&mut session, "tool-2");
+    session.save()?;
+    let before = serde_json::to_value(&session.messages)?;
     let unknown = blocked("unknown_outcome", Some(FIRST));
     let mut recovery = f.open(&session)?;
+    for (role, display, images) in [
+        (Role::User, None, vec![]),
+        (Role::User, Some(StoredDisplayRole::JarvisUser), vec![]),
+        (Role::Assistant, Some(StoredDisplayRole::System), vec![]),
+        (
+            Role::User,
+            Some(StoredDisplayRole::System),
+            vec![("image/png".into(), "data".into())],
+        ),
+    ] {
+        let mut divergent = Session::load(SID)?;
+        divergent.add_message_with_display_role(
+            role,
+            Message::user_with_images("notice", images).content,
+            display,
+        );
+        let check = f.check(&recovery, unknown.clone()).await?;
+        assert!(recovery.apply(&mut divergent, check).is_err());
+        assert!(unknown_turn_code(SID).is_none());
+    }
     let check = f.check(&recovery, unknown.clone()).await?;
     let stale = f.check(&recovery, unknown.clone()).await?;
     assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Unknown));
@@ -517,7 +556,7 @@ async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observat
     assert!(unknown_turn_warning(SID).is_none());
     drop(recovery);
     assert!(admit(&session, "serverless")?.is_some());
-    assert_eq!(Session::load(SID)?.messages.len(), 1);
+    assert_eq!(serde_json::to_value(&Session::load(SID)?.messages)?, before);
     Ok(())
 }
 
@@ -548,12 +587,9 @@ async fn ownership_change_or_a_newer_journal_during_get_revokes_the_write() -> R
     Ok(())
 }
 
-#[tokio::test]
-async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suffix() -> Result<()> {
-    let f = Fixture::new().await?;
-    let mut session = f.pending()?;
+fn add_tool_round(session: &mut Session, id: &str) {
     let call = ToolCall {
-        id: "tool-1".into(),
+        id: id.into(),
         name: "read".into(),
         input: json!({}),
         intent: None,
@@ -568,6 +604,13 @@ async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suff
             is_error: None,
         }],
     );
+}
+
+#[tokio::test]
+async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suffix() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    add_tool_round(&mut session, "tool-1");
     session.save()?;
     let mut recovery = f.open(&session)?;
     let check = f
