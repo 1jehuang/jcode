@@ -1,5 +1,6 @@
 //! Hosted Unix scoped I/O. Trust the service-configured base, not its children.
 use super::TenantStore;
+use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, renameat, unlinkat};
 use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
 use std::ffi::OsStr;
@@ -7,6 +8,21 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
+
+fn open_leaf(
+    flags: OFlags,
+    mut open: impl FnMut(OFlags, Mode) -> rustix::io::Result<OwnedFd>,
+) -> io::Result<File> {
+    let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut attempt = || open(flags, Mode::RUSR | Mode::WUSR);
+    // On macOS, racing to create the first leaf can return ENOENT. Repeat
+    // only that openat on the pinned parent, keeping even O_EXCL intact.
+    let fd = match attempt() {
+        Err(rustix::io::Errno::NOENT) if flags.contains(OFlags::CREATE) => attempt()?,
+        result => result?,
+    };
+    Ok(File::from(fd))
+}
 
 impl TenantStore {
     /// `path` has already passed `resolve`. Pin each directory and check the
@@ -64,19 +80,14 @@ impl TenantStore {
 
     pub(super) fn open_hosted(&self, path: &Path, write: bool) -> io::Result<File> {
         let (dir, leaf) = self.pinned_parent(path, write)?;
-        let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let access = if write {
             OFlags::RDWR | OFlags::CREATE
         } else {
             OFlags::RDONLY
         };
-        let fd = openat(
-            &dir,
-            leaf,
-            flags | access | OFlags::NONBLOCK,
-            Mode::RUSR | Mode::WUSR,
-        )?;
-        let file = File::from(fd);
+        let file = open_leaf(access | OFlags::NONBLOCK, |flags, mode| {
+            openat(&dir, leaf, flags, mode)
+        })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(io::Error::new(
@@ -96,12 +107,10 @@ impl TenantStore {
     pub(super) fn replace_hosted(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let (dir, leaf) = self.pinned_parent(path, true)?;
         let tmp = format!(".snapshot-{}", uuid::Uuid::new_v4());
-        let mut file = File::from(openat(
-            &dir,
-            tmp.as_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?);
+        let mut file = open_leaf(
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+            |flags, mode| openat(&dir, tmp.as_str(), flags, mode),
+        )?;
         let result = (|| -> io::Result<()> {
             file.write_all(bytes)?;
             file.sync_all()?;
@@ -125,7 +134,72 @@ impl TenantStore {
 mod tests {
     use super::*;
     use crate::TenantId;
+    use rustix::io::Errno;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn leaf_create_retries_transient_enoent_without_changing_flags() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        for (leaf, access) in [
+            ("lock", OFlags::RDWR | OFlags::NONBLOCK),
+            ("snapshot", OFlags::WRONLY | OFlags::EXCL),
+        ] {
+            let create = access | OFlags::CREATE;
+            let mut attempts = 0;
+            let file = open_leaf(create, |flags, mode| {
+                assert_eq!(flags, create | OFlags::NOFOLLOW | OFlags::CLOEXEC);
+                assert_eq!(mode, Mode::RUSR | Mode::WUSR);
+                attempts += 1;
+                if attempts == 1 {
+                    return Err(Errno::NOENT);
+                }
+                openat(&dir, leaf, flags, mode)
+            })
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert!(file.metadata().unwrap().is_file());
+        }
+    }
+
+    #[test]
+    fn leaf_open_never_retries_reads_other_errors_or_a_second_enoent() {
+        let exclusive = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
+        for (flags, errors) in [
+            (OFlags::RDONLY, &[Errno::NOENT][..]),
+            (exclusive, &[Errno::EXIST]),
+            (OFlags::RDWR | OFlags::CREATE, &[Errno::NOENT, Errno::NOENT]),
+            (exclusive, &[Errno::NOENT, Errno::EXIST]),
+        ] {
+            let mut attempts = errors.iter();
+            let err =
+                open_leaf(flags, |_, _| Err(*attempts.next().expect("extra retry"))).unwrap_err();
+            assert!(attempts.next().is_none());
+            assert_eq!(
+                err.raw_os_error(),
+                Some(errors.last().unwrap().raw_os_error())
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_first_lock_opens_share_an_inode() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TenantStore::for_tenant(root.path(), TenantId::remote("a").unwrap()).unwrap();
+        std::fs::create_dir_all(store.sessions_dir()).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let open = || {
+            start.wait();
+            store.scoped_lock_file("sessions/first.lock").unwrap()
+        };
+        std::thread::scope(|scope| {
+            let peer = scope.spawn(open);
+            let a = open();
+            let b = peer.join().unwrap();
+            let (a, b) = (a.metadata().unwrap(), b.metadata().unwrap());
+            assert_eq!((a.dev(), a.ino()), (b.dev(), b.ino()));
+        });
+    }
 
     #[test]
     fn scoped_snapshot_lock_and_consume_never_follow_a_foreign_directory() {
