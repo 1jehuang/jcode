@@ -1,7 +1,7 @@
 //! Private video RPC. Only the submitting device may run a media decoder.
 //! This is deliberately not a registry tool or a member of ROUTED.
 use super::*;
-use crate::message::video::{Local, Reader, validate};
+use crate::message::video::{Local, METADATA_ERROR, Reader, valid_metadata, validate};
 use anyhow::ensure;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
@@ -68,7 +68,12 @@ impl Reader for RemoteVideoReader {
             );
         }
         let value = metadata.context(UPGRADE)?;
-        ensure!(inline_reply(&value, call), INVALID);
+        let invalid = if call.is_some_and(|c| c["type"] == "video_metadata_call") {
+            METADATA_ERROR
+        } else {
+            INVALID
+        };
+        ensure!(inline_reply(&value, call), invalid);
         Ok(value)
     }
 }
@@ -166,6 +171,9 @@ fn inline_reply(value: &Value, call: Option<&Value>) -> bool {
     let Some(call) = call else {
         return frames(value, 12);
     };
+    if call["type"] == "video_metadata_call" {
+        return valid_metadata(value);
+    }
     if let Some(message) = value.as_str() {
         // Recoverable decoder errors are short plain-text native receipts.
         return (1..=256).contains(&message.len())
@@ -176,18 +184,6 @@ fn inline_reply(value: &Value, call: Option<&Value>) -> bool {
     let Some(fields) = value.as_object() else {
         return false;
     };
-    if call["type"] == "video_metadata_call" {
-        return fields.len() == 5
-            && value["has_audio"].is_boolean()
-            && ["width", "height"].iter().all(|key| {
-                value[*key]
-                    .as_u64()
-                    .is_some_and(|n| (1..=4096).contains(&n))
-            })
-            && ["duration_seconds", "source_fps"]
-                .iter()
-                .all(|key| value[*key].as_f64().is_some_and(|n| n > 0.0));
-    }
     !fields.is_empty()
         && fields
             .keys()
