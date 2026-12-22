@@ -1904,14 +1904,16 @@ fn handle_server_event_inner(
             if authoritative || !remote.has_loaded_history() {
                 app.observe_hosted_history(history_message_count == 0);
             }
-            app.session.subagent_model = subagent_model;
-            app.session.agent_model_overrides = agent_model_overrides;
-            app.session.autoreview_enabled = autoreview_enabled;
-            app.session.autojudge_enabled = autojudge_enabled;
-            app.autoreview_enabled =
-                autoreview_enabled.unwrap_or(crate::config::config().autoreview.enabled);
-            app.autojudge_enabled =
-                autojudge_enabled.unwrap_or(crate::config::config().autojudge.enabled);
+            // Catalog replies omit session settings and snapshots. Only a full
+            // History may clear them; explicit partial values still apply.
+            server_event_handlers::apply_history_agent_settings(
+                app,
+                authoritative,
+                subagent_model,
+                agent_model_overrides,
+                autoreview_enabled,
+                autojudge_enabled,
+            );
             if upstream_provider.is_some() && !busy_hosted {
                 app.upstream_provider = upstream_provider;
             }
