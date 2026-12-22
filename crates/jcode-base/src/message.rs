@@ -330,6 +330,75 @@ pub fn redact_secrets(text: &str) -> String {
 pub const GENERATED_IMAGE_TOOL_NAME: &str = "image_generation";
 pub const GENERATED_IMAGE_MAX_AUTO_VISION_BYTES: u64 = 20 * 1024 * 1024;
 
+fn is_anthropic(provider: &str) -> bool {
+    provider.eq_ignore_ascii_case("anthropic") || provider.eq_ignore_ascii_case("claude")
+}
+
+/// Per-attempt reasoning. Keep the full text for guardrail and partial-output
+/// checks, but only persist each Claude summary with its own signature.
+pub struct StreamedReasoning<'a> {
+    provider: &'a str,
+    replay: bool,
+    text: String,
+    signature: String,
+    recorded: usize,
+}
+
+impl<'a> StreamedReasoning<'a> {
+    pub fn new(provider: &'a str, replay: bool) -> Self {
+        Self {
+            provider,
+            replay,
+            text: String::new(),
+            signature: String::new(),
+            recorded: 0,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn push_text(&mut self, delta: &str) {
+        self.text.push_str(delta);
+    }
+
+    pub fn push_signature(&mut self, delta: &str) {
+        if self.replay && is_anthropic(self.provider) {
+            self.signature.push_str(delta);
+        }
+    }
+
+    pub fn end_block(&mut self, text_len: usize, items: &mut provider_native::ProviderNativeItems) {
+        if self.replay && is_anthropic(self.provider) {
+            items.push_anthropic_thinking(
+                text_len,
+                &self.text[self.recorded..],
+                std::mem::take(&mut self.signature),
+            );
+            self.recorded = self.text.len();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.signature.clear();
+        self.recorded = 0;
+    }
+
+    /// Other providers still store their turn-level trace. Don't replay a
+    /// partial Claude signature if the stream ended inside a thinking block.
+    pub fn append_remaining(&self, blocks: &mut Vec<ContentBlock>) {
+        push_reasoning_blocks(
+            blocks,
+            self.provider,
+            &self.text[self.recorded..],
+            None,
+            self.replay,
+        );
+    }
+}
+
 /// Persist the model's reasoning for an assistant turn.
 ///
 /// This always keeps a readable, history-only copy of the reasoning in the
@@ -353,9 +422,7 @@ pub fn push_reasoning_blocks(
     // Whether the replay block we stored already contains the readable text.
     let mut readable_replay_stored = false;
     if store_replay_context {
-        if provider_name.eq_ignore_ascii_case("anthropic")
-            || provider_name.eq_ignore_ascii_case("claude")
-        {
+        if is_anthropic(provider_name) {
             if let Some(signature) = reasoning_signature.filter(|s| !s.is_empty()) {
                 blocks.push(ContentBlock::AnthropicThinking {
                     thinking: reasoning_content.to_string(),

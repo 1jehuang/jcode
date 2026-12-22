@@ -374,6 +374,77 @@ pub(super) fn responses_sse(text: &str) -> String {
 }
 
 #[tokio::test]
+async fn opus_56_oauth_continuation_preserves_each_signed_block_at_its_prefix() -> Result<()> {
+    use crate::message::{ContentBlock, Role};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let response = concat!(
+        "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"summary\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"1\"}}\n\n",
+        "event: content_block_stop\ndata: {\"index\":0}\n\n",
+        "event: content_block_delta\ndata: {\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"préfix\"}}\n\n",
+        "event: content_block_start\ndata: {\"index\":2,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig2\"}}\n\n",
+        "event: content_block_stop\ndata: {\"index\":2}\n\n",
+        "event: content_block_delta\ndata: {\"index\":3,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\n",
+        "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "event: message_stop\ndata: {}\n\n"
+    );
+    for streaming in [true, false] {
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential("sk-ant-oat-test"),
+            ),
+            (
+                "authorization: bearer sk-ant-oat-test|model|claude-opus-5-6",
+                200,
+                response.into(),
+            ),
+        ])
+        .await;
+        provider.set_model("claude-oauth@a:claude-opus-5-6")?;
+        let mut agent = Agent::new(Arc::new(provider), crate::tool::Registry::empty());
+        if streaming {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            agent
+                .run_once_streaming_mpsc("first", vec![], None, tx)
+                .await?;
+        } else {
+            assert_eq!(agent.run_once_capture("first").await?, "préfixanswer");
+        }
+        server.await?;
+        let history = agent.gateway_continuation_history().await;
+        let reply = history
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Assistant)
+            .unwrap();
+        let signed = |text: &str, sig: &str| ContentBlock::AnthropicThinking {
+            thinking: text.into(),
+            signature: sig.into(),
+        };
+        let text = |s: &str| ContentBlock::Text {
+            text: s.into(),
+            cache_control: None,
+        };
+        assert_eq!(
+            reply.content.as_slice(),
+            [
+                signed("summary", "sig1"),
+                text("préfix"),
+                signed("", "sig2"),
+                text("answer")
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn hosted_search_streams_one_input_before_exec_and_replays_the_final_items() -> Result<()> {
     use crate::message::ContentBlock;
     use serde_json::{Value, json};
