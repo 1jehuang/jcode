@@ -601,13 +601,22 @@ pub(super) async fn handle_live_turn(
             .cancellations,
     );
     let (tenant_key, token) = (ctx.tenant_id().as_key(), cancellation_token(turn_id));
-    let registered = if let Some(previous) = supersede_stale.filter(|id| {
+    let supersede_stale = supersede_stale.filter(|id| {
         migration.expected_revision.is_none()
             && !token.is_empty()
             && *id != token
-            && id.len() == 36
-            && uuid::Uuid::parse_str(id).is_ok()
-    }) {
+            && continuity::uuid(id)
+    });
+    let registered = if let Some(previous) = supersede_stale {
+        if continuity::native_id(session_id) && !continuity::can_supersede(ctx, session_id, token) {
+            return errors
+                .plain(
+                    stream,
+                    "409 Conflict",
+                    "session revision changed; reopen to sync the original chat",
+                )
+                .await;
+        }
         cancellations
             .register_superseding(tenant_key, session_id, token, previous)
             .await
@@ -673,6 +682,12 @@ pub(super) async fn handle_live_turn(
     let (prepared, submitted) = if resumed.is_none()
         && (continuity::native_id(session_id) || migration.expected_revision.is_some())
     {
+        if supersede_stale.is_some() && continuity::unresolved_attempt(ctx, session_id) {
+            let marker = jcode_provider_core::recovery::HOSTED_UNKNOWN;
+            return errors.plain(stream, "409 Conflict", &format!(
+                "{marker} The previous turn could not be verified. Reopen the original chat and check the workspace before continuing."
+            )).await;
+        }
         let Ok(mut saved) = load_transcript(ctx, session_id) else {
             return errors
                 .plain(
@@ -1224,6 +1239,14 @@ fn missing_worker_login(error: &anyhow::Error) -> bool {
             | "AWS Bedrock"
             | "OpenRouter"
     )
+}
+
+/// A released worker can JSON-escape the stop marker. Only decode the same
+/// envelopes and diagnostic fields that will actually be classified on the wire.
+pub(super) fn escaped_worker_loss(detail: &str) -> bool {
+    detail.contains('\\')
+        && worker_rejection::classify(detail)
+            .is_some_and(|(_, reason)| reason == jcode_provider_core::recovery::HOSTED_UNKNOWN)
 }
 
 fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, anyhow::Error) {
