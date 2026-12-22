@@ -417,6 +417,7 @@ async fn opus_56_oauth_continuation_preserves_each_signed_block_at_its_prefix() 
             assert_eq!(agent.run_once_capture("first").await?, "préfixanswer");
         }
         server.await?;
+        assert_eq!(agent.last_assistant_text().as_deref(), Some("préfixanswer"));
         let history = agent.gateway_continuation_history().await;
         let reply = history
             .iter()
