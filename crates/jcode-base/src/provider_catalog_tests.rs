@@ -358,7 +358,10 @@ fn auth_profile_env_application_flushes_stale_openrouter_catalog_state() {
         "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
         "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_HOME",
     ]);
+    let home = tempfile::tempdir().expect("temporary JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
 
     crate::env::set_var("JCODE_OPENROUTER_API_BASE", "https://openrouter.ai/api/v1");
     crate::env::set_var("JCODE_OPENROUTER_API_KEY_NAME", "OPENROUTER_API_KEY");
@@ -413,7 +416,11 @@ fn auth_profile_env_application_flushes_stale_openrouter_catalog_state() {
     );
     assert!(jcode_env::var_os("JCODE_OPENROUTER_ALLOW_NO_AUTH").is_none());
     assert!(jcode_env::var_os("JCODE_OPENROUTER_MODEL_CATALOG").is_none());
-    assert!(jcode_env::var_os("JCODE_OPENROUTER_MODEL").is_none());
+    assert_eq!(
+        jcode_env::var("JCODE_OPENROUTER_MODEL").as_deref(),
+        Ok("gpt-oss-120b"),
+        "direct profile application must select the profile's own default model"
+    );
     assert!(jcode_env::var_os("JCODE_OPENROUTER_AUTH_HEADER").is_none());
     assert!(jcode_env::var_os("JCODE_OPENROUTER_AUTH_HEADER_NAME").is_none());
     assert!(jcode_env::var_os("JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER").is_none());
@@ -427,6 +434,47 @@ fn auth_profile_env_application_flushes_stale_openrouter_catalog_state() {
             .ok()
             .as_deref(),
         Some("stale-openrouter-only-model")
+    );
+}
+
+#[test]
+fn direct_profile_env_uses_profile_default_model_and_clears_without_profile() {
+    let _lock = crate::storage::lock_test_env();
+    let _guard = EnvGuard::save(&[
+        "JCODE_OPENROUTER_API_BASE",
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_OPENROUTER_ENV_FILE",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+        "JCODE_OPENROUTER_PROVIDER_FEATURES",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+        "JCODE_OPENROUTER_MODEL_CATALOG",
+        "JCODE_OPENROUTER_MODEL",
+        "JCODE_OPENROUTER_STATIC_MODELS",
+        "JCODE_OPENROUTER_AUTH_HEADER",
+        "JCODE_OPENROUTER_AUTH_HEADER_NAME",
+        "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
+        "JCODE_OPENROUTER_PROVIDER",
+        "JCODE_OPENROUTER_NO_FALLBACK",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_HOME",
+    ]);
+    let home = tempfile::tempdir().expect("temporary JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    apply_openai_compatible_profile_env(Some(XIAOMI_MIMO_PROFILE));
+    assert_eq!(
+        jcode_env::var("JCODE_OPENROUTER_MODEL").as_deref(),
+        Ok("mimo-v2.5"),
+        "a direct profile without default_model in config must still select its own default model"
+    );
+
+    apply_openai_compatible_profile_env(None);
+    assert!(
+        jcode_env::var_os("JCODE_OPENROUTER_MODEL").is_none(),
+        "OpenRouter itself must keep using its runtime default instead of a profile model"
     );
 }
 
