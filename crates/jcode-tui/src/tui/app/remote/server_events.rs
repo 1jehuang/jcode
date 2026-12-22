@@ -59,14 +59,22 @@ mod history_dedup_tests;
 #[path = "server_events/hosted_reopen_tests.rs"]
 mod hosted_reopen_tests;
 
-pub(super) fn hosted_viewer(app: &App, remote: &impl RemoteEventState, session: &str) -> bool {
-    app.is_remote
+// A scoped terminal still owns the active turn until dispatch returns. It
+// needs the same session checks as an idle viewer, not the idle checks.
+fn synced_hosted_session<'a>(app: &App, remote: &'a impl RemoteEventState) -> Option<&'a str> {
+    let session = remote.connected_session_id()?;
+    (app.is_remote
         && !app.is_replay
         && !crate::tui::is_ssh_remote()
         && app.is_serverless_session()
+        && !app.remote_session_facts_provisional
         && remote.has_loaded_history()
-        && app.remote_session_id.as_deref() == Some(session)
-        && remote.connected_session_id() == Some(session)
+        && app.remote_session_id.as_deref() == Some(session))
+    .then_some(session)
+}
+
+pub(super) fn hosted_viewer(app: &App, remote: &impl RemoteEventState, session: &str) -> bool {
+    synced_hosted_session(app, remote) == Some(session)
         && !app.is_processing
         && app.current_message_id.is_none()
         && app.remote_turn_fence.active.is_none()
@@ -86,20 +94,19 @@ pub(super) fn take_hosted_refresh(app: &mut App, remote: &RemoteConnection) -> b
     true
 }
 
-fn show_unknown_turn(app: &mut App, session: &str) {
-    // The warning and its code come from the local, account-bound receipt,
-    // never from the text of a notification or a saved chat message.
+fn show_unknown_turn(app: &mut App, session: &str) -> bool {
+    // Read the current local receipt, never a code in an event or saved chat.
     let Some(warning) = crate::serverless_client::unknown_turn_warning(session) else {
-        return;
+        return false;
     };
     app.expire_local_resume_offer();
-    if app
-        .display_messages()
-        .last()
-        .is_none_or(|row| row.content != warning)
-    {
-        app.push_display_message(DisplayMessage::system(warning));
+    const TITLE: &str = "Hosted turn";
+    if !app.display_messages().last().is_some_and(|row| {
+        row.role == "system" && row.title.as_deref() == Some(TITLE) && row.content == warning
+    }) {
+        app.push_display_message(DisplayMessage::system(warning).with_title(TITLE));
     }
+    true
 }
 
 // A daemon admission error can be unscoped while another window owns the
@@ -1177,7 +1184,12 @@ fn handle_server_event_inner(
                     raw_input: app.last_submitted_input.clone(),
                 }
             });
-            if !is_failover_prompt {
+            let unknown_explained = matches!(
+                hosted_stop,
+                Some(crate::network_retry::HostedTurnStop::Unknown)
+            ) && synced_hosted_session(app, remote)
+                .is_some_and(|session| show_unknown_turn(app, session));
+            if !is_failover_prompt && !unknown_explained {
                 app.push_turn_notice(
                     DisplayMessage::error(rejected.map(str::to_owned).unwrap_or_else(|| {
                         App::compact_provider_failure(request_rejection.unwrap_or(&message))
@@ -1203,7 +1215,7 @@ fn handle_server_event_inner(
             remote.reset_call_output_tokens_seen();
             if hosted_stop.is_some() || missing_login {
                 hold_unknown_hosted_send(app, hosted_stop);
-                app.stop_hosted_resend(hosted_stop, &message);
+                app.stop_hosted_resend(hosted_stop, &message, unknown_explained);
                 return false;
             }
             if policy_stop {
