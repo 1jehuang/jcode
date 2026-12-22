@@ -72,6 +72,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// Subcalls in a batch run on the foreground task. Script hosts must capture
+// this observer explicitly. Never propagate the gateway's full task locals.
+pub(crate) type ReceiptReporter = Arc<dyn Fn(&anyhow::Error) + Send + Sync>;
+tokio::task_local! {
+    pub(crate) static FOREGROUND_RECEIPTS: Option<ReceiptReporter>;
+}
+
 #[path = "name_policy.rs"]
 mod name_policy;
 pub(crate) use name_policy::{hosted_tool_scope, tool_name_is_allowed};
@@ -950,6 +957,16 @@ impl Registry {
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };
+        // A compound caller may still be draining siblings when Stop arrives.
+        if let Err(error) = &result
+            && error.is::<remote_exec::UnknownToolOutcome>()
+        {
+            let _ = FOREGROUND_RECEIPTS.try_with(|report| {
+                if let Some(report) = report {
+                    report(error);
+                }
+            });
+        }
         let latency_ms = started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
 
         crate::telemetry::record_tool_execution(resolved_name, &input, result.is_ok(), latency_ms);

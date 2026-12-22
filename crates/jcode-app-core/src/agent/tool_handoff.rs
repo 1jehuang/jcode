@@ -87,20 +87,16 @@ pub(super) fn spawn_tool(
 ) -> Result<tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>> {
     let report = foreground
         .then(jcode_serverless::gateway::LiveTurnProgress::failure_reporter)
-        .flatten();
+        .flatten()
+        .map(|report| Arc::new(report) as crate::tool::ReceiptReporter);
     let session = ctx.session_id.clone();
     let tool_name = name.to_owned();
+    let call = crate::tool::FOREGROUND_RECEIPTS.scope(report, async move {
+        registry.execute(&tool_name, input, ctx).await
+    });
     crate::runtime_activity::spawn_session(
         &session,
-        crate::tool::inline_html::for_call(&session, name, async move {
-            let result = registry.execute(&tool_name, input, ctx).await;
-            if let (Some(report), Err(error)) = (report, &result)
-                && error.is::<crate::tool::remote_exec::UnknownToolOutcome>()
-            {
-                report(error);
-            }
-            result
-        }),
+        crate::tool::inline_html::for_call(&session, name, call),
     )
     .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))
 }
