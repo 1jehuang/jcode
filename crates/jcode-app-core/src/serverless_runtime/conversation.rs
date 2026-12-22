@@ -439,6 +439,12 @@ pub(super) async fn execute(
         });
     }
     let result = agent.continue_turn_after_failover(&lease, None, tx).await;
+    // The gateway may stop polling us at either cleanup await below.
+    if let Err(error) = &result
+        && let Some(report) = jcode_serverless::gateway::LiveTurnProgress::failure_reporter()
+    {
+        report(error);
+    }
     if !pumps.is_empty() {
         pumps.shutdown().await;
         // Interleaves that arrived after the last safe point were not
@@ -475,15 +481,7 @@ pub(super) async fn execute(
         .rev()
         .find(|message| message.role == Role::Assistant && !prior_message_ids.contains(&message.id))
         .map_or_else(String::new, |message| {
-            message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+            crate::message::provider_native::visible_text_parts(&message.content).join("\n")
         });
     Ok(TurnResult {
         usage: None,

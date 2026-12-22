@@ -50,6 +50,9 @@ impl Tool for JsonTool {
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        if input["panic"] == true {
+            panic!("test panic after dispatch");
+        }
         if input["lost"] == true {
             return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
         }
@@ -83,6 +86,139 @@ async fn a_caught_javascript_error_cannot_hide_lost_dispatch() {
         "{error:#}"
     );
     assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn nested_receipt_loss_is_known_before_draining_a_pending_sibling() {
+    use crate::tool::{FOREGROUND_RECEIPTS, batch::BatchTool, remote_exec::UnknownToolOutcome};
+    use tokio::sync::Notify;
+    struct Probe {
+        started: Notify,
+        finish: Notify,
+    }
+    #[async_trait::async_trait]
+    impl Tool for Probe {
+        fn name(&self) -> &str {
+            "probe"
+        }
+        fn description(&self) -> &str {
+            "Hold one call while another loses its receipt"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type":"object"})
+        }
+        async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput> {
+            if input["hold"] == true {
+                self.started.notify_one();
+                self.finish.notified().await;
+                Ok(ToolOutput::new("received"))
+            } else {
+                self.started.notified().await;
+                Err(UnknownToolOutcome::new("lost").into())
+            }
+        }
+    }
+    let registry = registry().await;
+    registry
+        .register(
+            "batch".into(),
+            Arc::new(BatchTool::new(registry.downgrade())),
+        )
+        .await;
+    for (name, input) in [
+        (
+            "batch",
+            json!({"tool_calls":[{"tool":"probe","hold":true},{"tool":"probe"}]}),
+        ),
+        (
+            "codemode",
+            json!({"code":"return await Promise.all([tools.probe({hold:true}), tools.probe({})]);"}),
+        ),
+    ] {
+        let probe = Arc::new(Probe {
+            started: Notify::new(),
+            finish: Notify::new(),
+        });
+        registry.register("probe".into(), probe.clone()).await;
+        let lost = Arc::new(Notify::new());
+        let observed = lost.clone();
+        let mut call = std::pin::pin!(FOREGROUND_RECEIPTS.scope(
+            Some(Arc::new(move |error| {
+                assert!(error.is::<UnknownToolOutcome>());
+                observed.notify_one();
+            })),
+            registry.execute(name, input, ctx("nested-receipts"))
+        ));
+        tokio::select! {
+            _ = lost.notified() => (),
+            _ = &mut call => panic!("{name} abandoned the sibling"),
+            _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("{name} hid the lost receipt"),
+        }
+        probe.finish.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(3), call)
+            .await
+            .unwrap();
+        assert!(result.unwrap_err().is::<UnknownToolOutcome>());
+    }
+}
+
+#[tokio::test]
+async fn compound_caught_host_panic_closes_admission_before_the_next_call() {
+    let registry = registry().await;
+    let counter = Arc::new(JsonTool::default());
+    registry.register("lookup".into(), counter.clone()).await;
+    let error = registry
+        .execute(
+            "codemode",
+            json!({"code": r#"
+                try { await tools.lookup({panic:true}); } catch (_) {}
+                try { await tools.lookup({id:2}); } catch (_) {}
+                return 'done';
+            "#}),
+            ctx("codemode-caught-panic"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.is::<crate::tool::remote_exec::UnknownToolOutcome>());
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn compound_env_waits_share_one_deadline_without_changing_standalone_defaults() -> Result<()>
+{
+    let registry = registry().await;
+    let session = "codemode-env-budget";
+    registry
+        .register("env".into(), Arc::new(crate::tool::env::EnvTool::new()))
+        .await;
+    let start = tokio::time::Instant::now();
+    let report = registry
+        .execute(
+            "codemode",
+            json!({"code": r#"
+                const wait = {action:'wait', name:'missing', intent:'wait for test device'};
+                return [await tools.env({...wait, timeout_seconds:230}),
+                        await tools.env(wait),
+                        await tools.env({...wait, timeout_seconds:3600})];
+            "#}),
+            ctx(session),
+        )
+        .await?;
+    assert!(report.output.contains("Timed out after 230s"), "{report:?}");
+    assert!(
+        (280..290).contains(&start.elapsed().as_secs()),
+        "{report:?}"
+    );
+    assert!(report.output.contains("Timed out after 0s"), "{report:?}");
+    let standalone = registry
+        .execute(
+            "env",
+            json!({"action":"wait", "name":"missing", "intent":"wait for test device"}),
+            ctx(session),
+        )
+        .await?;
+    assert!(standalone.output.contains("Timed out after 600s"));
+    Ok(())
 }
 
 struct ParallelTool {

@@ -361,7 +361,7 @@ async fn resume_under_lease(
                 executor(ctx.clone(), checkpoint.session_id.clone(), request).await
             })).await
         } => result,
-    };
+    }.map_err(|error| active.progress.preserve_failure(error));
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
         m.active_turns = m.active_turns.saturating_sub(1);
@@ -601,13 +601,22 @@ pub(super) async fn handle_live_turn(
             .cancellations,
     );
     let (tenant_key, token) = (ctx.tenant_id().as_key(), cancellation_token(turn_id));
-    let registered = if let Some(previous) = supersede_stale.filter(|id| {
+    let supersede_stale = supersede_stale.filter(|id| {
         migration.expected_revision.is_none()
             && !token.is_empty()
             && *id != token
-            && id.len() == 36
-            && uuid::Uuid::parse_str(id).is_ok()
-    }) {
+            && continuity::uuid(id)
+    });
+    let registered = if let Some(previous) = supersede_stale {
+        if !continuity::can_supersede(ctx, session_id, token) {
+            return errors
+                .plain(
+                    stream,
+                    "409 Conflict",
+                    "session revision changed; reopen to sync the original chat",
+                )
+                .await;
+        }
         cancellations
             .register_superseding(tenant_key, session_id, token, previous)
             .await
@@ -649,6 +658,19 @@ pub(super) async fn handle_live_turn(
         .resume
         .as_deref()
         .map(|receipt| (receipt, body, req.tool_scope()));
+    // Check even if the last turn failed and has no transcript row. Read
+    // before consuming a handoff so a storage error cannot burn its proof.
+    let Ok((previous, recent_attempt_ids)) =
+        continuity::prepare_attempt(ctx, session_id, token, resume.is_some())
+    else {
+        return errors
+            .plain(
+                stream,
+                "409 Conflict",
+                "session revision changed; reopen to sync the original chat",
+            )
+            .await;
+    };
     let Ok(resumed) = lease.admit(token, resume).await else {
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
@@ -673,6 +695,16 @@ pub(super) async fn handle_live_turn(
     let (prepared, submitted) = if resumed.is_none()
         && (continuity::native_id(session_id) || migration.expected_revision.is_some())
     {
+        if supersede_stale.is_some()
+            && previous
+                .as_ref()
+                .is_some_and(continuity::unresolved_attempt)
+        {
+            let marker = jcode_provider_core::recovery::HOSTED_UNKNOWN;
+            return errors.plain(stream, "409 Conflict", &format!(
+                "{marker} The previous turn could not be verified. Reopen the original chat and check the workspace before continuing."
+            )).await;
+        }
         let Ok(mut saved) = load_transcript(ctx, session_id) else {
             return errors
                 .plain(
@@ -687,6 +719,7 @@ pub(super) async fn handle_live_turn(
             session_id,
             token,
             migration.expected_revision.as_deref(),
+            previous,
             &mut saved,
             &mut req,
         ) else {
@@ -700,6 +733,7 @@ pub(super) async fn handle_live_turn(
         };
         (Some(saved), submitted)
     } else {
+        drop(previous);
         (None, original_history)
     };
     let outgoing = Arc::new(StdMutex::new(None));
@@ -777,6 +811,7 @@ pub(super) async fn handle_live_turn(
             && admission.is_some())
         .then(|| uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
+        recent_attempt_ids,
     };
     if native_phone {
         // Never acknowledge a phone prompt before its identity is on disk.
@@ -874,8 +909,9 @@ pub(super) async fn handle_live_turn(
             biased;
             _ = active.signal.wait_for(|cancelled| *cancelled) => {
                 // Do not recover an explicitly stopped turn after a restart.
-                seal_dispatch(ctx, &checkpoint, Outcome::Failed).map_err(|error| ("500 Internal Server Error", error))?;
-                return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
+                let error = active.progress.preserve_failure(anyhow::anyhow!("turn explicitly cancelled"));
+                seal_dispatch(ctx, &checkpoint, Outcome::failure(&error)).map_err(|error| ("500 Internal Server Error", error))?;
+                return Err(("409 Conflict", error));
             }
             result = async {
                 // Waiting for a draining generation is cancellable and not billable.
@@ -894,6 +930,7 @@ pub(super) async fn handle_live_turn(
                 // A returned failure is terminal, not an interrupted process.
                 // Boot recovery must not re-run the original prompt, even when
                 // this client used a non-streaming submission.
+                let result = result.map_err(|error| active.progress.preserve_failure(error));
                 if let Err(error) = &result {
                     seal_dispatch(ctx, &checkpoint, Outcome::failure(error)).map_err(|error| ("500 Internal Server Error", error))?;
                 }
@@ -1222,6 +1259,14 @@ fn missing_worker_login(error: &anyhow::Error) -> bool {
             | "AWS Bedrock"
             | "OpenRouter"
     )
+}
+
+/// A released worker can JSON-escape the stop marker. Only decode the same
+/// envelopes and diagnostic fields that will actually be classified on the wire.
+pub(super) fn escaped_worker_loss(detail: &str) -> bool {
+    detail.contains('\\')
+        && worker_rejection::classify(detail)
+            .is_some_and(|(_, reason)| reason == jcode_provider_core::recovery::HOSTED_UNKNOWN)
 }
 
 fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, anyhow::Error) {

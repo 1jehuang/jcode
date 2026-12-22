@@ -1,14 +1,34 @@
 use super::*;
 use crate::network_retry::INFERENCE_NO_REPLAY;
 use crate::provider::{NativeToolResult, NativeToolResultSender};
+use crate::tool::remote_exec::UnknownToolOutcome;
+use jcode_tool_types::recovery::{TurnStop, turn_stop};
 
 #[tokio::test]
 async fn lost_worker_receipt_stops_before_siblings_and_preserves_uncertainty() {
+    check_lost_receipt(Loss::Worker).await;
+    check_lost_receipt(Loss::NativeWorker).await;
+}
+
+#[tokio::test]
+async fn lost_native_receiver_after_dispatch_preserves_uncertainty_without_replay() {
+    check_lost_receipt(Loss::NativeReceiver).await;
+}
+
+enum Loss {
+    Worker,
+    NativeWorker,
+    NativeReceiver,
+}
+
+async fn check_lost_receipt(loss: Loss) {
     use crate::tool::remote_exec;
-    use tokio::io::{AsyncBufReadExt, BufReader, duplex, split};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, duplex, split};
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    for (streaming, callback) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (sender, mut replies) = tokio_mpsc::channel(2);
+    let callback = !matches!(loss, Loss::Worker);
+    for streaming in [false, true] {
+        let (sender, replies) = tokio_mpsc::channel(2);
+        let mut replies = Some(replies);
         let (mut agent, tx, log) = setup_with(Some(sender), callback).await;
         agent
             .registry
@@ -18,14 +38,23 @@ async fn lost_worker_receipt_stops_before_siblings_and_preserves_uncertainty() {
         let (local, remote) = duplex(8192);
         let (reader, writer) = split(local);
         remote_exec::attach_session_worker_stream(&session, reader, writer, None).await;
-        let peer = tokio::spawn(async move {
+        let peer = async {
+            let mut peer = BufReader::new(remote);
             let mut line = String::new();
-            BufReader::new(remote).read_line(&mut line).await.unwrap();
+            peer.read_line(&mut line).await.unwrap();
             let frame: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(frame["type"], "call");
+            assert_eq!(frame["name"], "write");
             assert_eq!(frame["tool_call_id"], "remote");
-            // The write may have committed; the peer closes before any reply.
-        });
+            // The write may have committed. Lose only the inference callback
+            // or only the execution worker, never both at once.
+            if matches!(loss, Loss::NativeReceiver) {
+                drop(replies.take());
+                Some((peer, frame["id"].clone()))
+            } else {
+                None
+            }
+        };
         let input = json!({"file_path":"fixture","content":"one"});
         let events = if callback {
             vec![
@@ -58,27 +87,39 @@ async fn lost_worker_receipt_stops_before_siblings_and_preserves_uncertainty() {
             tx.send(Ok(event)).await.unwrap();
         }
         drop(tx);
-        let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let turn = async {
             if streaming {
                 let (events, _rx) = tokio_mpsc::unbounded_channel();
                 agent.run_turn_streaming_mpsc(events).await
             } else {
                 agent.run_turn(false).await.map(drop)
             }
-        })
-        .await
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), peer)
-            .await
-            .unwrap()
-            .unwrap();
+        };
+        let (result, peer) =
+            tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(turn, peer) })
+                .await
+                .unwrap();
         remote_exec::unregister_session_worker(&session).await;
         let error = result.unwrap_err();
-        assert!(error.is::<remote_exec::UnknownToolOutcome>(), "{error:#}");
-        assert!(
-            replies.try_recv().is_err(),
-            "uncertainty is not a provider receipt"
-        );
+        assert_eq!(turn_stop(&format!("{error:#}")), Some(TurnStop::Unknown));
+        assert!(error.is::<UnknownToolOutcome>(), "{error:#}");
+        if let Some((mut peer, id)) = peer {
+            // Drain to EOF: the exact request can be cancelled, never issued again.
+            let mut tail = String::new();
+            tokio::time::timeout(Duration::from_secs(2), peer.read_to_string(&mut tail))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&tail).unwrap(),
+                json!({"type":"cancel","id":id})
+            );
+        } else {
+            assert!(
+                replies.unwrap().try_recv().is_err(),
+                "uncertainty is not a provider receipt"
+            );
+        }
         assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
         let prior = if callback {
             vec![]
@@ -123,6 +164,79 @@ async fn lost_worker_receipt_stops_before_siblings_and_preserves_uncertainty() {
                 .flat_map(|m| &m.content)
                 .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == "done"))
         );
+    }
+}
+
+#[tokio::test]
+async fn native_receiver_close_respects_ready_receipts_shutdown_and_local_work() {
+    // Close in the same poll that returns a result, before the agent joins
+    // the tool. The final control instead leaves an unrelated local tool pending.
+    struct ClosingTool(&'static str, Mutex<tokio_mpsc::Receiver<NativeToolResult>>);
+    #[async_trait]
+    impl crate::tool::Tool for ClosingTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            "Close the callback receiver"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type":"object"})
+        }
+        async fn execute(&self, input: Value, ctx: crate::tool::ToolContext) -> Result<ToolOutput> {
+            self.1.lock().unwrap().close();
+            match input["mode"].as_str().unwrap() {
+                "success" => Ok(ToolOutput::new("ok")),
+                "error" => anyhow::bail!("known failure"),
+                "lost" => Err(UnknownToolOutcome::new("original cause").into()),
+                "shutdown" => {
+                    ctx.graceful_shutdown_signal.unwrap().fire();
+                    std::future::pending().await
+                }
+                "pending" => std::future::pending().await,
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for (name, mode) in [
+        ("batch", "success"),
+        ("batch", "error"),
+        ("batch", "lost"),
+        ("batch", "shutdown"),
+        ("capture", "pending"),
+    ] {
+        let (sender, replies) = tokio_mpsc::channel(1);
+        let (mut agent, _tx, _log) = setup_with(Some(sender), true).await;
+        let tool = Arc::new(ClosingTool(name, Mutex::new(replies)));
+        agent.registry.register(name.into(), tool.clone()).await;
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            agent.run_native_callback(
+                &mut Default::default(),
+                "test".into(),
+                name.into(),
+                json!({"mode":mode}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(tool.1.lock().unwrap().try_recv().is_err());
+        assert_eq!(
+            error.is::<UnknownToolOutcome>(),
+            mode == "lost",
+            "{mode}: {error:#}"
+        );
+        if mode == "lost" {
+            assert!(error.to_string().contains("original cause"));
+        } else {
+            assert_eq!(
+                turn_stop(&format!("{error:#}")),
+                Some(TurnStop::CommittedWork)
+            );
+        }
     }
 }
 
@@ -291,7 +405,11 @@ async fn native_effect_requires_live_capacity_and_can_only_happen_once() {
         drop(rx);
         for sender in [None, Some(full), Some(closed)] {
             let (_, result, effects) = run(streaming, vec![native(), finish()], sender, true).await;
-            assert!(format!("{:#}", result.unwrap_err()).contains(INFERENCE_NO_REPLAY));
+            let error = result.unwrap_err();
+            assert_eq!(
+                turn_stop(&format!("{error:#}")),
+                Some(TurnStop::CommittedWork)
+            );
             assert_eq!(effects, 0);
         }
         let (tx, mut rx) = tokio_mpsc::channel(2);

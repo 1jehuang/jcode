@@ -904,6 +904,52 @@ fn parse_background_task_notification_markdown_extracts_fields() -> Result<()> {
 }
 
 #[test]
+fn streamed_claude_thinking_keeps_unsigned_and_incomplete_blocks_history_only() {
+    let mut reasoning = StreamedReasoning::new("Claude", true);
+    let mut items = provider_native::ProviderNativeItems::default();
+    reasoning.push_text("unsigned");
+    reasoning.end_block(0, &mut items);
+    items.push(
+        0,
+        "anthropic".into(),
+        serde_json::json!({"type":"server_tool_use"}),
+    );
+    reasoning.push_text("signed");
+    reasoning.push_signature("complete");
+    reasoning.end_block(0, &mut items);
+    reasoning.push_text("partial");
+    reasoning.push_signature("incomplete");
+    let mut blocks = items.interleave("");
+    reasoning.append_remaining(&mut blocks);
+    assert!(matches!(blocks.as_slice(), [
+        ContentBlock::ReasoningTrace { text: first },
+        ContentBlock::ProviderNative { .. },
+        ContentBlock::AnthropicThinking { thinking, signature },
+        ContentBlock::ReasoningTrace { text: last },
+    ] if first == "unsigned" && thinking == "signed" && signature == "complete" && last == "partial"));
+    assert_eq!(reasoning.text(), "unsignedsignedpartial");
+}
+
+#[test]
+fn streamed_thinking_leaves_other_routes_and_replay_opt_out_unchanged() {
+    for (provider, replay) in [("Claude", false), ("openai", true), ("openrouter", true)] {
+        let mut reasoning = StreamedReasoning::new(provider, replay);
+        let mut items = provider_native::ProviderNativeItems::default();
+        for text in ["first", "second"] {
+            reasoning.push_text(text);
+            reasoning.push_signature("ignored");
+            reasoning.end_block(0, &mut items);
+        }
+        assert!(items.is_empty());
+        let mut actual = Vec::new();
+        reasoning.append_remaining(&mut actual);
+        let mut expected = Vec::new();
+        push_reasoning_blocks(&mut expected, provider, "firstsecond", None, replay);
+        assert_eq!(actual, expected, "{provider}");
+    }
+}
+
+#[test]
 fn push_reasoning_blocks_always_captures_history() {
     // seal/claude-api (replay disabled) must still persist a history trace.
     let mut blocks = Vec::new();

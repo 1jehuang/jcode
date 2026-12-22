@@ -214,6 +214,7 @@ pub(super) async fn submit(
         turn_id: &turn_id,
         request,
         native,
+        revision_supported,
         progress_mode,
         cancel,
         vault_sync: Default::default(),
@@ -285,6 +286,7 @@ struct Submission<'a> {
     turn_id: &'a str,
     request: TurnRequest,
     native: Option<&'a NativeTurn<'a>>,
+    revision_supported: bool,
     progress_mode: conversation::ProgressMode,
     cancel: cancellation::Registration,
     vault_sync: std::sync::OnceLock<()>,
@@ -526,8 +528,11 @@ impl Submission<'_> {
                 .is_none_or(|native| native.execution.generation() == native.generation),
             "execution workspace changed before turn submission"
         );
+        let _pending_body;
         if let Some(input) = initial.and_then(|native| native.local_input) {
-            post = input.submit(post, self.turn_id)?;
+            (post, _pending_body) = input.submit(post, self.turn_id, &self.request)?;
+        } else {
+            post = post.json(&self.request);
         }
         // Interleaves must outlive the POST headers, including the SSE body.
         let response = self.receive(&client, post, &url, resume.is_some());
@@ -554,7 +559,7 @@ impl Submission<'_> {
         // A receipt is issued only after a completed tool round. Its work
         // predates this leg's progress frames and must not be replayed.
         let mut observed = resumed;
-        let send = post.json(&self.request).send();
+        let send = post.send();
         tokio::pin!(send);
         // Streaming gateways send headers before executing the turn. Don't
         // open a competing connection just to abandon it as headers arrive.
@@ -579,9 +584,7 @@ impl Submission<'_> {
         }
         .map_err(|error| {
             if !observed && (error.is_connect() || error.is_builder()) {
-                if let Some(input) = local {
-                    input.rejected(self.turn_id, false);
-                }
+                // The pending body guard handles a pre-delivery failure.
                 anyhow::Error::new(error).context(format!("failed to connect to {url}"))
             } else {
                 anyhow::Error::new(error)

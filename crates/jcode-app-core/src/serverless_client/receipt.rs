@@ -8,6 +8,7 @@ use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
 use anyhow::{Context, Result, ensure};
 use jcode_provider_core::recovery::{CANCELLED, HOSTED_UNKNOWN};
+use jcode_tool_types::UnknownToolOutcome;
 use reqwest::StatusCode;
 use std::time::Duration;
 
@@ -66,11 +67,28 @@ async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) ->
     };
     turn.check_cancelled()?;
     let response = request
-        .header(GRANT_HEADER, grant)
+        .header(GRANT_HEADER, &grant)
         .timeout(REQUEST_TIMEOUT)
         .send()
-        .await?
-        .error_for_status()?;
+        .await?;
+    // The exact result endpoint deliberately has no failure payload. Only a
+    // tracked desktop on a capable gateway can verify one via continuity.
+    if response.status() == StatusCode::NOT_FOUND
+        && turn.revision_supported
+        && let Some(input) = turn.native.and_then(|n| n.local_input)
+        && input
+            .confirm_tool_loss(
+                turn.gateway_url,
+                &grant,
+                turn.turn_id,
+                &turn.request.provider,
+            )
+            .await
+            .is_ok()
+    {
+        return Err(UnknownToolOutcome::new("Missing hosted tool receipt").into());
+    }
+    let response = response.error_for_status()?;
     let status = response.status();
     ensure!(
         matches!(status, StatusCode::OK | StatusCode::ACCEPTED),
@@ -150,6 +168,9 @@ async fn wait_if_offline(progress: Option<&ProgressSender>) -> bool {
 }
 
 fn lookup_error(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<UnknownToolOutcome>() {
+        return anyhow::anyhow!(super::UNKNOWN_TOOL_OUTCOME);
+    }
     // The full error chain is shown by older clients. Do not attach a reqwest
     // cause containing the private session/turn URL, or echo a malformed body.
     let reason = match error.downcast_ref::<reqwest::Error>() {

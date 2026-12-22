@@ -416,6 +416,19 @@ struct SwarmTarget {
     name: String,
 }
 
+impl SessionEnvs {
+    // A pinned slot is not permission to use a warm native sandbox once
+    // the parent has lost authorization. Never follow its mutable selection.
+    fn swarm_slot(&self, parent: &str, name: &str) -> Option<&EnvSlot> {
+        if name == sandbox::SLOT && !sandbox::managed(parent) {
+            self.sandbox_turn.upgrade()?;
+        }
+        self.envs
+            .get(name)
+            .filter(|slot| slot.config.command.is_empty() && slot.online())
+    }
+}
+
 static SWARM_TARGETS: std::sync::LazyLock<StdMutex<HashMap<String, Arc<SwarmTarget>>>> =
     std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
 
@@ -452,13 +465,7 @@ pub(crate) fn bind_swarm_child(
         .get(parent)
         .and_then(|entry| {
             let name = entry.active.as_ref()?;
-            if name == sandbox::SLOT
-                && !sandbox::managed(parent)
-                && entry.sandbox_turn.upgrade().is_none()
-            {
-                return None;
-            }
-            entry.envs.get(name)?.online().then_some(name)
+            entry.swarm_slot(parent, name).map(|_| name)
         })
         .context(
             if sandbox::managed(parent)
@@ -502,20 +509,14 @@ fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
 }
 
 fn swarm_worker(target: &SwarmTarget) -> Option<(Arc<Client>, Option<PathBuf>)> {
-    // A binding pins the slot, not permission to use a warm native channel
-    // after its turn has ended or a client has lost authorization.
-    if target.name == sandbox::SLOT {
-        return sandbox::client(&target.parent);
-    }
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    let slot = envs.get(&target.parent)?.envs.get(&target.name)?;
-    if !slot.online() {
-        return None;
-    }
+    let slot = envs
+        .get(&target.parent)?
+        .swarm_slot(&target.parent, &target.name)?;
     Some((slot.client.clone()?, slot.config.working_dir.clone()))
 }
 
-async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+async fn swarm_client(child: &str) -> Result<(Arc<SwarmTarget>, Arc<Client>, Option<PathBuf>)> {
     let target = swarm_target(child)?;
     let deadline = tokio::time::Instant::now() + REQUIRED_WORKER_RECONNECT_WAIT;
     loop {
@@ -526,8 +527,8 @@ async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
             Arc::ptr_eq(&target, &swarm_target(child)?),
             "swarm child binding changed"
         );
-        if let Some(worker) = worker {
-            return Ok(worker);
+        if let Some((client, cwd)) = worker {
+            return Ok((target, client, cwd));
         }
         anyhow::ensure!(
             target.name != sandbox::SLOT,
@@ -656,16 +657,24 @@ pub(crate) use speech::register_speech;
 /// Never follow the active workspace, a swarm alias or a command worker.
 fn submitting_worker(session_id: &str, client_env: &str) -> Result<Option<Arc<Client>>> {
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut matching = envs
-        .get(session_id)
-        .into_iter()
-        .flat_map(|entry| entry.envs.values())
-        .filter(|slot| slot.online() && slot.config.command.is_empty())
-        .filter_map(|slot| slot.client.as_ref())
-        .filter(|client| client.client_env.as_deref() == Some(client_env));
-    let client = matching.next().cloned();
+    Ok(submitting_slot(envs.get(session_id), client_env)?.map(|(_, client)| client.clone()))
+}
+
+fn submitting_slot<'a>(
+    entry: Option<&'a SessionEnvs>,
+    client_env: &str,
+) -> Result<Option<(&'a str, &'a Arc<Client>)>> {
+    let Some(entry) = entry else { return Ok(None) };
+    let mut matching = entry.envs.iter().filter_map(|(name, slot)| {
+        let client = slot.client.as_ref()?;
+        (slot.config.command.is_empty()
+            && client.client_env.as_deref() == Some(client_env)
+            && client.online())
+        .then_some((name.as_str(), client))
+    });
+    let worker = matching.next();
     anyhow::ensure!(matching.next().is_none(), "ambiguous submitting worker");
-    Ok(client)
+    Ok(worker)
 }
 
 const GLOBAL_POOL_KEY: &str = "__default__";
@@ -740,7 +749,8 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         return sandbox::client(session_id).context(sandbox::NO_ENV);
     }
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
-        return swarm_client(session_id).await;
+        let (_, client, cwd) = swarm_client(session_id).await?;
+        return Ok((client, cwd));
     }
     match client_for_once(session_id).await {
         Err(error) if worker_required(session_id) => {
@@ -887,6 +897,8 @@ async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<tran
     };
     let (client, mut request) = if dispatch::native(&ctx.session_id) {
         dispatch::submit_native(&ctx.session_id, call).await?
+    } else if ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
+        dispatch::submit_swarm(&ctx.session_id, call).await?
     } else {
         let (client, configured_dir) = if sandbox::managed(&ctx.session_id) {
             anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");

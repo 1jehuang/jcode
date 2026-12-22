@@ -120,7 +120,11 @@ async fn native_mock(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
+        let mut affinities = std::collections::HashMap::new();
         for (expected, status, body) in steps {
+            let (expected, affinity) = expected
+                .split_once("|affinity|")
+                .map_or((expected, None), |(header, id)| (header, Some(id)));
             let (expected, expected_effort) = expected
                 .split_once("|effort|")
                 .map_or((expected, None), |(header, effort)| (header, Some(effort)));
@@ -158,6 +162,19 @@ async fn native_mock(
                             headers.contains(expected),
                             "unexpected request route or credential"
                         );
+                        if let Some(id) = affinity {
+                            let body: serde_json::Value =
+                                serde_json::from_slice(&request[end + 4..end + 4 + length])
+                                    .unwrap();
+                            let key = body["prompt_cache_key"].as_str().expect("cache affinity");
+                            assert!(!key.is_empty() && key.len() <= 64);
+                            assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+                            assert!(headers.lines().any(|l| l == format!("session-id: {key}")));
+                            for (scope, prior) in &affinities {
+                                assert_eq!(scope == &id, prior == key);
+                            }
+                            affinities.insert(id, key.to_owned());
+                        }
                         if let Some(expected_model) = expected_model {
                             let body: serde_json::Value =
                                 serde_json::from_slice(&request[end + 4..end + 4 + length])
@@ -291,6 +308,7 @@ async fn native_mock(
             vault_sync: Default::default(),
             vault_routes: Default::default(),
             exact_route: std::sync::Mutex::new(None),
+            cache_key: Default::default(),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
@@ -353,6 +371,78 @@ pub(super) fn responses_sse(text: &str) -> String {
         serde_json::json!({"type":"response.output_text.delta","delta":text}),
         serde_json::json!({"type":"response.completed","response":{"id":"response-test","usage":{"input_tokens":3,"output_tokens":2}}}),
     )
+}
+
+#[tokio::test]
+async fn opus_56_oauth_continuation_preserves_each_signed_block_at_its_prefix() -> Result<()> {
+    use crate::message::{ContentBlock, Role};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let response = concat!(
+        "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"summary\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"1\"}}\n\n",
+        "event: content_block_stop\ndata: {\"index\":0}\n\n",
+        "event: content_block_delta\ndata: {\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"préfix\"}}\n\n",
+        "event: content_block_start\ndata: {\"index\":2,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig2\"}}\n\n",
+        "event: content_block_stop\ndata: {\"index\":2}\n\n",
+        "event: content_block_delta\ndata: {\"index\":3,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\n",
+        "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "event: message_stop\ndata: {}\n\n"
+    );
+    for streaming in [true, false] {
+        let (provider, server) = byok_mock(vec![
+            ("get /v1/vault/routing ", 200, routing_response()),
+            (
+                "x-jcode-provider: anthropic\r\n",
+                200,
+                credential("sk-ant-oat-test"),
+            ),
+            (
+                "authorization: bearer sk-ant-oat-test|model|claude-opus-5-6",
+                200,
+                response.into(),
+            ),
+        ])
+        .await;
+        provider.set_model("claude-oauth@a:claude-opus-5-6")?;
+        let mut agent = Agent::new(Arc::new(provider), crate::tool::Registry::empty());
+        if streaming {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            agent
+                .run_once_streaming_mpsc("first", vec![], None, tx)
+                .await?;
+        } else {
+            assert_eq!(agent.run_once_capture("first").await?, "préfixanswer");
+        }
+        server.await?;
+        assert_eq!(agent.last_assistant_text().as_deref(), Some("préfixanswer"));
+        let history = agent.gateway_continuation_history().await;
+        let reply = history
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Assistant)
+            .unwrap();
+        let signed = |text: &str, sig: &str| ContentBlock::AnthropicThinking {
+            thinking: text.into(),
+            signature: sig.into(),
+        };
+        let text = |s: &str| ContentBlock::Text {
+            text: s.into(),
+            cache_control: None,
+        };
+        assert_eq!(
+            reply.content.as_slice(),
+            [
+                signed("summary", "sig1"),
+                text("préfix"),
+                signed("", "sig2"),
+                text("answer")
+            ]
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -509,6 +599,50 @@ async fn byok_openai_legacy_jwt_infers_account_and_opaque_snapshot_fails_closed(
     assert!(error.to_string().contains("routing metadata"));
     assert!(!error.to_string().contains("opaque-ambiguous-token"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn hosted_cache_affinity_is_stable_across_rounds_but_private_to_the_session() -> Result<()> {
+    use futures::TryStreamExt;
+    let mut steps = Vec::new();
+    for expected in [
+        "post /v1/responses |affinity|parent",
+        "post /v1/responses |affinity|parent",
+        "post /v1/responses |affinity|child",
+        "post /v1/responses |affinity|parent",
+        "post /v1/responses |affinity|other-tenant",
+    ] {
+        steps.extend([
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (expected, 200, responses_sse("ok")),
+        ]);
+    }
+    let (provider, server) = openai_mock(steps).await;
+    provider.set_model("openai-oauth@a:gpt-6.3-astra")?;
+    let scope = |tenant, session| TenantId::remote(tenant).unwrap().session_key(session);
+    provider.set_session_id(&scope("tenant-a", "chat"));
+    let child = provider.fork();
+    async fn run(p: &dyn Provider) -> Result<()> {
+        p.complete(&[], &[], "", None)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok(())
+    }
+    run(&provider).await?;
+    run(child.as_ref()).await?;
+    child.set_session_id(&scope("tenant-a", "other"));
+    run(child.as_ref()).await?;
+    run(&provider).await?;
+    provider.set_session_id(&scope("tenant-b", "chat"));
+    run(&provider).await?;
+    server.await?;
+    Ok(())
 }
 
 #[tokio::test]

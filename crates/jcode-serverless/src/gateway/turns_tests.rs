@@ -63,6 +63,44 @@ async fn boot_honors_stop_for_the_original_turn_before_admission() {
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
 }
 
+#[tokio::test]
+async fn recovery_stop_during_cleanup_cannot_erase_a_lost_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = context(root.path());
+    let mut cp = checkpoint();
+    cp.session_id = "session_recovery".into();
+    let id = uuid::Uuid::new_v4().to_string();
+    cp.pending_turn_id = Some(id.clone());
+    store_checkpoint(&ctx, &cp)?;
+    let metrics = recovery_metrics(root.path());
+    let registry = metrics.lock().unwrap().cancellations.clone();
+    let executor: TurnExecutor = Arc::new(move |ctx, session, _| {
+        let (registry, id) = (registry.clone(), id.clone());
+        Box::pin(async move {
+            LiveTurnProgress::failure_reporter().unwrap()(&anyhow::anyhow!(
+                "hosted turn outcome unknown: lost reply"
+            ));
+            registry.cancel(ctx.tenant_id().as_key(), &session, &id)?;
+            std::future::pending().await
+        })
+    });
+    let error = tokio::time::timeout(
+        Duration::from_secs(3),
+        resume_checkpoint(ctx.clone(), cp, &executor, None, &metrics),
+    )
+    .await?
+    .unwrap_err();
+    assert_eq!(Outcome::failure(&error), Outcome::UnknownOutcome);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    let saved: serde_json::Value = serde_json::from_slice(
+        &ctx.store()
+            .read_scoped("sessions/session_recovery.checkpoint.json")?,
+    )?;
+    assert_eq!(saved["continuity"]["outcome"], "unknown_outcome");
+    assert_eq!(metrics.lock().unwrap().active_turns, 0);
+    Ok(())
+}
+
 fn checkpoint() -> TurnCheckpoint {
     TurnCheckpoint {
         context: None,
@@ -75,6 +113,7 @@ fn checkpoint() -> TurnCheckpoint {
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         continuity: None,
         updated_at_unix_s: 1,
+        recent_attempt_ids: vec![],
     }
 }
 

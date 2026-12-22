@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::provider_native::visible_text_parts;
 
 fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -> Option<String> {
     messages
@@ -7,16 +8,7 @@ fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -
         .rev()
         .filter(|message| message.role == Role::Assistant)
         .find_map(|message| {
-            let text = message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    // Never include tool activity, private reasoning, or results.
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let text = visible_text_parts(&message.content).join("\n\n");
             jcode_swarm_core::normalize_completion_report(Some(text))
         })
 }
@@ -164,19 +156,7 @@ impl Agent {
             .iter()
             .rev()
             .find(|msg| msg.role == Role::Assistant)
-            .map(|msg| {
-                msg.content
-                    .iter()
-                    .filter_map(|c| {
-                        if let ContentBlock::Text { text, .. } = c {
-                            Some(text.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(|msg| visible_text_parts(&msg.content).join("\n"))
     }
 
     /// Latest non-empty assistant text added at or after `start_index`.
@@ -191,15 +171,7 @@ impl Agent {
                     return None;
                 }
 
-                let text = message
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
+                let text = visible_text_parts(&message.content).join("\n\n");
                 let text = text.trim();
                 (!text.is_empty()).then(|| text.to_string())
             })
@@ -221,13 +193,9 @@ impl Agent {
             .rev()
             .filter(|message| message.role == Role::Assistant)
             .find_map(|message| {
-                let text = message
-                    .content
+                let text = visible_text_parts(&message.content)
                     .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. } => Some(text.trim()),
-                        _ => None,
-                    })
+                    .map(|text| text.trim())
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n\n");

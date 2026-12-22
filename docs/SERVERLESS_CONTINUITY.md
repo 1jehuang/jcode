@@ -72,6 +72,14 @@ result must not trigger an automatic copy, a different computer or a retry.
    tool history the desktop never saw. Do not bypass this check by replacing
    the stored transcript.
 
+The gateway also keeps the last 64 submitted turn UUIDs in each native or
+direct Cloud chat checkpoint, including failed and interrupted attempts. It
+rejects a repeated submission before dispatch, even if a newer turn succeeded.
+These IDs are not replies or permission to resume. Only a verified one-use
+handoff can continue an admitted turn across a planned rollout. Older gateways
+may have retained only the last attempt. Never infer from the absence of a
+record that a request is safe to replay.
+
 ## Reproduce the disconnect on Linux
 
 Use matching native and mobile sources, the backend Worker test dependencies,

@@ -11,6 +11,117 @@ fn compatible(endpoint: &str, status: &str, body: &str) -> String {
 const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
 const NVIDIA: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
 const LEGACY_BEDROCK: &str = "Bedrock request failed. Check AWS credentials, region, model access, and IAM permissions. Original error: DispatchFailure(DispatchFailure { source: ConnectorError { kind: Other(None), source: CredentialsNotLoaded(CredentialsNotLoaded { source: private-profile-429 }), connection: Unknown } })";
+const COPILOT_INTEGRATOR: &str = r#"Copilot API error (HTTP 400 Bad Request): {"error":{"message":"The requested model is not available for integrator \"vscode-chat\". Verify the correct Copilot-Integration-Id header is being sent.","code":"model_not_available_for_integrator","param":"model","type":"invalid_request_error"}}"#;
+const COPILOT_EXCHANGE: &str = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Details: GitHub Copilot: Copilot token exchange failed (HTTP 401 Unauthorized): { Use `/usage` to check limits and `/login <provider>` to re-authenticate.";
+const MULTIMODAL_DISABLED: &str = "Received multimodal data but multimodal processing is not enabled. Use --enable-multimodal flag to enable multimodal processing.";
+
+#[tokio::test]
+async fn legacy_copilot_integrator_rejection_is_a_model_choice_conflict() {
+    assert_worker_rejection(COPILOT_INTEGRATOR, "409 Conflict", "/refresh-model-list").await;
+    let private = COPILOT_INTEGRATOR.replace("vscode-chat", "private-429");
+    assert_worker_failure(&private, "409 Conflict", "/refresh-model-list", true).await;
+}
+
+#[tokio::test]
+async fn legacy_copilot_exchange_rejection_identifies_the_login() {
+    for committed in [false, true] {
+        assert_worker_failure(
+            COPILOT_EXCHANGE,
+            "409 Conflict",
+            "/login copilot",
+            committed,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn legacy_multimodal_rejection_after_work_preserves_the_receipt() {
+    assert_worker_failure(MULTIMODAL_DISABLED, "409 Conflict", "text-only", true).await;
+    assert_worker_rejection(MULTIMODAL_DISABLED, "400 Bad Request", "text-only").await;
+    let body = serde_json::json!({"error":{"message":MULTIMODAL_DISABLED,"id":"private-id"}});
+    let wrapped = compatible(NVIDIA, "400 Bad Request", &body.to_string());
+    assert_worker_failure(&wrapped, "409 Conflict", "text-only", true).await;
+    let shown = client_error_body(&format!("{HOSTED_NO_REPLAY} {MULTIMODAL_DISABLED}"));
+    assert_eq!(shown.matches(HOSTED_NO_REPLAY).count(), 1);
+    assert!(shown.contains("text-only") && !shown.contains("--enable-multimodal"));
+    let repeated = format!("{HOSTED_NO_REPLAY} {HOSTED_NO_REPLAY} {MULTIMODAL_DISABLED}");
+    assert_eq!(client_error_body(&repeated), shown);
+}
+
+#[test]
+fn legacy_worker_rejections_require_the_actual_code_or_complete_single_note() {
+    let code = "model_not_available_for_integrator";
+    for raw in [
+        format!("provider response: {COPILOT_INTEGRATOR}"),
+        format!("{COPILOT_INTEGRATOR} {{}}"),
+        COPILOT_INTEGRATOR.replace("400 Bad Request", "503 Service Unavailable"),
+        COPILOT_INTEGRATOR.replace("Copilot API", "Other API"),
+        COPILOT_INTEGRATOR.replace("\"code\"", "\"message_code\""),
+        COPILOT_INTEGRATOR
+            .replace(code, "unrelated")
+            .replace("vscode-chat", code),
+        format!("provider response: {COPILOT_EXCHANGE}"),
+        COPILOT_EXCHANGE.replace("401 Unauthorized", "503 Service Unavailable"),
+        COPILOT_EXCHANGE.replace("Details: GitHub", "Details: OpenAI: expired; GitHub"),
+        COPILOT_EXCHANGE.replace("{ Use", "{; Anthropic: not configured Use"),
+        COPILOT_EXCHANGE.replace("Details: GitHub Copilot:", "Details: OpenAI:"),
+        format!("provider response: {MULTIMODAL_DISABLED}"),
+        format!("{MULTIMODAL_DISABLED} extra"),
+    ] {
+        assert!(worker_rejection::classify(&raw).is_none(), "{raw}");
+        let (status, error) = execution_failure(anyhow::Error::msg(raw), false);
+        assert_eq!(status, "502 Bad Gateway");
+        let body = client_error_body(&format!("{error:#}"));
+        assert!(
+            !body.contains("/refresh-model-list")
+                && !body.contains("/login copilot")
+                && !body.contains("text-only"),
+            "{body}"
+        );
+    }
+    for (status, message) in [
+        ("503 Service Unavailable", MULTIMODAL_DISABLED.to_owned()),
+        ("400 Bad Request", format!("quoted: {MULTIMODAL_DISABLED}")),
+        ("400 Bad Request", COPILOT_INTEGRATOR.to_owned()),
+    ] {
+        let body = serde_json::json!({"error":{"message":message,"code":code}});
+        assert!(
+            worker_rejection::classify(&compatible(NVIDIA, status, &body.to_string())).is_none()
+        );
+    }
+}
+
+#[test]
+fn legacy_worker_rejections_do_not_supersede_unknown_or_cancelled_dispatch() {
+    for committed in [false, true] {
+        for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
+            for detail in [COPILOT_INTEGRATOR, COPILOT_EXCHANGE, MULTIMODAL_DISABLED] {
+                for raw in [
+                    format!("{} {detail}", stop.marker()),
+                    format!("{detail} {}", stop.marker()),
+                ] {
+                    assert_eq!(
+                        Outcome::failure(&anyhow::Error::msg(raw.clone()))
+                            == Outcome::UnknownOutcome,
+                        stop == TurnStop::Unknown,
+                    );
+                    let (status, error) = execution_failure(anyhow::Error::msg(raw), committed);
+                    assert_eq!(status, "502 Bad Gateway");
+                    let shown = client_error_body(&format!("{error:#}"));
+                    assert_eq!(turn_stop(&shown), Some(stop));
+                    assert!(
+                        !shown.contains("/model")
+                            && !shown.contains("/login")
+                            && !shown.contains("Copilot-Integration-Id")
+                            && !shown.contains("--enable-multimodal"),
+                        "{shown}"
+                    );
+                }
+            }
+        }
+    }
+}
 
 #[tokio::test]
 async fn bedrock_worker_and_cached_claude_logins_are_single_safe_conflicts() {
@@ -221,6 +332,30 @@ async fn assert_worker_failure(failure: &str, status: &str, action: &str, commit
                 "{text}"
             );
             assert!(!text.contains("429") && !text.contains("502"), "{text}");
+            if matches!(
+                action,
+                "/refresh-model-list" | "/login copilot" | "text-only"
+            ) {
+                assert!(text.contains("/model"), "{text}");
+                assert_eq!(
+                    text.contains("Check the conversation and workspace"),
+                    committed
+                );
+                assert!(
+                    !jcode_provider_core::classify_failover_error_message(text).should_failover()
+                );
+                assert!(!jcode_provider_core::transport::is_transient_provider_error(text));
+                for raw in [
+                    "Copilot-Integration-Id",
+                    "model_not_available",
+                    "--enable-multimodal",
+                    "401 Unauthorized",
+                    "No tokens/providers",
+                    "/usage",
+                ] {
+                    assert!(!text.contains(raw), "{text}");
+                }
+            }
             if action == "safety screening" {
                 assert!(!text.contains("/model"));
                 assert!(
@@ -376,12 +511,24 @@ fn explicit_stop_beats_escaped_rejection_and_any_billing_hint() {
             let body = format!(
                 r#"{{"error":{{"code":402,"message":"Prompt tokens limit exceeded: 9200 > 8317. private-text","cause":"{marker} 429"}}}}"#
             );
-            let raw = compatible(OPENROUTER, "402 Payment Required", &body);
-            let (status, err) = execution_failure(anyhow::Error::msg(raw), committed);
-            let shown = client_error_body(&format!("{err:#}"));
-            assert_eq!(turn_stop(&shown), Some(expected), "{shown}");
-            assert!(!shown.contains("private-") && !shown.contains("9200"));
-            assert!(!status.starts_with("429"));
+            for raw in [
+                compatible(OPENROUTER, "402 Payment Required", &body),
+                COPILOT_INTEGRATOR.replace("vscode-chat", &format!("private-id {marker} 429")),
+            ] {
+                assert_eq!(
+                    Outcome::failure(&anyhow::Error::msg(raw.clone())) == Outcome::UnknownOutcome,
+                    expected == TurnStop::Unknown,
+                );
+                let (status, err) = execution_failure(anyhow::Error::msg(raw), committed);
+                let shown = client_error_body(&format!("{err:#}"));
+                assert_eq!(turn_stop(&shown), Some(expected), "{shown}");
+                assert!(
+                    !shown.contains("private-")
+                        && !shown.contains("9200")
+                        && !shown.contains("/model")
+                );
+                assert!(!status.starts_with("429"));
+            }
         }
     }
 }

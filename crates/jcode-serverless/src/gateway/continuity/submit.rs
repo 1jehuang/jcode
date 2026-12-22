@@ -52,12 +52,16 @@ pub(in crate::gateway) fn admit(
     id: &str,
     token: &str,
     expected: Option<&str>,
+    previous: Option<TurnCheckpoint>,
     saved: &mut StoredTranscript,
     req: &mut TurnRequest,
 ) -> Result<Option<Vec<Value>>> {
     let rev = revision(saved)?;
     ensure!(
-        !saved.native_commits.iter().any(|c| c.turn_id == token),
+        !saved
+            .native_commits
+            .iter()
+            .any(|c| c.turn_id.eq_ignore_ascii_case(token)),
         "turn already committed"
     );
     if let Some(asked) = ctx
@@ -65,7 +69,7 @@ pub(in crate::gateway) fn admit(
         .and_then(|w| w.continuation_revision())
     {
         ensure!(Some(asked) == rev && uuid(token), "stale phone");
-        let cp = checkpoint(ctx, id)?.context("no hosted session")?;
+        let cp = previous.context("no hosted session")?;
         ensure!(
             blocked(&cp, saved, rev).is_none() && cp.provider == req.provider,
             "not ready"
@@ -87,18 +91,6 @@ pub(in crate::gateway) fn admit(
             .context("missing hosted history")?
             .history;
         return Ok(None);
-    }
-    // A lost receipt has no committed row. Reject an identical dispatch ID
-    // even if the caller lost the original failure response too. The explicit
-    // handoff and boot-resume paths have separate single-use proofs.
-    if uuid(token)
-        && let Some(cp) = checkpoint(ctx, id)?
-    {
-        ensure!(
-            cp.pending_turn_id.as_deref() != Some(token)
-                && !cp.continuity.is_some_and(|s| s.turn_id == token),
-            "duplicate attempt"
-        );
     }
     let returning = saved.native_commits.last().is_some_and(|c| c.mobile);
     if returning || expected.is_some() {

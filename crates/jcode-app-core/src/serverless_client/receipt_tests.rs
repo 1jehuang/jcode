@@ -106,9 +106,94 @@ pub(super) async fn accept_worker(
     socket
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disconnect {
+    BeforeHeaders,
+    Legacy,
+    DifferentTurn,
+    UnknownOutcome,
+}
+
 #[tokio::test]
 async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_result() -> Result<()>
 {
+    tracked_desktop_disconnect(Disconnect::BeforeHeaders).await
+}
+
+#[tokio::test]
+async fn lost_stream_with_a_missing_result_checks_the_exact_tool_outcome_in_place() -> Result<()> {
+    tracked_desktop_disconnect(Disconnect::UnknownOutcome).await
+}
+
+#[tokio::test]
+async fn unrelated_and_legacy_missing_results_stay_unverified_without_replay() -> Result<()> {
+    tracked_desktop_disconnect(Disconnect::DifferentTurn).await?;
+    tracked_desktop_disconnect(Disconnect::Legacy).await
+}
+
+async fn receipt_get(
+    listener: &TcpListener,
+    path: &str,
+    grant: &str,
+) -> Result<BufReader<TcpStream>> {
+    let mut socket = BufReader::new(listener.accept().await?.0);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(socket.read_line(&mut headers).await?, 0);
+    }
+    assert!(headers.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+    assert_eq!(header(&headers, GRANT_HEADER), grant);
+    assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+    Ok(socket)
+}
+
+async fn missing_result(
+    listener: &TcpListener,
+    mut socket: BufReader<TcpStream>,
+    sid: &str,
+    grant: &str,
+    turns: &[String],
+    disconnect: Disconnect,
+) -> Result<()> {
+    socket
+        .get_mut()
+        .write_all(
+            concat!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n",
+                "X-Jcode-Turn-Result: v1\r\nContent-Length: 9999\r\n\r\n",
+                "data: {\"type\":\"progress\",\"text\":\"partial\"}\n\n",
+            )
+            .as_bytes(),
+        )
+        .await?;
+    drop(socket);
+    let path = format!("/v1/sessions/{sid}/turns/{}/result", turns[2]);
+    let mut lookup = receipt_get(listener, &path, grant).await?;
+    lookup
+        .get_mut()
+        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await?;
+    if disconnect != Disconnect::Legacy {
+        let mut check =
+            receipt_get(listener, &format!("/v1/sessions/{sid}/continuity"), grant).await?;
+        let failed = if disconnect == Disconnect::DifferentTurn {
+            &turns[0]
+        } else {
+            &turns[2]
+        };
+        let body = json!({
+            "tenant_id":"fixture", "session_id":sid, "provider":"openai",
+            "state":"blocked", "reason":"unknown_outcome", "failed_turn_id":failed,
+            "revision":turns[1], "committed":[
+                {"turn_id":turns[1],"mobile":false,"prompt":"prompt 1","response":"same answer"}
+            ]
+        });
+        reply(&mut check, "application/json", &body.to_string()).await;
+    }
+    Ok(())
+}
+
+async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
     use crate::{agent::Agent, message::Role, session::Session, tool::Registry};
     use jcode_env::EnvVarGuard;
     use jcode_serverless::gateway::{CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1};
@@ -139,11 +224,17 @@ async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_res
     provider.set_model("openai-oauth@work:gpt-future")?;
     let mut agent = Agent::new(provider, Registry::empty());
     let sid = agent.session_id().to_owned();
-    let capabilities = json!({
-        "capabilities": ["turn_context.v1", "turns.cancel.v1", "exact_route.v1",
-            "turn_controls.v1", CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1]
-    })
-    .to_string();
+    let mut caps = vec![
+        "turn_context.v1",
+        "turns.cancel.v1",
+        "exact_route.v1",
+        "turn_controls.v1",
+        CAP_TURN_STREAM_V1,
+    ];
+    if disconnect != Disconnect::Legacy {
+        caps.push(CAP_NATIVE_CONTINUITY_V1);
+    }
+    let capabilities = json!({"capabilities": caps}).to_string();
     let gateway = async {
         let mut turns = Vec::<String>::new();
         for index in 0..3 {
@@ -170,7 +261,7 @@ async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_res
             assert!(!headers.to_ascii_lowercase().contains("x-jcode-resume:"));
             let turn = header(&headers, TURN_ID_HEADER).to_owned();
             assert!(!turns.contains(&turn));
-            if let Some(previous) = turns.last() {
+            if let Some(previous) = turns.last().filter(|_| disconnect != Disconnect::Legacy) {
                 assert_eq!(header(&headers, "x-jcode-continuity-revision"), previous);
             } else {
                 assert!(
@@ -194,8 +285,10 @@ async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_res
                     r#"{"response":"same answer"}"#,
                 )
                 .await;
+            } else if disconnect != Disconnect::BeforeHeaders {
+                missing_result(&listener, socket, &sid, grant, &turns, disconnect).await?;
             }
-            // Last POST was fully read, but the client gets no receipt.
+            // Otherwise the last POST is fully read, with no response headers.
         }
         Ok::<_, anyhow::Error>(turns)
     };
@@ -205,12 +298,23 @@ async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_res
         agent
             .run_once_streaming_mpsc("prompt 1", vec![], None, tx.clone())
             .await?;
-        assert!(
-            agent
-                .run_once_streaming_mpsc("prompt 2", vec![], None, tx)
-                .await
-                .is_err()
-        );
+        let error = agent
+            .run_once_streaming_mpsc("prompt 2", vec![], None, tx)
+            .await
+            .unwrap_err();
+        if disconnect != Disconnect::BeforeHeaders {
+            let message = format!("{error:#}");
+            if disconnect == Disconnect::UnknownOutcome {
+                assert_eq!(message, UNKNOWN_TOOL_OUTCOME);
+            } else {
+                assert!(
+                    message.contains("no matching result was saved"),
+                    "{message}"
+                );
+            }
+            assert!(!message.contains(&sid) && !message.contains(grant));
+            assert_unknown(error);
+        }
         assert!(
             agent.claim_server_turn().is_err(),
             "an unconfirmed request cannot be overwritten"
@@ -244,18 +348,28 @@ async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_res
             format!("message_hosted_{turn}_reply")
         );
     }
+    if disconnect == Disconnect::UnknownOutcome {
+        let code = unknown_turn_code(&sid).expect("local review code before reopening");
+        assert!(unknown_turn_warning(&sid).unwrap().contains(&code));
+    } else {
+        assert!(unknown_turn_code(&sid).is_none());
+    }
+    if disconnect != Disconnect::BeforeHeaders {
+        assert!(continuity::admit(&saved, "serverless").is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        return Ok(());
+    }
     let before = saved.messages.len();
     let mut recovery = continuity::Recovery::open(&saved, "serverless")?.expect("tracked session");
     let receipt = async {
         // next_request only recognizes POST and health. The very next request
         // after losing the response must instead be the read-only lookup.
-        let mut socket = BufReader::new(listener.accept().await?.0);
-        let mut headers = String::new();
-        while !headers.ends_with("\r\n\r\n") {
-            assert_ne!(socket.read_line(&mut headers).await?, 0);
-        }
-        assert!(headers.starts_with(&format!("GET /v1/sessions/{sid}/continuity ")));
-        assert_eq!(header(&headers, GRANT_HEADER), grant);
+        let mut socket =
+            receipt_get(&listener, &format!("/v1/sessions/{sid}/continuity"), grant).await?;
         let committed = turns
             .iter()
             .enumerate()
@@ -637,6 +751,7 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
                 context: None,
             },
             native: Some(&native),
+            revision_supported: false,
             progress_mode: conversation::ProgressMode::Stream,
             vault_sync: Default::default(),
             supersede_stale: None,

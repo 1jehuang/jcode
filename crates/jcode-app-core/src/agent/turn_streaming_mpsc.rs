@@ -13,7 +13,7 @@ use tool_handoff::{
     auto_background_allowed, incomplete_turn_stop, reload_interrupted_tool_result,
     wait_for_tool_handoff,
 };
-pub(super) use tool_handoff::{execute_with_background, has_user_prompt};
+pub(super) use tool_handoff::{execute_with_background, has_user_prompt, requires_receipt};
 #[path = "stream_request_preparation.rs"]
 mod stream_request_preparation;
 
@@ -412,10 +412,10 @@ impl Agent {
             let mut sdk_tool_results: std::collections::HashMap<String, (String, bool)> =
                 std::collections::HashMap::new();
             let provider_name = self.provider.name().to_string();
-            let store_reasoning_content =
-                crate::provider::stores_reasoning_content_for_context(&provider_name);
-            let mut reasoning_content = String::new();
-            let mut reasoning_signature = String::new();
+            let store_reasoning_content = !self.provider.relays_remote_agent_activity()
+                && crate::provider::stores_reasoning_content_for_context(&provider_name);
+            let mut reasoning =
+                crate::message::StreamedReasoning::new(&provider_name, store_reasoning_content);
             // Whether a live reasoning region is currently streaming to the client.
             // Raw reasoning deltas are sent as `ReasoningDelta`; the client owns the
             // dim/italic styling and live partial-line rendering. We close the region
@@ -494,7 +494,7 @@ impl Agent {
                         || !tool_calls.is_empty()
                         || !streaming_tools.is_empty()
                         || reasoning_open
-                        || !reasoning_content.is_empty()
+                        || !reasoning.text().is_empty()
                         || !provider_native_items.is_empty();
                     if !saw_message_end
                         && !self.provider.owns_agent_loop()
@@ -579,7 +579,7 @@ impl Agent {
                                 || !tool_calls.is_empty()
                                 || !streaming_tools.is_empty()
                                 || reasoning_open
-                                || !reasoning_content.is_empty()
+                                || !reasoning.text().is_empty()
                             {
                                 let _ = event_tx.send(ServerEvent::RetryRollback {
                                     attempt: context_limit_retries + 1,
@@ -594,7 +594,7 @@ impl Agent {
                                 || !tool_calls.is_empty()
                                 || !streaming_tools.is_empty()
                                 || reasoning_open
-                                || !reasoning_content.is_empty()
+                                || !reasoning.text().is_empty()
                                 || !provider_native_items.is_empty();
                             match self
                                 .wait_for_network_recovery_mpsc(
@@ -643,11 +643,11 @@ impl Agent {
                             phase: crate::message::ConnectionPhase::Streaming.to_string(),
                         });
                     }
-                    StreamEvent::ThinkingEnd => {}
+                    StreamEvent::ThinkingEnd => {
+                        reasoning.end_block(text_content.len(), &mut provider_native_items);
+                    }
                     StreamEvent::ThinkingSignatureDelta(signature) => {
-                        if store_reasoning_content {
-                            reasoning_signature.push_str(&signature);
-                        }
+                        reasoning.push_signature(&signature);
                     }
                     StreamEvent::ThinkingDelta(thinking_text) => {
                         // Always stream reasoning to clients. Whether to *render*
@@ -672,7 +672,7 @@ impl Agent {
                         }
                         // Always capture reasoning text so it can be persisted as a
                         // history-only trace, regardless of provider replay support.
-                        reasoning_content.push_str(&thinking_text);
+                        reasoning.push_text(&thinking_text);
                     }
                     StreamEvent::ThinkingDone { duration_secs } => {
                         if reasoning_open {
@@ -1104,8 +1104,7 @@ impl Agent {
                         tool_id_to_name.clear();
                         sdk_tool_results.clear();
                         generated_image_contexts.clear();
-                        reasoning_content.clear();
-                        reasoning_signature.clear();
+                        reasoning.clear();
                         reasoning_open = false;
                         provider_native_items.clear();
                         provider_native_tracker.clear();
@@ -1166,8 +1165,7 @@ impl Agent {
                         encrypted_content,
                         status,
                     } => {
-                        if store_reasoning_content && !self.provider.relays_remote_agent_activity()
-                        {
+                        if store_reasoning_content {
                             provider_native_items.push_openai_reasoning(
                                 text_content.len(),
                                 id,
@@ -1353,13 +1351,7 @@ impl Agent {
                 });
             }
             if !self.provider.relays_remote_agent_activity() {
-                crate::message::push_reasoning_blocks(
-                    &mut content_blocks,
-                    &provider_name,
-                    &reasoning_content,
-                    Some(&reasoning_signature),
-                    store_reasoning_content,
-                );
+                reasoning.append_remaining(&mut content_blocks);
             }
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
@@ -1492,14 +1484,14 @@ impl Agent {
                             && let Some(notice) = Self::provider_guardrail_notice(
                                 stop_reason.as_deref(),
                                 text_content.trim().is_empty(),
-                                !reasoning_content.trim().is_empty(),
+                                !reasoning.text().trim().is_empty(),
                             )
                         {
                             logging::warn(&format!(
                                 "{}: turn ended with no visible output (stop_reason={:?}, reasoning_chars={})",
                                 Self::empty_turn_log_event(stop_reason.as_deref()),
                                 stop_reason,
-                                reasoning_content.len()
+                                reasoning.text().len()
                             ));
                             let _ = event_tx.send(ServerEvent::ProviderGuardrail {
                                 stop_reason: stop_reason.clone(),
@@ -1655,22 +1647,15 @@ impl Agent {
                 }
                 let tool_start = Instant::now();
 
-                let foreground = tool_handoff::requires_receipt(self.session_id(), &tc.name);
+                let foreground = requires_receipt(self.session_id(), &tc.name);
                 // Spawn independently so eligible Alt+B handoffs keep running.
-                let registry_clone = self.registry.clone();
-                let tool_name_for_spawn = tc.name.clone();
-                let tool_input_for_spawn = tc.input.clone();
-                let tool_handle = crate::runtime_activity::spawn_session(
-                    &self.session.id,
-                    crate::tool::inline_html::for_call(&self.session.id, &tc.name, async move {
-                        registry_clone
-                            .execute(&tool_name_for_spawn, tool_input_for_spawn, ctx)
-                            .await
-                    }),
-                )
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Session transfer in progress; tool not accepted")
-                })?;
+                let tool_handle = tool_handoff::spawn_tool(
+                    self.registry.clone(),
+                    &tc.name,
+                    tc.input.clone(),
+                    ctx,
+                    foreground,
+                )?;
 
                 // Reset background signal before waiting
                 self.background_tool_signal.reset();

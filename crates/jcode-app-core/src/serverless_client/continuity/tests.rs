@@ -142,6 +142,102 @@ pub(crate) fn blocked(reason: &str, id: Option<&str>) -> Value {
 }
 
 #[tokio::test]
+async fn stopping_during_connect_does_not_strand_the_next_desktop_message() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let f = Fixture::new().await?;
+    let url = format!("https://{}", f.listener.local_addr()?);
+    let _url = EnvVarGuard::set(SERVERLESS_URL_ENV, &url);
+    let mut session = Session::create_with_id(SID.to_owned(), None, None);
+    session.provider_key = Some("serverless".into());
+    let permit = admit(&session, "serverless")?;
+    session.add_message(Role::User, Message::user("stop before delivery").content);
+    session.save()?;
+    {
+        let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+        let input = tracking.0.as_ref().unwrap();
+        let post = reqwest::Client::builder().no_proxy().build()?.post(&url);
+        let (post, _body) = input.submit(post, FIRST, &json!({"prompt":"stop before delivery"}))?;
+        // Read a real ClientHello but never complete TLS. This is where Esc
+        // drops the provider future, with a witness but no possible delivery.
+        let handshake = async {
+            let (mut peer, _) = f.listener.accept().await?;
+            assert_eq!(peer.read_u8().await?, 0x16);
+            Ok::<_, std::io::Error>(peer)
+        };
+        let _peer = tokio::select! {
+            peer = tokio::time::timeout(Duration::from_secs(3), handshake) => peer??,
+            result = post.send() => panic!("unexpected early result: {result:?}"),
+        };
+    }
+    drop(permit);
+    assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn abandoned_http_driver_and_transport_cannot_both_claim_the_body() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let f = Fixture::new().await?;
+    let mut session = Session::create_with_id(SID.to_owned(), None, None);
+    session.provider_key = Some("serverless".into());
+    let permit = admit(&session, "serverless")?;
+    session.add_message(Role::User, Message::user("private input").content);
+    session.save()?;
+    let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let request = json!({"prompt":"private input"});
+    let bytes = serde_json::to_vec(&request)?;
+
+    // A detached driver that polls after revocation cannot deliver the old
+    // prompt, even after a newer submission has taken over the same cursor.
+    let (old, guard) = input.submit(client.post(&f.url), FIRST, &request)?;
+    assert!(input.pending(FIRST));
+    drop(guard);
+    assert!(!input.pending(FIRST));
+    let (fresh, guard) = input.submit(client.post(&f.url), SECOND, &request)?;
+    let abandoned = async {
+        let (mut socket, _) = f.listener.accept().await?;
+        let mut received = Vec::new();
+        socket.read_to_end(&mut received).await?;
+        assert!(!received.windows(bytes.len()).any(|window| window == bytes));
+        Ok::<_, std::io::Error>(())
+    };
+    let (peer, result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(abandoned, old.send())
+    })
+    .await?;
+    peer?;
+    assert!(result.is_err());
+    assert!(input.pending(SECOND));
+
+    // Conversely, Stop after possible delivery must not retire the witness,
+    // even if not one response byte has arrived.
+    let delivered = async {
+        let mut peer = BufReader::new(f.listener.accept().await?.0);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            ensure!(peer.read_line(&mut headers).await? > 0);
+        }
+        let mut body = vec![0; bytes.len()];
+        peer.read_exact(&mut body).await?;
+        assert_eq!(body, bytes);
+        Ok::<_, anyhow::Error>(peer)
+    };
+    let _peer = tokio::select! {
+        peer = tokio::time::timeout(Duration::from_secs(3), delivered) => peer??,
+        result = fresh.send() => panic!("unexpected response: {result:?}"),
+    };
+    drop(guard);
+    assert!(input.pending(SECOND));
+    drop((tracking, permit));
+    assert!(admit(&session, "serverless").is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn exact_chain_reopens_once_after_local_crash_and_sends_only_the_last_revision() -> Result<()>
 {
     let f = Fixture::new().await?;
@@ -190,7 +286,7 @@ async fn exact_chain_reopens_once_after_local_crash_and_sends_only_the_last_revi
     input.validate(SID, &f.url, GRANT)?;
     assert!(input.require_revision_support(false).is_err());
     let post = input
-        .submit(
+        .record_submission(
             reqwest::Client::new().post(&f.url),
             &uuid::Uuid::new_v4().to_string(),
         )?
@@ -390,12 +486,128 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
 }
 
 #[tokio::test]
+async fn missing_result_needs_the_original_scope_and_unchanged_submission() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = Session::create_with_id(SID.to_owned(), None, None);
+    session.provider_key = Some("serverless".into());
+    let permit = admit(&session, "serverless")?;
+    session.add_message(Role::User, Message::user("check only").content);
+    session.save()?;
+    let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), FIRST)?;
+    let saved = std::fs::read(path(SID)?)?;
+    let exact = blocked("unknown_outcome", Some(FIRST));
+    let mut other_revision = snapshot("blocked", &[(SECOND, false)]);
+    other_revision["reason"] = "unknown_outcome".into();
+    other_revision["failed_turn_id"] = FIRST.into();
+    let mut invalid = vec![
+        ("403 Forbidden", exact.clone()),
+        ("404 Not Found", exact.clone()),
+        ("200 OK", blocked("legacy", None)),
+        ("200 OK", other_revision),
+    ];
+    for (field, value) in [
+        ("tenant_id", "another-tenant"),
+        ("session_id", "session_else"),
+        ("provider", "openai"),
+        ("failed_turn_id", SECOND),
+        ("reason", "failed"),
+    ] {
+        let mut mismatch = exact.clone();
+        mismatch[field] = value.into();
+        invalid.push(("200 OK", mismatch));
+    }
+    let confirm = || input.confirm_tool_loss(&f.url, GRANT, FIRST, "anthropic");
+    for (status, body) in invalid {
+        let body = body.to_string();
+        let (peer, result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(f.respond("/continuity", status, &body), confirm())
+        })
+        .await?;
+        peer?;
+        assert!(result.is_err(), "accepted {status}: {body}");
+        assert_eq!(std::fs::read(path(SID)?)?, saved);
+    }
+    // A previously exact response must not install a fence over a newer send.
+    let replace = async {
+        f.respond("/continuity", "200 OK", &exact.to_string())
+            .await?;
+        input.before.submitting(&input.message, SECOND)?.save(SID)
+    };
+    let (peer, result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(replace, confirm())
+    })
+    .await?;
+    peer?;
+    assert!(result.is_err() && input.pending(SECOND));
+    assert!(unknown_turn_code(SID).is_none());
+
+    std::fs::write(path(SID)?, saved)?;
+    let body = exact.to_string();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::try_join!(f.respond("/continuity", "200 OK", &body), confirm())
+    })
+    .await??;
+    drop((tracking, permit));
+    let code = unknown_turn_code(SID).expect("verified terminal result");
+    assert!(admit(&session, "serverless").is_err());
+    let mut recovery = f.open(&session)?;
+    let check = f.check(&recovery, exact).await?;
+    recovery.acknowledge(&session, check, &code)?;
+    drop(recovery);
+    assert!(unknown_turn_code(SID).is_none());
+    assert!(admit(&session, "serverless")?.is_some());
+    assert_eq!(Session::load(SID)?.messages.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observation() -> Result<()>
 {
+    use crate::session::StoredDisplayRole;
+
     let f = Fixture::new().await?;
     let mut session = f.pending()?;
+    // A long hosted turn can checkpoint machine notices between complete
+    // tool rounds. They belong to this turn, not a later human submission.
+    add_tool_round(&mut session, "tool-1");
+    for role in [
+        StoredDisplayRole::System,
+        StoredDisplayRole::BackgroundTask,
+        StoredDisplayRole::FileActivity,
+    ] {
+        session.add_message_with_display_role(
+            Role::User,
+            Message::user("notice").content,
+            Some(role),
+        );
+    }
+    add_tool_round(&mut session, "tool-2");
+    session.save()?;
+    let before = serde_json::to_value(&session.messages)?;
     let unknown = blocked("unknown_outcome", Some(FIRST));
     let mut recovery = f.open(&session)?;
+    for (role, display, images) in [
+        (Role::User, None, vec![]),
+        (Role::User, Some(StoredDisplayRole::JarvisUser), vec![]),
+        (Role::Assistant, Some(StoredDisplayRole::System), vec![]),
+        (
+            Role::User,
+            Some(StoredDisplayRole::System),
+            vec![("image/png".into(), "data".into())],
+        ),
+    ] {
+        let mut divergent = Session::load(SID)?;
+        divergent.add_message_with_display_role(
+            role,
+            Message::user_with_images("notice", images).content,
+            display,
+        );
+        let check = f.check(&recovery, unknown.clone()).await?;
+        assert!(recovery.apply(&mut divergent, check).is_err());
+        assert!(unknown_turn_code(SID).is_none());
+    }
     let check = f.check(&recovery, unknown.clone()).await?;
     let stale = f.check(&recovery, unknown.clone()).await?;
     assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Unknown));
@@ -421,7 +633,7 @@ async fn unknown_tool_effect_needs_a_stable_local_code_and_new_matching_observat
     assert!(unknown_turn_warning(SID).is_none());
     drop(recovery);
     assert!(admit(&session, "serverless")?.is_some());
-    assert_eq!(Session::load(SID)?.messages.len(), 1);
+    assert_eq!(serde_json::to_value(&Session::load(SID)?.messages)?, before);
     Ok(())
 }
 
@@ -452,12 +664,9 @@ async fn ownership_change_or_a_newer_journal_during_get_revokes_the_write() -> R
     Ok(())
 }
 
-#[tokio::test]
-async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suffix() -> Result<()> {
-    let f = Fixture::new().await?;
-    let mut session = f.pending()?;
+fn add_tool_round(session: &mut Session, id: &str) {
     let call = ToolCall {
-        id: "tool-1".into(),
+        id: id.into(),
         name: "read".into(),
         input: json!({}),
         intent: None,
@@ -472,6 +681,13 @@ async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suff
             is_error: None,
         }],
     );
+}
+
+#[tokio::test]
+async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suffix() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    add_tool_round(&mut session, "tool-1");
     session.save()?;
     let mut recovery = f.open(&session)?;
     let check = f
@@ -489,7 +705,7 @@ async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suff
     session.save()?;
     let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
     let input = tracking.0.as_ref().unwrap();
-    let _post = input.submit(reqwest::Client::new().post(&f.url), THIRD)?;
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), THIRD)?;
     input.rejected(THIRD, true);
     drop(tracking);
     drop(permit);
