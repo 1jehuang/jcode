@@ -9,15 +9,19 @@
 //! have returned, so clients share one outcome parser for both transports.
 use super::cancellation::LiveProgress;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
 
 /// Only batch while progress is arriving. There is no idle frame timer.
 const FRAME_INTERVAL: Duration = Duration::from_millis(30);
 /// Comment frames keep idle proxies from closing a turn that is running tools.
 const KEEPALIVE: Duration = Duration::from_secs(15);
+/// `drive` polls execution and cancellation on the same task as the viewer.
+/// Only delivery can time out, never the turn or a dispatched tool.
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) struct Emitter {
     progress: Arc<LiveProgress>,
@@ -57,7 +61,7 @@ impl Emitter {
     /// Run `turn` to completion while streaming its live progress.
     pub(super) async fn drive<T>(
         &mut self,
-        stream: &mut TcpStream,
+        stream: &mut (impl AsyncWrite + Unpin),
         turn: impl std::future::Future<Output = T>,
     ) -> T {
         tokio::pin!(turn);
@@ -93,19 +97,27 @@ impl Emitter {
     /// Send the terminal event and close the response.
     pub(super) async fn finish(
         &mut self,
-        stream: &mut TcpStream,
+        stream: &mut (impl AsyncWrite + Unpin),
         status: &str,
         body: &str,
     ) -> anyhow::Result<()> {
+        if self.dead {
+            return Ok(());
+        }
         let event = serde_json::json!({ "type": "end", "status": status, "body": body });
         self.write(stream, format!("data: {event}\n\n").as_bytes())
             .await;
-        let _ = stream.shutdown().await;
+        if !self.dead {
+            let _ = timeout(WRITE_LIMIT, stream.shutdown()).await;
+        }
         Ok(())
     }
 
     /// Emit new text and changed token counters. Returns whether it wrote.
-    async fn flush_progress(&mut self, stream: &mut TcpStream) -> bool {
+    async fn flush_progress(&mut self, stream: &mut (impl AsyncWrite + Unpin)) -> bool {
+        if self.dead {
+            return false;
+        }
         let (
             delta,
             events,
@@ -174,13 +186,14 @@ impl Emitter {
         }
         self.tokens = tokens;
         // Initial polling can get ahead of buffered SSE frames. Preserve each
-        // intermediate rotation's sequence and send the latest with this tick.
+        // intermediate rotation's sequence, but share one write deadline across
+        // the whole tick rather than granting a new one for every rotation.
+        let mut frames = String::new();
         let mut event = if let Some(latest) = identities.pop_back() {
             for identity in identities {
                 let mut frame = serde_json::json!(identity);
                 frame["type"] = "progress".into();
-                self.write(stream, format!("data: {frame}\n\n").as_bytes())
-                    .await;
+                write!(frames, "data: {frame}\n\n").unwrap();
             }
             let mut event = serde_json::json!(latest);
             event["seq"] = self.seq.into();
@@ -227,18 +240,26 @@ impl Emitter {
         if let Some(output) = tokens.1 {
             event["output_tokens"] = output.into();
         }
-        self.write(stream, format!("data: {event}\n\n").as_bytes())
-            .await;
+        write!(frames, "data: {event}\n\n").unwrap();
+        self.write(stream, frames.as_bytes()).await;
         true
     }
 
-    async fn write(&mut self, stream: &mut TcpStream, bytes: &[u8]) {
+    async fn write(&mut self, stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) {
         if self.dead {
             return;
         }
-        if stream.write_all(bytes).await.is_err() || stream.flush().await.is_err() {
+        let delivery = timeout(WRITE_LIMIT, async {
+            stream.write_all(bytes).await?;
+            stream.flush().await
+        })
+        .await;
+        if !matches!(delivery, Ok(Ok(()))) {
+            // A prefix may already be on the wire. Never retry or append an
+            // end event to it. Wake the reader without waiting for the turn.
             self.dead = true;
             self.progress.response_failed();
+            let _ = timeout(WRITE_LIMIT, stream.shutdown()).await;
         }
     }
 }
@@ -250,6 +271,64 @@ mod tests {
         cancellation::with_live_progress, live_worker_reporter, report_live_usage,
     };
     use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_viewer_cannot_hold_the_turn_or_its_receipt() {
+        use crate::gateway::LiveTurnProgress;
+        for heartbeat in [false, true] {
+            let p = Arc::new(LiveProgress::default());
+            let mut emitter = Emitter::new(p.clone());
+            // A partial frame followed by a silent peer, not a clean EOF.
+            let (mut stream, mut peer) = tokio::io::duplex(1);
+            let (lost, mut observed) = tokio::sync::mpsc::unbounded_channel();
+            let turn = with_live_progress(p.clone(), async {
+                LiveTurnProgress::on_delivery_loss(move || {
+                    lost.send(()).unwrap();
+                });
+                if !heartbeat {
+                    report_live_usage(Some(3), None);
+                }
+                observed.recv().await.unwrap();
+                assert!(observed.try_recv().is_err());
+                report_live_usage(Some(7), Some(1));
+                "same execution"
+            });
+            let result = tokio::time::timeout(KEEPALIVE * 2, emitter.drive(&mut stream, turn))
+                .await
+                .expect("viewer stalled execution");
+            assert_eq!(result, "same execution");
+            assert!(p.snapshot().delivery_lost);
+            assert_eq!(p.snapshot().input_tokens, Some(7));
+            let mut bytes = Vec::new();
+            timeout(WRITE_LIMIT, peer.read_to_end(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(bytes.len(), 1, "never append to a partial SSE frame");
+            emitter.finish(&mut stream, "200 OK", result).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_frame_cannot_hold_an_already_finished_turn() {
+        let progress = Arc::new(LiveProgress::default());
+        let mut emitter = Emitter::new(progress.clone());
+        let (mut stream, mut peer) = tokio::io::duplex(1);
+        let result = emitter.drive(&mut stream, async { "done" }).await;
+        assert!(!progress.snapshot().delivery_lost);
+        timeout(KEEPALIVE, emitter.finish(&mut stream, "200 OK", result))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(progress.snapshot().delivery_lost);
+        let mut bytes = Vec::new();
+        timeout(WRITE_LIMIT, peer.read_to_end(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes, b"d");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn unchanged_counters_do_not_wake_stream_and_bursts_coalesce() {
