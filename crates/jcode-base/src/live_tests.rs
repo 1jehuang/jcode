@@ -1691,7 +1691,7 @@ fn doctor_tier_for_stage(stage_id: &str) -> &'static str {
 /// driver (Claude OAuth, Antigravity). Used to annotate the monitoring roster so
 /// native providers are not perpetually marked "needs native suite".
 fn doctor_supports_provider(provider_id: &str) -> bool {
-    crate::provider_catalog::openai_compatible_profile_by_id(provider_id).is_some()
+    crate::provider_catalog::resolve_doctor_openai_compatible_profile(provider_id).is_some()
         || crate::auth::doctor::native_doctor_supports_provider(provider_id)
 }
 
@@ -1700,11 +1700,15 @@ fn doctor_supports_provider(provider_id: &str) -> bool {
 /// providers) a best-effort env-var probe. Used only to annotate the monitoring
 /// roster; never logs or surfaces the key itself.
 fn provider_has_credential(provider_id: &str) -> bool {
-    if let Some(profile) = crate::provider_catalog::openai_compatible_profile_by_id(provider_id) {
-        let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
-        return crate::provider_catalog::load_api_key_from_env_or_config(
-            &resolved.api_key_env,
-            &resolved.env_file,
+    if let Some(resolved) =
+        crate::provider_catalog::resolve_doctor_openai_compatible_profile(provider_id)
+    {
+        if !resolved.requires_api_key {
+            return true;
+        }
+        return crate::provider_catalog::load_doctor_openai_compatible_api_key(
+            provider_id,
+            &resolved,
         )
         .is_some();
     }
@@ -1767,6 +1771,15 @@ fn build_provider_roster(providers: &[LiveProviderCoverageSummary]) -> Vec<Provi
             .entry(provider.id.to_string())
             .or_insert_with(|| provider.display_name.to_string());
     }
+    // Configured `[providers.<name>]` OpenAI-compatible profiles are doctor
+    // targets too, even before they have any ledger evidence.
+    for (name, profile) in &crate::config::config().providers {
+        if crate::provider_catalog::resolve_named_provider_openai_compatible_profile(name, profile)
+            .is_some()
+        {
+            labels.entry(name.clone()).or_insert_with(|| name.clone());
+        }
+    }
     // Include any ledger-observed provider ids not in either static catalog.
     for provider in providers {
         labels
@@ -1820,6 +1833,14 @@ fn provider_auth_method_label(provider_id: &str) -> String {
         return crate::provider_catalog::LoginProviderAuthKind::ApiKey
             .label()
             .to_string();
+    }
+    if let Some(profile) = crate::config::config().providers.get(provider_id) {
+        let kind = if matches!(profile.auth, crate::config::NamedProviderAuth::None) {
+            crate::provider_catalog::LoginProviderAuthKind::Local
+        } else {
+            crate::provider_catalog::LoginProviderAuthKind::ApiKey
+        };
+        return kind.label().to_string();
     }
     String::new()
 }
@@ -2980,6 +3001,37 @@ mod tests {
         assert!(stuck_line.contains("failed at"), "{stuck_line}");
         // The provider-monitor legend explains the ready/seen fraction.
         assert!(report.contains("ready/seen pairs"), "{report}");
+    }
+
+    #[test]
+    fn provider_roster_includes_configured_named_profile_as_doctor_drivable() {
+        let _guard = crate::storage::lock_test_env();
+        let home = TempDir::new().expect("temp home");
+        let _home = EnvGuard::set("JCODE_HOME", home.path());
+        std::fs::write(
+            home.path().join("config.toml"),
+            r#"
+[providers.mlx-serve]
+type = "openai-compatible"
+base_url = "http://127.0.0.1:8080/v1"
+auth = "none"
+default_model = "qwen3-coder"
+"#,
+        )
+        .expect("write config");
+        crate::config::invalidate_config_cache();
+
+        let roster = build_provider_roster(&[]);
+        let entry = roster
+            .iter()
+            .find(|entry| entry.provider_id == "mlx-serve")
+            .expect("configured named profile must appear in coverage roster");
+        assert!(entry.doctor_drivable);
+        assert!(entry.has_credential);
+        assert_eq!(entry.auth_method, "local endpoint");
+        assert_eq!(entry.status, "untested");
+
+        crate::config::invalidate_config_cache();
     }
 
     #[test]

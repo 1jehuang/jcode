@@ -1,6 +1,104 @@
 use super::*;
 
 #[test]
+fn named_provider_profile_resolves_endpoint_auth_and_default_model() {
+    let profile = crate::config::NamedProviderConfig {
+        base_url: " http://127.0.0.1:8080/v1/ ".to_string(),
+        api_key_env: Some("MY_LOCAL_KEY".to_string()),
+        default_model: Some("qwen3-coder".to_string()),
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "vision-only".to_string(),
+            input: vec!["image".to_string()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let resolved =
+        resolve_named_provider_openai_compatible_profile("local-llm", &profile).expect("resolved");
+    assert_eq!(resolved.id, "local-llm");
+    assert_eq!(resolved.display_name, "local-llm");
+    assert_eq!(resolved.api_base, "http://127.0.0.1:8080/v1");
+    assert_eq!(resolved.api_key_env, "MY_LOCAL_KEY");
+    assert_eq!(resolved.default_model.as_deref(), Some("qwen3-coder"));
+    assert!(!resolved.requires_api_key);
+    assert_eq!(resolved.auth_header, None);
+}
+
+#[test]
+fn named_provider_profile_falls_back_to_first_text_model_and_inline_key_env() {
+    let profile = crate::config::NamedProviderConfig {
+        base_url: "https://gateway.example.com/v1".to_string(),
+        models: vec![
+            crate::config::NamedProviderModelConfig {
+                id: "vision-only".to_string(),
+                input: vec!["image".to_string()],
+                ..Default::default()
+            },
+            crate::config::NamedProviderModelConfig {
+                id: "text-model".to_string(),
+                input: vec!["text".to_string()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let resolved =
+        resolve_named_provider_openai_compatible_profile("My Gateway", &profile).expect("resolved");
+    assert_eq!(resolved.default_model.as_deref(), Some("text-model"));
+    assert!(resolved.requires_api_key);
+    assert_eq!(resolved.api_key_env, "JCODE_PROVIDER_MY_GATEWAY_API_KEY");
+    assert_eq!(resolved.auth_header, None);
+}
+
+#[test]
+fn named_provider_header_auth_uses_configured_or_default_header() {
+    let custom = crate::config::NamedProviderConfig {
+        base_url: "https://gateway.example.com/v1".to_string(),
+        auth: crate::config::NamedProviderAuth::Header,
+        auth_header: Some("x-api-key".to_string()),
+        ..Default::default()
+    };
+    let resolved =
+        resolve_named_provider_openai_compatible_profile("custom", &custom).expect("resolved");
+    assert_eq!(resolved.auth_header.as_deref(), Some("x-api-key"));
+
+    let defaulted = crate::config::NamedProviderConfig {
+        base_url: "https://gateway.example.com/v1".to_string(),
+        auth: crate::config::NamedProviderAuth::Header,
+        ..Default::default()
+    };
+    let resolved = resolve_named_provider_openai_compatible_profile("defaulted", &defaulted)
+        .expect("resolved");
+    assert_eq!(resolved.auth_header.as_deref(), Some("api-key"));
+}
+
+#[test]
+fn named_provider_none_auth_never_requires_key() {
+    let profile = crate::config::NamedProviderConfig {
+        base_url: "https://gateway.example.com/v1".to_string(),
+        auth: crate::config::NamedProviderAuth::None,
+        requires_api_key: Some(true),
+        ..Default::default()
+    };
+    let resolved =
+        resolve_named_provider_openai_compatible_profile("no-auth", &profile).expect("resolved");
+    assert!(!resolved.requires_api_key);
+    assert_eq!(resolved.auth_header, None);
+}
+
+#[test]
+fn anthropic_compatible_named_provider_is_not_doctor_drivable() {
+    let profile = crate::config::NamedProviderConfig {
+        provider_type: crate::config::NamedProviderType::AnthropicCompatible,
+        base_url: "https://anthropic.example.com".to_string(),
+        ..Default::default()
+    };
+    assert!(resolve_named_provider_openai_compatible_profile("claude-proxy", &profile).is_none());
+}
+
+#[test]
 fn conifer_static_fallback_preserves_catalog_except_unverified_together_alias() {
     let profile = openai_compatible_profile_by_id("conifer").expect("Conifer profile");
     let models = openai_compatible_profile_static_models(profile);
