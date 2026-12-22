@@ -18,17 +18,17 @@ pub(super) async fn handle_workspace_navigation_key(
         return Ok(false);
     };
 
+    if app.is_processing {
+        app.set_status_notice("Finish current work before moving workspace focus");
+        return Ok(true);
+    }
+
     let target = match direction {
         WorkspaceNavigationDirection::Left => app.workspace_client.navigate_left(),
         WorkspaceNavigationDirection::Right => app.workspace_client.navigate_right(),
         WorkspaceNavigationDirection::Up => app.workspace_client.navigate_up(),
         WorkspaceNavigationDirection::Down => app.workspace_client.navigate_down(),
     };
-
-    if app.is_processing {
-        app.set_status_notice("Finish current work before moving workspace focus");
-        return Ok(true);
-    }
 
     let Some(target_session_id) = target else {
         app.set_status_notice("No workspace session in that direction");
@@ -114,4 +114,45 @@ pub(super) async fn handle_workspace_command(
             .to_string(),
     ));
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::app::tests::create_test_app;
+    use crate::tui::keybind::{KeyBinding, WorkspaceNavigationKeys};
+
+    #[test]
+    fn busy_workspace_navigation_leaves_focus_unchanged() {
+        let mut app = create_test_app();
+        let code = KeyCode::Char('l');
+        let modifiers = KeyModifiers::ALT;
+        app.workspace_navigation_keys = WorkspaceNavigationKeys {
+            left: Vec::new(),
+            down: Vec::new(),
+            up: Vec::new(),
+            right: vec![KeyBinding { code, modifiers }],
+        };
+        app.workspace_client
+            .enable(Some("session_a"), &["session_a".into(), "session_b".into()]);
+        app.is_processing = true;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut remote = RemoteConnection::dummy();
+            assert!(
+                handle_workspace_navigation_key(&mut app, code, modifiers, &mut remote)
+                    .await
+                    .unwrap()
+            );
+        });
+
+        let rows = app
+            .workspace_client
+            .visible_rows(1, Some("session_a"), true);
+        assert_eq!(rows[0].focused_index, Some(0));
+    }
 }
