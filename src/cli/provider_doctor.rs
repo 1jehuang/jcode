@@ -264,7 +264,7 @@ mod tests {
             home.path().join("config.toml"),
             r#"
 [providers.mlx-serve]
-type = "openai-compatible"
+provider_type = "openai-compatible"
 base_url = "http://127.0.0.1:8080/v1"
 auth = "none"
 default_model = "qwen3-coder"
@@ -289,7 +289,7 @@ default_model = "qwen3-coder"
             home.path().join("config.toml"),
             r#"
 [providers.claude-proxy]
-type = "anthropic-compatible"
+provider_type = "anthropic-compatible"
 base_url = "https://anthropic.example.com"
 "#,
         )
