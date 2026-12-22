@@ -77,6 +77,14 @@ struct Dispatch {
     started: usize,
     completed: usize,
     stopped: bool,
+    on_loss: Option<super::ReceiptReporter>,
+}
+
+fn lost_receipt() -> anyhow::Error {
+    super::remote_exec::UnknownToolOutcome::new(
+        "Script lost a tool receipt. Earlier subcalls may have completed. Do not rerun the script.",
+    )
+    .into()
 }
 
 // A host task panic becomes a catchable JS rejection. Stop subsequent dispatches
@@ -93,6 +101,10 @@ impl Drop for PendingReceipt<'_> {
             state.completed += 1;
         } else {
             state.stopped = true;
+            if let Some(report) = state.on_loss.take() {
+                drop(state);
+                report(&lost_receipt());
+            }
         }
     }
 }
@@ -298,7 +310,12 @@ impl Tool for CodemodeTool {
         let host = Arc::new(RegistryHost {
             registry,
             ctx: ctx.clone(),
-            dispatch: Default::default(),
+            dispatch: Arc::new(Mutex::new(Dispatch {
+                on_loss: super::FOREGROUND_RECEIPTS
+                    .try_with(Clone::clone)
+                    .unwrap_or_default(),
+                ..Default::default()
+            })),
             wait_deadline: Instant::now() + limits.timeout.saturating_sub(WAIT_SETTLEMENT_MARGIN),
         });
         let out = jcode_codemode::run(params.code, host.clone(), tools, store, limits).await;
@@ -322,9 +339,7 @@ impl Tool for CodemodeTool {
         ));
 
         if uncertain {
-            return Err(super::remote_exec::UnknownToolOutcome::new(
-                "Script lost a tool receipt. Earlier subcalls may have completed. Do not rerun the script."
-            ).into());
+            return Err(lost_receipt());
         }
         let report = render_report(&out);
         if out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {
