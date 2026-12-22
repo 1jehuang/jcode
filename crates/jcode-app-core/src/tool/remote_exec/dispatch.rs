@@ -64,6 +64,40 @@ pub(super) async fn submit_native(
     Ok((client, request))
 }
 
+pub(super) async fn submit_swarm(
+    child: &str,
+    call: impl FnOnce(Option<PathBuf>) -> Frame,
+) -> Result<(Arc<Client>, transport::Request)> {
+    const NOT_RUN: &str =
+        "The swarm child's attached worker is offline or changed. The tool was not run.";
+    let (target, client, cwd) = swarm_client(child).await?;
+    if target.name != sandbox::SLOT {
+        anyhow::ensure!(client.reachable().await, NOT_RUN);
+    }
+    // As in bind_swarm_child, lock environments before bindings. The parent
+    // may have switched workspaces. Only the original binding and the exact
+    // socket and directory checked above can authorize this enqueue.
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let targets = SWARM_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = envs
+        .get(&target.parent)
+        .and_then(|entry| entry.swarm_slot(&target.parent, &target.name))
+        .context(NOT_RUN)?;
+    anyhow::ensure!(
+        targets
+            .get(child)
+            .is_some_and(|current| Arc::ptr_eq(current, &target))
+            && slot
+                .client
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &client))
+            && slot.config.working_dir == cwd,
+        NOT_RUN
+    );
+    let request = client.submit(call(cwd)).context(NOT_RUN)?;
+    Ok((client, request))
+}
+
 // Keep pool selection and command provenance in a single registry snapshot.
 pub(super) enum Target<'a> {
     Local,

@@ -2,6 +2,8 @@ use super::*;
 use serde_json::json;
 use tokio::time::advance;
 
+mod admission;
+
 fn context(session: &str) -> ToolContext {
     ToolContext {
         session_id: session.into(),
@@ -45,6 +47,10 @@ async fn health_probe(peer: &mut Peer) -> u64 {
 async fn healthy(peer: &mut Peer, id: u64) {
     // Also accept a legacy probe-capable worker's full EnvInfo response. It
     // must not override the directory chosen at connection time.
+    env_info(peer, id, "/untrusted").await;
+}
+
+async fn env_info(peer: &mut Peer, id: u64, cwd: &str) {
     send(
         peer,
         Frame::EnvInfo {
@@ -53,7 +59,7 @@ async fn healthy(peer: &mut Peer, id: u64) {
                 os: "linux".into(),
                 arch: "test".into(),
                 hostname: None,
-                working_dir: Some("/untrusted".into()),
+                working_dir: Some(cwd.into()),
                 git_branch: None,
             },
         },
