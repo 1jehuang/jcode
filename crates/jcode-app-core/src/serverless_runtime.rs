@@ -185,6 +185,7 @@ struct ByokTenantProvider {
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
     vault_routes: jcode_serverless::gateway::LiveVaultRoutes,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
+    cache_key: std::sync::RwLock<Option<String>>,
     reasoning_effort: std::sync::RwLock<Option<String>>,
     allow_account_failover: std::sync::atomic::AtomicBool,
     retry_recoverable_rate_limits: std::sync::atomic::AtomicBool,
@@ -256,6 +257,13 @@ struct RoutingSnapshot {
 }
 
 impl ByokTenantProvider {
+    fn cache_key(&self) -> Option<String> {
+        self.cache_key
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn note_served(&self, account_key: &str) {
         *self
             .served_account
@@ -515,6 +523,24 @@ impl ByokTenantProvider {
 
 #[async_trait::async_trait]
 impl Provider for ByokTenantProvider {
+    fn set_session_id(&self, session_id: &str) {
+        use sha2::{Digest, Sha256};
+
+        // Agent supplies the tenant-scoped execution ID. Keep that boundary
+        // even for identically named chats, without sending either identifier
+        // upstream. Never key affinity by a rotating grant or credential.
+        if self.provider_name == "openai" {
+            let key = (!session_id.is_empty()).then(|| {
+                let hash = Sha256::new()
+                    .chain_update(b"jcode/hosted/openai-cache/v1\0")
+                    .chain_update(session_id.as_bytes())
+                    .finalize();
+                format!("{hash:x}")
+            });
+            *self.cache_key.write().unwrap_or_else(|e| e.into_inner()) = key;
+        }
+    }
+
     fn supports_video_input(&self) -> bool {
         self.provider_name == "openai" && crate::message::video::astra(&self.model())
     }
@@ -547,6 +573,7 @@ impl Provider for ByokTenantProvider {
             .unwrap_or_else(|| self.model());
         let mut request = byok_request::Completion {
             model: &model,
+            cache_key: self.cache_key(),
             messages,
             tools,
             system,
@@ -770,6 +797,7 @@ impl Provider for ByokTenantProvider {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone(),
             ),
+            cache_key: std::sync::RwLock::new(self.cache_key()),
             reasoning_effort: std::sync::RwLock::new(self.reasoning_effort()),
             retry_recoverable_rate_limits: std::sync::atomic::AtomicBool::new(
                 self.retry_recoverable_rate_limits
@@ -821,6 +849,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
             vault_routes: ctx.vault_routes().clone(),
             exact_route: std::sync::Mutex::new(None),
+            cache_key: Default::default(),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),

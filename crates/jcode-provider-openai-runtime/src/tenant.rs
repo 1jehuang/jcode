@@ -9,6 +9,7 @@ pub struct TenantOpenAIProvider {
     spec: TenantNativeProviderSpec,
     endpoint: String,
     client: Client,
+    cache_key: StdRwLock<Option<String>>,
     reasoning_effort: StdRwLock<Option<String>>,
     /// Model actually serving this session after a ChatGPT-plan fallback.
     model_override: Arc<StdRwLock<Option<String>>>,
@@ -42,6 +43,12 @@ impl Clone for TenantOpenAIProvider {
             spec: self.spec.clone(),
             endpoint: self.endpoint.clone(),
             client: self.client.clone(),
+            cache_key: StdRwLock::new(
+                self.cache_key
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+            ),
             reasoning_effort: StdRwLock::new(
                 self.reasoning_effort
                     .read()
@@ -83,6 +90,7 @@ impl TenantOpenAIProvider {
             spec,
             endpoint,
             client: Client::new(),
+            cache_key: StdRwLock::new(None),
             reasoning_effort: StdRwLock::new(None),
             model_override: Arc::new(StdRwLock::new(None)),
         })
@@ -162,7 +170,10 @@ impl TenantOpenAIProvider {
             None,
             wire_effort.as_deref(),
             None,
-            None,
+            self.cache_key
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_deref(),
             None,
             None,
         );
@@ -172,6 +183,11 @@ impl TenantOpenAIProvider {
 
 #[async_trait]
 impl Provider for TenantOpenAIProvider {
+    fn set_session_id(&self, session_id: &str) {
+        *self.cache_key.write().unwrap_or_else(|p| p.into_inner()) =
+            (!session_id.is_empty()).then(|| session_id.to_owned());
+    }
+
     async fn complete(
         &self,
         messages: &[ChatMessage],

@@ -120,7 +120,11 @@ async fn native_mock(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
+        let mut affinities = std::collections::HashMap::new();
         for (expected, status, body) in steps {
+            let (expected, affinity) = expected
+                .split_once("|affinity|")
+                .map_or((expected, None), |(header, id)| (header, Some(id)));
             let (expected, expected_effort) = expected
                 .split_once("|effort|")
                 .map_or((expected, None), |(header, effort)| (header, Some(effort)));
@@ -158,6 +162,19 @@ async fn native_mock(
                             headers.contains(expected),
                             "unexpected request route or credential"
                         );
+                        if let Some(id) = affinity {
+                            let body: serde_json::Value =
+                                serde_json::from_slice(&request[end + 4..end + 4 + length])
+                                    .unwrap();
+                            let key = body["prompt_cache_key"].as_str().expect("cache affinity");
+                            assert!(!key.is_empty() && key.len() <= 64);
+                            assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+                            assert!(headers.lines().any(|l| l == format!("session-id: {key}")));
+                            for (scope, prior) in &affinities {
+                                assert_eq!(scope == &id, prior == key);
+                            }
+                            affinities.insert(id, key.to_owned());
+                        }
                         if let Some(expected_model) = expected_model {
                             let body: serde_json::Value =
                                 serde_json::from_slice(&request[end + 4..end + 4 + length])
@@ -291,6 +308,7 @@ async fn native_mock(
             vault_sync: Default::default(),
             vault_routes: Default::default(),
             exact_route: std::sync::Mutex::new(None),
+            cache_key: Default::default(),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
@@ -509,6 +527,50 @@ async fn byok_openai_legacy_jwt_infers_account_and_opaque_snapshot_fails_closed(
     assert!(error.to_string().contains("routing metadata"));
     assert!(!error.to_string().contains("opaque-ambiguous-token"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn hosted_cache_affinity_is_stable_across_rounds_but_private_to_the_session() -> Result<()> {
+    use futures::TryStreamExt;
+    let mut steps = Vec::new();
+    for expected in [
+        "post /v1/responses |affinity|parent",
+        "post /v1/responses |affinity|parent",
+        "post /v1/responses |affinity|child",
+        "post /v1/responses |affinity|parent",
+        "post /v1/responses |affinity|other-tenant",
+    ] {
+        steps.extend([
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (expected, 200, responses_sse("ok")),
+        ]);
+    }
+    let (provider, server) = openai_mock(steps).await;
+    provider.set_model("openai-oauth@a:gpt-6.3-astra")?;
+    let scope = |tenant, session| TenantId::remote(tenant).unwrap().session_key(session);
+    provider.set_session_id(&scope("tenant-a", "chat"));
+    let child = provider.fork();
+    async fn run(p: &dyn Provider) -> Result<()> {
+        p.complete(&[], &[], "", None)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok(())
+    }
+    run(&provider).await?;
+    run(child.as_ref()).await?;
+    child.set_session_id(&scope("tenant-a", "other"));
+    run(child.as_ref()).await?;
+    run(&provider).await?;
+    provider.set_session_id(&scope("tenant-b", "chat"));
+    run(&provider).await?;
+    server.await?;
+    Ok(())
 }
 
 #[tokio::test]
