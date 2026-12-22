@@ -321,7 +321,7 @@ fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_intern
         {"role":"assistant","content":[{"type":"reasoning_trace", "text":"private"},
             {"type":"tool_use", "id":"x", "name":"read", "input":{"path":"a"}, "thought_signature":"private"}]},
         {"role":"user","content":[{"type":"tool_result", "tool_use_id":"x", "content":"shown"},image,text("[Attached image associated with the preceding tool result: private]")]},
-        {"role":"assistant","content":[{"type":"anthropic_thinking", "thinking":"private", "signature":"private"}, text("done")]}
+        {"role":"assistant","content":[text("do"), {"type":"anthropic_thinking", "thinking":"private", "signature":"private"}, text("ne")]}
     ]);
     client.save(&id, json!({"turns":[{"prompt":"before", "response":"first"}, {"prompt":"look", "response":"done"}],
         "context":{"system":"private", "history":history, "inference_binding":"private"}, "relay_history":[text("private")], "last_turn_id":"private"}));
@@ -329,6 +329,7 @@ fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_intern
     assert!(!event.to_string().contains("private"));
     assert_eq!(event["messages"].as_array().unwrap().len(), 5);
     assert_eq!(event["messages"][2]["content"], "look");
+    assert_eq!(event["messages"][4]["content"], "done");
     assert_eq!(
         event["messages"][3],
         json!({"role":"tool", "tool":{"id":"x", "name":"read", "input":{"path":"a"}}, "content":"shown"})
