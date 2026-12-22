@@ -1873,6 +1873,15 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn active_route_api_method(&self) -> Option<String> {
+        let provider = self.active_execution_provider()?;
+        provider.active_route_api_method().or_else(|| {
+            provider
+                .direct_openai_compatible_route_parts()
+                .map(|(_, method, _)| method)
+        })
+    }
+
     fn explicit_provider_pin_for_current_model(&self) -> Option<String> {
         matches!(self.active_provider(), ActiveProvider::OpenRouter)
             .then(|| self.active_openrouter_execution_provider())

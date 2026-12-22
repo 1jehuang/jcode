@@ -51,6 +51,9 @@ pub(crate) fn live_provider_route_identity(
         return (provider_key, route);
     }
     if let Some(method) = provider.active_route_api_method() {
+        if method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD {
+            return (Some("jcode".to_string()), Some(method));
+        }
         let model = provider_model_with_explicit_pin(provider);
         let request = crate::provider::MultiProvider::model_switch_request_for_session_route(
             &model,
