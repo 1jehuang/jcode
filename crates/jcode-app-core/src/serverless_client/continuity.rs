@@ -15,7 +15,7 @@ pub(crate) mod notice;
 mod reopen;
 #[cfg(test)]
 pub(crate) mod tests;
-pub(crate) use reopen::{Check, Outcome, Recovery, Warning};
+pub(crate) use reopen::{Check, Outcome, Recovery, StoppedSubmission, Warning};
 
 pub(super) const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
 const REVISION: &str = "X-Jcode-Continuity-Revision";
