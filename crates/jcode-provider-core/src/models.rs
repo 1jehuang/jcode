@@ -540,8 +540,17 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         return Some(131_072);
     }
 
-    // --- xAI grok-code-fast: 256K context ---
-    if m.contains("grok-code-fast") {
+    // --- xAI Grok 4.5/4.6: 500K context ---
+    let grok_family_id = m.rsplit([':', '/']).next().unwrap_or(m);
+    if matches!(
+        grok_family_id,
+        "grok-4.6" | "grok-4-6" | "grok-4.5" | "grok-4-5"
+    ) {
+        return Some(500_000);
+    }
+
+    // --- xAI grok-code-fast and grok-build-0.1: 256K context ---
+    if m.contains("grok-code-fast") || grok_family_id == "grok-build-0.1" {
         return Some(256_000);
     }
 
@@ -709,6 +718,39 @@ mod tests {
     #[test]
     fn celeris_family_resolves_to_131k_context() {
         assert_eq!(open_weight_family_context_limit("celeris-1"), Some(131_072));
+    }
+
+    #[test]
+    fn grok_4_5_and_4_6_resolve_to_500k_context() {
+        for model in [
+            "grok-4.6",
+            "grok-4-6",
+            "grok-4.5",
+            "grok-4-5",
+            "x-ai/grok-4.6",
+            "grok-build:grok-4.6",
+            "grok-build:grok-4.5",
+        ] {
+            assert_eq!(
+                context_limit_for_model(model),
+                Some(500_000),
+                "unexpected context limit for {model}"
+            );
+        }
+        assert_eq!(
+            context_limit_for_model_with_provider("grok-4.6", Some("grok-build")),
+            Some(500_000)
+        );
+        assert_eq!(context_limit_for_model("grok-code-fast-1"), Some(256_000));
+        assert_eq!(
+            context_limit_for_model("x-ai/grok-build-0.1"),
+            Some(256_000)
+        );
+        assert_eq!(
+            open_weight_family_context_limit("grok-4.6-unknown"),
+            None,
+            "only exact version ids may inherit the family window"
+        );
     }
 
     #[test]
