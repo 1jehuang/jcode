@@ -481,15 +481,7 @@ pub(super) async fn execute(
         .rev()
         .find(|message| message.role == Role::Assistant && !prior_message_ids.contains(&message.id))
         .map_or_else(String::new, |message| {
-            message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+            crate::message::provider_native::visible_text_parts(&message.content).join("\n")
         });
     Ok(TurnResult {
         usage: None,

@@ -11,6 +11,7 @@
 //! items into a small, provider-agnostic description for transcript display.
 
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// Provider tag used for Anthropic Messages API server tool blocks.
 pub const PROVIDER_NATIVE_ANTHROPIC: &str = "anthropic";
@@ -324,6 +325,31 @@ impl ProviderNativeTracker {
     }
 }
 
+/// Visible parts of a reply. A thinking block splits the stored text for
+/// replay, not the live answer. Rejoin only those splits, leaving callers'
+/// normal separators between distinct text blocks and across tool calls.
+pub fn visible_text_parts(blocks: &[crate::ContentBlock]) -> Vec<Cow<'_, str>> {
+    use crate::ContentBlock::{AnthropicThinking, ReasoningTrace, Text};
+    let mut parts: Vec<Cow<'_, str>> = Vec::new();
+    let mut start = 0;
+    for (index, block) in blocks.iter().enumerate() {
+        let Text { text, .. } = block else { continue };
+        let gap = &blocks[start..index];
+        if !gap.is_empty()
+            && gap
+                .iter()
+                .all(|b| matches!(b, AnthropicThinking { .. } | ReasoningTrace { .. }))
+            && let Some(previous) = parts.last_mut()
+        {
+            previous.to_mut().push_str(text);
+        } else {
+            parts.push(Cow::Borrowed(text));
+        }
+        start = index + 1;
+    }
+    parts
+}
+
 /// Collects provider-native items streamed during one assistant response,
 /// remembering where each landed in the streamed text. Interleaving them back in
 /// arrival order matters: Anthropic requires a paused (`pause_turn`) turn to be
@@ -470,8 +496,19 @@ impl ProviderNativeItems {
     pub fn interleave(&self, text: &str) -> Vec<crate::ContentBlock> {
         let mut blocks = Vec::new();
         let mut cursor = 0usize;
+        // A split can isolate whitespace that was part of the visible text
+        // and the signed prefix. Do not lose it when recording the split.
+        let split_by_thinking = self.items.iter().any(|(at, block)| {
+            *at > 0
+                && *at < text.len()
+                && matches!(
+                    block,
+                    crate::ContentBlock::AnthropicThinking { .. }
+                        | crate::ContentBlock::ReasoningTrace { .. }
+                )
+        }) && !text.trim().is_empty();
         let push_text = |blocks: &mut Vec<crate::ContentBlock>, segment: &str| {
-            if !segment.trim().is_empty() {
+            if !segment.is_empty() && (split_by_thinking || !segment.trim().is_empty()) {
                 blocks.push(crate::ContentBlock::Text {
                     text: segment.to_string(),
                     cache_control: None,
@@ -792,6 +829,22 @@ mod tests {
                 "text:. Found it."
             ]
         );
+    }
+
+    #[test]
+    fn thinking_splits_preserve_visible_text_but_tool_and_paragraph_boundaries_remain() {
+        let mut items = ProviderNativeItems::default();
+        items.push_anthropic_thinking(0, "hidden", "first".into());
+        items.push_anthropic_thinking(2, "hidden", String::new());
+        items.push_anthropic_thinking(2, "", "second".into());
+        items.push(4, "anthropic".into(), json!({"type":"server_tool_use"}));
+        items.push_anthropic_thinking(4, "hidden", "third".into());
+        let mut reply = items.interleave("é  a");
+        reply.push(crate::ContentBlock::Text {
+            text: "next".into(),
+            cache_control: None,
+        });
+        assert_eq!(visible_text_parts(&reply).join("\n"), "é  \na\nnext");
     }
 
     #[test]

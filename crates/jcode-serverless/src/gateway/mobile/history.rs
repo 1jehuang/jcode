@@ -56,18 +56,18 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
         let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
             continue;
         };
-        let mut text = Vec::new();
+        // Skip unknown provider blocks individually. Never render a whole
+        // native message or a tool-use block's private signature as text.
+        let blocks: Vec<ContentBlock> = blocks
+            .drain(..)
+            .filter_map(|block| serde_json::from_value(block).ok())
+            .collect();
+        let text = jcode_message_types::provider_native::visible_text_parts(&blocks).join("\n");
         let mut media = Vec::new();
         let mut result = None;
-        for block in blocks.drain(..) {
-            // Skip unknown provider blocks individually. Never render a whole
-            // native message or a tool-use block's private signature as text.
-            let Ok(block) = serde_json::from_value::<ContentBlock>(block) else {
-                continue;
-            };
+        for block in blocks {
             match block {
                 ContentBlock::OpenAICompaction { .. } => compacted = true,
-                ContentBlock::Text { text: part, .. } if result.is_none() => text.push(part),
                 ContentBlock::ToolUse {
                     id,
                     name,
@@ -105,7 +105,6 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
         if result.is_some() {
             continue;
         }
-        let text = text.join("\n");
         if user {
             compacted |= text.starts_with(SUMMARY_PREFIX);
             let Some(text) = visible_prompt(&text) else {
