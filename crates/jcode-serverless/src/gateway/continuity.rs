@@ -41,8 +41,12 @@ impl Outcome {
         // Reverse inference can lose its receipt without a local tool error.
         // Match the wire's strongest stop across wrappers: reopening must not
         // turn an uncertain dispatch into an ordinary, acknowledged failure.
-        if error.is::<jcode_tool_types::UnknownToolOutcome>()
-            || turn_stop(&format!("{error:#}")) == Some(TurnStop::Unknown)
+        if error.is::<jcode_tool_types::UnknownToolOutcome>() {
+            return Self::UnknownOutcome;
+        }
+        let detail = format!("{error:#}");
+        if turn_stop(&detail) == Some(TurnStop::Unknown)
+            || super::turns::escaped_worker_loss(&detail)
         {
             Self::UnknownOutcome
         } else {
@@ -130,6 +134,35 @@ fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {
         "invalid receipt chain"
     );
     Ok(Some(&last.turn_id))
+}
+
+/// An older relay may name a stale turn to cancel before taking the lease.
+/// Reject a duplicate or a missing phone revision *before* signalling Stop.
+/// This read is not admission. `admit` repeats the checks under the lease.
+pub(super) fn can_supersede(ctx: &TenantContext, id: &str, token: &str) -> bool {
+    let Ok(saved) = super::turns::load_transcript(ctx, id) else {
+        return false;
+    };
+    revision(&saved).is_ok()
+        && !saved.native_commits.iter().any(|c| c.turn_id == token)
+        && !saved.native_commits.last().is_some_and(|c| c.mobile)
+}
+
+/// Call under the lease after the named executor stopped. A stale-owner
+/// header is never acknowledgement of missing or interrupted work.
+pub(super) fn unresolved_attempt(ctx: &TenantContext, id: &str) -> bool {
+    match checkpoint(ctx, id) {
+        Ok(None) => false,
+        Err(_) => true,
+        Ok(Some(cp)) => {
+            cp.in_flight
+                || cp.pending_dispatch.is_some()
+                || cp.pending_turn_id.is_some()
+                || cp.continuity.is_some_and(|seal| {
+                    matches!(seal.outcome, Outcome::UnknownOutcome | Outcome::Executing)
+                })
+        }
+    }
 }
 
 /// This check is repeated under the turn lease. A completed transcript on

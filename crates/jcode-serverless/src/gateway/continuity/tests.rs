@@ -326,6 +326,8 @@ fn ordinary_errors_and_known_stops_do_not_require_unknown_outcome_acknowledgemen
         "hosted turn explicitly cancelled",
         "hosted turn not replayable: out of quota",
         "hosted inference retries exhausted",
+        r#"arbitrary provider prose: {"message":"tool outcome unknown\u003a"}"#,
+        r#"OpenAI API error 401 Unauthorized: {"error":{"arguments":{"message":"tool outcome unknown\u003a"}}}"#,
     ] {
         assert_eq!(Outcome::failure(&anyhow::anyhow!(detail)), Outcome::Failed);
     }
@@ -367,6 +369,70 @@ async fn stop_during_cleanup_preserves_only_known_lost_receipts() -> Result<()> 
         assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
         assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_owner_duplicate_does_not_stop_the_original_executor() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let active = tokio::spawn(f.desktop(SECOND, "pause").send());
+    tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let replacement = f
+        .desktop(FIRST, "duplicate")
+        .header(SUPERSEDE_STALE_TURN_HEADER, SECOND)
+        .send()
+        .await?;
+    assert_eq!(replacement.status(), 409);
+    f.finish.notify_one();
+    assert_eq!(active.await??.status(), 200);
+    assert_eq!(f.wait_for("ready").await?["revision"], SECOND);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_owner_can_replace_a_cleanly_stopped_native_turn() -> Result<()> {
+    let f = Fixture::start().await?;
+    let active = tokio::spawn(f.desktop(FIRST, "pause").send());
+    tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let replacement = f
+        .desktop(SECOND, "replacement")
+        .header(SUPERSEDE_STALE_TURN_HEADER, FIRST)
+        .send()
+        .await?;
+    assert_eq!(active.await??.status(), 409);
+    assert_eq!(replacement.status(), 200);
+    assert_eq!(f.wait_for("ready").await?["revision"], SECOND);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_owner_cannot_replace_a_turn_with_a_known_lost_receipt() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let active = tokio::spawn(f.desktop(SECOND, "cleanup-inference").send());
+    tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    for _ in 0..2 {
+        let replacement = f
+            .desktop(THIRD, "replacement")
+            .header(SUPERSEDE_STALE_TURN_HEADER, SECOND)
+            .send()
+            .await?;
+        assert_eq!(replacement.status(), 409);
+        assert!(
+            replacement
+                .text()
+                .await?
+                .contains(jcode_provider_core::recovery::HOSTED_UNKNOWN)
+        );
+    }
+    assert_eq!(active.await??.status(), 409);
+    let view = f.wait_for("blocked").await?;
+    assert_eq!(view["failed_turn_id"], SECOND);
+    assert_eq!(view["reason"], "unknown_outcome");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! Existing reverse workers send the provider's HTTP error as a multiline
 //! diagnostic. Read the transport fields before whitespace folding, truncation
 //! or the legacy quota heuristic. Never act on a status quoted in the body.
-use jcode_provider_core::recovery::{error_envelope_stop, turn_stop};
+use jcode_provider_core::recovery::{TurnStop, error_envelope_stop, turn_stop};
 use jcode_provider_core::transport::{
     BEDROCK_CREDENTIALS_NOT_LOADED, bedrock_credentials_not_loaded,
 };
@@ -21,6 +21,60 @@ const LOCAL_HINTS: [&str; 3] = [
     "\nLM Studio hint:",
 ];
 const GEMINI: &str = "Gemini streamGenerateContent failed: Gemini request streamGenerateContent failed (HTTP 400 Bad Request): ";
+const COPILOT: &str = "Copilot API error (HTTP 400 Bad Request): ";
+const COPILOT_EXCHANGE: &str = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Details: GitHub Copilot: Copilot token exchange failed (HTTP 401 Unauthorized): { Use `/usage` to check limits and `/login <provider>` to re-authenticate.";
+const MULTIMODAL_DISABLED: &str = "Received multimodal data but multimodal processing is not enabled. Use --enable-multimodal flag to enable multimodal processing.";
+const COPILOT_MODEL: &str = "This model is not available through Jcode's GitHub Copilot integration. Run /refresh-model-list and choose an available Copilot model with /model.";
+const COPILOT_LOGIN: &str = "GitHub Copilot rejected this login. Sign in again with /login copilot on the device running the model, or choose another login with /model.";
+const MULTIMODAL: &str = "This model endpoint cannot process images or other media in the chat. Choose a multimodal model with /model or start a text-only chat without attachments.";
+
+/// Preserve the strongest boundary, including Unicode-escaped causes and
+/// outer plain-text uncertainty, even if the rest of the diagnostic is malformed.
+fn envelope_stop(detail: &str, response: &Value) -> Option<TurnStop> {
+    match error_envelope_stop(response) {
+        Some(stop) => turn_stop(&format!("{} {detail}", stop.marker())),
+        None => turn_stop(detail),
+    }
+}
+
+/// Old workers sent only the first line of the exchange error (the lone `{`),
+/// or an unwrapped stream error. Never search a mixed provider list or prose.
+fn legacy(detail: &str) -> Option<(&'static str, String)> {
+    match detail {
+        COPILOT_EXCHANGE => return Some((CONFLICT, COPILOT_LOGIN.into())),
+        MULTIMODAL_DISABLED => return Some((BAD_INPUT, MULTIMODAL.into())),
+        _ => {}
+    }
+    let Some(body) = detail.strip_prefix(COPILOT) else {
+        return bedrock(detail);
+    };
+    let response = serde_json::from_str::<Value>(body).ok()?;
+    if let Some(stop) = envelope_stop(detail, &response) {
+        return Some(("502 Bad Gateway", stop.marker().into()));
+    }
+    let reason = match response["error"]["code"].as_str()? {
+        "model_not_available_for_integrator" => COPILOT_MODEL,
+        "model_deprecated" => {
+            "GitHub Copilot retired this model. Run /refresh-model-list and choose an available Copilot model with /model. Update Jcode if it keeps selecting the retired default."
+        }
+        _ => return None,
+    };
+    Some((CONFLICT, reason.into()))
+}
+
+/// After classification only fixed guidance, not the provider response,
+/// reaches the outer committed-work marker.
+pub(super) fn needs_work_review(reason: &str) -> bool {
+    matches!(reason, MULTIMODAL | COPILOT_MODEL | COPILOT_LOGIN)
+}
+
+/// Redaction only: a stronger stop can precede or follow the raw diagnostic.
+/// A quotation must never select an action, status or account.
+pub(super) fn contains_legacy_diagnostic(detail: &str) -> bool {
+    [COPILOT, COPILOT_EXCHANGE, MULTIMODAL_DISABLED]
+        .iter()
+        .any(|wire| detail.contains(wire))
+}
 
 /// Older workers include a debug chain, potentially with private profile
 /// details. Neither quoted statuses nor arbitrary connector errors are proof
@@ -66,7 +120,7 @@ fn envelope(detail: &str) -> Option<(&str, &str, &str)> {
 /// raw HTTP payload of an unrecognized worker failure to any display sink.
 /// Use the actual transport code, not "429" in a URL, model or quoted error.
 pub(super) fn fallback(detail: &str) -> Option<(&'static str, String)> {
-    if let Some(failure) = bedrock(detail) {
+    if let Some(failure) = legacy(detail) {
         return Some(failure);
     }
     if detail.starts_with(SEND_FAILED) {
@@ -100,7 +154,7 @@ pub(super) fn fallback(detail: &str) -> Option<(&'static str, String)> {
 /// Only return fixed guidance and parsed numbers. The body can contain keys,
 /// account identifiers, request fragments, and misleading retry instructions.
 pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
-    if let Some(failure) = bedrock(detail) {
+    if let Some(failure) = legacy(detail) {
         return Some(failure);
     }
     let (endpoint, status, body) = envelope(detail)?;
@@ -108,13 +162,7 @@ pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
     // errors) for a different status or billing reason.
     let mut decoder = serde_json::Deserializer::from_str(body).into_iter::<Value>();
     let response = decoder.next()?.ok()?;
-    // Preserve the strongest boundary, including Unicode-escaped causes and
-    // outer plain-text uncertainty, even if the rest of the diagnostic is malformed.
-    let stop = match error_envelope_stop(&response) {
-        Some(stop) => turn_stop(&format!("{} {detail}", stop.marker())),
-        None => turn_stop(detail),
-    };
-    if let Some(stop) = stop {
+    if let Some(stop) = envelope_stop(detail, &response) {
         return Some(("502 Bad Gateway", stop.marker().into()));
     }
     let tail = &body[decoder.byte_offset()..];
@@ -155,6 +203,7 @@ pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
             BAD_INPUT,
             "This model cannot accept images. Start a chat without image attachments or choose an image-capable model with /model.".into(),
         )),
+        "400 Bad Request" if message == MULTIMODAL_DISABLED => Some((BAD_INPUT, MULTIMODAL.into())),
         "404 Not Found" if message.starts_with("Model ")
             && message.contains(" not found: no model is currently loaded") => Some((
             BAD_INPUT,
