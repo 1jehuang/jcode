@@ -10,6 +10,7 @@ use tokio::sync::{Notify, watch};
 pub(super) struct LiveProgress {
     data: StdMutex<LiveTurnProgress>,
     delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    lost_receipt: std::sync::OnceLock<()>,
     pub(super) changed: Notify,
     inbox_ready: Notify,
     /// The submitting relay can only resync its own named login. Never put
@@ -18,6 +19,20 @@ pub(super) struct LiveProgress {
 }
 
 impl LiveProgress {
+    /// Stop and usage expiry can drop an executor while it is draining events.
+    /// Neither can turn an already observed receipt loss into a known failure.
+    pub(super) fn preserve_failure(&self, error: anyhow::Error) -> anyhow::Error {
+        use super::continuity::Outcome;
+        use jcode_provider_core::recovery::HOSTED_UNKNOWN;
+        if self.lost_receipt.get().is_some() && Outcome::failure(&error) != Outcome::UnknownOutcome
+        {
+            return anyhow::anyhow!(
+                "{HOSTED_UNKNOWN} The turn stopped after a receipt was lost. Check the conversation and workspace. Do not repeat the operation."
+            );
+        }
+        error
+    }
+
     pub(super) fn response_failed(&self) {
         self.snapshot().delivery_lost = true;
         if let Some(observe) = self.delivery_observer.get() {
@@ -129,6 +144,20 @@ pub struct LiveTurnProgress {
 }
 
 impl LiveTurnProgress {
+    /// Capture on the executor task. Foreground calls can finish on a separate
+    /// task before the executor joins them. Never retain the turn or the error.
+    pub fn failure_reporter() -> Option<impl Fn(&anyhow::Error) + Send + Sync + 'static> {
+        let progress = Arc::downgrade(&current_progress()?);
+        Some(move |error: &anyhow::Error| {
+            use super::continuity::Outcome;
+            if Outcome::failure(error) == Outcome::UnknownOutcome
+                && let Some(progress) = progress.upgrade()
+            {
+                let _ = progress.lost_receipt.set(());
+            }
+        })
+    }
+
     /// Register the live executor's one local delivery-loss observer. This is
     /// only a hint to recheck a related connection, never cancellation or
     /// authorization to run work. Detached viewers cannot trigger this signal.

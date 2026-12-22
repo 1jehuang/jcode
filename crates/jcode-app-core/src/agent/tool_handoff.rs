@@ -12,7 +12,7 @@ pub(super) fn automatic_handoff_reason(budget: Duration) -> String {
 /// the waiter alive until the owner confirms the result (or reports loss).
 /// Explicit background bash is admitted by the task manager itself, and an
 /// execution worker may still acknowledge its own user-requested handoff.
-pub(super) fn requires_receipt(session: &str, name: &str) -> bool {
+pub(in crate::agent) fn requires_receipt(session: &str, name: &str) -> bool {
     let name = Registry::resolve_tool_name_for_session(session, name);
     matches!(name, "batch" | "codemode")
         || (name == "env" && crate::tool::remote_exec::reserved_worker_scope(session))
@@ -76,6 +76,35 @@ pub(super) fn stop_wait(
     )
 }
 
+/// A foreground worker can lose its receipt before the parent gets to join it.
+/// Capture only this turn's weak reporter, not a detached background task's.
+pub(super) fn spawn_tool(
+    registry: Registry,
+    name: &str,
+    input: serde_json::Value,
+    ctx: ToolContext,
+    foreground: bool,
+) -> Result<tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>> {
+    let report = foreground
+        .then(jcode_serverless::gateway::LiveTurnProgress::failure_reporter)
+        .flatten();
+    let session = ctx.session_id.clone();
+    let tool_name = name.to_owned();
+    crate::runtime_activity::spawn_session(
+        &session,
+        crate::tool::inline_html::for_call(&session, name, async move {
+            let result = registry.execute(&tool_name, input, ctx).await;
+            if let (Some(report), Err(error)) = (report, &result)
+                && error.is::<crate::tool::remote_exec::UnknownToolOutcome>()
+            {
+                report(error);
+            }
+            result
+        }),
+    )
+    .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))
+}
+
 /// SDK callbacks and nonstreaming turns use the same policy as TUI turns.
 pub(in crate::agent) async fn execute_with_background(
     registry: Registry,
@@ -99,15 +128,8 @@ async fn execute_with_background_budget(
     let foreground = requires_receipt(&session_id, &name);
     let auto_background = !foreground && auto_background_allowed(&name, &input);
     let waiting = !foreground && is_bg_wait(&name, &input);
-    let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
-    let work = crate::runtime_activity::spawn_session(
-        &session_id,
-        crate::tool::inline_html::for_call(&session_id, &name, async move {
-            registry.execute(&tool_name, input, ctx).await
-        }),
-    )
-    .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
+    let work = spawn_tool(registry, &name, input, ctx, foreground)?;
     let mut work = tokio_util::task::AbortOnDropHandle::new(work);
     let reason = tokio::select! {
         biased;
