@@ -354,6 +354,25 @@ impl ProviderNativeItems {
         ));
     }
 
+    /// Anthropic signs each thinking block against everything preceding it.
+    /// Keep it at its position relative to both text and native tool results.
+    pub fn push_anthropic_thinking(&mut self, text_len: usize, thinking: &str, signature: String) {
+        let block = if !signature.is_empty() {
+            crate::ContentBlock::AnthropicThinking {
+                thinking: thinking.to_owned(),
+                signature,
+            }
+        } else if !thinking.is_empty() {
+            // Never replay unsigned text or join it to the next signed summary.
+            crate::ContentBlock::ReasoningTrace {
+                text: thinking.to_owned(),
+            }
+        } else {
+            return;
+        };
+        self.items.push((text_len, block));
+    }
+
     /// Reasoning can occur on either side of a hosted clock call. Appending
     /// all reasoning at the end instead changes the stateless replay order.
     pub fn push_openai_reasoning(
