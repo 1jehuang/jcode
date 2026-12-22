@@ -142,6 +142,102 @@ pub(crate) fn blocked(reason: &str, id: Option<&str>) -> Value {
 }
 
 #[tokio::test]
+async fn stopping_during_connect_does_not_strand_the_next_desktop_message() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let f = Fixture::new().await?;
+    let url = format!("https://{}", f.listener.local_addr()?);
+    let _url = EnvVarGuard::set(SERVERLESS_URL_ENV, &url);
+    let mut session = Session::create_with_id(SID.to_owned(), None, None);
+    session.provider_key = Some("serverless".into());
+    let permit = admit(&session, "serverless")?;
+    session.add_message(Role::User, Message::user("stop before delivery").content);
+    session.save()?;
+    {
+        let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+        let input = tracking.0.as_ref().unwrap();
+        let post = reqwest::Client::builder().no_proxy().build()?.post(&url);
+        let (post, _body) = input.submit(post, FIRST, &json!({"prompt":"stop before delivery"}))?;
+        // Read a real ClientHello but never complete TLS. This is where Esc
+        // drops the provider future, with a witness but no possible delivery.
+        let handshake = async {
+            let (mut peer, _) = f.listener.accept().await?;
+            assert_eq!(peer.read_u8().await?, 0x16);
+            Ok::<_, std::io::Error>(peer)
+        };
+        let _peer = tokio::select! {
+            peer = tokio::time::timeout(Duration::from_secs(3), handshake) => peer??,
+            result = post.send() => panic!("unexpected early result: {result:?}"),
+        };
+    }
+    drop(permit);
+    assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn abandoned_http_driver_and_transport_cannot_both_claim_the_body() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let f = Fixture::new().await?;
+    let mut session = Session::create_with_id(SID.to_owned(), None, None);
+    session.provider_key = Some("serverless".into());
+    let permit = admit(&session, "serverless")?;
+    session.add_message(Role::User, Message::user("private input").content);
+    session.save()?;
+    let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let request = json!({"prompt":"private input"});
+    let bytes = serde_json::to_vec(&request)?;
+
+    // A detached driver that polls after revocation cannot deliver the old
+    // prompt, even after a newer submission has taken over the same cursor.
+    let (old, guard) = input.submit(client.post(&f.url), FIRST, &request)?;
+    assert!(input.pending(FIRST));
+    drop(guard);
+    assert!(!input.pending(FIRST));
+    let (fresh, guard) = input.submit(client.post(&f.url), SECOND, &request)?;
+    let abandoned = async {
+        let (mut socket, _) = f.listener.accept().await?;
+        let mut received = Vec::new();
+        socket.read_to_end(&mut received).await?;
+        assert!(!received.windows(bytes.len()).any(|window| window == bytes));
+        Ok::<_, std::io::Error>(())
+    };
+    let (peer, result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(abandoned, old.send())
+    })
+    .await?;
+    peer?;
+    assert!(result.is_err());
+    assert!(input.pending(SECOND));
+
+    // Conversely, Stop after possible delivery must not retire the witness,
+    // even if not one response byte has arrived.
+    let delivered = async {
+        let mut peer = BufReader::new(f.listener.accept().await?.0);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            ensure!(peer.read_line(&mut headers).await? > 0);
+        }
+        let mut body = vec![0; bytes.len()];
+        peer.read_exact(&mut body).await?;
+        assert_eq!(body, bytes);
+        Ok::<_, anyhow::Error>(peer)
+    };
+    let _peer = tokio::select! {
+        peer = tokio::time::timeout(Duration::from_secs(3), delivered) => peer??,
+        result = fresh.send() => panic!("unexpected response: {result:?}"),
+    };
+    drop(guard);
+    assert!(input.pending(SECOND));
+    drop((tracking, permit));
+    assert!(admit(&session, "serverless").is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn exact_chain_reopens_once_after_local_crash_and_sends_only_the_last_revision() -> Result<()>
 {
     let f = Fixture::new().await?;
@@ -190,7 +286,7 @@ async fn exact_chain_reopens_once_after_local_crash_and_sends_only_the_last_revi
     input.validate(SID, &f.url, GRANT)?;
     assert!(input.require_revision_support(false).is_err());
     let post = input
-        .submit(
+        .record_submission(
             reqwest::Client::new().post(&f.url),
             &uuid::Uuid::new_v4().to_string(),
         )?
@@ -489,7 +585,7 @@ async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suff
     session.save()?;
     let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
     let input = tracking.0.as_ref().unwrap();
-    let _post = input.submit(reqwest::Client::new().post(&f.url), THIRD)?;
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), THIRD)?;
     input.rejected(THIRD, true);
     drop(tracking);
     drop(permit);

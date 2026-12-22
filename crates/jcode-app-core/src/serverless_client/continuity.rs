@@ -9,6 +9,7 @@ use crate::session::Session;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(crate) mod notice;
@@ -293,6 +294,24 @@ pub(super) struct LocalInput {
     received: Mutex<Option<Received>>,
 }
 
+/// The HTTP driver can outlive the future awaiting its response. Only one
+/// side may claim the body: the transport, or the caller abandoning the POST.
+/// Once the transport wins, even a missing checkpoint is not proof of safety.
+#[must_use]
+pub(super) struct PendingBody<'a> {
+    input: &'a LocalInput,
+    turn: &'a str,
+    available: Arc<AtomicBool>,
+}
+
+impl Drop for PendingBody<'_> {
+    fn drop(&mut self) {
+        if self.available.swap(false, Ordering::AcqRel) {
+            self.input.rejected(self.turn, false);
+        }
+    }
+}
+
 struct Received {
     turn: String,
     revision_supported: bool,
@@ -438,7 +457,37 @@ impl LocalInput {
         Ok(())
     }
 
-    pub(super) fn submit(
+    pub(super) fn submit<'a>(
+        &'a self,
+        post: reqwest::RequestBuilder,
+        turn: &'a str,
+        request: &impl Serialize,
+    ) -> Result<(reqwest::RequestBuilder, PendingBody<'a>)> {
+        // Keep the normal fixed-length JSON wire format. Do not hand reqwest
+        // a reusable buffer: Stop during DNS/TCP/TLS must be able to revoke it.
+        let bytes = serde_json::to_vec(request)?;
+        let length = bytes.len();
+        let post = self.record_submission(post, turn)?;
+        let available = Arc::new(AtomicBool::new(true));
+        let guard = PendingBody {
+            input: self,
+            turn,
+            available: available.clone(),
+        };
+        let body = reqwest::Body::wrap_stream(futures::stream::once(async move {
+            if !available.swap(false, Ordering::AcqRel) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            Ok(bytes)
+        }));
+        let post = post
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::CONTENT_LENGTH, length)
+            .body(body);
+        Ok((post, guard))
+    }
+
+    fn record_submission(
         &self,
         post: reqwest::RequestBuilder,
         turn_id: &str,
