@@ -305,11 +305,11 @@ pub(in crate::tui::app) fn handle_server_event(
                     return redraw;
                 }
                 if let ServerEvent::Error { message, .. } = &event {
-                    if !hold_unknown_hosted_send(
+                    let held = hold_unknown_hosted_send(
                         app,
                         crate::network_retry::hosted_turn_stop(message),
-                    ) && !recover_rejected_queued_continuation(app)
-                    {
+                    );
+                    if !held && !recover_rejected_queued_continuation(app) {
                         app.restore_failed_input_to_box();
                     }
                     app.clear_pending_remote_retry();
@@ -326,7 +326,11 @@ pub(in crate::tui::app) fn handle_server_event(
                         observed_at: Instant::now(),
                         current_tool_name: None,
                     });
-                    app.push_display_message(DisplayMessage::error(message.clone()));
+                    app.push_display_message(DisplayMessage::error(if held {
+                        App::compact_provider_failure(message)
+                    } else {
+                        message.clone()
+                    }));
                     return true;
                 }
             }

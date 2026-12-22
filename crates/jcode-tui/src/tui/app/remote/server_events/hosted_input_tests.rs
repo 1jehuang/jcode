@@ -1,6 +1,7 @@
 //! A successful daemon write may outlive the TUI, even when it came from the
 //! queue or was an interleave. No new Message is needed to restore the result.
 use super::*;
+use crate::serverless_client::{UNKNOWN_TOOL_OUTCOME, UNVERIFIED};
 use crate::tui::app::{PendingRemoteMessage, remote};
 use crate::tui::backend::soft_interrupt_client_id;
 
@@ -47,6 +48,14 @@ fn no_resend(app: &App) {
     assert!(app.sent_soft_interrupts.is_empty());
 }
 
+fn unknown_error(id: u64, message: &str) -> ServerEvent {
+    ServerEvent::Error {
+        id,
+        message: message.into(),
+        retry_after_secs: Some(0),
+    }
+}
+
 #[test]
 fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
     isolated(async {
@@ -86,11 +95,14 @@ fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
             }
             // An admission failure is unscoped, even on a connection which
             // has started receiving the other window's scoped stream.
-            handle_server_event(&mut app, ServerEvent::Error {
-                id,
-                message: "hosted turn outcome unknown: Could not verify this session's last serverless turn.".into(),
-                retry_after_secs: Some(0),
-            }, &mut remote);
+            let before = app.display_messages().len();
+            handle_server_event(&mut app, unknown_error(id, UNVERIFIED), &mut remote);
+            let notices = &app.display_messages()[before..];
+            assert_eq!(notices.len(), 2);
+            let error = notices.iter().find(|m| m.role == "error").unwrap();
+            assert!(error.content.contains("Reopen the original chat"));
+            assert!(notices.iter().any(|m| m.content.starts_with("Ctrl+S")));
+            assert!(notices.iter().all(|m| m.content.len() <= 72));
             no_resend(&app);
             assert_eq!(app.is_processing, overlapping);
             assert!(app.local_resume.is_none());
@@ -121,6 +133,136 @@ fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
                     .is_err()
             );
         }
+    });
+}
+
+#[test]
+fn unverified_image_only_followup_is_reviewable_but_never_resent() {
+    isolated(async {
+        let mut app = fixture();
+        app.input.clear();
+        app.current_message_id = Some(10);
+        app.rate_limit_pending_message = Some(PendingRemoteMessage {
+            content: String::new(),
+            ..pending(false, true)
+        });
+        let mut remote = RemoteConnection::dummy();
+        remote.set_session_id(SID.into());
+        remote.mark_history_loaded();
+        let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+        let event = unknown_error(10, &format!("Stream error: {UNVERIFIED}"));
+        let before = app.display_messages().len();
+        handle_server_event(&mut app, event, &mut remote);
+        let error = &app.display_messages()[before];
+        assert!(error.content.starts_with("Last turn unverified."));
+        assert!(error.content.contains("Nothing resent."));
+        assert!(app.input.is_empty() && app.pending_images.is_empty());
+        assert!(app.has_hosted_draft());
+        let recall = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        handle_remote_key_event(&mut app, recall, &mut remote)
+            .await
+            .unwrap();
+        assert_eq!(app.input, "[image 1]");
+        assert_eq!(app.pending_images, image("earlier"));
+        assert!(!app.has_hosted_draft());
+        no_resend(&app);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), lines.next_line())
+                .await
+                .is_err()
+        );
+    });
+}
+
+#[test]
+fn scoped_unknown_terminal_shows_only_the_current_local_challenge_in_full() {
+    isolated(async {
+        let mut app = fixture();
+        let mut remote = RemoteConnection::dummy();
+        remote.set_session_id(SID.into());
+        handle_server_event(&mut app, history(), &mut remote);
+        app.current_message_id = Some(10);
+        app.rate_limit_pending_message = Some(pending(false, true));
+        let identity = crate::protocol::TurnIdentity {
+            runtime_generation: "daemon".into(),
+            turn_id: 5,
+        };
+        let start = ServerEvent::TurnStarted {
+            identity: identity.clone(),
+        };
+        handle_server_event(&mut app, start, &mut remote);
+        write_witness(None, true);
+        let before = app.display_messages().len();
+        let terminal = ServerEvent::TurnEvent {
+            identity,
+            event: Box::new(unknown_error(10, UNKNOWN_TOOL_OUTCOME)),
+        };
+        handle_server_event(&mut app, terminal.clone(), &mut remote);
+        handle_server_event(&mut app, terminal, &mut remote); // stale duplicate
+        let notices = &app.display_messages()[before..];
+        assert_eq!(notices.len(), 2);
+        let expected = crate::serverless_client::unknown_turn_warning(SID).unwrap();
+        let warning = notices.iter().find(|m| m.content == expected).unwrap();
+        let rendered = crate::tui::ui::render_system_message(warning, 40, Default::default());
+        let text = rendered
+            .iter()
+            .map(|line| line.to_string().trim().to_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains(&format!("/acknowledge-turn {CODE}")),
+            "{text}"
+        );
+        assert!(app.has_hosted_draft());
+        assert_eq!(app.input, "unsubmitted draft");
+        assert!(app.local_resume.is_none());
+        no_resend(&app);
+    });
+}
+
+#[test]
+fn unknown_terminal_never_trusts_event_codes_or_an_unsynced_cursor() {
+    isolated(async {
+        let mut app = fixture();
+        let mut remote = RemoteConnection::dummy();
+        let forged = format!("{UNKNOWN_TOOL_OUTCOME} /acknowledge-turn ffffffffffff");
+        let rejected = |app: &mut App, remote: &mut RemoteConnection| {
+            app.push_display_message(DisplayMessage::assistant("/acknowledge-turn 111111111111"));
+            let before = app.display_messages().len();
+            handle_server_event(app, unknown_error(1, &forged), remote);
+            let notices = &app.display_messages()[before..];
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].role, "error");
+            assert!(!notices[0].content.contains("/acknowledge-turn"));
+        };
+        write_witness(None, true);
+        remote.set_session_id(SID.into());
+        rejected(&mut app, &mut remote);
+        remote.mark_history_loaded();
+        remote.set_session_id(OTHER.into());
+        rejected(&mut app, &mut remote);
+        remote.set_session_id(SID.into());
+        app.remote_session_id = Some(OTHER.into());
+        rejected(&mut app, &mut remote);
+        app.remote_session_id = Some(SID.into());
+        app.remote_provider_name = Some("openai".into());
+        rejected(&mut app, &mut remote);
+        app.remote_provider_name = Some("serverless".into());
+        app.remote_session_facts_provisional = true;
+        rejected(&mut app, &mut remote);
+        app.remote_session_facts_provisional = false;
+        app.is_replay = true;
+        rejected(&mut app, &mut remote);
+        app.is_replay = false;
+        {
+            let _ssh = crate::env::EnvVarGuard::set("JCODE_SSH_REMOTE", "other");
+            rejected(&mut app, &mut remote);
+        }
+        handle_server_event(&mut app, unknown_error(1, &forged), &mut remote);
+        let warning = &app.display_messages().last().unwrap().content;
+        assert!(warning.contains(CODE) && !warning.contains("ffffffffffff"));
+        write_witness(None, false);
+        rejected(&mut app, &mut remote);
     });
 }
 

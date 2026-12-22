@@ -10,7 +10,7 @@ pub(super) struct Draft {
     images: Vec<(String, String)>,
 }
 
-const HELD: &str = "Jcode kept a copy of earlier input instead of retrying it. Check the chat and workspace first. With an empty composer, press Ctrl+S to review the held input.";
+const HELD: &str = "Ctrl+S: review held input in an empty composer. Nothing resent.";
 
 impl App {
     // During startup the app may only have the original session stub. Once
@@ -163,7 +163,7 @@ impl App {
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
-        self.set_status_notice("Review only: this input may already have run");
+        self.set_status_notice("Review only. Check the chat and workspace before sending.");
         true
     }
 }

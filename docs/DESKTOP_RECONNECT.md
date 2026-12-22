@@ -4,12 +4,14 @@
 does not tell you whether the gateway finished, or whether a command ran.
 Do not paste the old prompt again to find out.
 
-If you pressed **Esc** to stop a turn and are still in the same window,
-you can type a new message. Before sending it, Jcode checks the stopped
-turn's receipt. If the gateway confirms that exact turn failed and no newer
-reply needs review, Jcode sends only the new message. This does not undo
-earlier tool effects. If the result cannot be confirmed, Jcode keeps your
-new input for review instead of sending it.
+If you pressed **Esc** and are still in the same window, you can enter a
+new message, including just an image. If Jcode stopped the first request
+before the connection could send its contents, the new message can go
+through immediately. Otherwise Jcode checks the stopped turn's receipt.
+Only if the gateway confirms that exact turn failed and no newer reply
+needs review does Jcode send the new message. This does not undo earlier
+tool effects. If the result cannot be confirmed, Jcode holds the new input
+for review instead of sending it.
 
 Use the same Jcode account, gateway and local profile. Reopen the **original
 chat** from the session picker or use `jcode --serverless --resume <session-id>`.
@@ -22,12 +24,12 @@ original window open while it checks for a reply.
 | Restored replies | Read the recovered answer and any newer phone messages in the same chat. Review your draft before sending anything new. |
 | Session revision changed | The gateway refused the stale submission. Reopen to sync first. Jcode keeps the local input and does not resend it. |
 | Failed | Check the workspace for any partial effects before deciding what to do next. Failure does not mean that no tools ran. |
-| Interrupted or cannot confirm | Restore connectivity, check the account and close competing windows, then reopen the original chat. A missing receipt is not evidence that a command never ran. |
+| Last turn unverified, interrupted or cannot confirm | Restore connectivity, check the account and close competing windows, then reopen the original chat. A missing receipt is not evidence that a command never ran. |
 | Tool outcome unknown | Follow the manual check below. |
 
 ## Reviewing held input
 
-If Jcode says it kept a copy of earlier input, check the original chat and
+If Jcode shows **Ctrl+S: review held input**, check the original chat and
 workspace first. The message may already have run, even if the connection
 failed while sending it. With the composer empty and no attached files,
 press **Ctrl+S** in that chat to review the held text and attachments. This
@@ -35,6 +37,12 @@ does not send them, acknowledge an outcome or clear a block. Pressing
 **Enter** would be a new submission, not a way to retrieve the old answer.
 
 ## Acknowledging a tool with an unknown outcome
+
+After a stream disconnects, Jcode checks the original result. If it is
+missing, a matching gateway checkpoint can still identify an unknown
+outcome and show a warning in the same chat. A missing result by itself
+does not authorize an acknowledgement, even for a turn stopped on an
+older version of Jcode.
 
 1. Inspect the **original execution environment**. Check the relevant file,
    command log or destination service for the intended change. Reconnecting
