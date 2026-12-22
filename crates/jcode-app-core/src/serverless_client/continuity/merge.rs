@@ -34,21 +34,33 @@ pub(super) fn after_receipts<'a>(
     let index = pending.position(session)?;
     ensure!(session.messages[index].role == Role::User, UNVERIFIED);
     let mut tail = &session.messages[index + 1..];
-    while let [calls, results, rest @ ..] = tail
-        && calls.role == Role::Assistant
-        && results.role == Role::User
-        && calls
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
-        && results
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
-    {
-        tail = rest;
+    loop {
+        // The relay also journals machine notices between rounds. Preserve
+        // them in place. Never infer their provenance from the message text.
+        while let [notice, rest @ ..] = tail
+            && notice.role == Role::User
+            && notice.has_context_display_role()
+            && matches!(&notice.content[..], [ContentBlock::Text { .. }])
+        {
+            tail = rest;
+        }
+        if let [calls, results, rest @ ..] = tail
+            && calls.role == Role::Assistant
+            && results.role == Role::User
+            && calls
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
+            && results
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+        {
+            tail = rest;
+        } else {
+            return Ok(tail);
+        }
     }
-    Ok(tail)
 }
 
 pub(super) fn plan(
