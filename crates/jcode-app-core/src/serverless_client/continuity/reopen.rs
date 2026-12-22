@@ -144,6 +144,60 @@ pub(crate) struct Check {
     legacy: bool,
 }
 
+/// A hint owned by the connection that stopped the turn, not permission to
+/// send. Never infer a terminal result from Escape or the cancel POST's ACK.
+pub(crate) struct StoppedSubmission(Cursor);
+
+impl StoppedSubmission {
+    pub(crate) fn capture(session: &str) -> Option<Self> {
+        if !desktop_hosted() {
+            return None;
+        }
+        let cursor = super::local_cursor(session)?;
+        (cursor.in_current_scope(session) && cursor.pending.is_some() && cursor.fence.is_none())
+            .then_some(Self(cursor))
+    }
+
+    pub(crate) async fn confirm_failure(self, recovery: &Recovery) -> Result<Check> {
+        ensure!(
+            !recovery.volatile_only && recovery.cursor == self.0,
+            UNVERIFIED
+        );
+        let pending = self.0.pending.as_ref().context(UNVERIFIED)?;
+        // The cancel RPC is independent of the local stream. A fast next
+        // message can beat it, or catch the gateway publishing its receipt.
+        // Only repeat the read, within the caller's overall deadline.
+        let mut delays = [100, 300].into_iter();
+        let check = loop {
+            let result = recovery.check().await;
+            let transitioning = match &result {
+                Ok(check) => {
+                    !check.legacy
+                        && matches!(check.evidence, Evidence::Active)
+                        && !check.committed.iter().any(|c| c.turn_id == pending.turn_id)
+                }
+                Err(error) => error
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(|e| e.status() == Some(StatusCode::CONFLICT)),
+            };
+            if transitioning && let Some(delay) = delays.next() {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                continue;
+            }
+            break result?;
+        };
+        // A failed *later* turn can follow a committed answer to ours. That
+        // answer must be shown on reopen, not silently merged under new input.
+        ensure!(
+            matches!(&check.evidence, Evidence::Failed(id) if id == &pending.turn_id)
+                && check.committed.last().map(|c| &c.turn_id)
+                    == self.0.head.as_ref().map(|h| &h.turn_id),
+            UNVERIFIED
+        );
+        Ok(check)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Warning {
     Interrupted,

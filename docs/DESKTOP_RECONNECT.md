@@ -4,6 +4,13 @@
 does not tell you whether the gateway finished, or whether a command ran.
 Do not paste the old prompt again to find out.
 
+If you pressed **Esc** to stop a turn and are still in the same window,
+you can type a new message. Before sending it, Jcode checks the stopped
+turn's receipt. If the gateway confirms that exact turn failed and no newer
+reply needs review, Jcode sends only the new message. This does not undo
+earlier tool effects. If the result cannot be confirmed, Jcode keeps your
+new input for review instead of sending it.
+
 Use the same Jcode account, gateway and local profile. Reopen the **original
 chat** from the session picker or use `jcode --serverless --resume <session-id>`.
 A new chat or a fork does not have the original turn's receipt. Keep the
