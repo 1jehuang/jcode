@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 import gzip
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import unittest
 
 
 JOB = Path(__file__).resolve().with_name('jcode-serverless-compact-logs')
+QUIET = 'some avg10=0.00 avg60=0.49 avg300=0.62 total=13000\n'
 
 
 @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() != 0, 'requires unprivileged Linux')
@@ -32,6 +34,75 @@ class LogCompaction(unittest.TestCase):
 
     def compact(self):
         subprocess.run([JOB, self.root], check=True, timeout=30)
+
+    def compact_on_host(self, kib, pressure, *args, free_bytes=None, script=None):
+        # Redirect procfs only in the test copy. The installed job must not
+        # trust budget overrides from its environment or the log directory.
+        with TemporaryDirectory(dir=self.root) as tmp:
+            proc = Path(tmp)
+            (proc / 'meminfo').write_text(f'MemAvailable: {kib} kB\n')
+            (proc / 'pressure').mkdir()
+            if pressure is not None:
+                (proc / 'pressure/memory').write_text(pressure)
+            script = (script or JOB.read_text()).replace('/proc/', f'{shlex.quote(tmp)}/')
+            if free_bytes is not None:
+                script = f'df() {{ echo {free_bytes}; }}\n' + script
+            subprocess.run(['bash', '-c', script, JOB.name, *(args or [self.root])],
+                           check=True, timeout=30)
+
+    def test_quiet_small_host_can_compact_both_formats_but_not_open_logs(self):
+        log = self.log(2)
+        memory = self.root / 'memory'
+        memory.mkdir()
+        sample = memory / 'server-runtime-memory-2000-01-01.jsonl'
+        sample.write_bytes(self.data)
+        os.utime(sample, ns=(self.old, self.old))
+        with log.open('ab'):
+            self.compact_on_host(352 * 1024, QUIET)
+            self.assertEqual(log.read_bytes(), self.data)
+        self.compact_on_host(352 * 1024, QUIET)
+        self.compact_on_host(352 * 1024, QUIET, memory, '--memory')
+        self.assertFalse(log.exists())
+        self.assertFalse(sample.exists())
+        self.assertEqual(subprocess.check_output(['zstd', '-qdc', log.with_suffix('.zst.log')]),
+                         self.data)
+        self.assertEqual(gzip.decompress(sample.with_suffix('.gz.jsonl').read_bytes()), self.data)
+
+    def test_small_host_defers_on_stalls_missing_pressure_or_insufficient_space(self):
+        log = self.log(1)
+        for mib, psi, disk in [
+            (320, QUIET, None),
+            (352, None, None),
+            (352, 'some avg10=0.00 avg60=?\n', None),
+            (352, QUIET.replace('avg10=0.00', 'avg10=0.01'), None),
+            (512, QUIET.replace('avg60=0.49', 'avg60=0.50'), None),
+            (352, QUIET, 128 * 1024**2 + 2 * len(self.data)),
+        ]:
+            with self.subTest(mib=mib, psi=psi, disk=disk):
+                self.compact_on_host(mib * 1024, psi, free_bytes=disk)
+                self.assertEqual(list(self.root.iterdir()), [log])
+                self.assertEqual(log.read_bytes(), self.data)
+        # Preserve the existing high-memory path on kernels without PSI.
+        self.compact_on_host(513 * 1024, None)
+        self.assertTrue(log.with_suffix('.zst.log').exists())
+
+    def test_stream_limits_and_failed_comparison_leave_original_intact(self):
+        log = self.log(1)
+        with TemporaryDirectory() as tmp:
+            limits = Path(tmp) / 'limits'
+            # Observe the real child limits, then deliberately fail comparison.
+            for name, action in [('zstd', 'exec /usr/bin/zstd "$@"'),
+                                 ('cmp', 'cat >/dev/null\nexit 1')]:
+                shim = Path(tmp) / name
+                shim.write_text(f'#!/bin/bash\nulimit -Sv >>{shlex.quote(str(limits))}\n{action}\n')
+                shim.chmod(0o700)
+            script = JOB.read_text().replace('PATH=/usr/bin:', f'PATH={shlex.quote(tmp)}:/usr/bin:')
+            for inherited, expected in [('', '32768'), ('ulimit -Sv 28672\n', '28672')]:
+                limits.write_text('')
+                self.compact_on_host(352 * 1024, QUIET, script=inherited + script)
+                self.assertEqual(limits.read_text().splitlines(), [expected] * 3)
+                self.assertEqual(list(self.root.iterdir()), [log])
+                self.assertEqual(log.read_bytes(), self.data)
 
     def test_only_compact_after_writer_closes_and_preserve_expiry(self):
         path = self.log(2)
