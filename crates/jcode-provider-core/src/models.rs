@@ -28,8 +28,8 @@ impl std::error::Error for ChatGptModelUnavailable {}
 /// 2026-11-09. The list is curated best-first;
 /// position 0 is the flagship used for post-login default selection.
 pub const ALL_CLAUDE_MODELS: &[&str] = &[
-    "claude-opus-5-5",
     DEFAULT_CLAUDE_MODEL,
+    "claude-opus-5-6",
     "claude-opus-5",
     "claude-fable-5-2",
     "claude-fable-5-1",
@@ -624,7 +624,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn newest_claude_is_listed_first_and_is_the_default() {
+    fn default_claude_is_listed_first() {
         assert_eq!(ALL_CLAUDE_MODELS.first().copied(), Some("claude-opus-5-5"));
         assert_eq!(DEFAULT_CLAUDE_MODEL, "claude-opus-5-5");
         assert!(ALL_CLAUDE_MODELS.contains(&"claude-opus-5"));
@@ -647,7 +647,12 @@ mod tests {
     /// endpoint instead of their Claude subscription).
     #[test]
     fn bundled_claude_list_covers_live_generations() {
-        for model in ["claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+        for model in [
+            "claude-opus-5-6",
+            "claude-fable-5-2",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+        ] {
             assert!(ALL_CLAUDE_MODELS.contains(&model), "{model} missing");
             assert_eq!(provider_for_model(model), Some("claude"), "{model}");
             assert_eq!(
