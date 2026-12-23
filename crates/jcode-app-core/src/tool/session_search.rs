@@ -137,8 +137,10 @@ impl Default for SessionSearchTool {
 }
 
 /// Warm the recent-session search indexes in the background so the first
-/// interactive `session_search` call does not pay the cold indexing cost.
-/// Covers the jcode store plus the external stores (claude/codex/pi/cursor).
+/// interactive `session_search` call can reuse them.
+/// Claude Code transcripts are indexed on demand because the cold index
+/// currently reads entire transcripts into memory.
+/// Covers the Jcode, Codex, Pi and Cursor stores.
 pub fn spawn_recent_index_warmup() {
     tokio::task::spawn_blocking(|| {
         let start = std::time::Instant::now();
@@ -174,12 +176,6 @@ pub fn spawn_recent_index_warmup() {
             let paths = collect_recent_files_recursive(&root, "jsonl", DEFAULT_MAX_SCAN_SESSIONS);
             external_count += paths.len();
             let _ = external_index_candidate_paths(source, &paths, &empty_query);
-        }
-        if let Ok(sessions) =
-            crate::import::list_claude_code_sessions_lazy(DEFAULT_MAX_SCAN_SESSIONS)
-        {
-            external_count += sessions.len();
-            let _ = claude_index_candidates(&sessions, &empty_query);
         }
 
         crate::logging::info(&format!(

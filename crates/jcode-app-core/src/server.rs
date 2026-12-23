@@ -811,9 +811,7 @@ impl Server {
         // Jev memory recall does not need a local embedding model. Optional
         // embedding consumers (such as semantic compaction) load it on demand.
 
-        // Warm the lightweight session-search index after daemon startup. This
-        // keeps the first agent `session_search` call from paying the cold
-        // indexing cost while leaving exhaustive searches available on demand.
+        // Warm recent session-search indexes that are safe to build at startup.
         if temporary_server_policy.is_none() {
             crate::tool::spawn_recent_index_warmup();
         }
