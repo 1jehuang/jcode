@@ -77,6 +77,7 @@ fn spec(
     jcode_base::provider::external::TenantNativeProviderSpec {
         model: "claude-future-tenant-model".into(),
         allow_model_fallback: false,
+        fallbacks: Default::default(),
         access_token: token.into(),
         oauth,
         account_id: oauth.then(|| format!("account-{token}")),
