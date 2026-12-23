@@ -49,7 +49,8 @@
     "crates/jcode-tui/src/tui/ui_tests/tools.rs": 1385,
     "src/cli/args/tests.rs": 1233,
     "src/cli/commands_tests.rs": 1654,
-    "crates/jcode-base/src/background/tests.rs": 1253
+    "crates/jcode-base/src/background/tests.rs": 1253,
+    "crates/jcode-tui-markdown/src/markdown_tests/cases/rendering.rs": 1255
   },
   "version": 1
 }
