@@ -152,6 +152,29 @@ pub struct LiveTurnProgress {
 }
 
 impl LiveTurnProgress {
+    /// Copy only the unseen suffix, never clone a large history just to drain
+    /// most of it. Keep the same replaceable display state as a full snapshot.
+    fn suffix(&self, (events, text): (usize, usize)) -> Option<Self> {
+        let events = self.events.get(events..)?;
+        let text = self.text.get(text..)?;
+        Some(Self {
+            events: events.to_vec(),
+            text: text.to_owned(),
+            seq: self.seq,
+            served_account: self.served_account.clone(),
+            served_model: self.served_model.clone(),
+            session_api_cost: self.session_api_cost,
+            execution_machine: self.execution_machine.clone(),
+            execution_environments: self.execution_environments.clone(),
+            silent_video_preview: self.silent_video_preview,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            worker_live: self.worker_live.clone(),
+            committed: self.committed,
+            ..Default::default()
+        })
+    }
+
     /// Capture on the executor task. Foreground calls can finish on a separate
     /// task before the executor joins them. Never retain the turn or the error.
     pub fn failure_reporter() -> Option<impl Fn(&anyhow::Error) + Send + Sync + 'static> {
@@ -654,11 +677,15 @@ impl TurnCancellations {
         tenant: &str,
         session: &str,
         token: &str,
-    ) -> Option<LiveTurnProgress> {
+        after: Option<(usize, usize)>,
+    ) -> Option<(LiveTurnProgress, bool)> {
         let progress = self.live_progress(tenant, session, token)?;
         let mut p = progress.snapshot();
         p.delivery_lost = true;
-        Some(p.clone())
+        Some(match after.and_then(|offset| p.suffix(offset)) {
+            Some(delta) => (delta, true),
+            None => (p.clone(), false),
+        })
     }
 
     pub(super) fn live_progress(
@@ -719,6 +746,7 @@ pub(super) async fn handle_progress(
     method: &str,
     session_id: &str,
     turn_id: &str,
+    probe: bool,
     metrics: &Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     if method != "GET" {
@@ -745,7 +773,24 @@ pub(super) async fn handle_progress(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    match registry.progress(ctx.tenant_id().as_key(), session_id, turn_id) {
+    let tenant = ctx.tenant_id().as_key();
+    let snapshot = if probe {
+        // A worker EOF doesn't replace the SSE. Only the replay fence and
+        // proof of life are needed, not the history, inbox or worker cards.
+        registry
+            .live_progress(tenant, session_id, turn_id)
+            .map(|live| {
+                let p = live.snapshot();
+                LiveTurnProgress {
+                    seq: p.seq,
+                    committed: p.observed_work(),
+                    ..Default::default()
+                }
+            })
+    } else {
+        registry.progress(tenant, session_id, turn_id)
+    };
+    match snapshot {
         Some(progress) => {
             let body = serde_json::to_vec(&progress)?;
             respond(stream, "200 OK", "application/json", &body).await

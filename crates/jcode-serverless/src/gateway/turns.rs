@@ -115,9 +115,16 @@ pub(super) async fn handle_result(
         .unwrap_or_else(|e| e.into_inner())
         .cancellations
         .clone();
-    let (status, body) = if let Some(mut progress) =
-        registry.result_progress(ctx.tenant_id().as_key(), session_id, turn_id)
-    {
+    let mut projection = String::new();
+    let (status, body) = if let Some((mut progress, partial)) = registry.result_progress(
+        ctx.tenant_id().as_key(),
+        session_id,
+        turn_id,
+        receipts.after(),
+    ) {
+        if partial && let Some((events, text)) = receipts.after() {
+            projection = format!("{PROGRESS_FROM_HEADER}: {events}:{text}\r\n");
+        }
         if !receipts.serving_model {
             progress.served_model = None;
         }
@@ -162,7 +169,7 @@ pub(super) async fn handle_result(
         ("200 OK", serde_json::to_vec(&result)?)
     };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n{projection}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;

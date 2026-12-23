@@ -883,6 +883,14 @@ async fn sever_stream(listener: &TcpListener, session: &str) -> String {
 }
 
 async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufReader<TcpStream> {
+    next_lookup_headers(listener, session, id).await.0
+}
+
+async fn next_lookup_headers(
+    listener: &TcpListener,
+    session: &str,
+    id: &str,
+) -> (BufReader<TcpStream>, String) {
     let turn = format!("GET /v1/sessions/{session}/turns/{id}");
     loop {
         let mut socket = BufReader::new(listener.accept().await.unwrap().0);
@@ -903,7 +911,35 @@ async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufRead
         assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
         assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
         assert_eq!(header(&headers, SESSION_API_COST_HEADER), "1");
-        return socket;
+        return (socket, headers);
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_or_unrequested_progress_suffixes_never_authorize_recovery() {
+    for (status, echoed) in [
+        ("202 Accepted", "0:2"),
+        ("202 Accepted", "0:3\r\nx-jcode-progress-from: 0:3"),
+        ("200 OK", "0:3"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let id = sever_stream(&listener, "delivery").await;
+            let (mut socket, headers) = next_lookup_headers(&listener, "delivery", &id).await;
+            assert_eq!(header(&headers, "x-jcode-progress-from"), "0:3");
+            let body = json!({"session_id":"delivery","turn_id":id,"response":"hello"}).to_string();
+            socket.get_mut().write_all(format!("HTTP/1.1 {status}\r\nx-jcode-progress-from: {echoed}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                server,
+                send_turn(&gateway, "delivery", "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .unwrap();
+        assert_unknown(result.unwrap_err());
     }
 }
 

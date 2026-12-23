@@ -209,6 +209,9 @@ pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
 /// Older /result clients reject unknown receipt fields. Only a value of `1`
 /// opts this read into serving-model metadata. POST and /progress are additive.
 pub const SERVING_MODEL_HEADER: &str = "x-jcode-serving-model";
+/// Native recovery: a passive worker proof or an already delivered SSE prefix.
+/// Older gateways ignore this request and return the full snapshot.
+pub const PROGRESS_FROM_HEADER: &str = "x-jcode-progress-from";
 
 mod capabilities;
 pub use capabilities::{
@@ -719,6 +722,8 @@ async fn handle_request(
                 supersede_stale_turn = Some(val.to_owned());
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
+            } else if key == PROGRESS_FROM_HEADER {
+                receipts.set_progress_read(val);
             } else if key == SERVING_MODEL_HEADER {
                 receipts.serving_model = val == "1";
             } else if key == "x-jcode-execution-environments" {
@@ -1423,13 +1428,7 @@ async fn handle_request(
             && let Some((session, tail)) = rest.split_once("/turns/")
             && let Some((turn, endpoint)) = tail.split_once('/')
             && worker::owner::route_read(
-                &stream,
-                &ctx,
-                session,
-                turn,
-                endpoint,
-                receipts.serving_model,
-                &metrics,
+                &stream, &ctx, session, turn, endpoint, &receipts, &metrics,
             )
             .await
         {
@@ -1470,6 +1469,7 @@ async fn handle_request(
                 method,
                 session_id,
                 turn_id,
+                receipts.probe(),
                 &metrics,
             )
             .await;

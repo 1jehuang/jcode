@@ -71,6 +71,21 @@ impl Fixture {
                         partial: true,
                     });
                 }
+                if request.prompt == "large prefix" {
+                    cancellation::current_progress().unwrap().update(|p| {
+                        p.text = "πtail".to_owned();
+                        p.events = vec![
+                            LiveTurnEvent::ToolInput {
+                                id: None,
+                                delta: "x".repeat(256 * 1024),
+                            },
+                            LiveTurnEvent::Text {
+                                text: "tail".into(),
+                            },
+                        ];
+                        p.seq += 1;
+                    });
+                }
                 let resumed = resume.is_some();
                 let response = if let Some(state) = resume {
                     assert_eq!(state, json!({"completed": 1}));
@@ -247,6 +262,16 @@ async fn reconnect_across_generations_preserves_the_delivery_channel() {
         assert_eq!(next.lookup(&other, "progress").await.status(), 404);
         assert_eq!(next.lookup(&other, "result").await.status(), 404);
         assert_eq!(next.lookup(&turn, "progress").await.status(), 200);
+        let proof = response_json(
+            next.read(&turn, "progress")
+                .header(PROGRESS_FROM_HEADER, "probe"),
+        )
+        .await;
+        assert!(proof["seq"].is_u64());
+        assert!(
+            proof.get("committed").is_none(),
+            "an idle proof must not invent work"
+        );
         if replacing_stream {
             assert_eq!(next.lookup(&turn, "result").await.status(), 202);
         }
@@ -258,6 +283,82 @@ async fn reconnect_across_generations_preserves_the_delivery_channel() {
             assert_eq!(next.lookup(&turn, "result").await.status(), 200);
         }
         assert_eq!(next.lookup(&turn, "progress").await.status(), 404);
+    }
+}
+
+#[tokio::test]
+async fn recovery_reads_skip_the_already_delivered_prefix() {
+    for forwarded in [false, true] {
+        if forwarded && !cfg!(target_os = "linux") {
+            continue;
+        }
+        let owner = Fixture::new(600).await;
+        let next = Fixture::on_volume(600, owner.root.clone()).await;
+        let relay = if forwarded { &next } else { &owner };
+        let turn = uuid::Uuid::new_v4().to_string();
+        let mut request = native_request();
+        request["prompt"] = json!("large prefix");
+        let stream = owner
+            .post_turn(&turn, None, &request)
+            .header(STREAM_TURN_HEADER, "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        owner.drain().await;
+        let full: LiveTurnProgress = relay.lookup(&turn, "progress").await.json().await.unwrap();
+        assert_eq!(full.events.len(), 2);
+        let read = |endpoint, from| {
+            relay
+                .read(&turn, endpoint)
+                .header("x-jcode-progress-from", from)
+                .send()
+        };
+        let proof = read("progress", "probe")
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert!(proof.len() < 80, "unbounded proof: {} bytes", proof.len());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&proof).unwrap(),
+            json!({"seq":full.seq,"committed":true})
+        );
+        // Invalid UTF-8 boundary, overrun and an ambiguous cursor all fall back
+        // to an ordinary complete snapshot without echoing a delta header.
+        for r in [
+            read("result", "1:1").await.unwrap(),
+            read("result", "3:2").await.unwrap(),
+            read("result", "+1:2").await.unwrap(),
+            relay
+                .read(&turn, "result")
+                .header("x-jcode-progress-from", "1:2")
+                .header("x-jcode-progress-from", "1:2")
+                .send()
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(r.status(), 202);
+            assert!(!r.headers().contains_key("x-jcode-progress-from"));
+            assert_eq!(r.json::<LiveTurnProgress>().await.unwrap(), full);
+        }
+        let delta = read("result", "1:2").await.unwrap();
+        assert_eq!(delta.status(), 202);
+        assert_eq!(delta.headers()["x-jcode-progress-from"], "1:2");
+        let suffix = delta.json::<LiveTurnProgress>().await.unwrap();
+        assert_eq!(suffix.text, "tail");
+        assert_eq!(suffix.events, full.events[1..]);
+        assert_eq!(suffix.seq, full.seq);
+        owner.finish_round.notify_one();
+        assert_eq!(terminal_body(stream).await["response"], "finished here");
+        let terminal = read("result", "1:2").await.unwrap();
+        assert_eq!(terminal.status(), 200);
+        assert!(!terminal.headers().contains_key("x-jcode-progress-from"));
+        assert_eq!(read("progress", "probe").await.unwrap().status(), 404);
     }
 }
 
