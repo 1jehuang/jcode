@@ -82,6 +82,13 @@ fn voice_backend(nari_key: Option<String>, dictation_command: &str) -> VoiceBack
     }
 }
 
+/// Shown when neither backend is configured. It has to name the local path too:
+/// a message that only mentioned `NARI_API_KEY` left `/dictate` to be found by
+/// trial and error (#2858).
+const VOICE_UNCONFIGURED_MESSAGE: &str = "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
+     `NARI_API_KEY=...` to `~/.config/jcode/nari.env`. For local dictation, \
+     set `[dictation].command` in `~/.jcode/config.toml` and run `/dictate`.";
+
 impl App {
     pub(crate) fn voice_input_key_label(&self) -> Option<&str> {
         self.voice_input_key.label.as_deref()
@@ -179,9 +186,7 @@ impl App {
             }
             VoiceBackend::Unconfigured => {
                 self.push_display_message(DisplayMessage::error(
-                    "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
-                     `NARI_API_KEY=...` to `~/.config/jcode/nari.env`."
-                        .to_string(),
+                    VOICE_UNCONFIGURED_MESSAGE.to_string(),
                 ));
                 self.set_status_notice("Voice input not configured");
                 return;
@@ -633,6 +638,13 @@ mod tests {
             voice_backend(None, "   "),
             VoiceBackend::Unconfigured
         ));
+    }
+
+    #[test]
+    fn unconfigured_message_names_the_local_dictation_path() {
+        assert!(VOICE_UNCONFIGURED_MESSAGE.contains("NARI_API_KEY"));
+        assert!(VOICE_UNCONFIGURED_MESSAGE.contains("[dictation].command"));
+        assert!(VOICE_UNCONFIGURED_MESSAGE.contains("/dictate"));
     }
 
     #[test]
