@@ -116,7 +116,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
 }
 
 #[tokio::test(start_paused = true)]
-async fn interleaves_wake_on_enqueue_without_a_timer_and_restore_unconfirmed_input() {
+async fn interleaves_wake_on_enqueue_but_only_unsent_input_stays_cancellable() {
     use jcode_agent_runtime::{InterruptSignal, SoftInterruptQueue, SoftInterruptSource};
     let session = "interleave-signal";
     let queue = SoftInterruptQueue::default();
@@ -151,8 +151,8 @@ async fn interleaves_wake_on_enqueue_without_a_timer_and_restore_unconfirmed_inp
         assert!(futures::poll!(&mut run).is_pending());
         assert_eq!(control.pending_soft_interrupt_count(), 1);
         assert_eq!(fwd.sent.lock().unwrap()[0].content, "course correction");
-        // Dropping the forwarder in the middle of the request must not lose
-        // the message or reorder it behind a second unprocessed input.
+        // Dropping during a request cannot prove the gateway didn't consume
+        // it. Leave only the second, unprocessed input in the local queue.
         assert!(control.queue_soft_interrupt(
             "second".into(),
             vec![],
@@ -160,13 +160,79 @@ async fn interleaves_wake_on_enqueue_without_a_timer_and_restore_unconfirmed_inp
             SoftInterruptSource::User
         ));
     }
-    fwd.restore_unconfirmed();
-    let first = fwd.take_user_message().unwrap();
+    let first = fwd.sent.lock().unwrap().pop().unwrap();
     assert_eq!(first.client_id.as_deref(), Some("m1"));
     assert_eq!(first.images[0].1, "data");
     assert_eq!(fwd.take_user_message().unwrap().content, "second");
     assert!(fwd.take_user_message().is_none());
     assert_eq!(queue.lock().unwrap()[0].content, "other");
+}
+
+#[tokio::test]
+async fn interleave_recovery_only_cancels_a_proven_refusal() {
+    use jcode_agent_runtime::{InterruptSignal, SoftInterruptQueue, SoftInterruptSource};
+    for (reply, refused) in [
+        (None, false),
+        (Some(("202 Accepted", r#"{"queued":true}"#)), false),
+        (Some(("503 Service Unavailable", "unknown")), false),
+        (Some(("409 Conflict", "ambiguous")), false),
+        (Some(("409 Conflict", "turn not running")), true),
+    ] {
+        let queue = SoftInterruptQueue::default();
+        let control = crate::server::SessionControlHandle::cancel_only(
+            "interleave-check",
+            queue.clone(),
+            InterruptSignal::new(),
+        );
+        let fwd = InterleaveForwarder::new(queue);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = build_client(&url, None).unwrap();
+        let id = "correction".to_string();
+        assert!(control.queue_soft_interrupt_with_id(
+            "change of plan".into(),
+            vec![("image/png".into(), "data".into())],
+            false,
+            SoftInterruptSource::User,
+            Some(id.clone()),
+        ));
+        // The server reads the POST, but the stream ends without an injection
+        // event. A terminal reply alone does not prove this input was unused.
+        let server = async {
+            let (mut socket, headers) = next_request(&listener).await;
+            assert!(
+                headers.starts_with("POST /v1/sessions/interleave-check/turns/turn/interleave ")
+            );
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["client_id"],
+                id
+            );
+            if let Some((status, data)) = reply {
+                socket.get_mut().write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len()).as_bytes()).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let run = fwd.run(&client, &url, "interleave-check", "grant", "turn");
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                _ = server => (),
+                _ = &mut run => panic!("forwarder returned before the POST was read"),
+            }
+            if !matches!(reply, Some(("202 Accepted", _))) {
+                run.await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(fwd);
+        let (cancelled, missing) = control.cancel_soft_interrupts_by_id(std::slice::from_ref(&id));
+        assert_eq!(cancelled.len(), usize::from(refused), "{reply:?}");
+        assert_eq!(missing.len(), usize::from(!refused));
+        assert_eq!(control.pending_soft_interrupt_count(), 0);
+    }
 }
 
 #[test]
@@ -179,13 +245,16 @@ fn interleave_confirmation_never_consumes_human_input_for_machine_notices() {
         (S::User, None),
         (S::JarvisUser, None),
     ] {
-        fwd.sent.lock().unwrap().push(SoftInterruptMessage {
-            content: text.into(),
-            images: vec![],
-            urgent: false,
-            source,
-            client_id: id.map(str::to_owned),
-        });
+        fwd.sent.lock().unwrap().push(
+            SoftInterruptMessage {
+                content: text.into(),
+                images: vec![],
+                urgent: false,
+                source,
+                client_id: id.map(str::to_owned),
+            }
+            .into(),
+        );
     }
     for role in ["system", "background_task", "file_activity"] {
         fwd.confirm(text, Some(role), &["first".into()]);
@@ -197,8 +266,9 @@ fn interleave_confirmation_never_consumes_human_input_for_machine_notices() {
         Some("user"),
         &["first".into()],
     );
-    fwd.restore_unconfirmed();
-    assert_eq!(fwd.take_user_message().unwrap().source, S::JarvisUser);
+    let sent = fwd.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].source, S::JarvisUser);
     assert!(fwd.take_user_message().is_none());
 }
 
@@ -215,13 +285,16 @@ fn interleave_attachments_belong_only_to_the_confirmed_input() {
         (Some("d"), "local", "identified"),
         (Some("e"), "legacy", "legacy-image"),
     ] {
-        fwd.sent.lock().unwrap().push(SoftInterruptMessage {
-            content: content.into(),
-            images: vec![("image/jpeg".into(), data.into())],
-            source: S::User,
-            urgent: false,
-            client_id: id.map(str::to_owned),
-        });
+        fwd.sent.lock().unwrap().push(
+            SoftInterruptMessage {
+                content: content.into(),
+                images: vec![("image/jpeg".into(), data.into())],
+                source: S::User,
+                urgent: false,
+                client_id: id.map(str::to_owned),
+            }
+            .into(),
+        );
     }
     let confirm = |content: &str, id: &str| {
         fwd.confirm(content, Some("user"), &[id.into()])
@@ -241,8 +314,9 @@ fn interleave_attachments_belong_only_to_the_confirmed_input() {
     assert_eq!(confirm("", "c"), ["last"]);
     assert_eq!(confirm("elsewhere\n\nlocal", "d"), ["identified"]);
     assert_eq!(fwd.confirm("legacy", None, &[])[0].1, "legacy-image");
-    fwd.restore_unconfirmed();
-    assert_eq!(fwd.take_user_message().unwrap().images[0].1, "unconfirmed");
+    let sent = fwd.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].images[0].1, "unconfirmed");
     assert!(fwd.take_user_message().is_none());
 }
 
@@ -919,6 +993,7 @@ async fn next_lookup_headers(
 async fn ambiguous_or_unrequested_progress_suffixes_never_authorize_recovery() {
     for (status, echoed) in [
         ("202 Accepted", "0:2"),
+        ("202 Accepted", "0:3"),
         ("202 Accepted", "0:3\r\nx-jcode-progress-from: 0:3"),
         ("200 OK", "0:3"),
     ] {

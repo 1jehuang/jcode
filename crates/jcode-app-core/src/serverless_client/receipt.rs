@@ -115,6 +115,23 @@ pub(in crate::serverless_client) fn exact_reply(
     Ok(receipt.response)
 }
 
+// A live snapshot is not an alternate encoding of a terminal reply. Inspect
+// top-level keys without building a second copy of a large legacy event log.
+fn decode_progress(bytes: &[u8], require_seq: bool) -> Result<LiveTurnProgress> {
+    let fields: std::collections::HashMap<String, &serde_json::value::RawValue> =
+        serde_json::from_slice(bytes)?;
+    ensure!(
+        (!require_seq || fields.contains_key("seq"))
+            && ["session_id", "turn_id", "response", "handoff", "error"]
+                .iter()
+                .all(|key| !fields.contains_key(*key)),
+        "expected active turn progress"
+    );
+    // Deserialize the original bytes so duplicate fields and invalid sequence
+    // values fail instead of being silently normalized by a JSON map.
+    Ok(serde_json::from_slice(bytes)?)
+}
+
 async fn read_result(
     turn: &Submission<'_>,
     mut request: reqwest::RequestBuilder,
@@ -178,7 +195,8 @@ async fn read_result(
         Ok(Lookup::Finished(serde_json::from_slice(&bytes)?))
     } else {
         Ok(Lookup::Pending {
-            snapshot: serde_json::from_slice(&bytes)?,
+            // Older gateways may reply with an empty, unprojected 202.
+            snapshot: decode_progress(&bytes, partial)?,
             grant,
             partial,
         })
@@ -319,15 +337,7 @@ impl Submission<'_> {
         let bytes = response.bytes().await?;
         // LiveTurnProgress defaults every field, so an empty or unrelated
         // object isn't proof of life. The gateway always serializes seq.
-        let object: serde_json::Value = serde_json::from_slice(&bytes)?;
-        ensure!(
-            object.get("seq").is_some_and(serde_json::Value::is_u64)
-                && ["session_id", "turn_id", "response", "handoff", "error"]
-                    .iter()
-                    .all(|key| object.get(*key).is_none()),
-            "expected active turn progress"
-        );
-        let snapshot = serde_json::from_slice::<LiveTurnProgress>(&bytes)?;
+        let snapshot = decode_progress(&bytes, true)?;
         self.check_cancelled()?;
         Ok((grant, snapshot.observed_work()))
     }
