@@ -695,6 +695,7 @@ impl TurnCancellations {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn progress(
         &self,
         tenant: &str,
@@ -703,24 +704,6 @@ impl TurnCancellations {
     ) -> Option<LiveTurnProgress> {
         let progress = self.live_progress(tenant, session, token)?;
         Some(progress.snapshot().clone())
-    }
-
-    /// Unlike ordinary /progress polling, /result replaces the original
-    /// response stream. The GET can observe a final answer but never a receipt.
-    pub(super) fn result_progress(
-        &self,
-        tenant: &str,
-        session: &str,
-        token: &str,
-        after: Option<(usize, usize)>,
-    ) -> Option<(LiveTurnProgress, bool)> {
-        let progress = self.live_progress(tenant, session, token)?;
-        let mut p = progress.snapshot();
-        p.delivery_lost = true;
-        Some(match after.and_then(|offset| p.suffix(offset)) {
-            Some(delta) => (delta, true),
-            None => (p.clone(), false),
-        })
     }
 
     pub(super) fn live_progress(
@@ -809,28 +792,43 @@ pub(super) async fn handle_progress(
             .cancellations,
     );
     let tenant = ctx.tenant_id().as_key();
-    let snapshot = if probe {
-        // A worker EOF doesn't replace the SSE. Only the replay fence and
-        // proof of life are needed, not the history, inbox or worker cards.
-        registry
-            .live_progress(tenant, session_id, turn_id)
-            .map(|live| {
-                let p = live.snapshot();
-                LiveTurnProgress {
-                    seq: p.seq,
-                    committed: p.observed_work(),
-                    ..Default::default()
-                }
-            })
-    } else {
-        registry.progress(tenant, session_id, turn_id)
-    };
-    match snapshot {
-        Some(progress) => {
-            let body = serde_json::to_vec(&progress)?;
-            respond(stream, "200 OK", "application/json", &body).await
-        }
+    match registry.live_progress(tenant, session_id, turn_id) {
+        Some(active) => active.respond_progress(stream, probe).await,
         None => respond(stream, "404 Not Found", "text/plain", b"no active turn").await,
+    }
+}
+
+impl LiveProgress {
+    // Always read the same leg we verified. Even a handoff with the same UUID
+    // must not inherit a previous leg's pending reads or delivery state.
+    pub(super) async fn respond_progress(&self, stream: &mut TcpStream, probe: bool) -> Result<()> {
+        let progress = if probe {
+            // An EOF on the worker doesn't replace the SSE. Return the replay
+            // fence and proof of life without history, inbox or worker cards.
+            let p = self.snapshot();
+            LiveTurnProgress {
+                seq: p.seq,
+                committed: p.observed_work(),
+                ..Default::default()
+            }
+        } else {
+            self.snapshot().clone()
+        };
+        let body = serde_json::to_vec(&progress)?;
+        respond(stream, "200 OK", "application/json", &body).await
+    }
+
+    /// Only /result replaces the original response stream.
+    pub(super) fn result_progress(
+        &self,
+        after: Option<(usize, usize)>,
+    ) -> (LiveTurnProgress, bool) {
+        let mut p = self.snapshot();
+        p.delivery_lost = true;
+        match after.and_then(|offset| p.suffix(offset)) {
+            Some(delta) => (delta, true),
+            None => (p.clone(), false),
+        }
     }
 }
 
@@ -916,6 +914,7 @@ pub(super) async fn handle_cancel(
     method: &str,
     session_id: &str,
     turn_id: &str,
+    forward: Option<&str>,
     metrics: &Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     if method != "POST" {
@@ -942,16 +941,53 @@ pub(super) async fn handle_cancel(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    match registry.cancel(ctx.tenant_id().as_key(), session_id, turn_id) {
-        Ok(()) => {
-            respond(
-                stream,
-                "202 Accepted",
-                "application/json",
-                br#"{"cancelled":true}"#,
-            )
-            .await
+    let tenant = ctx.tenant_id().as_key();
+    if let Some(current) = registry.live_progress(tenant, session_id, turn_id) {
+        return cancel_live(stream, ctx, session_id, turn_id, &registry, &current).await;
+    }
+    // A peer request only means "signal this execution". Never turn a
+    // missing local owner into another hop or an acknowledged tombstone.
+    let Some(_grant) = forward else {
+        return unconfirmed(stream).await;
+    };
+    #[cfg(target_os = "linux")]
+    if continuity::uuid(turn_id) {
+        let check = (ctx.clone(), session_id.to_owned(), turn_id.to_owned());
+        let leased = tokio::task::spawn_blocking(move || {
+            continuity::pending_elsewhere(&check.0, &check.1, &check.2)
+        })
+        .await;
+        if matches!(leased, Ok(Ok(true))) {
+            // An older generation may predate the native cancel descriptor.
+            // Use the existing verified one-hop bridge when it owns the lease.
+            let peers = metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .phone_peers
+                .clone();
+            if let Some(stopped) = peers.cancel(ctx, session_id, turn_id, _grant).await {
+                return if stopped {
+                    accepted(stream).await
+                } else {
+                    unconfirmed(stream).await
+                };
+            }
         }
+        if worker::owner::route_cancel(stream, ctx, session_id, turn_id).await {
+            return Ok(());
+        }
+        // Registration can win the race while we check a shared lease.
+        if let Some(current) = registry.live_progress(tenant, session_id, turn_id) {
+            return cancel_live(stream, ctx, session_id, turn_id, &registry, &current).await;
+        }
+        if !matches!(leased, Ok(Ok(false))) {
+            return unconfirmed(stream).await;
+        }
+    }
+    // Stop may precede the initial submission. Retain the bounded local
+    // tombstone only when no other active lease has been identified.
+    match registry.cancel(tenant, session_id, turn_id) {
+        Ok(()) => accepted(stream).await,
         Err(_) => {
             respond(
                 stream,
@@ -962,6 +998,52 @@ pub(super) async fn handle_cancel(
             .await
         }
     }
+}
+
+pub(super) async fn cancel_live(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    session: &str,
+    turn: &str,
+    registry: &TurnCancellations,
+    expected: &Arc<LiveProgress>,
+) -> Result<()> {
+    let key = crate::isolation::turn_key(ctx.tenant_id().as_key(), session, turn);
+    let stopped = {
+        let state = registry.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.active.get(&key).is_some_and(|(signal, active)| {
+            if !Arc::ptr_eq(expected, active) {
+                return false;
+            }
+            signal.send_replace(true);
+            true
+        })
+    };
+    if stopped {
+        accepted(stream).await
+    } else {
+        unconfirmed(stream).await
+    }
+}
+
+async fn accepted(stream: &mut TcpStream) -> Result<()> {
+    respond(
+        stream,
+        "202 Accepted",
+        "application/json",
+        br#"{"cancelled":true}"#,
+    )
+    .await
+}
+
+pub(super) async fn unconfirmed(stream: &mut TcpStream) -> Result<()> {
+    respond(
+        stream,
+        "503 Service Unavailable",
+        "text/plain",
+        b"could not confirm cancellation",
+    )
+    .await
 }
 
 #[cfg(test)]

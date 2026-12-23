@@ -867,6 +867,18 @@ worker's identity, device, workdir and capabilities, and refuses to replace
 a connected worker. A missing route (including a pre-upgrade owner) is not
 proof that a tool failed. Never resubmit a turn to recover its connection.
 
+A forwarded read that races completion receives a retryable error, never a
+worker rejection or a partial terminal receipt. Retry only the read. Explicit
+Stop targets the exact live registration. For older owners, the front uses the
+same verified private listener and session lease checks as Mobile, with an
+empty, single-hop cancellation request. An unconfirmed Stop is not proof
+that a running tool stopped. Already dispatched tools may have completed.
+
+A resumed native UUID stays visible during execution under its lease, but
+has no queue identity or grant for boot dispatch. A missing injection event
+at the desktop is not a rejected input, even if the daemon ACKed it. Check
+held drafts with Ctrl+S in an empty composer before sending anything new.
+
 To let Mobile reach an existing turn across a cutover, install the new
 roll helper **before** the first upgraded gateway. On Linux it rebuilds
 `JCODE_SERVERLESS_PHONE_PEERS` from running, verified private generations

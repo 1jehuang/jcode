@@ -300,6 +300,56 @@ async fn reconnect_across_generations_preserves_the_delivery_channel() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stop_after_cutover_reaches_only_the_original_active_turn() -> Result<()> {
+    let owner = Fixture::new(600).await;
+    let next = Fixture::on_volume(600, owner.root.clone()).await;
+    let elsewhere = Fixture::new(600).await;
+    let turn = uuid::Uuid::new_v4().to_string();
+    let stream = owner
+        .post_turn(&turn, None, &native_request())
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await?
+        .error_for_status()?;
+    owner.drain().await;
+    let stop = |f: &Fixture, id: &str| {
+        f.client
+            .post(format!(
+                "http://{}/v1/sessions/session/turns/{id}/cancel",
+                f.gateway.addr()
+            ))
+            .header(GRANT_HEADER, f.grant.expose())
+    };
+    assert_eq!(stop(&elsewhere, &turn).send().await?.status(), 202);
+    assert_eq!(
+        stop(&next, &uuid::Uuid::new_v4().to_string())
+            .send()
+            .await?
+            .status(),
+        202
+    );
+    assert_eq!(
+        stop(&next, &turn)
+            .header("x-jcode-continuity-view", "mobile")
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    assert_eq!(next.lookup(&turn, "progress").await.status(), 200);
+    assert_eq!(stop(&next, &turn).send().await?.status(), 202);
+    let terminal = tokio::time::timeout(Duration::from_secs(2), stream.text())
+        .await
+        .expect("Stop acknowledged without signalling the live owner")?;
+    assert!(terminal.contains("turn explicitly cancelled"), "{terminal}");
+    assert_eq!(next.lookup(&turn, "progress").await.status(), 404);
+    assert_eq!(owner.issued.lock().unwrap().len(), 1);
+    assert!(next.issued.lock().unwrap().is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn recovery_reads_skip_the_already_delivered_prefix() {
     for forwarded in [false, true] {

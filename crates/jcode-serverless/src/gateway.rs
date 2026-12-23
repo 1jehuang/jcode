@@ -1528,6 +1528,7 @@ async fn handle_request(
                 method,
                 session_id,
                 turn_id,
+                (!viewer.local_only).then_some(token.as_str()),
                 &metrics,
             )
             .await;

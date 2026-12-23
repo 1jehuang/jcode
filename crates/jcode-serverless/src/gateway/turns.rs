@@ -115,65 +115,82 @@ pub(super) async fn handle_result(
         .unwrap_or_else(|e| e.into_inner())
         .cancellations
         .clone();
-    let mut projection = String::new();
-    let (status, body) = if let Some((mut progress, partial)) = registry.result_progress(
-        ctx.tenant_id().as_key(),
-        session_id,
-        turn_id,
-        receipts.after(),
-    ) {
-        if partial && let Some((events, text)) = receipts.after() {
-            projection = format!("{PROGRESS_FROM_HEADER}: {events}:{text}\r\n");
-        }
-        if !receipts.serving_model {
-            progress.served_model = None;
-        }
-        ("202 Accepted", serde_json::to_vec(&progress)?)
-    } else {
-        let transcript = load_transcript(ctx, session_id)?;
-        let Some(last) = transcript
-            .turns
-            .last()
-            .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
-        else {
-            return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
-        };
-        let mut result = serde_json::json!({
-            "session_id": session_id, "turn_id": turn_id,
-            "response": last.response, "served_account": transcript.last_served_account,
-        });
-        if let Some(model) = transcript
-            .last_served_model
-            .filter(|m| valid_served_model(m))
-        {
-            if receipts.serving_model {
-                result["served_model"] = model.into();
-            }
-            if receipts.include_usage()
-                && let Some(usage) = transcript.last_response_usage.filter(|u| !u.is_empty())
-            {
-                result["response_usage"] = serde_json::to_value(usage)?;
-            }
-        }
-        if receipts.include_environments()
-            && valid_mobile_id(session_id)
-            && let Some(rows) = transcript.last_execution_environments
-        {
-            result["execution_environments"] = serde_json::json!(rows);
-        }
-        if receipts.include_session_api_cost()
-            && let Some(cost) = transcript.last_session_api_cost
-        {
-            result["session_api_cost"] = serde_json::json!(cost);
-        }
-        ("200 OK", serde_json::to_vec(&result)?)
+    if let Some(active) = registry.live_progress(ctx.tenant_id().as_key(), session_id, turn_id) {
+        return respond_pending(stream, &active, &receipts).await;
+    }
+    let transcript = load_transcript(ctx, session_id)?;
+    let Some(last) = transcript
+        .turns
+        .last()
+        .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
+    else {
+        return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
     };
+    let mut result = serde_json::json!({
+        "session_id": session_id, "turn_id": turn_id,
+        "response": last.response, "served_account": transcript.last_served_account,
+    });
+    if let Some(model) = transcript
+        .last_served_model
+        .filter(|m| valid_served_model(m))
+    {
+        if receipts.serving_model {
+            result["served_model"] = model.into();
+        }
+        if receipts.include_usage()
+            && let Some(usage) = transcript.last_response_usage.filter(|u| !u.is_empty())
+        {
+            result["response_usage"] = serde_json::to_value(usage)?;
+        }
+    }
+    if receipts.include_environments()
+        && valid_mobile_id(session_id)
+        && let Some(rows) = transcript.last_execution_environments
+    {
+        result["execution_environments"] = serde_json::json!(rows);
+    }
+    if receipts.include_session_api_cost()
+        && let Some(cost) = transcript.last_session_api_cost
+    {
+        result["session_api_cost"] = serde_json::json!(cost);
+    }
+    result_response(stream, "200 OK", "", &serde_json::to_vec(&result)?).await
+}
+
+pub(super) async fn respond_pending(
+    stream: &mut TcpStream,
+    active: &cancellation::LiveProgress,
+    receipts: &response_usage::ReceiptHeaders,
+) -> Result<()> {
+    let (mut progress, partial) = active.result_progress(receipts.after());
+    let mut projection = String::new();
+    if partial && let Some((events, text)) = receipts.after() {
+        projection = format!("{PROGRESS_FROM_HEADER}: {events}:{text}\r\n");
+    }
+    if !receipts.serving_model {
+        progress.served_model = None;
+    }
+    result_response(
+        stream,
+        "202 Accepted",
+        &projection,
+        &serde_json::to_vec(&progress)?,
+    )
+    .await
+}
+
+async fn result_response(
+    stream: &mut TcpStream,
+    status: &str,
+    projection: &str,
+    body: &[u8],
+) -> Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n{projection}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
-    stream.write_all(&body).await?;
+    stream.write_all(body).await?;
     Ok(())
 }
 
@@ -818,8 +835,11 @@ pub(super) async fn handle_live_turn(
         context: req.context.clone(),
         prompt: req.prompt.clone(),
         provider: req.provider.clone(),
-        // Never recover a consumed continuation by replaying the original prompt.
-        in_flight: migration.resume.is_none(),
+        // A resumed native turn is still unfinished for observers while its
+        // exclusive lease is held. It can never boot-dispatch: the original
+        // prompt gets neither a queue identity nor a grant on a resume.
+        in_flight: migration.resume.is_none()
+            || (continuity::native_id(session_id) && continuity::uuid(token)),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
         grant_provider: ctx.grant_provider.clone(),

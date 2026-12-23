@@ -92,6 +92,53 @@ impl Peers {
         .flatten()
     }
 
+    async fn connect_owner(&self, ctx: &TenantContext, session: &str) -> Result<Option<TcpStream>> {
+        let Some(peer) = self.owner(ctx, session).await else {
+            return Ok(None);
+        };
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, peer.port)).await?;
+        // A retired listener's port may already have been reused. Don't
+        // even send a header until we have revalidated after connecting.
+        Ok((self.owner(ctx, session).await == Some(peer)).then_some(stream))
+    }
+
+    /// Rolling compatibility with an owner that predates the Stop descriptor.
+    /// None means no peer was selected and no request was sent. After a
+    /// possible write there is no fallback, even if the reply was lost.
+    pub(in crate::gateway) async fn cancel(
+        &self,
+        ctx: &TenantContext,
+        session: &str,
+        turn: &str,
+        grant: &str,
+    ) -> Option<bool> {
+        let attempt = async {
+            let Some(mut stream) = self.connect_owner(ctx, session).await? else {
+                return Ok::<_, anyhow::Error>(None);
+            };
+            ensure!(
+                crate::gateway::valid_session_id(session)
+                    && crate::gateway::continuity::uuid(turn)
+                    && grant.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid cancel"
+            );
+            let header = format!(
+                "POST /v1/sessions/{session}/turns/{turn}/cancel HTTP/1.1\r\n\
+                Host: 127.0.0.1\r\n{GRANT_HEADER}: {grant}\r\nX-Jcode-Phone-Local: 1\r\n\
+                Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(header.as_bytes()).await?;
+            let mut reply = Vec::new();
+            stream.take(4096).read_to_end(&mut reply).await?;
+            // The existing private endpoints have a fixed response format.
+            Ok(Some(reply == b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"cancelled\":true}"))
+        };
+        match tokio::time::timeout(Duration::from_secs(3), attempt).await {
+            Ok(Ok(outcome)) => outcome,
+            _ => Some(false),
+        }
+    }
+
     pub(super) async fn send(
         &self,
         ctx: &TenantContext,
@@ -101,15 +148,9 @@ impl Peers {
         message: Option<InterleaveRequest>,
     ) -> Reply {
         let attempt = async {
-            let Some(peer) = self.owner(ctx, session).await else {
+            let Some(mut stream) = self.connect_owner(ctx, session).await? else {
                 return Ok(Reply::Missing);
             };
-            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, peer.port)).await?;
-            // A retired listener's port may already have been reused. Don't
-            // even send a header until we have revalidated after connecting.
-            if self.owner(ctx, session).await != Some(peer) {
-                return Ok(Reply::Missing);
-            }
             exchange(&mut stream, session, turn, grant, message).await
         };
         match tokio::time::timeout(Duration::from_secs(4), attempt).await {

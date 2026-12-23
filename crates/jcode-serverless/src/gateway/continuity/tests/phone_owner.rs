@@ -41,6 +41,44 @@ fn listener_pin(port: u16) -> Result<String> {
 }
 
 #[tokio::test]
+async fn stop_never_acknowledges_an_unreachable_live_predecessor() -> Result<()> {
+    let f = Fixture::start().await?;
+    let ctx = TenantContext::remote(
+        TenantId::remote("owner")?,
+        f._root.path(),
+        "unused",
+        f.grant("owner", "anthropic"),
+    )?;
+    let lease = handoff::Lease::acquire(&ctx, ID)?.unwrap();
+    let cp = json!({"tenant_id":"owner", "session_id":ID, "prompt":"previous",
+        "provider":"anthropic", "unfinished":true, "pending_turn_id":FIRST, "updated_at_unix_s":0});
+    ctx.store().replace_scoped(
+        format!("sessions/{ID}.checkpoint.json"),
+        &serde_json::to_vec(&cp)?,
+    )?;
+    let stop = || {
+        f.client
+            .post(f.url(&format!("/v1/sessions/{ID}/turns/{FIRST}/cancel")))
+            .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+    };
+    // No enrolled predecessor and no local descriptor. Holding the lock is
+    // not the same as delivering a stop signal to its owner.
+    assert_eq!(stop().send().await?.status(), 503);
+    drop(lease);
+    assert_eq!(
+        stop()
+            .header("x-jcode-phone-local", "1")
+            .send()
+            .await?
+            .status(),
+        503
+    );
+    assert_eq!(stop().send().await?.status(), 202);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_phone_observes_and_follows_the_exact_draining_turn() -> Result<()> {
     if let Some(root) = jcode_env::var_os(ROOT) {
         return check_from_new_gateway(root.into()).await;
