@@ -148,10 +148,32 @@ fn matches_image(identity: &(PathBuf, u64, u64), build: &Predecessor) -> Result<
     Ok(format!("{:x}", hash.finalize()) == build.sha256)
 }
 
-/// An old v3 listener would ignore the new Subscribe precondition. Verify
-/// the actual stream used for Subscribe, not a previous readiness probe.
+/// The ordinary pool can already belong to a different image. A handoff
+/// requires exactly our image, so share one destination per image and scope
+/// without probing, replacing or falling back to an existing ordinary pool.
+pub(super) fn handoff_path(provider: &str) -> Result<PathBuf> {
+    ensure!(
+        matches!(
+            jcode_env::var(SERVERLESS_PROVIDER_ENV).as_deref(),
+            Ok("anthropic" | "openai")
+        ),
+        UNVERIFIED
+    );
+    let image = std::fs::metadata("/proc/self/exe")?;
+    handoff_path_for_image(provider, image.dev(), image.ino())
+}
+
+fn handoff_path_for_image(provider: &str, dev: u64, ino: u64) -> Result<PathBuf> {
+    let key = format!("jcode-interactive-handoff-v1:{dev}:{ino}");
+    pool_path_for_relay(provider, key.as_bytes(), NATIVE_PROTOCOLS)
+}
+
+/// A socket name is not authentication. Verify the actual stream used
+/// for Subscribe, not a previous readiness probe.
 pub fn verify_reload_destination(stream: &UnixStream) -> Result<()> {
-    launch_provider(&crate::server::socket_path())?;
+    let socket = crate::server::socket_path();
+    let provider = launch_provider(&socket)?;
+    ensure!(socket == handoff_path(&provider)?, UNVERIFIED);
     let actual = std::fs::metadata(peer(stream)?)?;
     let expected = std::fs::metadata("/proc/self/exe")?;
     ensure!(
@@ -208,7 +230,7 @@ pub async fn select_for_reload(
     crate::soft_interrupt_store::passive_snapshot(sid)?;
     reader.recheck_relay(&session)?;
     crate::env::set_var(SERVERLESS_GRANT_ENV, grant);
-    select(&provider)?;
+    select_path(&provider, handoff_path(&provider)?)?;
     crate::logging::info("Selected a guarded serverless relay for a witnessed client reload");
     Ok(Some(digest))
 }
@@ -291,6 +313,39 @@ mod tests {
             assert!(result.is_err());
         }
         assert_eq!(std::fs::read_to_string(marker)?, "123");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handoff_pool_isolated_by_image_keeps_ordinary_and_scope_checks() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = super::super::tests::context(home.root());
+        select("auto")?;
+        let ordinary = crate::server::socket_path();
+        let (client, _peer) = UnixStream::pair()?;
+        assert!(verify_reload_destination(&client).is_err());
+        let image = std::fs::metadata("/proc/self/exe")?;
+        let handoff = handoff_path("auto")?;
+        let other = handoff_path_for_image("auto", image.dev(), image.ino() ^ 1)?;
+        assert_ne!(handoff, ordinary);
+        assert_ne!(handoff, other);
+        select_path("auto", other.clone())?;
+        assert!(launch_provider(&other).is_err());
+        select_path("auto", handoff.clone())?;
+        assert_eq!(launch_provider(&handoff)?, "auto");
+        assert_eq!(pool_path("auto")?, ordinary);
+        let _renewed = Env::set(SERVERLESS_GRANT_ENV, "renewed");
+        assert_eq!(handoff_path("auto")?, handoff);
+        verify_reload_destination(&client)?;
+        for (key, value) in [
+            (SERVERLESS_TENANT_ENV, "other"),
+            (SERVERLESS_PROVIDER_ENV, "worker"),
+            ("JCODE_TOOL_PROFILE", "other"),
+        ] {
+            let _changed = Env::set(key, value);
+            assert!(launch_provider(&handoff).is_err());
+            assert!(verify_reload_destination(&client).is_err());
+        }
         Ok(())
     }
 
