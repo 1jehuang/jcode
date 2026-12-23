@@ -2,6 +2,38 @@ use super::Agent;
 use crate::logging;
 use crate::message::{Message, ToolDefinition};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PromptPrefixAccounting {
+    pub total_tokens: usize,
+    pub system_tokens: usize,
+    pub tool_tokens: usize,
+    pub deferred_tool_tokens: usize,
+}
+
+pub(super) fn prompt_prefix_accounting(
+    split: &crate::prompt::SplitSystemPrompt,
+    tools: &[ToolDefinition],
+) -> PromptPrefixAccounting {
+    let system_tokens = split.estimated_tokens();
+    let (tool_tokens, deferred_tool_tokens) =
+        tools
+            .iter()
+            .fold((0usize, 0usize), |(eager, deferred), tool| {
+                let tokens = tool.prompt_token_estimate();
+                if tool.defer_loading {
+                    (eager, deferred + tokens)
+                } else {
+                    (eager + tokens, deferred)
+                }
+            });
+    PromptPrefixAccounting {
+        total_tokens: system_tokens + tool_tokens,
+        system_tokens,
+        tool_tokens,
+        deferred_tool_tokens,
+    }
+}
+
 impl Agent {
     pub(crate) fn runtime_skills_snapshot(&self) -> serde_json::Value {
         let registry = self.current_skills_snapshot();
@@ -78,13 +110,21 @@ impl Agent {
         split: &crate::prompt::SplitSystemPrompt,
         tools: &[ToolDefinition],
     ) {
-        let system_tokens = split.estimated_tokens();
-        let tool_tokens = ToolDefinition::aggregate_prompt_token_estimate(tools);
-        let prefix_tokens = system_tokens + tool_tokens;
-        logging::info(&format!(
-            "Prompt prefix estimate: total={} tokens (system={} tools={})",
-            prefix_tokens, system_tokens, tool_tokens
-        ));
+        let accounting = prompt_prefix_accounting(split, tools);
+        if accounting.deferred_tool_tokens > 0 {
+            logging::info(&format!(
+                "Prompt prefix estimate: total={} tokens (system={} tools={} deferred_tools={})",
+                accounting.total_tokens,
+                accounting.system_tokens,
+                accounting.tool_tokens,
+                accounting.deferred_tool_tokens
+            ));
+        } else {
+            logging::info(&format!(
+                "Prompt prefix estimate: total={} tokens (system={} tools={})",
+                accounting.total_tokens, accounting.system_tokens, accounting.tool_tokens
+            ));
+        }
     }
 
     pub(super) fn build_memory_prompt_nonblocking_shared(
@@ -217,5 +257,69 @@ impl Agent {
         _memory_event_tx: Option<crate::memory::MemoryEventSink>,
     ) -> Option<crate::memory::PendingMemory> {
         self.build_memory_prompt_nonblocking_shared(messages.to_vec().into(), _memory_event_tx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::SplitSystemPrompt;
+
+    fn tool(name: &str, description: &str, deferred: bool) -> ToolDefinition {
+        let tool = ToolDefinition::new(name, description, serde_json::json!({"type": "object"}));
+        if deferred { tool.deferred() } else { tool }
+    }
+
+    #[test]
+    fn prompt_prefix_accounting_excludes_deferred_tool_payloads() {
+        let split = SplitSystemPrompt {
+            static_part: "s".repeat(40),
+            dynamic_part: String::new(),
+        };
+        let eager = tool("eager", &"d".repeat(400), false);
+        let deferred = tool("deferred", &"d".repeat(4000), true);
+
+        let accounting = prompt_prefix_accounting(&split, &[eager.clone(), deferred.clone()]);
+
+        assert_eq!(accounting.system_tokens, split.estimated_tokens());
+        assert_eq!(accounting.tool_tokens, eager.prompt_token_estimate());
+        assert_eq!(
+            accounting.deferred_tool_tokens,
+            deferred.prompt_token_estimate()
+        );
+        assert_eq!(
+            accounting.total_tokens,
+            accounting.system_tokens + accounting.tool_tokens
+        );
+        assert!(
+            accounting.total_tokens
+                < accounting.system_tokens
+                    + eager.prompt_token_estimate()
+                    + deferred.prompt_token_estimate()
+        );
+    }
+
+    #[test]
+    fn prompt_prefix_accounting_matches_eager_only_tools() {
+        let split = SplitSystemPrompt {
+            static_part: "system".to_string(),
+            dynamic_part: "dynamic".to_string(),
+        };
+        let tools = vec![
+            tool("one", &"d".repeat(200), false),
+            tool("two", &"d".repeat(600), false),
+        ];
+
+        let accounting = prompt_prefix_accounting(&split, &tools);
+
+        assert_eq!(
+            accounting.tool_tokens,
+            ToolDefinition::aggregate_prompt_token_estimate(&tools)
+        );
+        assert_eq!(accounting.deferred_tool_tokens, 0);
+        assert_eq!(
+            accounting.total_tokens,
+            split.estimated_tokens() + accounting.tool_tokens
+        );
     }
 }
