@@ -781,6 +781,14 @@ fn apply_openai_compatible_profile_env_impl(
         } else {
             crate::env::set_var("JCODE_OPENROUTER_STATIC_MODELS", static_models.join("\n"));
         }
+        if let Some(model) = resolved
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            crate::env::set_var("JCODE_OPENROUTER_MODEL", model);
+        }
         if resolved.requires_api_key {
             crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
             crate::env::set_var("JCODE_OPENROUTER_TRANSPORT_STATE", "direct-api-key");
