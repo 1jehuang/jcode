@@ -1458,6 +1458,14 @@ impl OpenRouterProvider {
         jcode_provider_openrouter::is_kimi_model(model)
     }
 
+    /// OpenRouter's own namespace contains router/meta models that select a
+    /// concrete backend dynamically and have no fixed per-provider endpoint
+    /// list. Provider-routing constraints on these models narrow the router's
+    /// candidate pool and can turn valid requests into 404 "No endpoints".
+    fn is_router_model(model: &str) -> bool {
+        model.trim().to_ascii_lowercase().starts_with("openrouter/")
+    }
+
     /// Strip a session-routing `<profile>:` prefix from a model spec.
     ///
     /// Session restore persists models as `<provider-key>:<model>` (see
@@ -1944,7 +1952,10 @@ impl OpenRouterProvider {
         context: &'static str,
         notify_models_updated: bool,
     ) -> bool {
-        if !self.supports_provider_features || !self.supports_model_catalog {
+        if !self.supports_provider_features
+            || !self.supports_model_catalog
+            || Self::is_router_model(model)
+        {
             return false;
         }
 
@@ -2124,6 +2135,9 @@ impl OpenRouterProvider {
         }
 
         let model = self.model.try_read().ok()?.clone();
+        if Self::is_router_model(&model) {
+            return None;
+        }
         self.provider_pin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2138,6 +2152,9 @@ impl OpenRouterProvider {
 
     async fn effective_routing(&self, model: &str) -> ProviderRouting {
         if !self.supports_provider_features {
+            return ProviderRouting::default();
+        }
+        if Self::is_router_model(model) {
             return ProviderRouting::default();
         }
 
@@ -2245,6 +2262,9 @@ impl OpenRouterProvider {
         }
 
         let model = self.model.try_read().ok()?.clone();
+        if Self::is_router_model(&model) {
+            return None;
+        }
 
         // Check pin first
         let pin = self
@@ -2291,7 +2311,7 @@ impl OpenRouterProvider {
 
     /// Return a list of known/observed providers for a model (for autocomplete).
     pub fn available_providers_for_model(&self, model: &str) -> Vec<String> {
-        if !self.supports_provider_features {
+        if !self.supports_provider_features || Self::is_router_model(model) {
             return Vec::new();
         }
 
@@ -2587,7 +2607,10 @@ impl OpenRouterProvider {
     /// Fetch per-provider endpoint data for a model from OpenRouter API.
     /// Returns cached data if available and fresh (1-hour TTL).
     pub async fn fetch_endpoints(&self, model: &str) -> Result<Vec<EndpointInfo>> {
-        if !self.supports_provider_features || !self.supports_model_catalog {
+        if !self.supports_provider_features
+            || !self.supports_model_catalog
+            || Self::is_router_model(model)
+        {
             return Ok(Vec::new());
         }
 
@@ -2659,7 +2682,10 @@ impl OpenRouterProvider {
 
     /// Force refresh per-provider endpoint data for a model from the API.
     pub async fn refresh_endpoints(&self, model: &str) -> Result<Vec<EndpointInfo>> {
-        if !self.supports_provider_features || !self.supports_model_catalog {
+        if !self.supports_provider_features
+            || !self.supports_model_catalog
+            || Self::is_router_model(model)
+        {
             return Ok(Vec::new());
         }
 
