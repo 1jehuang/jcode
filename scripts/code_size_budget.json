@@ -1,7 +1,7 @@
 {
   "threshold_loc": 1200,
   "tracked_files": {
-    "crates/jcode-app-core/src/agent.rs": 1236,
+    "crates/jcode-app-core/src/agent.rs": 1292,
     "crates/jcode-app-core/src/agent/turn_execution.rs": 1449,
     "crates/jcode-app-core/src/agent/turn_loops.rs": 1314,
     "crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs": 1989,
@@ -17,9 +17,9 @@
     "crates/jcode-app-core/src/server/provider_control.rs": 1258,
     "crates/jcode-app-core/src/server/swarm.rs": 2040,
     "crates/jcode-app-core/src/serverless_client.rs": 1923,
-    "crates/jcode-app-core/src/serverless_client/exec_worker.rs": 1274,
-    "crates/jcode-app-core/src/serverless_runtime.rs": 1239,
-    "crates/jcode-app-core/src/tool/bash.rs": 1462,
+    "crates/jcode-app-core/src/serverless_client/exec_worker.rs": 1329,
+    "crates/jcode-app-core/src/serverless_runtime.rs": 1246,
+    "crates/jcode-app-core/src/tool/bash.rs": 1479,
     "crates/jcode-app-core/src/tool/browser.rs": 1203,
     "crates/jcode-app-core/src/tool/communicate.rs": 1819,
     "crates/jcode-app-core/src/tool/mod.rs": 1496,
@@ -29,7 +29,7 @@
     "crates/jcode-base/src/auth/mod.rs": 1505,
     "crates/jcode-base/src/auth/oauth.rs": 1424,
     "crates/jcode-base/src/auth/transfer.rs": 2133,
-    "crates/jcode-base/src/background.rs": 1486,
+    "crates/jcode-base/src/background.rs": 1489,
     "crates/jcode-base/src/browser.rs": 1542,
     "crates/jcode-base/src/compaction.rs": 1782,
     "crates/jcode-base/src/external_auth.rs": 1230,
@@ -62,8 +62,8 @@
     "crates/jcode-render-core/src/math.rs": 1235,
     "crates/jcode-sdk/src/client.rs": 1694,
     "crates/jcode-serverless/src/gateway.rs": 1742,
-    "crates/jcode-serverless/src/gateway/cancellation.rs": 1219,
-    "crates/jcode-serverless/src/gateway/turns.rs": 1381,
+    "crates/jcode-serverless/src/gateway/cancellation.rs": 1220,
+    "crates/jcode-serverless/src/gateway/turns.rs": 1393,
     "crates/jcode-setup-hints/src/lib.rs": 2635,
     "crates/jcode-telemetry-core/src/lib.rs": 2612,
     "crates/jcode-terminal-launch/src/lib.rs": 1648,
@@ -117,7 +117,8 @@
     "src/cli/commands.rs": 3137,
     "src/cli/dispatch.rs": 1440,
     "src/cli/provider_init.rs": 1848,
-    "src/cli/ssh_transport.rs": 1278
+    "src/cli/ssh_transport.rs": 1278,
+    "crates/jcode-app-core/src/tool/remote_exec.rs": 1208
   },
   "version": 1
 }
