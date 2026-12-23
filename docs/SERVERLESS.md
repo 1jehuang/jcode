@@ -570,6 +570,15 @@ and numbered slots (`anthropic#2`, `anthropic#3`, etc.), not `openai`. A grant
 for `anthropic#2` covers only that slot. The proxy returns **403** for a
 provider mismatch and **404** for a missing slot within scope.
 
+The 24-hour fixed grant lifetime is not a turn limit. During metered execution
+the gateway issues a five-minute grant for the same tenant and authenticated
+provider or slot before each routing, credential or refresh request. Stop or
+completion ends this access, including for provider forks. A separately metered
+swarm worker gets a fixed grant at launch for its one-hour run. This does not
+extend client grants or retry denials, refresh POSTs or inference. Boot recovery
+requires a matching verified scope in the leased queue record to renew grants.
+Older queues retain fixed grants, and mismatched submissions are never queued.
+
 When `/model` changes providers, the native client uses a cached grant for the
 new provider or requests one through a read-only exchange without uploading
 logins. If an older client reuses the previous provider's grant, update the

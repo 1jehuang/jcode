@@ -7,13 +7,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod worker_rejection_tests;
 
 fn context(root: &std::path::Path) -> TenantContext {
-    TenantContext::remote(
+    let mut ctx = TenantContext::remote(
         TenantId::remote("test-tenant").unwrap(),
         root,
         "http://127.0.0.1:1",
         SecretString::new("test-grant"),
     )
-    .unwrap()
+    .unwrap();
+    ctx.grant_provider = Some("anthropic".into());
+    ctx
 }
 
 fn recovery_metrics(root: &std::path::Path) -> StdMutex<GatewayMetrics> {
@@ -111,6 +113,7 @@ fn checkpoint() -> TurnCheckpoint {
         in_flight: true,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
+        grant_provider: None,
         continuity: None,
         updated_at_unix_s: 1,
         recent_attempt_ids: vec![],
@@ -358,6 +361,88 @@ fn old_prompt_only_requests_and_checkpoints_still_decode() {
     let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
     assert!(checkpoint.context.is_none());
     assert!(!checkpoint.can_dispatch());
+}
+
+#[tokio::test]
+async fn boot_renewal_requires_the_current_queued_provider_proof() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let metrics = recovery_metrics(root.path());
+    let signer = TenantGrantSigner::new(SecretString::new("test-signer"));
+    let before = now_unix_s();
+    let ctx = TenantContext::hosted(
+        TenantId::remote("test-tenant")?,
+        root.path(),
+        "unused",
+        &signer,
+        "anthropic",
+        FIXED_PROXY_GRANT_TTL_SECS,
+    )?;
+    let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+        unreachable!()
+    };
+    let original = grant.current()?;
+    let (_, _, expiry) = signer.verify_with_expiry(original.expose())?;
+    assert!((before + 86_400..=now_unix_s() + 86_400).contains(&expiry));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let executor = TenantContext::with_turn_grants(
+        Arc::new(move |ctx, _, _| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                unreachable!()
+            };
+            tx.send((grant.clone(), grant.current().unwrap())).unwrap();
+            Box::pin(async {
+                Ok(TurnResult {
+                    usage: None,
+                    served_account: None,
+                    context: None,
+                    response: "answer".into(),
+                })
+            })
+        }),
+        signer.clone(),
+    );
+    let mut cp = checkpoint();
+    cp.grant_provider = Some("anthropic#2".into());
+    store_checkpoint(&ctx, &cp)?;
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    assert!(
+        resume_checkpoint(ctx.clone(), cp.clone(), &executor, None, &metrics)
+            .await
+            .is_err()
+    );
+    cp.grant_provider = Some(cp.provider.clone());
+    store_checkpoint(&ctx, &cp)?;
+    let mut stale = cp.clone();
+    stale.grant_provider = None;
+    assert!(
+        resume_checkpoint(ctx.clone(), stale, &executor, None, &metrics)
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    resume_checkpoint(ctx.clone(), cp.clone(), &executor, None, &metrics).await?;
+    let (ended, issued) = rx.try_recv()?;
+    assert!(ended.current().is_err());
+    let (tenant, scope, expiry) = signer.verify_with_expiry(issued.expose())?;
+    assert_eq!(
+        (tenant.as_str(), scope.as_str()),
+        ("test-tenant", "anthropic")
+    );
+    assert!((before + 300..=now_unix_s() + 300).contains(&expiry));
+    assert!(
+        resume_checkpoint(ctx.clone(), cp, &executor, None, &metrics)
+            .await
+            .is_err()
+    );
+    // Historic queues can still execute, but their request provider is not
+    // evidence of the original authenticated slot. Retain the fixed token.
+    let legacy = checkpoint();
+    store_checkpoint(&ctx, &legacy)?;
+    resume_checkpoint(ctx, legacy, &executor, None, &metrics).await?;
+    let (ended, fixed) = rx.try_recv()?;
+    assert_eq!(fixed, original);
+    assert!(ended.current().is_err() && rx.try_recv().is_err());
+    Ok(())
 }
 
 #[tokio::test]

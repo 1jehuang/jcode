@@ -296,7 +296,7 @@ async fn native_mock(
     (
         ByokTenantProvider {
             proxy_endpoint: endpoint.clone(),
-            grant: TEST_GRANT.to_string(),
+            grant: jcode_serverless::SecretString::new(TEST_GRANT).into(),
             provider_name: provider.to_string(),
             client: reqwest::Client::builder()
                 .no_proxy()

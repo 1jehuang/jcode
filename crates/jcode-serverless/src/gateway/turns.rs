@@ -181,6 +181,7 @@ fn seal_dispatch(ctx: &TenantContext, checkpoint: &TurnCheckpoint, outcome: Outc
         ctx,
         &TurnCheckpoint {
             pending_dispatch: None,
+            grant_provider: None,
             pending_turn_id: None,
             in_flight: outcome == Outcome::Executing,
             continuity: continuity::Seal::new(checkpoint, outcome),
@@ -286,7 +287,7 @@ pub(super) async fn resume_checkpoint(
 }
 
 async fn resume_under_lease(
-    ctx: TenantContext,
+    mut ctx: TenantContext,
     checkpoint: TurnCheckpoint,
     executor: &TurnExecutor,
     admission: Option<&TurnAdmission>,
@@ -304,10 +305,12 @@ async fn resume_under_lease(
         saved.can_dispatch()
             && saved.pending_dispatch == checkpoint.pending_dispatch
             && saved.session_id == checkpoint.session_id
-            && saved.provider == checkpoint.provider,
+            && saved.provider == checkpoint.provider
+            && saved.grant_provider == checkpoint.grant_provider,
         "stale checkpoint"
     );
     let checkpoint = saved;
+    ctx.grant_provider.clone_from(&checkpoint.grant_provider);
     let token = cancellation_token(checkpoint.pending_turn_id.as_deref());
     let mut request = TurnRequest {
         plan_title: None,
@@ -383,7 +386,7 @@ async fn execute_turn(
     let http_req = format!(
         "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         GRANT_HEADER,
-        grant.expose(),
+        grant.current()?.expose(),
         crate::auth_proxy::PROVIDER_HEADER,
         req.provider,
         upstream_body.len(),
@@ -776,8 +779,12 @@ pub(super) async fn handle_live_turn(
         in_flight: migration.resume.is_none(),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
+        grant_provider: None,
         pending_dispatch: (migration.resume.is_none()
             && req.provider != "worker"
+            // Older gateways recover using only request.provider. Never queue
+            // a mismatched scope, even if this generation could preserve it.
+            && ctx.grant_provider.as_deref() == Some(req.provider.as_str())
             // A rollback may boot a gateway that ignores tool_scope. It must
             // not pick up a restricted turn that was waiting for admission.
             && req.tool_scope().is_none()
@@ -792,6 +799,9 @@ pub(super) async fn handle_live_turn(
         updated_at_unix_s: now_unix_s(),
         recent_attempt_ids,
     };
+    if checkpoint.can_dispatch() {
+        checkpoint.grant_provider.clone_from(&ctx.grant_provider);
+    }
     if native_phone {
         // Never acknowledge a phone prompt before its identity is on disk.
         // No handoff or boot redispatch is permitted. Like a native SSE loss,

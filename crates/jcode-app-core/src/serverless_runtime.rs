@@ -177,7 +177,7 @@ pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
 /// API directly. The shared runtime holds ZERO static provider credentials.
 struct ByokTenantProvider {
     proxy_endpoint: String,
-    grant: String,
+    grant: jcode_serverless::ProxyGrant,
     provider_name: String,
     client: reqwest::Client,
     native_endpoint: Option<String>,
@@ -237,6 +237,8 @@ fn require_supported_byok_provider(provider: &str) -> Result<()> {
 /// shared runtime; OAuth lifecycle and rotation remain in AuthProxy.
 struct TenantCredential {
     secret: String,
+    /// Exact grant used for this lookup, only for redacting native errors.
+    grant: jcode_serverless::SecretString,
     oauth: bool,
     account_id: Option<String>,
     slot: String,
@@ -783,7 +785,7 @@ impl Provider for ByokTenantProvider {
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             proxy_endpoint: self.proxy_endpoint.clone(),
-            grant: self.grant.clone(),
+            grant: self.grant.for_fork(),
             provider_name: self.provider_name.clone(),
             client: self.client.clone(),
             native_endpoint: self.native_endpoint.clone(),
@@ -841,7 +843,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
         };
         Ok(Arc::new(ByokTenantProvider {
             proxy_endpoint: endpoint.clone(),
-            grant: grant.expose().to_string(),
+            grant: grant.clone(),
             provider_name: provider_name.to_string(),
             client: client.clone(),
             native_endpoint: None,

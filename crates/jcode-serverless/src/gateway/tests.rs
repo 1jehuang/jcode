@@ -804,6 +804,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     let cp = TurnCheckpoint {
+        grant_provider: None,
         context: None,
         tenant_id: tenant.as_key().to_string(),
         session_id: "s-interrupted".to_string(),

@@ -47,6 +47,7 @@ pub(super) struct Completion<'a> {
 /// cache this in a provider, a fork or persistent account health.
 pub(super) struct RejectedCredential {
     secret: String,
+    grant: jcode_serverless::SecretString,
     account_id: Option<String>,
     error: anyhow::Error,
 }
@@ -59,7 +60,10 @@ impl ByokTenantProvider {
                 "{}/v1/vault/routing",
                 self.proxy_endpoint.trim_end_matches('/')
             ))
-            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .header(
+                jcode_serverless::auth_proxy::GRANT_HEADER,
+                self.grant.current()?.expose(),
+            )
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("auth proxy routing unavailable"))?;
@@ -109,8 +113,9 @@ impl ByokTenantProvider {
         } else {
             self.client.get(&url)
         };
+        let grant = self.grant.current()?;
         let resp = request
-            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, grant.expose())
             .header(jcode_serverless::auth_proxy::PROVIDER_HEADER, slot)
             .send()
             .await
@@ -178,6 +183,7 @@ impl ByokTenantProvider {
         );
         Ok(TenantCredential {
             secret,
+            grant,
             oauth,
             account_id: val["account_id"]
                 .as_str()
@@ -283,6 +289,7 @@ impl ByokTenantProvider {
             };
             let rejected = RejectedCredential {
                 secret: credential.secret,
+                grant: credential.grant,
                 account_id: credential.account_id,
                 error,
             };
@@ -321,34 +328,31 @@ impl ByokTenantProvider {
                 .error
                 .context("auth proxy did not replace rejected credential"));
         }
-        let redact_error = |error: anyhow::Error| {
-            native_transport::sanitized_error(error, &|message| {
-                message.replace(&rejected.secret, "[REDACTED]")
-            })
+        let redact = move |message: &str| {
+            message
+                .replace(&rejected.secret, "[REDACTED]")
+                .replace(rejected.grant.expose(), "[REDACTED]")
         };
         let mut accepted = self
             .complete_native(&renewed, allow_model_fallback, request)
             .await
-            .map_err(redact_error)?;
-        let rejected_secret = rejected.secret;
+            .map_err(|error| native_transport::sanitized_error(error, &redact))?;
         use futures::StreamExt;
-        if accepted.model.contains(&rejected_secret) {
+        if redact(&accepted.model) != accepted.model {
             accepted.model = request.model.to_owned();
         }
         accepted.stream = Box::pin(accepted.stream.map(move |event| match event {
-            Err(error) => Err(native_transport::sanitized_error(error, &|message| {
-                message.replace(&rejected_secret, "[REDACTED]")
-            })),
+            Err(error) => Err(native_transport::sanitized_error(error, &redact)),
             Ok(crate::message::StreamEvent::Error {
                 message,
                 retry_after_secs,
             }) => Ok(crate::message::StreamEvent::Error {
-                message: message.replace(&rejected_secret, "[REDACTED]"),
+                message: redact(&message),
                 retry_after_secs,
             }),
             Ok(crate::message::StreamEvent::ResolvedModel { model }) => {
                 Ok(crate::message::StreamEvent::ResolvedModel {
-                    model: model.replace(&rejected_secret, "[REDACTED]"),
+                    model: redact(&model),
                 })
             }
             event => event,
@@ -385,7 +389,7 @@ impl ByokTenantProvider {
             request.tools,
             request.system,
             &credential.secret,
-            &self.grant,
+            credential.grant.expose(),
         )
         .await
     }
