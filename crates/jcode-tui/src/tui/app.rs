@@ -1762,8 +1762,8 @@ pub struct App {
     stashed_input: Option<input::ComposerDraft>,
     // Only explicit recall can move an unconfirmed hosted send into the composer.
     hosted_drafts: Vec<hosted_input::Draft>,
-    // A legacy snapshot can precede the first authoritative provider label.
-    legacy_reload_unclassified: bool,
+    // A reload snapshot can precede the first authoritative provider label.
+    reload_input_unclassified: bool,
     // Undo history for in-progress input editing (Ctrl+Z)
     input_undo_stack: Vec<(String, usize)>,
     input_typing_undo: Option<(Instant, usize)>,
