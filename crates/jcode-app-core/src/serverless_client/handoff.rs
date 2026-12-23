@@ -535,7 +535,7 @@ impl Submission<'_> {
             post = post.json(&self.request);
         }
         // Interleaves must outlive the POST headers, including the SSE body.
-        let response = self.receive(&client, post, &url, resume.is_some());
+        let response = self.receive(&client, post, &url, kind);
         tokio::pin!(response);
         if let Some(fwd) = self.native.and_then(|turn| turn.interleaves) {
             tokio::select! {
@@ -552,8 +552,16 @@ impl Submission<'_> {
         client: &reqwest::Client,
         post: reqwest::RequestBuilder,
         url: &str,
-        resumed: bool,
+        kind: PostKind,
     ) -> Result<TurnOutcome> {
+        let resumed = kind == PostKind::Resume;
+        // Capture the original device before sending. A sandbox-only turn
+        // never acquires a worker merely because it has a live stream.
+        let mut repair = if kind == PostKind::WithoutDevice {
+            None
+        } else {
+            self.worker_repair()
+        };
         let progress = self.native.map(|turn| turn.progress);
         let local = self.native.and_then(|n| n.local_input).filter(|_| !resumed);
         // A receipt is issued only after a completed tool round. Its work
@@ -606,18 +614,30 @@ impl Submission<'_> {
                 .bytes_stream()
                 .map_err(io::Error::other)
                 .into_async_read();
-            match read_turn_events(
+            let events = read_turn_events(
                 body,
                 progress,
                 &mut observed,
                 self.sync_missing_route(),
                 can_lookup,
-            )
-            .await
-            {
+            );
+            // The SSE is authoritative. Dropping the watcher also cancels
+            // any in-progress check or upgrade before a handoff or lookup.
+            let result = if let Some(watcher) = &mut repair {
+                tokio::pin!(events);
+                tokio::select! {
+                    biased;
+                    end = &mut events => end,
+                    _ = self.cancel.stopped() => anyhow::bail!(jcode_provider_core::recovery::CANCELLED),
+                    _ = watcher.watch(self, client) => events.await,
+                }
+            } else {
+                events.await
+            };
+            match result {
                 Ok(end) => end,
                 Err(error) if can_lookup && error.is::<std::io::Error>() => {
-                    return self.lookup_result(client, progress).await;
+                    return self.lookup_result(client, progress, repair).await;
                 }
                 Err(error) => return Err(error),
             }

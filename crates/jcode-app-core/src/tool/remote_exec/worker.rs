@@ -17,6 +17,8 @@ pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
     pub(crate) retire: CancellationToken,
     pub(crate) images: Option<Arc<ReceiptImages>>,
+    /// Only a replacement for a verified active turn can target its owner.
+    pub(crate) recovery_turn_id: Option<String>,
 }
 
 /// Serve tool calls from `reader`, answering on `writer`, until EOF.
@@ -695,6 +697,10 @@ pub(crate) async fn connect_worker_to_gateway_controlled(
     }
     if grant.contains(['\r', '\n'])
         || working_dir.is_some_and(|dir| dir.to_string_lossy().contains(['\r', '\n']))
+        || lifecycle
+            .recovery_turn_id
+            .as_deref()
+            .is_some_and(|id| !jcode_serverless::gateway::valid_session_id(id))
     {
         anyhow::bail!("invalid execution worker upgrade header");
     }
@@ -801,6 +807,12 @@ where
         "{}: {client_env}\r\n",
         jcode_serverless::gateway::CLIENT_ENV_HEADER
     ));
+    if let Some(turn_id) = &lifecycle.recovery_turn_id {
+        req.push_str(&format!(
+            "{}: {turn_id}\r\n",
+            jcode_serverless::gateway::TURN_ID_HEADER
+        ));
+    }
     let env_name = worker_env_name();
     if let Some(name) = env_name
         .map(|n| sanitize_env_name(&n))

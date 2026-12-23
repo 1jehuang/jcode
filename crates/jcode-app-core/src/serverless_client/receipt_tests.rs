@@ -98,12 +98,44 @@ pub(super) async fn accept_worker(
     session: &str,
     env: &str,
 ) -> BufReader<TcpStream> {
+    accept_worker_grant(listener, session, env, "grant", None).await
+}
+
+async fn accept_worker_grant(
+    listener: &TcpListener,
+    session: &str,
+    env: &str,
+    grant: &str,
+    recovery: Option<&str>,
+) -> BufReader<TcpStream> {
     let (mut socket, headers) = next_request(listener).await;
     assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/worker ")));
     assert_eq!(header(&headers, CLIENT_ENV_HEADER), env);
-    assert_eq!(header(&headers, GRANT_HEADER), "grant");
+    assert_eq!(header(&headers, GRANT_HEADER), grant);
+    let turn_headers: Vec<_> = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter_map(|(name, value)| {
+            name.eq_ignore_ascii_case(TURN_ID_HEADER)
+                .then(|| value.trim())
+        })
+        .collect();
+    assert_eq!(turn_headers, recovery.as_slice());
     socket.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
     socket
+}
+
+async fn confirm_worker_alive(socket: &mut BufReader<TcpStream>) -> Result<()> {
+    socket
+        .get_mut()
+        .write_all(b"{\"type\":\"probe_env\",\"id\":1,\"health_only\":true,\"working_dir\":null}\n")
+        .await?;
+    let mut line = String::new();
+    socket.read_line(&mut line).await?;
+    let frame: serde_json::Value = serde_json::from_str(&line)?;
+    assert_eq!(frame["type"], "env_info");
+    assert_eq!(frame["id"], 1);
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -641,7 +673,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         let mut lookup = next_lookup(&listener, session, id).await;
         let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
         lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-        let _replacement = accept_worker(&listener, session, &env).await;
+        let _replacement = accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
         let mut last = next_lookup(&listener, session, id).await;
         let result = json!({"session_id":session,"turn_id":id,"response":"hello!","served_model":"claude-snapshot",
             "session_api_cost":{"nanos":"456","partial":true}});
@@ -709,11 +741,213 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
     .unwrap();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerEof {
+    Recover,
+    Inactive,
+    Unrelated,
+    Rebound,
+    Stop,
+    End,
+}
+
 #[tokio::test]
-async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
+async fn worker_repair_keeps_healthy_sse_and_probes_only_after_eof() -> Result<()> {
+    worker_eof(WorkerEof::Recover).await
+}
+
+#[tokio::test]
+async fn worker_repair_refuses_inactive_unrelated_or_rebound_turns() -> Result<()> {
+    for case in [
+        WorkerEof::Inactive,
+        WorkerEof::Unrelated,
+        WorkerEof::Rebound,
+    ] {
+        worker_eof(case).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_repair_stop_and_end_interrupt_a_stalled_upgrade() -> Result<()> {
+    worker_eof(WorkerEof::Stop).await?;
+    worker_eof(WorkerEof::End).await
+}
+
+async fn worker_eof(case: WorkerEof) -> Result<()> {
+    use jcode_serverless::gateway::CAP_TURN_STREAM_V1;
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let gateway = format!("http://{}", listener.local_addr()?);
+    let session = "worker-eof";
+    let execution = exec_worker::ExecutionWorker::new(home.root().to_owned());
+    execution.set_session_id(session);
+    let env = execution.client_env.to_string();
+    let (progress, mut events) = live_relay::progress_channel();
+    let native = NativeTurn {
+        local_input: None,
+        execution: &execution,
+        generation: execution.generation(),
+        grant_lifecycle: None,
+        progress: &progress,
+        interleaves: None,
+    };
+    let request = TurnRequest {
+        plan_title: None,
+        provider: "anthropic".into(),
+        prompt: "only once".into(),
+        context: None,
+    };
+    let server = async {
+        let worker = accept_worker(&listener, session, &env).await;
+        let (mut health, headers) = next_request(&listener).await;
+        assert!(headers.starts_with("GET /health "));
+        let caps =
+            json!({"capabilities":["turn_context.v1", "turns.cancel.v1", CAP_TURN_STREAM_V1]});
+        reply(&mut health, "application/json", &caps.to_string()).await;
+        let (mut stream, headers) = next_request(&listener).await;
+        assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turn ")));
+        let id = header(&headers, TURN_ID_HEADER);
+        let mut body = vec![0; header(&headers, "content-length").parse()?];
+        stream.read_exact(&mut body).await?;
+        stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await?;
+        assert!(
+            matches!(events.recv().await, Some(Progress::Delta { frame, .. }) if frame.text == "hel")
+        );
+        if case == WorkerEof::Recover {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(20)).await;
+            tokio::time::resume();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                    .await
+                    .is_err()
+            );
+        }
+        drop(worker);
+        let path = format!("/v1/sessions/{session}/turns/{id}/progress");
+        let mut probe = receipt_get(&listener, &path, "grant").await?;
+        // SSE delivery must continue even while the probe cannot finish.
+        stream
+            .get_mut()
+            .write_all(b"data: {\"type\":\"progress\",\"text\":\"lo\"}\n\n")
+            .await?;
+        assert!(
+            matches!(events.recv().await, Some(Progress::Delta { frame, .. }) if frame.text == "lo")
+        );
+        let end = json!({"type":"end", "status":"200 OK", "body":r#"{"response":"hello"}"#});
+        let active = r#"{"seq":2,"text":"never relay this snapshot"}"#;
+        let mut replacement = None;
+        match case {
+            WorkerEof::Recover => {
+                probe.get_mut().write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err()
+                );
+                let mut retry = receipt_get(&listener, &path, "grant").await?;
+                reply(&mut retry, "application/json", active).await;
+                let mut worker =
+                    accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
+                confirm_worker_alive(&mut worker).await?;
+                replacement = Some(worker);
+            }
+            WorkerEof::Inactive => {
+                probe
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                    .await?;
+            }
+            WorkerEof::Unrelated => {
+                reply(
+                    &mut probe,
+                    "application/json",
+                    r#"{"seq":2,"turn_id":"other"}"#,
+                )
+                .await;
+            }
+            WorkerEof::Rebound => {
+                execution.set_session_id("other");
+                execution.set_session_id(session);
+                reply(&mut probe, "application/json", active).await;
+            }
+            WorkerEof::Stop | WorkerEof::End => {
+                reply(&mut probe, "application/json", active).await;
+                let (mut upgrade, headers) = next_request(&listener).await;
+                assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/worker ")));
+                assert_eq!(header(&headers, TURN_ID_HEADER), id);
+                if case == WorkerEof::Stop {
+                    crate::turn_cancel_registry::remote::fire(session);
+                    let (mut cancel, headers) = next_request(&listener).await;
+                    assert!(
+                        headers.starts_with(&format!(
+                            "POST /v1/sessions/{session}/turns/{id}/cancel "
+                        ))
+                    );
+                    reply(&mut cancel, "application/json", "{}").await;
+                } else {
+                    stream
+                        .get_mut()
+                        .write_all(format!("data: {end}\n\n").as_bytes())
+                        .await?;
+                }
+                assert_eq!(
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        upgrade.read_line(&mut String::new())
+                    )
+                    .await??,
+                    0
+                );
+                return Ok(());
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(600), listener.accept())
+                .await
+                .is_err()
+        );
+        stream
+            .get_mut()
+            .write_all(format!("data: {end}\n\n").as_bytes())
+            .await?;
+        drop(replacement);
+        Ok::<_, anyhow::Error>(())
+    };
+    let (server, result) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            server,
+            submit(&gateway, session, "grant", request, Some(&native))
+        )
+    })
+    .await?;
+    server?;
+    if case == WorkerEof::Stop {
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            jcode_provider_core::recovery::CANCELLED
+        );
+    } else {
+        assert_eq!(result?.response, "hello");
+    }
+    assert!(
+        events.try_recv().is_err(),
+        "probe replaced live SSE progress"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
     let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let _key = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "synthetic-receipt-key");
-    for (tenant, denied) in [("tenant", false), ("other", false), ("tenant", true)] {
+    for (tenant, provider, denied) in [
+        ("tenant", "worker", false),
+        ("other", "worker", false),
+        ("tenant", "anthropic", false),
+        ("tenant", "worker", true),
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let gateway = format!("http://{}", listener.local_addr()?);
         let client = build_client(&gateway, None)?;
@@ -721,7 +955,7 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
         let id = uuid::Uuid::new_v4().to_string();
         // The grant was valid at submission, but expired while the tool ran.
         let expired = "tenant:worker:1.signature";
-        let fresh = format!("{tenant}:worker:{}.signature", now_unix_s() + 3600);
+        let fresh = format!("{tenant}:{provider}:{}.signature", now_unix_s() + 3600);
         let lifecycle = credential_lifecycle::GrantLifecycle::new(
             gateway.clone(),
             expired.into(),
@@ -730,6 +964,15 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
         );
         let execution = exec_worker::ExecutionWorker::new(home.root().to_owned());
         execution.set_session_id(session);
+        let env = execution.client_env.to_string();
+        let (mut worker, ready) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                accept_worker_grant(&listener, session, &env, expired, None),
+                execution.ensure_ready_for_turn(&gateway, expired),
+            )
+        })
+        .await?;
+        ready?;
         let (progress, _events) = live_relay::progress_channel();
         let native = NativeTurn {
             local_input: None,
@@ -764,6 +1007,7 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
                 Some((&lifecycle, "worker")),
             ),
         };
+        let same_identity = tenant == "tenant" && provider == "worker";
         let server = async {
             let (mut socket, headers) = next_request(&listener).await;
             assert!(headers.starts_with("POST /v1/auth/exchange "));
@@ -775,31 +1019,45 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
             assert_eq!(exchange["credentials"], json!({}));
             assert!(exchange.get("routing").is_none() && exchange.get("prompt").is_none());
             let response =
-                json!({"tenant_id":tenant,"provider":"worker","grant":fresh,"expires_in":3600});
+                json!({"tenant_id":tenant,"provider":provider,"grant":fresh,"expires_in":3600});
             reply(&mut socket, "application/json", &response.to_string()).await;
-            if tenant == "other" {
+            if !same_identity {
                 return;
             }
-            let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-            let mut headers = String::new();
-            while !headers.ends_with("\r\n\r\n") {
-                assert!(socket.read_line(&mut headers).await.unwrap() > 0);
-            }
-            assert!(headers.starts_with(&format!("GET /v1/sessions/{session}/turns/{id}/result ")));
-            assert_eq!(header(&headers, GRANT_HEADER), fresh);
+            let path = format!("/v1/sessions/{session}/turns/{id}/result");
+            let mut socket = receipt_get(&listener, &path, &fresh).await.unwrap();
             if denied {
                 let denial = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
                 socket.get_mut().write_all(denial).await.unwrap();
                 return;
             }
+            // The first authenticated 202 must neither revoke the old socket
+            // nor trigger an upgrade just because its token has expired.
+            let live = b"HTTP/1.1 202 Accepted\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"seq\":1}";
+            socket.get_mut().write_all(live).await.unwrap();
+            let mut socket = receipt_get(&listener, &path, &fresh).await.unwrap();
+            confirm_worker_alive(&mut worker).await.unwrap();
+            drop(worker);
+            let pending = execution
+                .pending_worker(&gateway, expired, session, native.generation, &id)
+                .unwrap();
+            assert!(pending.wait_for_exit().await);
+            socket.get_mut().write_all(live).await.unwrap();
+            let mut replacement =
+                accept_worker_grant(&listener, session, &env, &fresh, Some(&id)).await;
+            confirm_worker_alive(&mut replacement).await.unwrap();
+            let mut socket = receipt_get(&listener, &path, &fresh).await.unwrap();
             let result = json!({"session_id":session,"turn_id":id,"response":"finished once"});
             reply(&mut socket, "application/json", &result.to_string()).await;
         };
-        let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(server, submission.lookup_result(&client, None))
+        let ((), result) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                server,
+                submission.lookup_result(&client, None, submission.worker_repair())
+            )
         })
         .await?;
-        if tenant == "tenant" && !denied {
+        if same_identity && !denied {
             assert!(matches!(result?, TurnOutcome::Finished(r) if r.response == "finished once"));
         } else {
             let err = result
