@@ -998,6 +998,7 @@ impl Registry {
             output.output.push_str(context);
         }
         Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output).await;
+        Self::apply_auto_format(resolved_name, &input, &ctx, &mut output).await;
 
         // Context overflow guard: check if this output would push us over the limit
         // Opt in with the flag, or by repeating a call that was just withheld.
@@ -1491,6 +1492,51 @@ impl Registry {
 #[cfg(test)]
 #[path = "registry_mcp_allow_list_tests.rs"]
 mod mcp_allow_list_tests;
+
+impl Registry {
+    fn append_tool_feedback(output: &mut ToolOutput, feedback: &str) {
+        if feedback.is_empty() {
+            return;
+        }
+        if !output.output.is_empty() && !output.output.ends_with('\n') {
+            output.output.push('\n');
+        }
+        if !output.output.is_empty() {
+            output.output.push('\n');
+        }
+        output.output.push_str(feedback);
+        output.output.push('\n');
+    }
+
+    fn edited_paths(name: &str, input: &Value, ctx: &ToolContext) -> Vec<std::path::PathBuf> {
+        if !matches!(name, "write" | "edit" | "apply_patch") {
+            return Vec::new();
+        }
+        Self::touched_paths(input, ctx)
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect()
+    }
+
+    /// Auto-format files changed by an edit tool when the project opts into a
+    /// formatter.
+    async fn apply_auto_format(
+        name: &str,
+        input: &Value,
+        ctx: &ToolContext,
+        output: &mut ToolOutput,
+    ) {
+        let paths = Self::edited_paths(name, input, ctx);
+        if paths.is_empty() {
+            return;
+        }
+        let root = ctx.working_dir.clone().unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+        });
+        let feedback = crate::format::auto_format_feedback(&paths, &root).await;
+        Self::append_tool_feedback(output, &feedback);
+    }
+}
 
 #[cfg(test)]
 mod tests;

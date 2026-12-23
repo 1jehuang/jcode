@@ -37,6 +37,7 @@ pub mod catchup;
 pub mod channel;
 pub use jcode_base::external_auth;
 pub mod agents_status;
+pub mod format;
 pub mod jarvis_voice;
 pub mod mission;
 pub mod mobile_push;
