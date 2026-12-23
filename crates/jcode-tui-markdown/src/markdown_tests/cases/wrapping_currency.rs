@@ -1,4 +1,57 @@
 #[test]
+fn fitting_row_moves_text_and_merges_styles_like_the_tokenizer() {
+    let text = String::from("語🙂");
+    let ptr = text.as_ptr();
+    let line = Line::from(vec![
+        Span::styled(text, Style::default().bold()),
+        Span::raw(" word"),
+        Span::styled("", Style::default().italic()),
+        Span::raw(" two "),
+    ])
+    .alignment(Alignment::Right)
+    .style(Style::default().dim());
+    let rows = wrap_line(line, 14);
+    assert_eq!(
+        rows,
+        vec![
+            Line::from(vec![
+                Span::styled("語🙂", Style::default().bold()),
+                Span::raw(" word two "),
+            ])
+            .alignment(Alignment::Right)
+        ]
+    );
+    assert_eq!(rows[0].spans[0].content.as_ptr(), ptr);
+}
+
+#[test]
+fn fitting_row_does_not_retain_a_truncated_previews_capacity() {
+    let mut text = String::with_capacity(1024 * 1024);
+    text.push_str("small");
+    let mut spans = Vec::with_capacity(1024);
+    spans.push(Span::raw(text));
+    let lines = wrap_line(Line::from(spans), 80);
+    assert_eq!(line_to_string(&lines[0]), "small");
+    assert!(lines[0].spans.capacity() < 1024);
+    if let std::borrow::Cow::Owned(text) = &lines[0].spans[0].content {
+        assert!(text.capacity() < 1024);
+    }
+}
+
+#[test]
+fn fitting_rows_still_distinguish_word_content_from_spacing() {
+    assert_eq!(wrap_line(Line::from("    "), 40), vec![Line::from("")]);
+    assert_eq!(wrap_line(Line::from("│   "), 40), vec![Line::from("")]);
+    let gutter = Line::from("│ ");
+    assert_eq!(wrap_line(gutter.clone(), 40), vec![gutter]);
+    let combined = Line::from("👩‍💻");
+    assert_eq!(combined.width(), 2);
+    // The greedy tokenizer charges each scalar separately even if the
+    // terminal can display the whole sequence in two cells.
+    assert_eq!(wrap_line(combined, 2).len(), 2);
+}
+
+#[test]
 fn test_center_aligned_wrap_balances_lines() {
     let line = Line::from("aa aa aa aa aa aa aa aa aa").alignment(Alignment::Center);
     let wrapped = wrap_line(line, 20);

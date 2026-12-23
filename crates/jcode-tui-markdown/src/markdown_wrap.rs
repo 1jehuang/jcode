@@ -49,6 +49,38 @@ pub fn wrap_line(
         .map(|(_, prefix_width)| *prefix_width)
         .unwrap_or(0);
 
+    // Use the same per-character widths as the greedy tokenizer, not
+    // Line::width (which may measure an entire emoji sequence as one glyph).
+    if fits_with_content(&line.spans, width, initial_prefix_width) {
+        // As in push_merged_span, skip empty spans and coalesce equal styles,
+        // but move the original text instead of copying it through word tokens.
+        let mut spans = line.spans;
+        spans.retain_mut(|span| {
+            // A truncated preview can own a much larger backing allocation.
+            if let std::borrow::Cow::Owned(text) = &mut span.content
+                && text.capacity() / 2 > text.len().max(64)
+            {
+                text.shrink_to_fit();
+            }
+            !span.content.is_empty()
+        });
+        spans.dedup_by(|next, prev| {
+            if prev.style != next.style {
+                return false;
+            }
+            prev.content.to_mut().push_str(&next.content);
+            true
+        });
+        if spans.capacity() / 2 > spans.len() {
+            spans.shrink_to_fit();
+        }
+        return vec![Line {
+            alignment,
+            spans,
+            ..Line::default()
+        }];
+    }
+
     // Tokenize the entire line into whitespace-delimited words (with their
     // trailing spaces) so that words are kept intact even when they span
     // multiple styled spans. Breaking only happens at whitespace, and words
@@ -225,6 +257,22 @@ pub fn wrap_line(
     }
 
     result
+}
+
+fn fits_with_content(spans: &[Span<'_>], width: usize, prefix: usize) -> bool {
+    let mut columns = 0;
+    let mut has_content = false;
+    for ch in spans.iter().flat_map(|s| s.content.chars()) {
+        columns += ch.width().unwrap_or(0);
+        if columns > width {
+            return false;
+        }
+        // The slow path does not emit trailing whitespace as its own line.
+        if columns > prefix && !ch.is_whitespace() {
+            has_content = true;
+        }
+    }
+    has_content
 }
 
 #[derive(Clone)]
