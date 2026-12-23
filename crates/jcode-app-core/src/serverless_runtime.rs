@@ -1067,7 +1067,10 @@ async fn start_gateway_with(
                 session.system_prompt = Some(sandbox::system_prompt(false));
             }
             session.use_external_store();
-            session.model = Some(provider.model());
+            // A worker is already bound to this turn's model on the client.
+            // Let Agent read it rather than trying to select it (and reload
+            // auth) on a gateway transport that cannot switch models.
+            session.model = (req.provider != "worker").then(|| provider.model());
             session.reasoning_effort = provider.reasoning_effort();
             session.provider_key = Some(
                 req.context
@@ -1103,11 +1106,15 @@ async fn start_gateway_with(
             // would otherwise drop the execution environment from telemetry.
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
-            let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+            // Registry::clone shares tools but starts fresh compaction state.
+            // Use the exact registry the agent will seed, after restore/handoff.
+            let agent_registry = registry.clone();
+            agent_registry.bind_hosted_history(&session).await?;
+            let mut agent = Agent::new_with_session(provider, agent_registry, session, None);
             if mobile.is_some() {
                 agent.set_memory_enabled(false);
             }
-            // Attaching the agent restores the session's concrete model through
+            // Attaching the native agent restores the session's model through
             // set_model. Only now can we restore the intent behind that route.
             if req.provider == "openai" {
                 let policy = match req.context.as_ref() {

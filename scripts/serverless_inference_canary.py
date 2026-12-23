@@ -40,8 +40,13 @@ class APIs(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         calls.append(json.loads(body))
-        part = ({'functionCall': {'name': 'read', 'args': {'file_path': 'proof.txt', 'intent': 'read proof'}}}
-                if len(calls) == 1 else {'text': 'CANARY_OK'})
+        if len(calls) == 1:
+            part = {'functionCall': {'name': 'read', 'args': {'file_path': 'proof.txt', 'intent': 'read proof'}}}
+        elif len(calls) == 2:
+            part = {'functionCall': {'name': 'conversation_search',
+                                     'args': {'query': 'proof.txt', 'stats': True, 'intent': 'check turn history'}}}
+        else:
+            part = {'text': 'CANARY_OK'}
         event = dict(candidates=[dict(content=dict(role='model', parts=[part]), finishReason='STOP')],
                      usageMetadata=dict(promptTokenCount=12, candidatesTokenCount=5))
         self.reply('data: ' + json.dumps(event) + '\n\n', 'text/event-stream')
@@ -49,11 +54,12 @@ class APIs(http.server.BaseHTTPRequestHandler):
 
 def run(root, binary):
     base = f'http://127.0.0.1:{apis.server_port}'
+    (root / 'tmp').mkdir(mode=0o700)
 
     def isolated(name):
         home = root / name
         home.mkdir()
-        return dict(PATH=os.defpath, HOME=str(home), JCODE_HOME=str(home / '.jcode'),
+        return dict(PATH=os.defpath, HOME=str(home), JCODE_HOME=str(home / '.jcode'), TMPDIR=str(root / 'tmp'),
                     JCODE_TEST_SESSION='1', JCODE_NO_TELEMETRY='1', HTTPS_PROXY='http://127.0.0.1:1', NO_PROXY='127.0.0.1', JCODE_API_BASE=base + '/v1', JCODE_SOCKET=str(home / 'sock'))
 
     admin = secrets.token_hex(24)
@@ -84,10 +90,21 @@ def run(root, binary):
         status = json.load(urllib.request.urlopen(request, timeout=5))
         print('CLI exit', result.returncode, 'Gemini requests', len(calls), 'gateway turns', status['recent_turns'])
         assert result.returncode == 0 and 'CANARY_OK' in result.stdout, (result.stdout, result.stderr)
-        assert len(calls) == 2 and proof in json.dumps(calls[1]), str(calls[-1].get('contents'))[-500:]
+        assert len(calls) == 3 and proof in json.dumps(calls[1]), str(calls[-1].get('contents'))[-500:]
+        # Check the tool receipt, not the question already in the request.
+        history = [p['functionResponse'] for message in calls[2]['contents'] for p in message['parts']
+                   if p.get('functionResponse', {}).get('name') == 'conversation_search']
+        assert len(history) == 1, 'no conversation search receipt on the hosted turn'
+        receipt = json.dumps(history[0]['response'])
+        assert 'Read proof.txt using the read tool' in receipt and 'Turn ' in receipt, receipt[:400]
+        assert re.search(r'Active messages in context: [1-9]\d*', receipt), receipt[:400]
+        logs = [p.read_bytes() for p in (root / 'host/.jcode/logs').glob('jcode-*.log')]
+        assert logs, 'no gateway log to check for hidden restore failures'
+        for marker in (b'Failed to restore session model', b'failed to load session history'):
+            assert not any(marker in data for data in logs), marker
         assert status['recent_turns'][0]['ok'] and status['recent_turns'][0]['provider'] == 'worker'
         assert not any(key.encode() in p.read_bytes() for p in (root / 'store').rglob('*') if p.is_file())
-        print('PASS: automatic Gemini selection, remote agent, worker file read, streamed answer')
+        print('PASS: automatic Gemini selection, remote agent, worker file read, scoped history, streamed answer')
         calls.clear()
         router = dict(isolated('router'), JCODE_API_KEY='test-account-token',
                       JCODE_OPENAI_COMPAT_API_BASE=base + '/v1', JCODE_OPENAI_COMPAT_API_KEY_NAME='CANARY_API_KEY', CANARY_API_KEY=key)
