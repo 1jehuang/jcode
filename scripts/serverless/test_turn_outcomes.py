@@ -13,6 +13,18 @@ def entry(status, error=None, provider='worker'):
 
 
 class TurnOutcomes(unittest.TestCase):
+    def test_terminal_conflicts_are_not_all_retryable_or_login_failures(self):
+        errors = [
+            'Hosted turn not replayable: tool outcome unknown: Bash continued on the execution device after its timeout. No final receipt reached this runtime.',
+            'Tool outcome unknown: execution worker disconnected. A dispatched tool may have run.',
+            'This organization blocks Claude OAuth sign-in. Ask your administrator to allow it.',
+            'The provider rejected this login and Jcode could not refresh it.',
+        ]
+        report = summarize([entry('409 Conflict', error) for error in errors], ledger=True)
+        self.assertEqual(report['outcomes']['worker'], dict(unknown_tool_worker_promotion=1,
+                                                           unknown_tool_disconnect=1,
+                                                           organization_policy=1, rejected_login=1))
+
     def test_journal_and_ledger_have_the_same_counts_without_identifiers(self):
         rows = [entry('200 OK'), entry('409 Conflict', 'Turn explicitly cancelled'),
                 entry('409 Conflict', 'Tool outcome unknown: worker reply deadline expired'),
@@ -35,6 +47,7 @@ class TurnOutcomes(unittest.TestCase):
     def test_empty_or_partial_window_is_not_a_pass(self):
         script = Path(__file__).with_name('turn_outcomes.py')
         for payload in [b'', b'gateway turn private: {', b'gateway turn private: []',
+                        b'gateway turn private: ' + entry('409 Conflict', []),
                         b'gateway turn private: ' + entry('private-status')]:
             result = subprocess.run([sys.executable, '-I', script], input=payload, capture_output=True)
             self.assertEqual(result.returncode, 1)

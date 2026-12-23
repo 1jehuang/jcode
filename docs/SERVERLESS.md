@@ -896,6 +896,14 @@ cycle of the affected job, not the first few minutes after a switch.
 * Keep explicit cancellations, rejected logins, usage limits and unresolved
   execution separate. A 409 is not a cause. Do not repeat an uncertain tool,
   script or inference to test whether it ran. Verify original receipts first.
+* `unknown_tool_worker_promotion` means the **device** moved a command into
+  its background manager. The gateway received a handoff, not an exit. Check
+  that original device for the result. Neither a longer gateway reply deadline
+  nor polling a new gateway task can recover a device-only job. For future
+  long commands request `run_in_background: true` at dispatch so the gateway
+  owns the waiter. A device timeout can still prevent a final receipt.
+* `organization_policy` is an explicit Claude OAuth denial. Repeating token
+  renewal is not a fix. Use an authorized login or contact the administrator.
 * A worker disconnect near a proxy cancellation is a correlation. To attribute
   it, record the executor generation, delivery phase and disconnect reason on
   the same operation. Do not log headers, prompts, tool inputs or raw errors.
