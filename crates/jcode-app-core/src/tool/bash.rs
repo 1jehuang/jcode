@@ -82,6 +82,11 @@ fn timeout_message(timeout_ms: u64) -> String {
     msg
 }
 
+/// Keep admission in the runtime and actual foreground execution in sync.
+pub(super) fn foreground_timeout_ms(requested: Option<u64>) -> u64 {
+    requested.unwrap_or(DEFAULT_TIMEOUT_MS).min(600_000)
+}
+
 /// Timeout applied to a background command.
 ///
 /// An explicit timeout is honored as given. The 10 minute cap only bounds how
@@ -937,16 +942,17 @@ impl BashTool {
         params: &BashInput,
         ctx: &ToolContext,
     ) -> Result<ToolOutput> {
+        let timeout_ms = foreground_timeout_ms(params.timeout);
+        let timeout_duration = Duration::from_millis(timeout_ms);
+        // Local execution has no wire budget or async worker admission.
+        let _ = super::codemode::bash_start_deadline(timeout_duration)?;
         let shared = SHARED_DEVICE_CALL.try_with(|_| ()).is_ok();
         #[cfg(unix)]
         if !shared && self.supports_reload_persistence(ctx) {
             return self
-                .execute_reload_persistable_foreground(params, ctx)
+                .execute_reload_persistable_foreground(params, ctx, timeout_ms)
                 .await;
         }
-
-        let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS).min(600000);
-        let timeout_duration = Duration::from_millis(timeout_ms);
 
         let mut command = build_shell_command(&params.command);
         command.envs(cloud_command_environment(ctx.working_dir.as_deref())?);
@@ -1108,8 +1114,8 @@ impl BashTool {
         &self,
         params: &BashInput,
         ctx: &ToolContext,
+        timeout_ms: u64,
     ) -> Result<ToolOutput> {
-        let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS).min(600000);
         let timeout_duration = Duration::from_millis(timeout_ms);
         let started_at = Utc::now().to_rfc3339();
         let started = Instant::now();
