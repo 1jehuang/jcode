@@ -17,8 +17,9 @@ pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
     pub(crate) retire: CancellationToken,
     pub(crate) images: Option<Arc<ReceiptImages>>,
-    /// Only a replacement for a verified active turn can target its owner.
-    pub(crate) recovery_turn_id: Option<String>,
+    /// Only a verified replacement targets an active turn. Do not admit RPCs
+    /// until the local owner accepts this socket after the upgrade.
+    pub(crate) recovery: Option<(String, oneshot::Receiver<()>)>,
 }
 
 /// Serve tool calls from `reader`, answering on `writer`, until EOF.
@@ -154,6 +155,9 @@ where
         ready
             .send(())
             .map_err(|()| anyhow::anyhow!("worker startup cancelled"))?;
+    }
+    if let Some((_, accepted)) = lifecycle.recovery {
+        accepted.await.context("worker recovery cancelled")?;
     }
     let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
     let mut reader = BufReader::new(reader);
@@ -698,9 +702,9 @@ pub(crate) async fn connect_worker_to_gateway_controlled(
     if grant.contains(['\r', '\n'])
         || working_dir.is_some_and(|dir| dir.to_string_lossy().contains(['\r', '\n']))
         || lifecycle
-            .recovery_turn_id
-            .as_deref()
-            .is_some_and(|id| !jcode_serverless::gateway::valid_session_id(id))
+            .recovery
+            .as_ref()
+            .is_some_and(|(id, _)| !jcode_serverless::gateway::valid_session_id(id))
     {
         anyhow::bail!("invalid execution worker upgrade header");
     }
@@ -807,7 +811,7 @@ where
         "{}: {client_env}\r\n",
         jcode_serverless::gateway::CLIENT_ENV_HEADER
     ));
-    if let Some(turn_id) = &lifecycle.recovery_turn_id {
+    if let Some((turn_id, _)) = &lifecycle.recovery {
         req.push_str(&format!(
             "{}: {turn_id}\r\n",
             jcode_serverless::gateway::TURN_ID_HEADER

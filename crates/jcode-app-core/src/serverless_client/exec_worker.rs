@@ -442,14 +442,18 @@ impl ExecutionWorker {
         let retire = CancellationToken::new();
         let exited = CancellationToken::new();
         let exit = exited.clone().drop_guard();
-        let lifecycle = WorkerLifecycle {
+        let mut lifecycle = WorkerLifecycle {
             ready: Some(ready_tx),
             retire: retire.clone(),
             images: Some(images.clone()),
-            recovery_turn_id: match mode {
-                Attach::Recover(pending) => Some(pending.turn_id.to_owned()),
-                Attach::Reuse | Attach::NewTurn => None,
-            },
+            recovery: None,
+        };
+        let admit = if let Attach::Recover(pending) = mode {
+            let (admit, accepted) = tokio::sync::oneshot::channel();
+            lifecycle.recovery = Some((pending.turn_id.to_owned(), accepted));
+            Some(admit)
+        } else {
+            None
         };
         let mut task = AbortOnDropHandle::new(tokio::spawn(async move {
             let _exit = exit;
@@ -494,7 +498,9 @@ impl ExecutionWorker {
         let accepting = worker.accepting();
         state.worker = Some(worker);
         state.attachment = Some(attachment);
-        if !accepting {
+        // The new gateway can send work in the same packet as HTTP 101.
+        // Accept it only after rechecking and installing the original binding.
+        if !accepting || admit.is_some_and(|tx| tx.send(()).is_err()) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotConnected,
                 "execution worker disconnected before turn submission",
@@ -696,7 +702,7 @@ mod tests {
                 None,
                 uuid::Uuid::new_v4(),
                 WorkerLifecycle {
-                    recovery_turn_id: Some(id.into()),
+                    recovery: Some((id.into(), tokio::sync::oneshot::channel().1)),
                     ..Default::default()
                 },
             )
@@ -776,6 +782,55 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn worker_repair_stale_upgrade_cannot_admit_a_coalesced_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let execution = ExecutionWorker::new(dir.path().to_owned());
+        let old = turn_socket(&execution, &listener, "grant").await;
+        let (session, generation) = execution.session_binding();
+        let pending = execution
+            .pending_worker(&gateway, "grant", &session, generation, "turn")
+            .unwrap();
+        drop(old);
+        assert!(
+            timeout(Duration::from_secs(5), pending.wait_for_exit())
+                .await
+                .unwrap()
+        );
+        let attach = pending.reconnect("renewed");
+        tokio::pin!(attach);
+        assert!(futures::poll!(&mut attach).is_pending());
+        let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut peer = BufReader::new(stream);
+        headers(&mut peer).await;
+        execution.set_working_dir(&dir.path().join("other"));
+        execution.set_working_dir(dir.path());
+        // Deliberately leave the attachment future unpolled. The socket task
+        // cannot admit even a probe before the owner has rechecked the binding.
+        peer.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n{\"type\":\"probe_env\",\"id\":1,\"health_only\":true,\"working_dir\":null}\n").await.unwrap();
+        assert!(
+            timeout(
+                Duration::from_millis(150),
+                peer.read_line(&mut String::new())
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            attach
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("changed during")
+        );
+        assert!(reply(&mut peer).await.is_none());
     }
 
     #[tokio::test]

@@ -47,6 +47,7 @@ enum Lookup {
 pub(super) struct WorkerRepair<'a> {
     worker: PendingWorker<'a>,
     attempts: u32,
+    pub(super) observed_work: bool,
 }
 
 impl WorkerRepair<'_> {
@@ -77,7 +78,10 @@ impl WorkerRepair<'_> {
                 return;
             }
             match turn.active_worker_grant(client).await {
-                Ok(grant) => self.reconnect(&grant).await,
+                Ok((grant, observed)) => {
+                    self.observed_work |= observed;
+                    self.reconnect(&grant).await;
+                }
                 Err(error) if retryable_get(&error) => self.attempts += 1,
                 Err(_) => return,
             }
@@ -240,6 +244,7 @@ impl Submission<'_> {
         Some(WorkerRepair {
             worker,
             attempts: 0,
+            observed_work: false,
         })
     }
 
@@ -254,7 +259,7 @@ impl Submission<'_> {
         Ok(grant)
     }
 
-    async fn active_worker_grant(&self, client: &reqwest::Client) -> Result<String> {
+    async fn active_worker_grant(&self, client: &reqwest::Client) -> Result<(String, bool)> {
         // /result would mark the original delivery lost and invalidate a
         // one-use handoff. /progress authenticates this live turn only.
         let grant = self.lookup_grant().await?;
@@ -286,9 +291,9 @@ impl Submission<'_> {
                     .all(|key| object.get(*key).is_none()),
             "expected active turn progress"
         );
-        serde_json::from_slice::<LiveTurnProgress>(&bytes)?;
+        let snapshot = serde_json::from_slice::<LiveTurnProgress>(&bytes)?;
         self.check_cancelled()?;
-        Ok(grant)
+        Ok((grant, snapshot.observed_work()))
     }
 
     pub(super) async fn lookup_result(
@@ -298,12 +303,6 @@ impl Submission<'_> {
         repair: Option<WorkerRepair<'_>>,
     ) -> Result<TurnOutcome> {
         crate::logging::info("Hosted stream lost, checking original turn without resubmitting");
-        notify(
-            progress,
-            ConnectionPhase::Connecting,
-            "Checking the original turn without resending",
-        )
-        .await;
         // Stop must win even while reading headers, a stalled body, or sleeping
         // between polls. It is not another instance of the original SSE error.
         let result = tokio::select! {
@@ -328,6 +327,12 @@ impl Submission<'_> {
         progress: Option<&ProgressSender>,
         mut repair: Option<WorkerRepair<'_>>,
     ) -> Result<Receipt> {
+        notify(
+            progress,
+            ConnectionPhase::Connecting,
+            "Checking the original turn without resending",
+        )
+        .await;
         let url = format!(
             "{}/v1/sessions/{}/turns/{}/result",
             self.gateway_url.trim_end_matches('/'),
