@@ -115,8 +115,8 @@ pub fn proc_list_threads(pid: i32, max: usize) -> Vec<u64> {
     buf
 }
 
-/// Run state (`TH_STATE_*`) of thread `thread_id` in `pid`.
-pub fn proc_thread_run_state(pid: i32, thread_id: u64) -> Option<i32> {
+/// Run state (`TH_STATE_*`) and flags (`TH_FLAGS_*`) of thread `thread_id` in `pid`.
+pub fn proc_thread_run_state_and_flags(pid: i32, thread_id: u64) -> Option<(i32, i32)> {
     let zero = ProcThreadInfo {
         pth_user_time: 0,
         pth_system_time: 0,
@@ -132,7 +132,12 @@ pub fn proc_thread_run_state(pid: i32, thread_id: u64) -> Option<i32> {
     };
     let mut buf = [zero];
     (proc_pidinfo_into(pid, PROC_PIDTHREADINFO, thread_id, &mut buf) == 1)
-        .then_some(buf[0].pth_run_state)
+        .then_some((buf[0].pth_run_state, buf[0].pth_flags))
+}
+
+/// Run state (`TH_STATE_*`) of thread `thread_id` in `pid`.
+pub fn proc_thread_run_state(pid: i32, thread_id: u64) -> Option<i32> {
+    proc_thread_run_state_and_flags(pid, thread_id).map(|(run_state, _)| run_state)
 }
 
 #[cfg(test)]
@@ -150,5 +155,6 @@ mod tests {
         let threads = proc_list_threads(pid, 64);
         assert!(!threads.is_empty());
         let _ = proc_thread_run_state(pid, threads[0]);
+        assert!(proc_thread_run_state_and_flags(pid, threads[0]).is_some());
     }
 }
