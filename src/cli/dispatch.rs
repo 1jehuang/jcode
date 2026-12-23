@@ -209,6 +209,57 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         })
         .await;
     }
+    // Only consider the inherited interactive --serverless --socket pin.
+    // Do this before setting runtime defaults or self-dev loading/saving a
+    // session. A failed guard after selection must not fall back to either.
+    #[cfg(target_os = "linux")]
+    if args.serverless
+        && !args.no_serverless
+        && matches!(args.command, None | Some(Command::SelfDev { build: false }))
+        && args.serverless_host.is_none()
+        && args.serverless_url.is_none()
+        && args.remote_working_dir.is_none()
+        && args.cwd.is_none()
+        && args.provider == ProviderChoice::Auto
+        && args.provider_profile.is_none()
+        && args.model.is_none()
+        && !args.fresh_spawn
+        && !args.jarvis
+        && !args.onboarding_sim
+        && !args.update_sim
+        && let (Some(socket), Some(sid)) = (args.socket.as_deref(), args.resume.as_deref())
+        && let Some(digest) = boxed_command(|| {
+            daemon_pool::select_for_reload(
+                std::path::Path::new(socket),
+                sid,
+                args.command.is_some(),
+            )
+        })
+        .await?
+    {
+        if args.command.is_some() {
+            crate::env::set_var(selfdev::CLIENT_SELFDEV_ENV, "1");
+        }
+        server_lifecycle::spawn_server_with_lifetime(
+            &args.provider,
+            None,
+            None,
+            None,
+            server_lifecycle::ServerLifetime::ServerlessPool,
+            false,
+        )
+        .await
+        .context("Could not start the guarded serverless daemon. Nothing was sent")?;
+        let conn =
+            boxed_command(|| tui::backend::RemoteConnection::connect_relay_handoff(sid, digest))
+                .await?;
+        return tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
+            resume_session: args.resume,
+            initial_connection: Some(conn),
+            ..Default::default()
+        })
+        .await;
+    }
     if args.serverless {
         // Explicit cloud intent wins over a saved/inherited local runtime.
         crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
@@ -1349,6 +1400,7 @@ async fn run_default_command(args: Args, serverless_pending: bool) -> Result<()>
     }
     tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
         resume_session: args.resume,
+        initial_connection: None,
         local_resume_from: None,
         startup_hints,
         server_spawning: !server_running,

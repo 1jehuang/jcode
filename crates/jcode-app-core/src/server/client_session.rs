@@ -1298,11 +1298,18 @@ async fn claim_live_target_agent(
     Some(target)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ResumeTarget {
+    Normal,
+    LiveOnly,
+    RelayHandoff { digest: [u8; 32], selfdev: bool },
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_resume_session(
     id: u64,
     session_id: String,
-    require_live: bool,
+    target: ResumeTarget,
     working_dir_override: Option<&str>,
     client_instance_id: Option<&str>,
     client_has_local_history: bool,
@@ -1368,20 +1375,30 @@ pub(super) async fn handle_resume_session(
     // Migration may replace the transcript on disk, but not runtime ownership.
     // Refresh the canonical idle owner in place instead of restoring a second
     // Agent into this connection's temporary placeholder.
-    resume_guard.refresh_stale(working_dir_override).await?;
-    let live_target_agent = claim_live_target_agent(
-        &session_id,
-        client_connection_id,
-        incoming_client_instance_id.as_deref(),
-        agent,
-        sessions,
-        client_connections,
-    )
-    .await;
+    let live_target_agent = if matches!(target, ResumeTarget::RelayHandoff { .. }) {
+        // Even refreshing an idle owner can save state. A guarded handoff
+        // must go through the vacant-slot check or fail, never attach it.
+        anyhow::ensure!(
+            !allow_session_takeover,
+            crate::serverless_client::UNVERIFIED
+        );
+        None
+    } else {
+        resume_guard.refresh_stale(working_dir_override).await?;
+        claim_live_target_agent(
+            &session_id,
+            client_connection_id,
+            incoming_client_instance_id.as_deref(),
+            agent,
+            sessions,
+            client_connections,
+        )
+        .await
+    };
 
     // The target can disappear after cwd resolution. Only the claim under
     // the connection lock authorizes a live-only attach, never a saved file.
-    if require_live && live_target_agent.is_none() {
+    if matches!(target, ResumeTarget::LiveOnly) && live_target_agent.is_none() {
         drop(resume_guard);
         super::client_writer::write_direct_event(
             writer,
@@ -1760,9 +1777,18 @@ pub(super) async fn handle_resume_session(
         "[TIMING] resume pre-restore: session={}, pre_lock={}ms",
         session_id, pre_lock_ms
     ));
-    let restored = resume_guard
-        .restore_new(detached, working_dir_override, *client_selfdev)
-        .await;
+    let restored = match target {
+        ResumeTarget::RelayHandoff { digest, selfdev } => {
+            resume_guard
+                .restore_relay(detached, working_dir_override, digest, selfdev)
+                .await
+        }
+        _ => {
+            resume_guard
+                .restore_new(detached, working_dir_override, *client_selfdev)
+                .await
+        }
+    };
     let (restored_agent, result, is_canary, restore_lease) = match restored {
         Ok((restored_agent, previous, canary, lease)) => {
             (restored_agent, Ok(previous), canary, Some(lease))

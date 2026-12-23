@@ -1653,6 +1653,7 @@ fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<St
         selfdev: None,
         target_session_id,
         require_live: false,
+        relay_handoff: None,
         client_instance_id: Some("acp".to_string()),
         client_has_local_history: false,
         history_base: None,

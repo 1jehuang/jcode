@@ -19,7 +19,8 @@ use super::client_lightweight_control::{
     LightweightControlContext, handle_lightweight_control_request, parse_swarm_spawn_mode,
 };
 use super::client_session::{
-    PendingCheck, handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
+    PendingCheck, ResumeTarget, handle_clear_session, handle_reload, handle_resume_session,
+    handle_subscribe,
 };
 use super::client_state::{
     HistoryPayloadMode, handle_get_compacted_history, handle_get_history, handle_get_model_catalog,
@@ -1573,6 +1574,7 @@ pub(super) async fn handle_client(
                 selfdev,
                 target_session_id,
                 require_live,
+                relay_handoff,
                 client_instance_id,
                 client_has_local_history,
                 history_base,
@@ -1582,6 +1584,14 @@ pub(super) async fn handle_client(
                 terminal_env,
                 client_name: _,
             } => {
+                if relay_handoff.is_some() && !is_initial_request {
+                    let _ = client_event_tx.send(ServerEvent::Error {
+                        id,
+                        message: crate::serverless_client::UNVERIFIED.to_string(),
+                        retry_after_secs: None,
+                    });
+                    break;
+                }
                 if let Err(message) =
                     validated_subscribe_working_dir(
                         subscribe_working_dir.as_deref(), requested_continuation,
@@ -1626,6 +1636,7 @@ pub(super) async fn handle_client(
                     // different session and every subsequent command reports a
                     // wrong-session attachment.
                     if require_live
+                        || relay_handoff.is_some()
                         || crate::session::session_exists(&target_session_id)
                         || sessions.read().await.contains_key(&target_session_id)
                     {
@@ -1635,7 +1646,13 @@ pub(super) async fn handle_client(
                             handle_resume_session(
                                 id,
                                 target_session_id.clone(),
-                                require_live,
+                                if let Some(digest) = relay_handoff {
+                                    ResumeTarget::RelayHandoff { digest, selfdev: selfdev.unwrap_or(false) }
+                                } else if require_live {
+                                    ResumeTarget::LiveOnly
+                                } else {
+                                    ResumeTarget::Normal
+                                },
                                 subscribe_working_dir.as_deref(),
                                 client_instance_id.as_deref(),
                                 client_has_local_history,
@@ -1936,7 +1953,7 @@ pub(super) async fn handle_client(
                     handle_resume_session(
                         id,
                         session_id,
-                        false,
+                        ResumeTarget::Normal,
                         resume_working_dir.as_deref(),
                         client_instance_id.as_deref(),
                         client_has_local_history,

@@ -385,10 +385,42 @@ impl Session {
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self> {
+        Self::load_snapshot(path, false)
+    }
+
+    /// A relay handoff must verify the saved transcript, not implicitly repair
+    /// it, consume a prewarm entry, or substitute a backup or reload handoff.
+    pub fn load_for_relay_handoff(session_id: &str) -> Result<Self> {
+        let path = session_path(session_id)?;
+        let before = super::prewarm::fingerprint(session_id);
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&path)?.is_file(),
+            "Invalid session snapshot"
+        );
+        match std::fs::symlink_metadata(session_journal_path_from_snapshot(&path)) {
+            Ok(meta) => anyhow::ensure!(meta.is_file(), "Invalid session journal"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let session = Self::load_snapshot(&path, true)?;
+        anyhow::ensure!(
+            session.id == session_id
+                && before.is_some()
+                && super::prewarm::fingerprint(session_id) == before,
+            "Session changed during relay handoff"
+        );
+        Ok(session)
+    }
+
+    fn load_snapshot(path: &Path, strict: bool) -> Result<Self> {
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(path);
         let snapshot_start = Instant::now();
-        let mut session: Session = storage::read_json(path)?;
+        let mut session: Session = if strict {
+            serde_json::from_slice(&std::fs::read(path)?)?
+        } else {
+            storage::read_json(path)?
+        };
         let snapshot_ms = snapshot_start.elapsed().as_millis();
         let snapshot_duplicates = dedupe_messages_by_id(&mut session.messages);
         let journal_path = session_journal_path_from_snapshot(path);
@@ -401,6 +433,14 @@ impl Session {
             }
         })?;
         let journal_entries = replay_stats.entries;
+        if strict
+            && (replay_stats.is_corrupt()
+                || replay_stats.salvaged_entries != 0
+                || snapshot_duplicates != 0
+                || dedupe.found_duplicates())
+        {
+            bail!("Relay handoff requires an intact transcript");
+        }
         let journal_ms = journal_start.elapsed().as_millis();
         let finalize_start = Instant::now();
         session.refresh_agent_model_overrides()?;
@@ -411,7 +451,11 @@ impl Session {
         // Sessions written before tool screenshots were bounded (#1680) can
         // hold hundreds of MB of old inline images. Decay them now so the next
         // save rewrites a compact snapshot.
-        let decayed_tool_images = session.decay_old_tool_images();
+        let decayed_tool_images = if strict {
+            0
+        } else {
+            session.decay_old_tool_images()
+        };
         if decayed_tool_images > 0 {
             crate::logging::event_info(
                 "SESSION_PERSISTENCE",
