@@ -633,10 +633,12 @@ pub(super) async fn handle_live_turn(
     // The other generation may have recorded the initial submission after
     // we started. Refresh before even a rejected receipt can write an error.
     let errors = errors.under_lease(&lease);
-    let resume = migration
-        .resume
-        .as_deref()
-        .map(|receipt| (receipt, body, req.tool_scope()));
+    let resume = migration.resume.as_deref().map(|token| handoff::Resume {
+        token,
+        body,
+        scope: req.tool_scope(),
+        grant_provider: ctx.grant_provider.as_deref(),
+    });
     // Check even if the last turn failed and has no transcript row. Read
     // before consuming a handoff so a storage error cannot burn its proof.
     let Ok((previous, recent_attempt_ids)) =
@@ -654,6 +656,16 @@ pub(super) async fn handle_live_turn(
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
+    };
+    // An older receipt proves no original scope. Keep the fixed transport,
+    // but never enable renewal from the resume header, even on a later yield.
+    let mut legacy;
+    let ctx = if resumed.as_ref().is_some_and(|p| p.grant_provider.is_none()) {
+        legacy = ctx.clone();
+        legacy.grant_provider = None;
+        &legacy
+    } else {
+        ctx
     };
     let (mut req, resumed, prior_usage, original_history) = match resumed {
         // admit verified the resume body against the original submission,
@@ -932,7 +944,14 @@ pub(super) async fn handle_live_turn(
                 .map_err(|e| ("500 Internal Server Error", e))?;
             receipt = Some(
                 lease
-                    .publish(token, &req, body, state, result.usage)
+                    .publish(
+                        token,
+                        &req,
+                        body,
+                        ctx.grant_provider.as_deref(),
+                        state,
+                        result.usage,
+                    )
                     .await
                     .map_err(|e| ("500 Internal Server Error", e))?,
             );

@@ -1155,10 +1155,22 @@ async fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let secret = serde_json::json!({"owner":"a"});
     let body = serde_json::to_vec(&request).unwrap();
     let token = lease_a
-        .publish("turn", &request, &body, secret.clone(), None)
+        .publish(
+            "turn",
+            &request,
+            &body,
+            a.grant_provider.as_deref(),
+            secret.clone(),
+            None,
+        )
         .await
         .unwrap();
-    let resume = Some((token.as_str(), body.as_slice(), None));
+    let resume = Some(handoff::Resume {
+        token: &token,
+        body: &body,
+        scope: None,
+        grant_provider: a.grant_provider.as_deref(),
+    });
     let path = "handoffs/shared.json";
     let bytes = a.store().read_scoped(path).unwrap();
     b.store().replace_scoped(path, &bytes).unwrap();
