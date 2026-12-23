@@ -75,8 +75,8 @@ impl Provider for OpenRouterProvider {
         if self.builtin_azure {
             return self.complete_azure_responses(messages, tools, system).await;
         }
-        let responses_api =
-            model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
+        let responses_api = self.force_responses_api
+            || model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
         let reasoning_effort = self.reasoning_effort();
         let thinking_override = Self::thinking_override();
         // Moonshot's dedicated Kimi coding endpoint enables thinking server-side
@@ -173,9 +173,10 @@ impl Provider for OpenRouterProvider {
             request["max_tokens"] = serde_json::json!(max_tokens);
         }
 
-        let sent_reasoning_config = reasoning_effort.as_deref().is_some_and(|effort| {
-            let resolved =
-                jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort);
+        let resolved_reasoning_effort = reasoning_effort.as_deref().map(|effort| {
+            jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort)
+        });
+        let sent_reasoning_config = resolved_reasoning_effort.is_some_and(|resolved| {
             self.apply_resolved_reasoning_effort(&mut request, resolved, strict_openai_schema)
         });
 
@@ -262,7 +263,7 @@ impl Provider for OpenRouterProvider {
                 tools,
                 system,
                 &model,
-                reasoning_effort.as_deref(),
+                resolved_reasoning_effort,
                 self.max_tokens,
                 jcode_provider_openrouter::request::sanitize_tool_parameters_schema,
             );
@@ -861,6 +862,7 @@ impl Provider for OpenRouterProvider {
             supports_model_catalog: self.supports_model_catalog,
             profile_id: self.profile_id.clone(),
             builtin_azure: self.builtin_azure,
+            force_responses_api: self.force_responses_api,
             reasoning_effort_support: self.reasoning_effort_support,
             disable_reasoning_heuristics: self.disable_reasoning_heuristics,
             static_reasoning_config: self.static_reasoning_config.clone(),

@@ -520,6 +520,122 @@ fn named_azure_openai_profile_keeps_chat_protocol_and_named_route() {
 }
 
 #[test]
+fn named_openai_compatible_profile_honors_responses_api() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let (api_base, captured) = spawn_chat_server_with_body(concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"bash\",\"arguments\":\"\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"cmd\\\":\\\"pwd\\\"}\"}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+    ));
+    let profile = jcode_base::config::NamedProviderConfig {
+        base_url: api_base,
+        api: Some("Responses".into()),
+        api_key: Some("test-key".into()),
+        default_model: Some("custom-model".into()),
+        ..Default::default()
+    };
+    let provider =
+        OpenRouterProvider::new_named_openai_compatible("responses-gateway", &profile).unwrap();
+    let tools = vec![ToolDefinition {
+        name: "bash".into(),
+        description: "run".into(),
+        input_schema: serde_json::json!({"type":"object","properties":{"cmd":{"type":"string"}}}),
+        defer_loading: false,
+    }];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut events = Vec::new();
+    rt.block_on(async {
+        let mut stream = provider
+            .fork()
+            .complete(&[Message::user("hello")], &tools, "be brief", None)
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            events.push(event.unwrap());
+        }
+    });
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::TextDelta(text) if text == "hello")),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            StreamEvent::ToolUseStart { id, name } if id == "call_1" && name == "bash"
+        )),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            StreamEvent::ToolInputDelta(input) if input == "{\"cmd\":\"pwd\"}"
+        )),
+        "{events:?}"
+    );
+    assert!(matches!(
+        events.last(),
+        Some(StreamEvent::MessageEnd { .. })
+    ));
+    let raw = captured.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(raw.starts_with("POST /v1/responses "), "{raw}");
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body["model"], "custom-model");
+    assert_eq!(body["instructions"], "be brief");
+    assert!(body.get("messages").is_none(), "{body}");
+    assert!(body["input"].is_array(), "{body}");
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["name"], "bash");
+}
+
+#[test]
+fn named_responses_profile_resolves_swarm_effort() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let (api_base, captured) = spawn_chat_server_with_body(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+    );
+    let profile = jcode_base::config::NamedProviderConfig {
+        base_url: api_base,
+        api: Some("responses".into()),
+        api_key: Some("test-key".into()),
+        default_model: Some("gpt-5-mini".into()),
+        supports_reasoning_effort: Some(true),
+        ..Default::default()
+    };
+    let provider =
+        OpenRouterProvider::new_named_openai_compatible("responses-gateway", &profile).unwrap();
+    provider.set_reasoning_effort("swarm").unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut stream = provider
+            .complete(&[Message::user("hello")], &[], "be brief", None)
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    });
+    let raw = captured.recv_timeout(Duration::from_secs(5)).unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let expected = jcode_base::prompt::swarm_root_reasoning_effort("swarm").unwrap();
+    assert_eq!(body["reasoning"]["effort"], expected);
+    assert_ne!(body["reasoning"]["effort"], "swarm");
+}
+
+#[test]
 fn builtin_azure_does_not_send_global_reasoning_default_to_unknown_deployment() {
     let _lock = ENV_LOCK.lock();
     let home = tempfile::tempdir().unwrap();

@@ -526,6 +526,8 @@ async fn stream_response(
     };
     let request_kind = if azure_responses {
         "Azure OpenAI Responses"
+    } else if responses_api {
+        "OpenAI-compatible Responses"
     } else {
         "OpenAI-compatible chat"
     };
