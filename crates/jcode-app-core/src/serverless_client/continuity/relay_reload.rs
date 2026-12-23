@@ -22,6 +22,38 @@ fn absent(dir: Option<std::path::PathBuf>, sid: &str) -> Result<()> {
 }
 
 impl Recovery {
+    /// An older listener can lose its last viewer but retain the dormant
+    /// receipt reader for one polling interval (or one outstanding GET).
+    /// Subscribing during that interval would strand the pending receipt.
+    /// Contention always vetoes migration, even after the reader retires.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn waited_for_retiring_reader(sid: &str) -> bool {
+        let Some(cursor) = super::super::local_cursor(sid) else {
+            return false;
+        };
+        if !matches!(cursor.fence, Some(Fence::Waiting))
+            || cursor.pending.is_none()
+            || !cursor.in_current_scope(sid)
+            || Self::require_unowned(sid).is_err()
+        {
+            return false;
+        }
+        let key = in_flight::HostedTurnKey::for_session(sid);
+        if !key.empty_lock_busy() {
+            return false;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(11), async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if Self::require_unowned(sid).is_err() || !key.empty_lock_busy() {
+                    break;
+                }
+            }
+        })
+        .await;
+        true
+    }
+
     pub(crate) fn require_unowned(sid: &str) -> Result<()> {
         ensure!(native_session(sid), UNVERIFIED);
         absent(crate::storage::active_pids_dir(), sid)?;

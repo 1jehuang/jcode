@@ -31,14 +31,17 @@ const PREDECESSORS: [Predecessor; 2] = [
     },
 ];
 
+fn inherited_reload(socket: &Path) -> bool {
+    selected(socket)
+        && crate::server::socket_path().as_os_str() == socket.as_os_str()
+        && jcode_env::var("JCODE_RESUMING").as_deref() == Ok("1")
+        && jcode_env::var("JCODE_RELOAD_FAST_START").as_deref() == Ok("1")
+        && jcode_env::var_os("JCODE_SSH_REMOTE").is_none()
+        && jcode_env::var_os("JCODE_PER_RUN_SERVER_OWNER_PID").is_none()
+}
+
 fn predecessor(socket: &Path) -> Option<(String, &'static Predecessor)> {
-    if !selected(socket)
-        || crate::server::socket_path().as_os_str() != socket.as_os_str()
-        || jcode_env::var("JCODE_RESUMING").as_deref() != Ok("1")
-        || jcode_env::var("JCODE_RELOAD_FAST_START").as_deref() != Ok("1")
-        || jcode_env::var_os("JCODE_SSH_REMOTE").is_some()
-        || jcode_env::var_os("JCODE_PER_RUN_SERVER_OWNER_PID").is_some()
-    {
+    if !inherited_reload(socket) {
         return None;
     }
     let provider = jcode_env::var(PROVIDER_ENV)
@@ -150,12 +153,16 @@ pub async fn select_for_reload(
     sid: &str,
     selfdev: bool,
 ) -> Result<Option<[u8; 32]>> {
-    let Some((provider, build)) = predecessor(socket) else {
-        return Ok(None);
-    };
-    if pending_turn_id(sid).is_none() {
+    let prior = predecessor(socket);
+    if prior.is_none() && (!inherited_reload(socket) || launch_provider(socket).is_err()) {
         return Ok(None);
     }
+    if pending_turn_id(sid).is_none() || Recovery::waited_for_retiring_reader(sid).await {
+        return Ok(None);
+    }
+    let Some((provider, build)) = prior else {
+        return Ok(None);
+    };
     let idle = || tokio::time::timeout(Duration::from_secs(2), detached(socket, build, sid));
     let Ok(Ok(identity)) = idle().await else {
         return Ok(None);

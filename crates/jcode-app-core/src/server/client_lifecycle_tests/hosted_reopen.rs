@@ -466,6 +466,31 @@ async fn idle_followup_cannot_clear_a_different_turn_or_send_under_recovered_his
 }
 
 #[tokio::test]
+async fn last_viewer_releases_the_sleeping_observer_before_the_next_poll() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    let (task, mut reader, mut writer) = attach(&f, active).await?;
+    // Ensure Subscribe has actually armed the delayed observer.
+    send(&mut writer, json!({"type":"get_history", "id":2})).await;
+    assert_eq!(history(&mut reader).await, ["private desktop input"]);
+    let key = crate::serverless_client::HostedTurnKey::for_session(SID);
+    assert!(matches!(
+        key.reserve_local_resume(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    let file = key
+        .reserve_local_resume()
+        .expect("stale observer after EOF");
+    assert_eq!(file.metadata()?.len(), 0);
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn immediate_receipt_read_survives_the_deferred_history_save() -> Result<()> {
     let f = Fixture::new().await?;
     f.pending()?;

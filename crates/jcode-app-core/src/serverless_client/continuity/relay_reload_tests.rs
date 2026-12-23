@@ -73,6 +73,48 @@ async fn relay_requires_exact_route_cursor_and_ordered_human_receipts() -> Resul
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_a_detached_waiting_cursor_delays_the_pinned_reopen() -> Result<()> {
+    use std::io::Write;
+    let f = Fixture::new().await?;
+    released(&f)?;
+    let key = HostedTurnKey::for_session(SID);
+    let mut file = key.reserve_local_resume().unwrap();
+    let wait = || Recovery::waited_for_retiring_reader(SID);
+    assert!(!wait().await, "no waiting witness");
+    let path = path(SID)?;
+    let mut cursor: Cursor = serde_json::from_slice(&fs::read(&path)?)?;
+    cursor.fence = Some(Fence::Waiting);
+    cursor.save(SID)?;
+    let saved = fs::read(&path)?;
+    {
+        let _other = EnvVarGuard::set(SERVERLESS_TENANT_ENV, "other");
+        assert!(!wait().await);
+    }
+    let marker = crate::storage::active_pids_dir().unwrap().join(SID);
+    fs::create_dir_all(marker.parent().unwrap())?;
+    fs::write(&marker, "123")?;
+    assert!(!wait().await);
+    fs::remove_file(marker)?;
+    file.write_all(FIRST.as_bytes())?;
+    assert!(
+        !wait().await,
+        "a submission marker is not a sleeping reader"
+    );
+    assert_eq!(file.metadata()?.len(), FIRST.len() as u64);
+    file.set_len(0)?;
+    let mut waiting = std::pin::pin!(wait());
+    assert!(futures::poll!(&mut waiting).is_pending());
+    assert!(key.reserve_local_resume().is_err());
+    drop(file);
+    assert!(tokio::time::timeout(Duration::from_secs(2), waiting).await?);
+    assert!(!wait().await);
+    assert_eq!(key.reserve_local_resume().unwrap().metadata()?.len(), 0);
+    assert_eq!(fs::read(path)?, saved);
+    Ok(())
+}
+
 #[tokio::test]
 async fn relay_requires_a_real_lock_with_no_predecessor_and_absent_markers() -> Result<()> {
     use std::io::Write;

@@ -50,15 +50,42 @@ impl HostedTurnKey {
         )
     }
 
+    fn filename(&self) -> String {
+        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     fn path(&self) -> Result<std::path::PathBuf, TryLockError> {
         let directory = crate::storage::runtime_dir().join("jcode-hosted-turns");
         std::fs::create_dir_all(&directory).map_err(TryLockError::Error)?;
-        let name = self
-            .0
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        Ok(directory.join(name))
+        Ok(directory.join(self.filename()))
+    }
+
+    /// A timing hint only. Never create a file, change a marker, or return a
+    /// lease to the caller. Admission still requires the exclusive Guard.
+    #[cfg(target_os = "linux")]
+    pub(super) fn empty_lock_busy(&self) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = crate::storage::runtime_dir()
+            .join("jcode-hosted-turns")
+            .join(self.filename());
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        else {
+            return false;
+        };
+        if !file.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+            return false;
+        }
+        match file.try_lock_shared() {
+            Err(TryLockError::WouldBlock) => true,
+            Err(_) => false,
+            Ok(()) => {
+                let _ = file.unlock();
+                false
+            }
+        }
     }
 
     /// Exclude competing windows without recording or taking over a turn.
