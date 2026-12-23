@@ -19,11 +19,19 @@ struct StoreLock {
 static STORE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<StoreLock>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-// Test-only probe: incremented by each waiter right before it parks on the
-// condvar, while it still holds the owner mutex. Exists only so the deadlock
-// regression test can prove waiters are really parked, not merely started.
+// Test-only probe: incremented by each waiter once, right before it first
+// parks on the condvar, while it still holds the owner mutex. Exists only so
+// the deadlock regression test can prove waiters are really parked, not
+// merely started. A waiter that legitimately re-parks (spurious wake) is not
+// counted again, so the probe stays a distinct-waiter count.
 #[cfg(test)]
 static TEST_WAITERS_PARKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    // Test-only: marks this thread as already counted by TEST_WAITERS_PARKED.
+    #[cfg(test)]
+    static TEST_WAITER_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Synchronous transaction guard. Deliberately !Send: release on the acquiring
 /// thread, and never hold this guard across an await. Sidecars must never be
@@ -78,7 +86,10 @@ pub(crate) fn lock_store(home: &Path, store_name: &str) -> Result<StoreLockGuard
     let mut owner = lock.owner.lock().unwrap_or_else(|e| e.into_inner());
     while owner.thread.is_some() && owner.thread != Some(thread) {
         #[cfg(test)]
-        TEST_WAITERS_PARKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !TEST_WAITER_COUNTED.with(std::cell::Cell::get) {
+            TEST_WAITER_COUNTED.with(|counted| counted.set(true));
+            TEST_WAITERS_PARKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         owner = lock
             .available
             .wait(owner)
