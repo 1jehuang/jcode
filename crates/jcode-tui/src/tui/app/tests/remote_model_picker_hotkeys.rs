@@ -47,12 +47,8 @@ fn test_remote_model_picker_preview_ctrl_n_toggles_favorite() {
         app.is_remote = true;
         app.inline_interactive_state = Some(remote_model_picker_preview_state());
 
-        rt.block_on(app.handle_remote_key(
-            KeyCode::Char('n'),
-            KeyModifiers::CONTROL,
-            &mut remote,
-        ))
-        .expect("Ctrl+N should be handled in the remote path");
+        rt.block_on(app.handle_remote_key(KeyCode::Char('n'), KeyModifiers::CONTROL, &mut remote))
+            .expect("Ctrl+N should be handled in the remote path");
 
         let picker = app
             .inline_interactive_state
@@ -72,12 +68,8 @@ fn test_remote_model_picker_preview_ctrl_n_toggles_favorite() {
 
         // Toggling again must unfavorite, proving the chord is consumed by the
         // picker on every press instead of falling through once.
-        rt.block_on(app.handle_remote_key(
-            KeyCode::Char('n'),
-            KeyModifiers::CONTROL,
-            &mut remote,
-        ))
-        .expect("second Ctrl+N should be handled in the remote path");
+        rt.block_on(app.handle_remote_key(KeyCode::Char('n'), KeyModifiers::CONTROL, &mut remote))
+            .expect("second Ctrl+N should be handled in the remote path");
         let picker = app
             .inline_interactive_state
             .as_ref()
@@ -97,12 +89,8 @@ fn test_remote_model_picker_preview_ctrl_o_sets_default() {
         app.is_remote = true;
         app.inline_interactive_state = Some(remote_model_picker_preview_state());
 
-        rt.block_on(app.handle_remote_key(
-            KeyCode::Char('o'),
-            KeyModifiers::CONTROL,
-            &mut remote,
-        ))
-        .expect("Ctrl+O should be handled in the remote path");
+        rt.block_on(app.handle_remote_key(KeyCode::Char('o'), KeyModifiers::CONTROL, &mut remote))
+            .expect("Ctrl+O should be handled in the remote path");
 
         let picker = app
             .inline_interactive_state
@@ -119,5 +107,37 @@ fn test_remote_model_picker_preview_ctrl_o_sets_default() {
                 .any(|msg| msg.content.contains("Saved default model")),
             "setting the default should confirm with a system message"
         );
+    });
+}
+
+#[test]
+fn test_remote_model_picker_preview_ctrl_s_opens_swarm_model_picker() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+        app.is_remote = true;
+        app.remote_provider_model = Some("gpt-5.5".to_string());
+        app.remote_available_entries = vec!["gpt-5.5".to_string()];
+        app.inline_interactive_state = Some(remote_model_picker_preview_state());
+
+        rt.block_on(app.handle_remote_key(KeyCode::Char('s'), KeyModifiers::CONTROL, &mut remote))
+            .expect("Ctrl+S should be handled in the remote path");
+
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("swarm model picker should be open after Ctrl+S");
+        assert!(!picker.preview);
+        assert!(picker.entries.iter().any(|entry| matches!(
+            entry.action,
+            crate::tui::PickerAction::AgentModelChoice {
+                target: crate::tui::AgentModelTarget::Swarm,
+                ..
+            }
+        )));
+        assert!(!app.agent_models_global_scope);
     });
 }

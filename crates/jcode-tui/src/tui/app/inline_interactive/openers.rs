@@ -410,6 +410,7 @@ impl App {
         }
 
         if let Some(ref mut picker) = self.inline_interactive_state {
+            picker.preview = false;
             if target == AgentModelTarget::Memory {
                 picker.entries.retain(|entry| {
                     matches!(

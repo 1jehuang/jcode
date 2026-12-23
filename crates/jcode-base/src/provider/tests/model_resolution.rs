@@ -399,6 +399,8 @@ fn test_state_space_openrouter_default_survives_switch_to_nvidia_nim() {
             post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
 
+        assert_eq!(provider.active_route_api_method(), None);
+
         crate::env::set_var(nvidia.api_key_env, "test-nvidia-key");
         provider
             .set_model("nvidia-nim:nvidia/llama-3.1-nemotron-ultra-253b-v1")
@@ -410,6 +412,10 @@ fn test_state_space_openrouter_default_survives_switch_to_nvidia_nim() {
 
         assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
         assert_eq!(provider.model(), "nvidia/llama-3.1-nemotron-ultra-253b-v1");
+        assert_eq!(
+            provider.active_route_api_method().as_deref(),
+            Some("openai-compatible:nvidia-nim")
+        );
         let active_direct_route = provider
             .active_openrouter_execution_provider()
             .expect("NVIDIA direct provider is active")

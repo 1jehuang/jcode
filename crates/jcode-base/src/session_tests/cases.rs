@@ -3091,3 +3091,56 @@ fn hosted_handoff_rebuilds_provider_history_before_first_append() -> Result<()> 
     );
     Ok(())
 }
+
+#[derive(Clone)]
+struct ApiKeyOpenAiProvider;
+
+#[async_trait::async_trait]
+impl crate::provider::Provider for ApiKeyOpenAiProvider {
+    async fn complete(
+        &self,
+        _: &[crate::message::Message],
+        _: &[crate::message::ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<jcode_provider_core::EventStream> {
+        anyhow::bail!("test provider does not serve inference")
+    }
+
+    fn name(&self) -> &str {
+        "OpenAI"
+    }
+
+    fn model(&self) -> String {
+        "gpt-5.5".to_string()
+    }
+
+    fn set_model(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn fork(&self) -> std::sync::Arc<dyn crate::provider::Provider> {
+        std::sync::Arc::new(self.clone())
+    }
+}
+
+#[test]
+fn model_switch_clears_stale_direct_profile_route() {
+    let mut session = Session::create(None, None);
+    session.provider_key = Some("openai-compatible:nvidia-nim".to_string());
+    session.route_api_method = Some("openai-compatible:nvidia-nim".to_string());
+
+    session.record_model_switch(&ApiKeyOpenAiProvider, "openai-api:gpt-5.5");
+
+    assert_eq!(session.provider_key.as_deref(), Some("openai-api"));
+    assert_eq!(session.route_api_method, None);
+    assert_eq!(
+        crate::provider::MultiProvider::model_switch_request_for_session_route(
+            "gpt-5.5",
+            session.provider_key.as_deref(),
+            session.route_api_method.as_deref(),
+        ),
+        "openai-api:gpt-5.5",
+        "resume must follow the new provider instead of the stale profile route"
+    );
+}

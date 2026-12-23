@@ -24,6 +24,42 @@ struct MockProvider;
 
 struct RoutingProvider(std::sync::Mutex<String>);
 
+#[derive(Clone)]
+struct LiveRouteProvider {
+    name: &'static str,
+    model: &'static str,
+    credential: Option<jcode_provider_core::ResolvedCredential>,
+    oauth_label: Option<&'static str>,
+}
+
+#[async_trait]
+impl Provider for LiveRouteProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        anyhow::bail!("live route identity test must not make model calls")
+    }
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn model(&self) -> String {
+        self.model.to_string()
+    }
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        self.credential
+    }
+    fn oauth_account_label(&self) -> Option<String> {
+        self.oauth_label.map(str::to_string)
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
 #[async_trait]
 impl Provider for RoutingProvider {
     async fn complete(
@@ -824,6 +860,220 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
     assert!(identity.allow_account_failover);
 
     crate::env::remove_var("JCODE_HOME");
+}
+
+#[tokio::test]
+async fn coordinator_identity_uses_live_provider_model_when_agent_busy() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+
+    let agent = test_agent_with_working_dir("coord_busy_live", "/tmp/coord").await;
+    let live_provider: Arc<dyn Provider> = Arc::new(LiveRouteProvider {
+        name: "OpenAI",
+        model: "gpt-5.5",
+        credential: Some(jcode_provider_core::ResolvedCredential::ApiKey),
+        oauth_label: None,
+    });
+
+    // Simulate a persisted snapshot from an older provider/route. The live
+    // model and its route must be replaced together; pairing the live GPT
+    // model with the stale Claude route would restore `claude-api:gpt-5.5`.
+    let mut session =
+        crate::session::Session::create_with_id("coord_busy_live".to_string(), None, None);
+    session.model = Some("claude-opus-4-6".to_string());
+    session.provider_key = Some("claude-api".to_string());
+    session.route_api_method = Some("claude-api".to_string());
+    session.allow_account_failover = true;
+    session
+        .save_prepared()
+        .expect("persist coordinator session");
+
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    sessions
+        .register_new("coord_busy_live".to_string(), Arc::clone(&agent))
+        .await
+        .unwrap();
+
+    let held = agent.lock().await;
+    let _control = crate::server::state::SessionControlHandle::new(
+        "coord_busy_live",
+        held.soft_interrupt_queue(),
+        held.background_tool_signal(),
+        held.graceful_shutdown_signal(),
+    )
+    .with_provider(Arc::clone(&live_provider));
+
+    let identity = resolve_coordinator_spawn_identity("coord_busy_live", &sessions).await;
+    assert_eq!(identity.model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(identity.provider_key.as_deref(), Some("openai-api"));
+    assert_eq!(identity.route_api_method.as_deref(), Some("openai-api-key"));
+    assert!(!identity.allow_account_failover);
+
+    drop(held);
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn coordinator_identity_uses_live_provider_when_persisted_session_missing() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+
+    let agent = test_agent_with_working_dir("coord_live_only", "/tmp/coord").await;
+    let live_provider: Arc<dyn Provider> = Arc::new(LiveRouteProvider {
+        name: "OpenAI",
+        model: "gpt-5.5",
+        credential: Some(jcode_provider_core::ResolvedCredential::ApiKey),
+        oauth_label: None,
+    });
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    sessions
+        .register_new("coord_live_only".to_string(), Arc::clone(&agent))
+        .await
+        .unwrap();
+
+    let held = agent.lock().await;
+    let _control = crate::server::state::SessionControlHandle::new(
+        "coord_live_only",
+        held.soft_interrupt_queue(),
+        held.background_tool_signal(),
+        held.graceful_shutdown_signal(),
+    )
+    .with_provider(Arc::clone(&live_provider));
+
+    let identity = resolve_coordinator_spawn_identity("coord_live_only", &sessions).await;
+    assert_eq!(identity.model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(identity.provider_key.as_deref(), Some("openai-api"));
+    assert_eq!(identity.route_api_method.as_deref(), Some("openai-api-key"));
+
+    drop(held);
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn coordinator_identity_fills_missing_route_from_live_provider() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+
+    let agent = test_agent_with_working_dir("coord_missing_route", "/tmp/coord").await;
+    let live_provider: Arc<dyn Provider> = Arc::new(LiveRouteProvider {
+        name: "OpenAI",
+        model: "gpt-5.5",
+        credential: Some(jcode_provider_core::ResolvedCredential::ApiKey),
+        oauth_label: None,
+    });
+
+    let mut session =
+        crate::session::Session::create_with_id("coord_missing_route".to_string(), None, None);
+    session.model = Some("gpt-5.5".to_string());
+    session.provider_key = None;
+    session.route_api_method = None;
+    session
+        .save_prepared()
+        .expect("persist coordinator session");
+
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    sessions
+        .register_new("coord_missing_route".to_string(), Arc::clone(&agent))
+        .await
+        .unwrap();
+
+    let held = agent.lock().await;
+    let _control = crate::server::state::SessionControlHandle::new(
+        "coord_missing_route",
+        held.soft_interrupt_queue(),
+        held.background_tool_signal(),
+        held.graceful_shutdown_signal(),
+    )
+    .with_provider(Arc::clone(&live_provider));
+
+    let identity = resolve_coordinator_spawn_identity("coord_missing_route", &sessions).await;
+    assert_eq!(identity.model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(identity.provider_key.as_deref(), Some("openai-api"));
+    assert_eq!(identity.route_api_method.as_deref(), Some("openai-api-key"));
+
+    drop(held);
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn coordinator_identity_inherits_live_named_account_route() {
+    let _guard = crate::storage::lock_test_env();
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+
+    let agent = test_agent_with_working_dir("coord_named_account", "/tmp/coord").await;
+    let live_provider: Arc<dyn Provider> = Arc::new(LiveRouteProvider {
+        name: "OpenAI",
+        model: "gpt-5.6",
+        credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
+        oauth_label: Some("work"),
+    });
+
+    let mut session =
+        crate::session::Session::create_with_id("coord_named_account".to_string(), None, None);
+    session.model = Some("claude-opus-4-6".to_string());
+    session.provider_key = Some("claude-api".to_string());
+    session.route_api_method = Some("claude-api".to_string());
+    session
+        .save_prepared()
+        .expect("persist coordinator session");
+
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    sessions
+        .register_new("coord_named_account".to_string(), Arc::clone(&agent))
+        .await
+        .unwrap();
+
+    let held = agent.lock().await;
+    let _control = crate::server::state::SessionControlHandle::new(
+        "coord_named_account",
+        held.soft_interrupt_queue(),
+        held.background_tool_signal(),
+        held.graceful_shutdown_signal(),
+    )
+    .with_provider(Arc::clone(&live_provider));
+
+    let identity = resolve_coordinator_spawn_identity("coord_named_account", &sessions).await;
+    assert_eq!(identity.model.as_deref(), Some("gpt-5.6"));
+    assert_eq!(identity.provider_key.as_deref(), Some("openai-oauth@work"));
+    assert_eq!(
+        identity.route_api_method.as_deref(),
+        Some("openai-oauth@work")
+    );
+
+    drop(held);
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
 }
 
 #[tokio::test]
