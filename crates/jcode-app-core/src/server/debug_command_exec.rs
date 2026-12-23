@@ -686,10 +686,11 @@ pub(super) async fn execute_debug_command(
         crate::build::update_shared_server_symlink(&hash)?;
         crate::build::update_canary_symlink(&hash)?;
 
-        let mut manifest = crate::build::BuildManifest::load()?;
-        manifest.canary = Some(hash.clone());
-        manifest.canary_status = Some(crate::build::CanaryStatus::Testing);
-        manifest.save()?;
+        crate::build::BuildManifest::update(|manifest| {
+            manifest.canary = Some(hash.clone());
+            manifest.canary_status = Some(crate::build::CanaryStatus::Testing);
+            Ok(())
+        })?;
 
         let jcode_dir = crate::storage::jcode_dir()?;
         let info_path = jcode_dir.join("reload-info");
