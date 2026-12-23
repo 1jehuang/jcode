@@ -1740,6 +1740,9 @@ pub struct App {
     // When the voice key started a local dictation command instead of recording
     // through `voice_input`; Esc and held-key release route on this.
     voice_dictation_started: Option<Instant>,
+    // The voice-key press that started that dictation, so releasing the key stops
+    // it while releasing a Space typed during dictation does not.
+    voice_dictation_hold: Option<Instant>,
     // Push-to-talk captured outside this client (`jcode companion`), with the
     // time it was last updated so a vanished sender cannot leave it stuck.
     external_voice: Option<(crate::protocol::VoiceActivity, Instant)>,

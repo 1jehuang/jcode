@@ -139,7 +139,14 @@ impl App {
         if previous.is_some_and(|at| now.duration_since(at) < REPEAT_DEBOUNCE) {
             return true;
         }
+        let dictating = self.voice_dictation_started;
         self.toggle_voice_input();
+        // Only the press that starts a local dictation arms the release stop, and
+        // the hold is measured from this press rather than from the recording: a
+        // Space typed later would otherwise send whatever was recorded so far.
+        if dictating.is_none() && self.voice_dictation_started.is_some() {
+            self.voice_dictation_hold = Some(now);
+        }
         true
     }
 
@@ -159,7 +166,8 @@ impl App {
         let held_long_enough = self.voice_input.as_ref().is_some_and(|voice| {
             voice.phase == VoicePhase::Recording && voice.pressed_at.elapsed() >= HOLD_TO_TALK
         }) || self
-            .voice_dictation_started
+            .voice_dictation_hold
+            .take()
             .is_some_and(|at| at.elapsed() >= HOLD_TO_TALK);
         if held_long_enough {
             self.stop_voice_input();

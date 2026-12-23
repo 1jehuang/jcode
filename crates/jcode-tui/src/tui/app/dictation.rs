@@ -179,6 +179,7 @@ impl App {
         if self.voice_dictation_started.take().is_none() {
             return;
         }
+        self.voice_dictation_hold = None;
         self.set_status_notice("🎙 Stopping dictation...");
         self.request_dictation_stop();
     }
@@ -240,6 +241,7 @@ impl App {
 
     fn clear_dictation_tracking(&mut self) {
         self.voice_dictation_started = None;
+        self.voice_dictation_hold = None;
         self.dictation_in_flight = false;
         self.dictation_session = None;
         self.dictation_request_id = None;
