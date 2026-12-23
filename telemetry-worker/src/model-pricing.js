@@ -522,7 +522,7 @@ function embeddedEstimate(candidates, embedded) {
 
 // Preserve known catalog prices and estimates across transient catalog misses.
 // A prior 'free' classification is not a known catalog price: allow the resolver
-// to correct it to 'unpriced' when a routing/subscription alias was mislabeled.
+// to correct it to 'unpriced' or 'family_estimate' when a route was mislabeled.
 export const PRICE_KIND_RANK_SQL = (col) =>
   `(CASE ${col} WHEN 'unpriced' THEN 0 WHEN 'family_estimate' THEN 1 ELSE 2 END)`;
 // Router placeholders name no model, so an old price row for one is always
@@ -538,7 +538,7 @@ const LEGACY_BASE_MATCH_SQL = ["-fast", "-highspeed", "-preview"].map(suffix => 
   return `substr(lower(model_prices.model), -length(${variant})) = ${variant}`;
 }).join(" OR ");
 export const PRICE_UPSERT_GUARD_SQL = `${PRICE_KIND_RANK_SQL("excluded.price_kind")} >= ${PRICE_KIND_RANK_SQL("model_prices.price_kind")}
-   OR (model_prices.price_kind = 'free' AND excluded.price_kind = 'unpriced')
+   OR (model_prices.price_kind = 'free' AND excluded.price_kind IN ('unpriced', 'family_estimate'))
    OR (model_prices.price_kind = 'catalog' AND (${LEGACY_BASE_MATCH_SQL}))
    OR (excluded.price_kind = 'unpriced' AND ${ROUTER_LABEL_SQL("model_prices.model")})`;
 export const UPSERT_PRICE_SQL = `INSERT INTO model_prices (model, source_model, source_provider, input_usd_per_mtok, output_usd_per_mtok, cache_read_usd_per_mtok, cache_write_usd_per_mtok, input_includes_cache_read, price_kind, updated_at)
