@@ -122,6 +122,9 @@ struct ElapsedReviewDenial {
 
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
+    /// Only this runtime's idle receipt checks can borrow its reopen watcher.
+    /// The last viewer leaving must still release the hosted reservation.
+    pub(crate) hosted_watch: std::sync::Weak<crate::serverless_client::continuity::RecoverySlot>,
     provider: Arc<dyn Provider>,
     registry: Registry,
     skills: Arc<SkillRegistry>,
@@ -377,6 +380,7 @@ impl Agent {
         crate::tool::install_creation_ceiling(&session.id, session.tool_allowlist.as_deref());
         let mut agent = Self {
             turn_ownership: Default::default(),
+            hosted_watch: Default::default(),
             provider,
             registry,
             skills,

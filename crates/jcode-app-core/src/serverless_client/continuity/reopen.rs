@@ -166,7 +166,7 @@ impl Recovery {
         &self,
         requested: Option<&str>,
         stopped: Option<StoppedSubmission>,
-    ) -> Result<Check> {
+    ) -> Result<Option<Check>> {
         let pending = self.cursor.pending.as_ref().context(UNVERIFIED)?;
         let stopping = stopped.is_some_and(|s| s.0 == self.cursor);
         ensure!(
@@ -200,6 +200,15 @@ impl Recovery {
             }
             break result?;
         };
+        // A matching live turn is a definite refusal of the new input, not
+        // evidence that the new message itself might have run. Leave the
+        // observer and the original receipt intact.
+        if !check.legacy
+            && matches!(check.evidence, Evidence::Active)
+            && !check.committed.iter().any(|c| c.turn_id == pending.turn_id)
+        {
+            return Ok(None);
+        }
         // A failed *later* turn can follow a committed answer to ours. That
         // answer must be shown on reopen, not silently merged under new input.
         ensure!(
@@ -208,7 +217,7 @@ impl Recovery {
                     == self.cursor.head.as_ref().map(|h| &h.turn_id),
             UNVERIFIED
         );
-        Ok(check)
+        Ok(Some(check))
     }
 }
 
@@ -249,6 +258,10 @@ fn native_session(sid: &str) -> bool {
 }
 
 impl Recovery {
+    pub(crate) fn observes(&self, session: &str) -> bool {
+        self.session == session && self.cursor.in_current_scope(session)
+    }
+
     pub(crate) fn refresh_witness(&self) -> Option<&str> {
         self.cursor.refresh.as_deref()
     }

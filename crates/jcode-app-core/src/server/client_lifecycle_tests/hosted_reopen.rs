@@ -2,7 +2,7 @@
 //! may submit a prompt, never a reconnect or a continuity check.
 use super::*;
 use crate::serverless_client::{
-    UNKNOWN_TOOL_OUTCOME, UNVERIFIED,
+    HOSTED_BUSY, UNKNOWN_TOOL_OUTCOME, UNVERIFIED,
     continuity::{
         seed_pending_for_test,
         tests::{FIRST, Fixture, SECOND, SID, blocked, snapshot},
@@ -428,11 +428,11 @@ async fn idle_followup_cannot_clear_a_different_turn_or_send_under_recovered_his
     let mut advanced = snapshot("blocked", &[(SECOND, true)]);
     advanced["reason"] = "unknown_outcome".into();
     advanced["failed_turn_id"] = FIRST.into();
-    for body in [
-        active,
-        advanced,
-        blocked("failed", Some(SECOND)),
-        snapshot("ready", &[(FIRST, false)]),
+    for (body, expected) in [
+        (active, HOSTED_BUSY),
+        (advanced, UNVERIFIED),
+        (blocked("failed", Some(SECOND)), UNVERIFIED),
+        (snapshot("ready", &[(FIRST, false)]), UNVERIFIED),
     ] {
         send(
             &mut writer,
@@ -444,7 +444,7 @@ async fn idle_followup_cannot_clear_a_different_turn_or_send_under_recovered_his
             f.respond("/continuity", "200 OK", &body.to_string()),
         )
         .await??;
-        assert_eq!(rejected(&mut reader, 5).await, UNVERIFIED);
+        assert_eq!(rejected(&mut reader, 5).await, expected);
         assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
         assert!(unknown_turn_code(SID).is_none());
     }
@@ -454,6 +454,78 @@ async fn idle_followup_cannot_clear_a_different_turn_or_send_under_recovered_his
     timeout(Duration::from_secs(10), task).await???;
     assert!(requests.is_empty());
     assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reopened_watcher_can_check_a_fresh_followup_before_its_next_poll() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.pending()?;
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let (task, mut reader, mut writer) =
+        subscribe(Hosted::Pending(tx, Default::default()), Clients::default()).await;
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    let body = active.to_string();
+    let (served, rows) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            f.respond("/continuity", "200 OK", &body),
+            history(&mut reader)
+        )
+    })
+    .await?;
+    served?;
+    assert_eq!(rows, ["private desktop input"]);
+
+    // Restored queues have no receipt witness. They cannot borrow the
+    // observer's reservation or silently send, even on this same socket.
+    send(
+        &mut writer,
+        json!({"type":"message", "id":2, "content":"queued"}),
+    )
+    .await;
+    assert_eq!(rejected(&mut reader, 2).await, HOSTED_BUSY);
+    send(
+        &mut writer,
+        json!({"type":"message", "id":3, "content":"while active", "reconcile_turn":FIRST}),
+    )
+    .await;
+    tokio::select! {
+        biased;
+        served = f.respond("/continuity", "200 OK", &body) => served?,
+        early = rejected(&mut reader, 3) => panic!("watcher blocked a witnessed read: {early}"),
+    }
+    assert_eq!(rejected(&mut reader, 3).await, HOSTED_BUSY);
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 1);
+    assert!(requests.is_empty());
+
+    // A definitive failure can arrive before the next periodic GET. Only
+    // this fresh, explicitly witnessed input may take the normal send path.
+    let failed = blocked("failed", Some(FIRST)).to_string();
+    timeout(Duration::from_secs(10), async {
+        let (served, started) = tokio::join!(
+            f.respond("/continuity", "200 OK", &failed),
+            submit(
+                &mut reader,
+                &mut writer,
+                &mut requests,
+                4,
+                FRESH,
+                &[],
+                Some(FIRST)
+            ),
+        );
+        served?;
+        started
+    })
+    .await??;
+    cancel(&mut reader, &mut writer, 5).await;
+    send(&mut writer, json!({"type":"get_history", "id":6})).await;
+    assert_eq!(history(&mut reader).await, ["private desktop input", FRESH]);
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    assert!(requests.is_empty());
     Ok(())
 }
 

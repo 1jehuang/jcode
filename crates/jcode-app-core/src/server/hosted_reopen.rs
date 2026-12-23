@@ -3,29 +3,47 @@
 //! its worker, or start a competing observer.
 use super::*;
 use crate::protocol::Request;
+use crate::serverless_client::HOSTED_BUSY;
 use crate::serverless_client::continuity::{
-    Check, Outcome, Recovery, StoppedSubmission, UNKNOWN_TOOL_OUTCOME, UNVERIFIED, Warning,
+    Check, Outcome, Recovery, RecoverySlot, StoppedSubmission, UNKNOWN_TOOL_OUTCOME, UNVERIFIED,
+    Warning,
     notice::{CHECKING, IDLE, VERIFY, describe},
 };
+use anyhow::Context;
+
+type ReaderLease = tokio::sync::OwnedMutexGuard<Option<Recovery>>;
 
 pub(in crate::server) fn idle_recovery(
     agent: &Arc<Mutex<Agent>>,
     session: &str,
-) -> Option<Recovery> {
-    let owner = agent.try_lock().ok()?;
-    if owner.session_id() != session {
-        return None;
+) -> Result<ReaderLease, &'static str> {
+    let owner = agent.try_lock().map_err(|_| UNVERIFIED)?;
+    if owner.session_id() != session || owner.provider_handle().name() != "serverless" {
+        return Err(UNVERIFIED);
     }
-    let _lease = owner.claim_runtime_mutation().ok()?;
-    super::super::run_blocking_io(|| {
+    let _lease = owner.claim_runtime_mutation().map_err(|_| UNVERIFIED)?;
+    // Never wait for an observer while holding the agent. A poll may be
+    // about to acquire that agent to publish its result. Between polls we
+    // can use its reader instead of competing for our own process lock.
+    if let Some(watch) = owner.hosted_watch.upgrade() {
+        let reader = watch.try_lock_owned().map_err(|_| HOSTED_BUSY)?;
+        if reader.as_ref().is_some_and(|r| r.observes(session)) {
+            return Ok(reader);
+        }
+    }
+    let recovery = super::super::run_blocking_io(|| {
         Recovery::open(owner.session_for_history(), owner.provider_handle().name())
     })
-    .ok()?
+    .map_err(|_| UNVERIFIED)?
+    .ok_or(UNVERIFIED)?;
+    Arc::new(RecoverySlot::new(Some(recovery)))
+        .try_lock_owned()
+        .map_err(|_| UNVERIFIED)
 }
 
 /// A pending turn can outlive either Stop or a lost stream. Keep the hosted
 /// reservation, not the agent lock, from the GET through normal admission.
-pub(in crate::server) struct PendingCheck(Recovery, Check);
+pub(in crate::server) struct PendingCheck(ReaderLease, Check);
 
 impl PendingCheck {
     pub(in crate::server) async fn prepare(
@@ -67,7 +85,8 @@ impl PendingCheck {
             return Err(UNVERIFIED);
         }
         let stopped = stopped.take();
-        let recovery = idle_recovery(agent, session).ok_or(UNVERIFIED)?;
+        let reader = idle_recovery(agent, session)?;
+        let recovery = reader.as_ref().ok_or(UNVERIFIED)?;
         let check = tokio::time::timeout(
             Duration::from_secs(2),
             recovery.confirm_pending(requested, stopped),
@@ -75,8 +94,9 @@ impl PendingCheck {
         .await
         .ok()
         .and_then(Result::ok)
-        .ok_or(UNVERIFIED)?;
-        Ok(Some(Box::new(Self(recovery, check))))
+        .ok_or(UNVERIFIED)?
+        .ok_or(HOSTED_BUSY)?;
+        Ok(Some(Box::new(Self(reader, check))))
     }
 
     /// Called under the same agent lock as claim_server_turn. Only the exact
@@ -86,10 +106,17 @@ impl PendingCheck {
         agent: &Mutex<Agent>,
     ) -> Result<tokio::sync::MutexGuard<'_, Agent>> {
         let mut owner = agent.try_lock().map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
-        let Self(mut recovery, check) = self;
-        match super::super::run_blocking_io(|| owner.apply_serverless_check(&mut recovery, check)) {
-            Ok(outcome) if outcome.pending_failed => Ok(owner),
-            Ok(outcome) if outcome.warning == Some(Warning::Unknown) => {
+        let Self(mut reader, check) = self;
+        let recovery = reader.as_mut().context(UNVERIFIED)?;
+        let outcome =
+            super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
+                .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+        // Only a verified terminal check reaches here. Retire the poller
+        // while still holding the agent, before claim_server_turn runs.
+        reader.take();
+        match outcome {
+            outcome if outcome.pending_failed => Ok(owner),
+            outcome if outcome.warning == Some(Warning::Unknown) => {
                 anyhow::bail!(UNKNOWN_TOOL_OUTCOME)
             }
             _ => anyhow::bail!(UNVERIFIED),
@@ -111,7 +138,8 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
             && crate::serverless_client::unknown_turn_code(session).as_ref() == Some(code),
         DENIED
     );
-    let mut recovery = idle_recovery(agent, session).ok_or_else(|| anyhow::anyhow!(DENIED))?;
+    let mut reader = idle_recovery(agent, session).map_err(|_| anyhow::anyhow!(DENIED))?;
+    let recovery = reader.as_mut().context(DENIED)?;
     let check = tokio::time::timeout(Duration::from_secs(8), recovery.check())
         .await
         .ok()
@@ -124,6 +152,7 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
         recovery.acknowledge(owner.session_for_history(), check, code)
     })
     .map_err(|_| anyhow::anyhow!(DENIED))?;
+    reader.take();
     Ok((
         serde_json::json!({"acknowledged": true}),
         "Acknowledged. You can send a new message. Nothing was verified, undone or replayed."
@@ -133,7 +162,7 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
 
 #[derive(Default)]
 pub(super) struct Reopen {
-    watch: Option<Recovery>,
+    watch: Option<Arc<RecoverySlot>>,
     notice: Option<&'static str>,
 }
 
@@ -167,8 +196,8 @@ pub(in crate::server) fn recovery_notice(
 
 impl Reopen {
     pub(super) async fn start(agent: &Arc<Mutex<Agent>>, interrupted: bool) -> Self {
-        let mut recovery = {
-            let Ok(owner) = agent.try_lock() else {
+        let (watch, mut reader) = {
+            let Ok(mut owner) = agent.try_lock() else {
                 return Self::default();
             };
             if owner.provider_handle().name() != "serverless" {
@@ -177,7 +206,18 @@ impl Reopen {
             let Ok(_lease) = owner.claim_runtime_mutation() else {
                 return Self::default();
             };
-            match super::super::run_blocking_io(|| {
+            if let Some(watch) = owner.hosted_watch.upgrade()
+                && watch.try_lock().map_or(true, |slot| {
+                    slot.as_ref()
+                        .is_some_and(|r| r.observes(owner.session_id()))
+                })
+            {
+                return Self {
+                    watch: None,
+                    notice: Some(CHECKING),
+                };
+            }
+            let recovery = match super::super::run_blocking_io(|| {
                 Recovery::open(owner.session_for_history(), owner.provider_handle().name())
             }) {
                 Ok(Some(recovery)) => recovery,
@@ -193,8 +233,13 @@ impl Reopen {
                         notice: Some(VERIFY),
                     };
                 }
-            }
+            };
+            let watch = Arc::new(RecoverySlot::new(Some(recovery)));
+            let reader = watch.clone().try_lock_owned().expect("new receipt reader");
+            owner.hosted_watch = Arc::downgrade(&watch);
+            (watch, reader)
         };
+        let recovery = reader.as_mut().expect("new receipt reader");
         // Bound bootstrap latency. Slow reads get a second chance after History
         // without holding the agent, registry or connection lock across a GET.
         let checked = tokio::time::timeout(Duration::from_secs(2), recovery.check()).await;
@@ -202,11 +247,11 @@ impl Reopen {
             Ok(Ok(check)) => {
                 let Ok(mut owner) = agent.try_lock() else {
                     return Self {
-                        watch: Some(recovery),
+                        watch: Some(watch),
                         notice: Some(VERIFY),
                     };
                 };
-                super::super::run_blocking_io(|| owner.apply_serverless_check(&mut recovery, check))
+                super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
             }
             Ok(Err(ref error)) if !Recovery::transient(error) => {
                 return Self {
@@ -216,14 +261,14 @@ impl Reopen {
             }
             _ => {
                 return Self {
-                    watch: Some(recovery),
+                    watch: Some(watch),
                     notice: Some(CHECKING),
                 };
             }
         };
         match outcome {
             Ok(outcome) => Self {
-                watch: outcome.active.then_some(recovery),
+                watch: outcome.active.then_some(watch),
                 notice: describe(&outcome),
             },
             Err(_) => Self {
@@ -244,7 +289,7 @@ impl Reopen {
         if let Some(text) = self.notice {
             let _ = sender.send(notice(text, Some(format!("hosted-status/{session}"))));
         }
-        let Some(mut recovery) = self.watch else {
+        let Some(watch) = self.watch else {
             return;
         };
         let session = session.to_owned();
@@ -278,6 +323,12 @@ impl Reopen {
                 {
                     return;
                 }
+                let Ok(mut reader) = watch.try_lock() else {
+                    continue;
+                };
+                let Some(recovery) = reader.as_mut() else {
+                    return;
+                };
                 let result = tokio::time::timeout(Duration::from_secs(10), recovery.check()).await;
                 let Some(owner) = agent.upgrade() else { return };
                 if !registry
@@ -293,7 +344,7 @@ impl Reopen {
                         misses = 0;
                         let mut owner = owner.lock().await;
                         super::super::run_blocking_io(|| {
-                            owner.apply_serverless_check(&mut recovery, check)
+                            owner.apply_serverless_check(recovery, check)
                         })
                     }
                     Ok(Err(error)) if !Recovery::transient(&error) => Err(error),
@@ -308,7 +359,11 @@ impl Reopen {
                     ..Default::default()
                 });
                 if outcome.changed || !outcome.active {
-                    let event = recovery_notice(&session, &recovery, &outcome);
+                    let event = recovery_notice(&session, recovery, &outcome);
+                    if !outcome.active {
+                        reader.take();
+                    }
+                    drop(reader);
                     fanout_live_client_event(&members, &session, event).await;
                 }
                 if !outcome.active {
