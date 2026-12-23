@@ -3,13 +3,17 @@ use super::*;
 // The requested alias can differ from the backend named in metadata.raw.
 // Match only explicit upstream throttling; an ordinary 429 may be account-wide.
 pub fn is_openrouter_upstream_limit(error: &str) -> bool {
-    error.contains("temporarily rate-limited upstream")
-        && error.lines().any(|line| {
-            line.trim()
-                .strip_prefix("status:")
-                .and_then(|s| s.split_whitespace().next())
-                == Some("429")
-        })
+    error.contains("temporarily rate-limited upstream") && has_http_status(error, "429")
+}
+
+/// `status: 429` may start a line or sit inside an error chain joined with `: `.
+fn has_http_status(error: &str, code: &str) -> bool {
+    error.match_indices("status:").any(|(i, _)| {
+        error[i + "status:".len()..]
+            .trim_start()
+            .strip_prefix(code)
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 fn openrouter_model_key(model: &str) -> String {

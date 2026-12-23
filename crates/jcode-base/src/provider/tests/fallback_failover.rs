@@ -1,6 +1,15 @@
 include!("agent_failover.rs");
 
 #[test]
+fn openrouter_upstream_limit_matches_joined_error_chain() {
+    let joined = "OpenAI-compatible chat request failed: status: 429 Too Many Requests: response: {\"error\":{\"message\":\"Provider returned error\",\"code\":429,\"metadata\":{\"raw\":\"deepseek/deepseek-v4.1-flash-1214 is temporarily rate-limited upstream. Please retry shortly.\"}}}";
+    assert!(crate::provider::models::is_openrouter_upstream_limit(joined));
+    assert!(!crate::provider::models::is_openrouter_upstream_limit(
+        "status: 402 Payment Required: in_flight_budget_exhausted"
+    ));
+}
+
+#[test]
 fn openrouter_upstream_limit_blocks_only_the_requested_model_across_workers() {
     #[derive(Clone)]
     struct Router(&'static str);

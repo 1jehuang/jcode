@@ -731,7 +731,7 @@ impl MultiProvider {
                 }
                 Err(err) => {
                     if let Some(model) = router_model.as_deref()
-                        && models::is_openrouter_upstream_limit(&err.to_string())
+                        && models::is_openrouter_upstream_limit(&crate::util::format_error_chain(&err))
                     {
                         models::record_openrouter_upstream_limit(model);
                         return Err(err);
