@@ -796,6 +796,22 @@ place. The tool rechecks the route and never restarts the old gateway. Install t
 updated retirement script alongside it so the retirement timer shares the
 cutover lock and skips a rollout in progress.
 
+During a roll, the session lease is shared but live progress and the reverse
+worker belong to the executing process. On Linux, cooperating generations
+with the same dedicated service UID, network namespace and tenant volume
+can pass an already authenticated connection to that exact turn. This uses
+an abstract Unix socket and descriptor passing, not a public redirect. Keep
+`AF_UNIX` and `SCM_RIGHTS` available. No prompt, grant, or client-chosen
+destination is forwarded. The route disappears with its executor.
+
+Use authenticated `GET /v1/sessions/<session>/turns/<turn>/progress` for a
+passive check. `/result` is for a lost response stream: polling it can disable
+that stream's cooperative handoff. Only a reconnecting worker sends the
+original `X-Jcode-Turn-Id` on `/worker`. The owner checks the submitting
+worker's identity, device, workdir and capabilities, and refuses to replace
+a connected worker. A missing route (including a pre-upgrade owner) is not
+proof that a tool failed. Never resubmit a turn to recover its connection.
+
 Failed checks before exposure remove the candidate. After exposure, rollback
 first undrains the old port if necessary, verifies health, disables only the
 new switch and verifies the original route. Both processes stay up for their

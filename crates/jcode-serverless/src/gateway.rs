@@ -60,6 +60,7 @@ pub use turns::VaultRouteError;
 mod usage;
 mod vault_exchange;
 mod vault_routes;
+mod worker;
 use admin_session::{admin_awaiting_admission, admin_session_path};
 pub use cancellation::{
     InterleaveRequest, LiveInterleaves, LiveTurnEvent, LiveTurnProgress, LiveVaultSync,
@@ -702,6 +703,15 @@ async fn handle_request(
             } else if key == "x-jcode-resume" {
                 migration.resume = Some(val.to_owned());
             } else if key == TURN_ID_HEADER {
+                if turn_id_header.is_some() {
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        b"duplicate turn id",
+                    )
+                    .await;
+                }
                 turn_id_header = Some(val.to_string());
             } else if key == SUPERSEDE_STALE_TURN_HEADER {
                 supersede_stale_turn = Some(val.to_owned());
@@ -1403,6 +1413,24 @@ async fn handle_request(
     }
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        #[cfg(target_os = "linux")]
+        if method == "GET"
+            && body.is_empty()
+            && let Some((session, tail)) = rest.split_once("/turns/")
+            && let Some((turn, endpoint)) = tail.split_once('/')
+            && worker::owner::route_read(
+                &stream,
+                &ctx,
+                session,
+                turn,
+                endpoint,
+                receipts.serving_model,
+                &metrics,
+            )
+            .await
+        {
+            return Ok(());
+        }
         if let Some(id) = rest.strip_suffix("/continuity") {
             return continuity::observe(
                 &mut stream,
@@ -1528,65 +1556,29 @@ async fn handle_request(
                     .as_deref()
                     .is_some_and(|caps| caps.split(',').any(|cap| cap.trim() == name))
             };
-            // Only on-demand clients promise not to reconnect automatically on EOF.
-            let idle = offers(CAP_IDLE_CLOSE_V1)
-                .then(|| {
-                    metrics
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .idle
-                        .track(ctx.tenant_id().as_key(), session_id, false)
-                })
-                .flatten();
-            let shutdown = if idle.is_some() {
-                let socket = stream.into_std()?;
-                let control = socket.try_clone()?;
-                stream = TcpStream::from_std(socket)?;
-                Some(control)
-            } else {
-                None
-            };
-            let switch_resp = format!(
-                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {WORKER_UPGRADE_PROTOCOL}\r\nConnection: Upgrade\r\n\r\n"
-            );
-            stream.write_all(switch_resp.as_bytes()).await?;
-            stream.flush().await?;
-            let connection = {
-                let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-                m.worker_opened(WorkerSnapshot {
-                    tenant_id: ctx.tenant_id().as_key().to_string(),
-                    session_id: session_id.to_string(),
-                    workdir: workdir_header.clone(),
-                    connected_at_unix_s: now_unix_s(),
-                    idle_since_unix_s: None,
-                })
-            };
-            let attached = attach(
-                ctx,
-                session_id.to_string(),
-                stream,
-                workdir_header,
-                env_name_header,
-                client_env_header,
-                offers(CAP_PROBE_ENV_V1),
-            );
-            tokio::pin!(attached);
-            if let (Some(idle), Some(socket)) = (idle, shutdown) {
-                tokio::select! {
-                    () = &mut attached => {},
-                    result = idle.close_when_idle(socket) => {
-                        if let Err(error) = result { crate::gateway::oplog::log(format!("gateway idle shutdown: {error}")); }
-                        attached.await;
-                    }
-                }
-            } else {
-                attached.await;
+            if turn_id_header.is_some() && !body.is_empty() {
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"unexpected worker body",
+                )
+                .await;
             }
-            metrics
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .worker_closed(connection);
-            return Ok(());
+            let binding = worker::Binding {
+                ctx,
+                session: session_id.to_owned(),
+                offer: worker::Offer {
+                    provider: grant_provider,
+                    workdir: workdir_header,
+                    name: env_name_header,
+                    client: client_env_header,
+                    idle_close: offers(CAP_IDLE_CLOSE_V1),
+                    probe: offers(CAP_PROBE_ENV_V1),
+                },
+                attach,
+            };
+            return worker::upgrade(stream, binding, turn_id_header.as_deref(), metrics).await;
         }
         if let Some((session_id, action)) = rest.rsplit_once('/')
             && matches!(action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
