@@ -610,6 +610,7 @@ fn test_message_request_roundtrip_preserves_images_video_and_system_reminder() -
         system_reminder: Some("be concise".to_string()),
         active_skill: Some("verification".to_string()),
         no_reply: true,
+        reconcile_turn: None,
     };
     let json = serde_json::to_string(&req)?;
     let decoded = parse_request_json(&json)?;

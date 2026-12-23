@@ -21,7 +21,7 @@ pub mod client_view;
 pub(crate) mod continuity;
 pub use continuity::notice::known_reopen_status;
 pub use continuity::{
-    UNKNOWN_TOOL_OUTCOME, UNVERIFIED, unknown_turn_code, unknown_turn_warning,
+    UNKNOWN_TOOL_OUTCOME, UNVERIFIED, pending_turn_id, unknown_turn_code, unknown_turn_warning,
     verified_history_refresh,
 };
 pub mod conversation;

@@ -77,6 +77,11 @@ pub enum Request {
         /// acknowledges it without starting a model turn.
         #[serde(default, skip_serializing_if = "is_false")]
         no_reply: bool,
+        /// A fresh desktop submission observed this pending hosted turn. Check
+        /// its exact receipt before admission. Never an acknowledgement, retry
+        /// token, provider input or permission to replace an active turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reconcile_turn: Option<String>,
     },
 
     /// Cancel current generation

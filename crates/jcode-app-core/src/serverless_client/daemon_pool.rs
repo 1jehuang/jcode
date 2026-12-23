@@ -63,14 +63,14 @@ pub fn select(provider: &str) -> Result<()> {
 // the same account, a quota update, a different --model nor a different cwd
 // changes the identity. Slot order matters for implicit OAuth selection.
 fn pool_path(provider: &str) -> Result<PathBuf> {
-    // Older desktop relays cannot revoke an unsent body on Stop or reconcile
-    // a lost tool receipt in place. Let their existing windows drain.
+    // Older desktop relays ignore Message.reconcile_turn. Leave their existing
+    // windows alone, but never send a witnessed follow-up to one of them.
     // This identifies the local relay, not the gateway's live capabilities.
     pool_path_for_relay(
         provider,
         &[
             jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
-            "desktop.stop-check.v2",
+            "desktop.reconcile-turn.v1",
         ],
     )
 }
@@ -354,28 +354,21 @@ mod tests {
                 let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
                 // Before continuity, the relay already supported scoped tools
                 // and the managed native sandbox. Neither proves receipt support.
-                let old = pool_path_for_relay("auto", &[])?;
-                let reattach_only = pool_path_for_relay(
-                    "auto",
-                    &[jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1],
-                )?;
-                let stop_v1 = pool_path_for_relay(
-                    "auto",
-                    &[
-                        jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
-                        "desktop.stop-check.v1",
-                    ],
-                )?;
+                let continuity = jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1;
                 select("auto")?;
                 let fresh = crate::server::socket_path();
-                assert_eq!(old == fresh, provider == "worker");
-                assert_eq!(reattach_only == fresh, provider == "worker");
-                assert_eq!(stop_v1 == fresh, provider == "worker");
                 let _renewed = Env::set(SERVERLESS_GRANT_ENV, "another-grant");
                 assert_eq!(launch_provider(&fresh)?, "auto");
-                if provider != "worker" {
+                for protocols in [
+                    &[][..],
+                    &[continuity],
+                    &[continuity, "desktop.stop-check.v1"],
+                    &[continuity, "desktop.stop-check.v2"],
+                ] {
+                    let old = pool_path_for_relay("auto", protocols)?;
+                    assert_eq!(old == fresh, provider == "worker");
                     let _old = Env::set(SOCKET_ENV, &old);
-                    assert!(launch_provider(&old).is_err());
+                    assert_eq!(launch_provider(&old).is_ok(), provider == "worker");
                 }
             }
         }

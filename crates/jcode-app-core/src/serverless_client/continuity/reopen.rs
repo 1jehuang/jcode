@@ -157,19 +157,30 @@ impl StoppedSubmission {
         (cursor.in_current_scope(session) && cursor.pending.is_some() && cursor.fence.is_none())
             .then_some(Self(cursor))
     }
+}
 
-    pub(crate) async fn confirm_failure(self, recovery: &Recovery) -> Result<Check> {
+impl Recovery {
+    /// Only a new input naming this durable pending turn, or the connection
+    /// that explicitly stopped it, can request an in-place terminal check.
+    pub(crate) async fn confirm_pending(
+        &self,
+        requested: Option<&str>,
+        stopped: Option<StoppedSubmission>,
+    ) -> Result<Check> {
+        let pending = self.cursor.pending.as_ref().context(UNVERIFIED)?;
+        let stopping = stopped.is_some_and(|s| s.0 == self.cursor);
         ensure!(
-            !recovery.volatile_only && recovery.cursor == self.0,
+            !self.volatile_only
+                && matches!(self.cursor.fence, None | Some(Fence::Waiting))
+                && requested.map_or(stopping, |id| id == pending.turn_id),
             UNVERIFIED
         );
-        let pending = self.0.pending.as_ref().context(UNVERIFIED)?;
         // The cancel RPC is independent of the local stream. A fast next
         // message can beat it, or catch the gateway publishing its receipt.
         // Only repeat the read, within the caller's overall deadline.
         let mut delays = [100, 300].into_iter();
         let check = loop {
-            let result = recovery.check().await;
+            let result = self.check().await;
             let transitioning = match &result {
                 Ok(check) => {
                     !check.legacy
@@ -180,7 +191,10 @@ impl StoppedSubmission {
                     .downcast_ref::<reqwest::Error>()
                     .is_some_and(|e| e.status() == Some(StatusCode::CONFLICT)),
             };
-            if transitioning && let Some(delay) = delays.next() {
+            if transitioning
+                && stopping
+                && let Some(delay) = delays.next()
+            {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 continue;
             }
@@ -189,9 +203,9 @@ impl StoppedSubmission {
         // A failed *later* turn can follow a committed answer to ours. That
         // answer must be shown on reopen, not silently merged under new input.
         ensure!(
-            matches!(&check.evidence, Evidence::Failed(id) if id == &pending.turn_id)
+            matches!(&check.evidence, Evidence::Failed(id) | Evidence::Unknown(id) if id == &pending.turn_id)
                 && check.committed.last().map(|c| &c.turn_id)
-                    == self.0.head.as_ref().map(|h| &h.turn_id),
+                    == self.cursor.head.as_ref().map(|h| &h.turn_id),
             UNVERIFIED
         );
         Ok(check)
@@ -525,6 +539,12 @@ impl Recovery {
         if let Some(input) = &next.pending
             && !check.committed.iter().any(|c| c.turn_id == input.turn_id)
         {
+            if let Some(head) = &next.head {
+                ensure!(
+                    head.position(session)? < input.position(session)?,
+                    UNVERIFIED
+                );
+            }
             ensure!(
                 merge::after_receipts(session, input)?.is_empty(),
                 UNVERIFIED

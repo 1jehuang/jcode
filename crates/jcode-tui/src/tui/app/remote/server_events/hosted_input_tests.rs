@@ -57,6 +57,81 @@ fn unknown_error(id: u64, message: &str) -> ServerEvent {
 }
 
 #[test]
+fn only_a_fresh_desktop_enter_can_request_an_exact_pending_check() {
+    isolated(async {
+        let path = crate::storage::jcode_dir()
+            .unwrap()
+            .join("cloud/native-turns")
+            .join(format!("{:x}.json", Sha256::digest(SID.as_bytes())));
+        let cursor = json!({
+            "scope": vec![0_u8; 32], "head": null,
+            "pending": {"turn_id": TURN, "message_id": "old-input"}
+        });
+        crate::storage::write_json_secret(&path, &cursor).unwrap();
+        for case in [
+            "typed",
+            "synthetic",
+            "repeat",
+            "startup",
+            "different",
+            "unknown",
+        ] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            remote.set_session_id(SID.into());
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            handle_server_event(&mut app, history(), &mut remote);
+            app.hold_hosted_input("never resend this".into(), image("held"));
+            app.set_input_for_test("keep going");
+            let mut enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            match case {
+                "repeat" => enter.kind = KeyEventKind::Repeat,
+                "startup" => app.submit_input_on_startup = true,
+                "different" => remote.set_session_id(OTHER.into()),
+                "unknown" => write_witness(None, true),
+                _ => (),
+            }
+            if case == "synthetic" {
+                handle_remote_key(&mut app, KeyCode::Enter, KeyModifiers::NONE, &mut remote)
+                    .await
+                    .unwrap();
+            } else {
+                handle_remote_key_event(&mut app, enter, &mut remote)
+                    .await
+                    .unwrap();
+            }
+            let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let Request::Message {
+                reconcile_turn,
+                content,
+                images,
+                ..
+            } = serde_json::from_str(&line).unwrap()
+            else {
+                panic!("{case}: expected a new message, not an acknowledgement");
+            };
+            assert_eq!(
+                reconcile_turn.as_deref(),
+                (case == "typed").then_some(TURN),
+                "{case}"
+            );
+            assert_eq!(content, "keep going");
+            assert!(images.is_empty());
+            assert!(app.has_hosted_draft());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), lines.next_line())
+                    .await
+                    .is_err()
+            );
+        }
+    });
+}
+
+#[test]
 fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
     isolated(async {
         for overlapping in [false, true] {
