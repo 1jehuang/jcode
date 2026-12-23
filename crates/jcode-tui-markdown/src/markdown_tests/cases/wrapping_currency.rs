@@ -108,6 +108,40 @@ fn test_currency_dollars_in_indented_code_block() {
 }
 
 #[test]
+fn test_currency_dollars_in_tilde_code_block() {
+    let input = "~~~text\nCost is $35\n~~~";
+    assert_eq!(escape_currency_dollars(input), input);
+
+    let md = "~~~text\nCost is $35\n~~~";
+    let rendered = lines_to_string(&render_markdown(md));
+    assert!(rendered.contains("Cost is $35"), "{rendered}");
+    assert!(!rendered.contains("\\$35"), "{rendered}");
+}
+
+#[test]
+fn test_currency_dollars_respect_matching_fence_marker_and_length() {
+    for input in [
+        "~~~text\nCost is $35\n~~~",
+        "~~~~text\n~~~ is content and $35\n~~~~",
+        "```text\n~~~ is content and $35\n```",
+        "~~~text\nCost is $35\n````",
+    ] {
+        assert_eq!(escape_currency_dollars(input), input);
+    }
+    assert_eq!(
+        escape_currency_dollars("~~~text\nCost is $35\n~~~\nThen $50"),
+        "~~~text\nCost is $35\n~~~\nThen \\$50"
+    );
+}
+
+#[test]
+fn test_currency_dollars_with_long_marker_run_inside_fence() {
+    let markers = "`".repeat(4096);
+    let input = format!("~~~text\n{markers} $35\n~~~");
+    assert_eq!(escape_currency_dollars(&input), input);
+}
+
+#[test]
 fn test_fence_closing_not_triggered_mid_line() {
     let md = "```\nvalue = `code` and then ``` in same line\n```";
     let rendered = lines_to_string(&render_markdown(md));
