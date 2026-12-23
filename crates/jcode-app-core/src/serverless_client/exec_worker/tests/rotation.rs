@@ -141,9 +141,11 @@ async fn drain_timeout_bounds_a_stalled_callback() {
     let mut prior = pending_callback(&execution, &mut old, 1).await;
     let _active = turn_socket(&execution, &listener, "grant").await;
     let mut task = execution.state.lock().unwrap().draining.pop().unwrap();
+    let drain = crate::tool::remote_exec::TOOL_REPLY_TIMEOUT;
+    let margin = Duration::from_secs(1);
     tokio::time::pause();
-    assert!(timeout(Duration::from_secs(600), &mut task).await.is_err());
-    let error = timeout(Duration::from_secs(31), task)
+    assert!(timeout(drain - margin, &mut task).await.is_err());
+    let error = timeout(margin * 2, task)
         .await
         .unwrap()
         .unwrap()

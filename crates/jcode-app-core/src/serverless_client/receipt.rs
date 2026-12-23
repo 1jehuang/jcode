@@ -51,8 +51,8 @@ pub(super) struct WorkerRepair<'a> {
 }
 
 impl WorkerRepair<'_> {
-    fn backoff(&self) -> Option<Duration> {
-        (self.attempts < MAX_WORKER_ATTEMPTS).then(|| Duration::from_millis(250 << self.attempts))
+    fn backoff(attempts: u32) -> Option<Duration> {
+        (attempts < MAX_WORKER_ATTEMPTS).then(|| Duration::from_millis(250 << attempts))
     }
 
     async fn reconnect(&mut self, grant: &str) {
@@ -67,7 +67,10 @@ impl WorkerRepair<'_> {
     }
 
     pub(super) async fn watch(&mut self, turn: &Submission<'_>, client: &reqwest::Client) {
-        while let Some(delay) = self.backoff() {
+        // Bound every /progress probe, but only actual upgrades spend the
+        // shared budget. A later /result 202 may be the first sign of recovery.
+        let mut probes = 0;
+        while let Some(delay) = Self::backoff(self.attempts.max(probes)) {
             if !self.worker.wait_for_exit().await {
                 return;
             }
@@ -77,12 +80,13 @@ impl WorkerRepair<'_> {
             if !self.worker.disconnected() || turn.check_cancelled().is_err() {
                 return;
             }
+            probes += 1;
             match turn.active_worker_grant(client).await {
                 Ok((grant, observed)) => {
                     self.observed_work |= observed;
                     self.reconnect(&grant).await;
                 }
-                Err(error) if retryable_get(&error) => self.attempts += 1,
+                Err(error) if retryable_get(&error) => continue,
                 Err(_) => return,
             }
         }
@@ -384,7 +388,7 @@ impl Submission<'_> {
                     // Only a live 202 can need the submitting device. A GET
                     // failure, 404 or finished turn never starts a worker.
                     if let Some(repair) = &mut repair
-                        && let Some(delay) = repair.backoff()
+                        && let Some(delay) = WorkerRepair::backoff(repair.attempts)
                         && tokio::time::Instant::now() >= retry_worker_at
                         && repair.worker.disconnected()
                     {
