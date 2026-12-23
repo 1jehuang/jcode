@@ -410,6 +410,13 @@ impl ServerlessGateway {
             Vec::new()
         };
         let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
+        #[cfg(target_os = "linux")]
+        if !recovery_enabled(recover.as_deref()) && addr.ip() == std::net::Ipv4Addr::LOCALHOST {
+            initial_metrics.phone_peers = continuity::phone::Peers::configured(
+                operator_setting("JCODE_SERVERLESS_PHONE_PEERS")?.as_deref(),
+                addr.port(),
+            )?;
+        }
         let idle = idle::Policy::parse(operator_setting("JCODE_SERVERLESS_IDLE_CLOSE_SECS")?)?;
         if !cfg!(test) {
             initial_metrics.session_usage.start_release_refresh();
@@ -647,7 +654,7 @@ async fn handle_request(
                     .await;
                 };
                 turn_account = Some(SecretString::new(value));
-            } else if key.starts_with("x-jcode-continuity-") {
+            } else if key.starts_with("x-jcode-continuity-") || key == "x-jcode-phone-local" {
                 if !viewer.record(&key, val) {
                     return respond(
                         &mut stream,
@@ -1417,6 +1424,28 @@ async fn handle_request(
     }
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        // Reserve marked turn requests before any desktop read or worker
+        // routing. A malformed view must not claim the original /result or
+        // fall through to an unfiltered progress response.
+        if viewer.mobile
+            && let Some((session, tail)) = rest.split_once("/turns/")
+        {
+            let Some(request) =
+                continuity::phone::Request::parse(session, tail, method, &body, &viewer)
+                    .filter(|_| turn_id_header.is_none())
+            else {
+                return respond(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain",
+                    b"no phone route",
+                )
+                .await;
+            };
+            return request
+                .handle(&mut stream, &ctx, &grant_provider, &token, &metrics)
+                .await;
+        }
         #[cfg(target_os = "linux")]
         if method == "GET"
             && body.is_empty()
