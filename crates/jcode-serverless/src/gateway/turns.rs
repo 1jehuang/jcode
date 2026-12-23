@@ -791,7 +791,7 @@ pub(super) async fn handle_live_turn(
         in_flight: migration.resume.is_none(),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
-        grant_provider: None,
+        grant_provider: ctx.grant_provider.clone(),
         pending_dispatch: (migration.resume.is_none()
             && req.provider != "worker"
             // Older gateways recover using only request.provider. Never queue
@@ -811,8 +811,8 @@ pub(super) async fn handle_live_turn(
         updated_at_unix_s: now_unix_s(),
         recent_attempt_ids,
     };
-    if checkpoint.can_dispatch() {
-        checkpoint.grant_provider.clone_from(&ctx.grant_provider);
+    if !checkpoint.can_dispatch() {
+        checkpoint.grant_provider = None;
     }
     if native_phone {
         // Never acknowledge a phone prompt before its identity is on disk.

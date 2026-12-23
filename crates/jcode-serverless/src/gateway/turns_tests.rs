@@ -113,7 +113,7 @@ fn checkpoint() -> TurnCheckpoint {
         in_flight: true,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
-        grant_provider: None,
+        grant_provider: Some("anthropic".into()),
         continuity: None,
         updated_at_unix_s: 1,
         recent_attempt_ids: vec![],
@@ -358,6 +358,7 @@ fn old_prompt_only_requests_and_checkpoints_still_decode() {
     object.insert("in_flight".into(), legacy);
     object.remove("pending_dispatch");
     object.remove("pending_turn_id");
+    object.remove("grant_provider");
     let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
     assert!(checkpoint.context.is_none());
     assert!(!checkpoint.can_dispatch());
@@ -401,16 +402,38 @@ async fn boot_renewal_requires_the_current_queued_provider_proof() -> Result<()>
         }),
         signer.clone(),
     );
-    let mut cp = checkpoint();
-    cp.grant_provider = Some("anthropic#2".into());
-    store_checkpoint(&ctx, &cp)?;
-    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    let cp = checkpoint();
+    let path = "sessions/session.checkpoint.json";
+    let reject_admission: TurnAdmission = Arc::new(|_, _| panic!("unproven boot admission"));
+    for proof in [None, Some("anthropic#2"), Some("openai")] {
+        let mut held = cp.clone();
+        held.grant_provider = proof.map(str::to_owned);
+        store_checkpoint(&ctx, &held)?;
+        let bytes = ctx.store().read_scoped(path)?;
+        assert!(scan_inflight_checkpoints(root.path()).is_empty());
+        // Also try the old, valid inventory snapshot. The on-disk proof
+        // changed without changing the queue ID, so the lease must reject it.
+        for inventory in [held, cp.clone()] {
+            assert!(
+                resume_checkpoint(
+                    ctx.clone(),
+                    inventory,
+                    &executor,
+                    Some(&reject_admission),
+                    &metrics
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(ctx.store().read_scoped(path)?, bytes);
+        }
+    }
+    assert_eq!(metrics.lock().unwrap().total_turns, 0);
     assert!(
-        resume_checkpoint(ctx.clone(), cp.clone(), &executor, None, &metrics)
-            .await
-            .is_err()
+        ctx.store()
+            .read_optional("sessions/session.json")?
+            .is_none()
     );
-    cp.grant_provider = Some(cp.provider.clone());
     store_checkpoint(&ctx, &cp)?;
     let mut stale = cp.clone();
     stale.grant_provider = None;
@@ -434,14 +457,7 @@ async fn boot_renewal_requires_the_current_queued_provider_proof() -> Result<()>
             .await
             .is_err()
     );
-    // Historic queues can still execute, but their request provider is not
-    // evidence of the original authenticated slot. Retain the fixed token.
-    let legacy = checkpoint();
-    store_checkpoint(&ctx, &legacy)?;
-    resume_checkpoint(ctx, legacy, &executor, None, &metrics).await?;
-    let (ended, fixed) = rx.try_recv()?;
-    assert_eq!(fixed, original);
-    assert!(ended.current().is_err() && rx.try_recv().is_err());
+    assert!(rx.try_recv().is_err());
     Ok(())
 }
 

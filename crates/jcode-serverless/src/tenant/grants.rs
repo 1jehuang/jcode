@@ -115,7 +115,7 @@ impl WorkerGrant {
 
 impl TenantContext {
     /// Called only after admission and the first usage reservation, including
-    /// on boot. An older checkpoint has no verified scope and cannot renew.
+    /// on boot. An older handoff has no verified scope and cannot renew.
     pub(crate) fn with_turn_grants(
         executor: TurnExecutor,
         signer: TenantGrantSigner,

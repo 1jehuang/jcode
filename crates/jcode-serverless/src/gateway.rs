@@ -429,6 +429,11 @@ impl ServerlessGateway {
             let admission = handlers.turn_admission.clone();
             tokio::spawn(async move {
                 for cp in recovered {
+                    // Never bootstrap a proxy grant from a request field. The
+                    // saved proof is checked again under the session lease.
+                    let Some(grant_provider) = cp.grant_provider.as_deref() else {
+                        continue;
+                    };
                     let tid = match TenantId::remote(&cp.tenant_id) {
                         Ok(tid) => tid,
                         Err(error) => {
@@ -443,7 +448,7 @@ impl ServerlessGateway {
                         &storage_root_bg,
                         proxy_endpoint_bg.clone(),
                         &signer_bg,
-                        &cp.provider,
+                        grant_provider,
                         FIXED_PROXY_GRANT_TTL_SECS,
                     ) {
                         Ok(ctx) => ctx,
