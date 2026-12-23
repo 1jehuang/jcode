@@ -52,6 +52,40 @@ fn fitting_rows_still_distinguish_word_content_from_spacing() {
 }
 
 #[test]
+fn wrap_preserves_styled_whitespace_across_unicode_span_boundaries() {
+    let bold = Style::default().bold();
+    let italic = Style::default().italic();
+    let line = Line::from(vec![
+        Span::raw("  東"),
+        Span::styled("", italic),
+        Span::styled("京 ", bold),
+        Span::raw("\t"),
+        Span::styled(" fox", italic),
+    ]);
+    assert_eq!(
+        wrap_line(line, 8),
+        vec![
+            Line::from(vec![
+                Span::raw("  東"),
+                Span::styled("京 ", bold),
+                Span::raw("\t"),
+                Span::styled(" ", italic),
+            ]),
+            Line::from(Span::styled("fox", italic)),
+        ]
+    );
+}
+
+#[test]
+fn narrow_first_row_does_not_reserve_for_the_entire_paragraph() {
+    let line = Line::from(vec![Span::raw("word "); 1000]);
+    let rows = wrap_line(line, 25);
+    assert_eq!(rows.len(), 200);
+    assert!(rows[0].spans.capacity() <= 25);
+    assert!(rows.iter().all(|row| row.to_string() == "word ".repeat(5)));
+}
+
+#[test]
 fn test_center_aligned_wrap_balances_lines() {
     let line = Line::from("aa aa aa aa aa aa aa aa aa").alignment(Alignment::Center);
     let wrapped = wrap_line(line, 20);
