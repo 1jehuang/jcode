@@ -2128,14 +2128,28 @@ pub(super) async fn handle_resume_session(
             );
         }
         Err(error) => {
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: format!(
-                    "Failed to restore session: {}",
-                    crate::util::format_error_chain(&error)
-                ),
-                retry_after_secs: None,
-            });
+            if matches!(target, ResumeTarget::RelayHandoff { .. }) {
+                // The provisional connection closes immediately, before the
+                // ordinary event writer would necessarily drain its queue.
+                super::client_writer::write_direct_event(
+                    writer,
+                    &ServerEvent::Error {
+                        id,
+                        message: crate::serverless_client::UNVERIFIED.to_owned(),
+                        retry_after_secs: None,
+                    },
+                )
+                .await?;
+            } else {
+                let _ = client_event_tx.send(ServerEvent::Error {
+                    id,
+                    message: format!(
+                        "Failed to restore session: {}",
+                        crate::util::format_error_chain(&error)
+                    ),
+                    retry_after_secs: None,
+                });
+            }
             crate::logging::event_warn(
                 "SESSION_LIFECYCLE",
                 vec![

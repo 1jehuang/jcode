@@ -186,3 +186,74 @@ pub async fn select_for_reload(
     crate::logging::info("Selected a guarded serverless relay for a witnessed client reload");
     Ok(Some(digest))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::test_sandbox::AuthTestSandbox;
+    use jcode_env::EnvVarGuard as Env;
+
+    #[test]
+    fn only_the_exact_inherited_provider_protocol_and_reexec_qualify() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _context = super::super::tests::context(home.root());
+        let _grant = Env::set(
+            SERVERLESS_GRANT_ENV,
+            "example-tenant:anthropic:4102444800.fixture",
+        );
+        let _provider = Env::set(PROVIDER_ENV, "auto");
+        let _resume = Env::set("JCODE_RESUMING", "1");
+        let _fast = Env::set("JCODE_RELOAD_FAST_START", "1");
+        let _owner = Env::remove("JCODE_PER_RUN_SERVER_OWNER_PID");
+        let _remote = Env::remove("JCODE_SSH_REMOTE");
+        for prior in &PREDECESSORS {
+            let socket = pool_path_for_relay(
+                "auto",
+                PREVIOUS,
+                &[
+                    jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
+                    prior.protocol,
+                ],
+            )?;
+            let _pin = Env::set(SOCKET_ENV, &socket);
+            let _sock = Env::set("JCODE_SOCKET", &socket);
+            assert_eq!(predecessor(&socket).unwrap().1.revision, prior.revision);
+            for (key, value) in [
+                ("JCODE_RESUMING", "0"),
+                ("JCODE_RELOAD_FAST_START", "0"),
+                ("JCODE_SSH_REMOTE", "yes"),
+                ("JCODE_PER_RUN_SERVER_OWNER_PID", "123"),
+                ("JCODE_TOOL_PROFILE", "different"),
+                (SOCKET_ENV, "/other"),
+                (SERVERLESS_GRANT_ENV, "other:anthropic:4102444800.fixture"),
+                (
+                    SERVERLESS_GRANT_ENV,
+                    "example-tenant:openai:4102444800.fixture",
+                ),
+                (SERVERLESS_GRANT_ENV, "example-tenant:anthropic:1234."),
+                (SERVERLESS_RUNTIME_ENV, "local"),
+                (PROVIDER_ENV, "other"),
+            ] {
+                let _changed = Env::set(key, value);
+                assert!(predecessor(&socket).is_none(), "{key}");
+            }
+        }
+        select("auto")?;
+        assert!(predecessor(&crate::server::socket_path()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_directory_name_does_not_establish_image_identity() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for build in &PREDECESSORS {
+            let dir = root.path().join("builds/versions").join(build.revision);
+            std::fs::create_dir_all(&dir)?;
+            let file = dir.join("jcode");
+            std::fs::write(&file, b"a different build")?;
+            let m = file.metadata()?;
+            assert!(!matches_image(&(file, m.dev(), m.ino()), build)?);
+        }
+        Ok(())
+    }
+}

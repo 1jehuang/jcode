@@ -311,10 +311,13 @@ pub(super) async fn handle_client(
     // session's own model onto this placeholder. Choosing a fresh pool route
     // for it is wasted work, and in a reload storm the forks serialize on that
     // choice (seconds when an account's quota state changes mid-storm).
-    let live_only = matches!(
+    let existing_only = matches!(
         &initial_request,
         Request::Subscribe {
             require_live: true,
+            ..
+        } | Request::Subscribe {
+            relay_handoff: Some(_),
             ..
         }
     );
@@ -322,7 +325,7 @@ pub(super) async fn handle_client(
         Request::Subscribe {
             target_session_id: Some(target),
             ..
-        } => live_only || crate::session::session_exists(target),
+        } => existing_only || crate::session::session_exists(target),
         _ => false,
     };
     let provider = if resumes_existing_session {
@@ -3355,9 +3358,9 @@ pub(super) async fn handle_client(
 
     drop(_sdk_connection_guard);
 
-    // A failed live-only attach never offered its placeholder to the client.
+    // A failed existing-only attach never offered its placeholder to the client.
     // Do not retain it for remote continuation or the empty-session grace period.
-    let idle_reconnect_grace = if live_only && provisional_session {
+    let idle_reconnect_grace = if existing_only && provisional_session {
         continue_on_disconnect = false;
         Duration::ZERO
     } else {

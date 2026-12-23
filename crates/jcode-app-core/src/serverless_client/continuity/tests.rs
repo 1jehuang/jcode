@@ -10,6 +10,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+#[path = "relay_reload_tests.rs"]
+pub(crate) mod relay_reload;
+
 pub(crate) const SID: &str = "session_desktop_reopen";
 const TENANT: &str = "desktop-fixture";
 pub(crate) const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";

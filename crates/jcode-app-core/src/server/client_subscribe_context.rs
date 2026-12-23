@@ -63,7 +63,9 @@ pub(super) async fn resolve_target_subscribe_working_dir(
         {
             return Err(crate::serverless_client::UNVERIFIED.to_owned());
         }
-        return required_subscribe_working_dir(working_dir.as_deref()).map(|_| ());
+        return required_subscribe_working_dir(working_dir.as_deref())
+            .map(|_| ())
+            .map_err(|_| crate::serverless_client::UNVERIFIED.to_owned());
     }
     let Some(target) = target_session_id else {
         if *require_live {

@@ -12,6 +12,10 @@ use crate::serverless_client::{
 use crate::session::Session;
 use tokio::time::timeout;
 
+#[cfg(target_os = "linux")]
+#[path = "relay_handoff.rs"]
+mod relay_handoff;
+
 type Submission = (String, serde_json::Value);
 
 #[derive(Clone)]

@@ -264,7 +264,7 @@ mod tests {
     use crate::serverless_client::ServerlessGatewayProvider;
     use jcode_env::EnvVarGuard as Env;
 
-    fn context(root: &Path) -> Vec<Env> {
+    pub(super) fn context(root: &Path) -> Vec<Env> {
         vec![
             Env::set("JCODE_RUNTIME_DIR", root.join("run")),
             Env::set(SERVERLESS_RUNTIME_ENV, "serverless"),
