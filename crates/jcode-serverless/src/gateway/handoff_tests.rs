@@ -9,6 +9,7 @@ struct Fixture {
     grant: SecretString,
     store: crate::TenantStore,
     finish_round: Arc<Notify>,
+    issued: Arc<StdMutex<Vec<(String, u64)>>>,
 }
 
 const SNAPSHOT: &str = "handoffs/session.json";
@@ -58,7 +59,17 @@ impl Fixture {
         let store = crate::TenantStore::for_tenant(root.path(), tenant).unwrap();
         let finish_round = Arc::new(Notify::new());
         let gate = finish_round.clone();
-        let executor: TurnExecutor = Arc::new(move |_, _, request| {
+        let issued = Arc::new(StdMutex::new(Vec::new()));
+        let observed = issued.clone();
+        let verifier = signer.clone();
+        let executor: TurnExecutor = Arc::new(move |ctx, _, request| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                panic!("missing proxy grant")
+            };
+            let (_, slot, expiry) = verifier
+                .verify_with_expiry(grant.current().unwrap().expose())
+                .unwrap();
+            observed.lock().unwrap().push((slot, expiry));
             let gate = gate.clone();
             Box::pin(async move {
                 let context = request.context.unwrap();
@@ -87,6 +98,12 @@ impl Fixture {
                     });
                 }
                 let resumed = resume.is_some();
+                if !resumed || request.prompt == "handoff chain" {
+                    tokio::time::timeout(Duration::from_secs(5), gate.notified())
+                        .await
+                        .unwrap();
+                    assert_eq!(requested(), yield_state(json!({"completed": 1})));
+                }
                 let response = if let Some(state) = resume {
                     assert_eq!(state, json!({"completed": 1}));
                     if request.prompt == "missing after handoff" {
@@ -98,10 +115,6 @@ impl Fixture {
                         context.feedback_enabled, context.retry_recoverable_rate_limits
                     )
                 } else {
-                    tokio::time::timeout(Duration::from_secs(5), gate.notified())
-                        .await
-                        .unwrap();
-                    assert_eq!(requested(), yield_state(json!({"completed": 1})));
                     "finished here".into()
                 };
                 if request.prompt == "metered" {
@@ -138,6 +151,7 @@ impl Fixture {
             grant,
             store,
             finish_round,
+            issued,
         }
     }
 
@@ -754,6 +768,77 @@ async fn a_restarted_owner_can_supersede_only_its_recorded_turn() {
     );
     f.finish_round.notify_one();
     assert!(replacement.text().await.unwrap().contains("finished here"));
+}
+
+#[tokio::test]
+async fn handoff_chain_binds_verified_slot_and_never_upgrades_legacy_receipts() -> Result<()> {
+    let signer = TenantGrantSigner::new(SecretString::new("test-key"));
+    let tenant = TenantId::remote("rolling")?;
+    let mut body = native_request();
+    body["prompt"] = json!("handoff chain");
+    for legacy in [false, true] {
+        let mut sender = Fixture::new(600).await;
+        let mut middle = Fixture::on_volume(600, sender.root.clone()).await;
+        let mut last = Fixture::on_volume(600, sender.root.clone()).await;
+        sender.grant = signer.issue(&tenant, "openai#2", 600);
+        let first = sender.drain_during_round(&body).await;
+        let token = first["handoff"].as_str().unwrap();
+        let bytes = sender.store.read_scoped(SNAPSHOT)?;
+        let mut pending: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(pending["grant_provider"], "openai#2");
+        assert!(!String::from_utf8_lossy(&bytes).contains(sender.grant.expose()));
+        if legacy {
+            pending.as_object_mut().unwrap().remove("grant_provider");
+            sender
+                .store
+                .replace_scoped(SNAPSHOT, &serde_json::to_vec(&pending)?)?;
+        } else {
+            for wrong in ["openai", "openai#3", "anthropic"] {
+                middle.grant = signer.issue(&tenant, wrong, 600);
+                let response = middle.post(Some(token), &body).send().await?;
+                assert_eq!(response.status(), 409);
+                assert_eq!(sender.store.read_scoped(SNAPSHOT)?, bytes);
+                assert!(middle.issued.lock().unwrap().is_empty());
+            }
+        }
+
+        // The same verified scope can use a new client token. Force another
+        // yield and inspect both the new receipt and the actual proxy grants.
+        let before = now_unix_s();
+        middle.grant = signer.issue(&tenant, "openai#2", 700);
+        let stream = middle
+            .post(Some(token), &body)
+            .header(STREAM_TURN_HEADER, "1")
+            .send()
+            .await?
+            .error_for_status()?;
+        middle.drain().await;
+        middle.finish_round.notify_one();
+        let second = terminal_body(stream).await;
+        let token = second["handoff"].as_str().unwrap();
+        let pending: Pending = serde_json::from_slice(&sender.store.read_scoped(SNAPSHOT)?)?;
+        assert_eq!(
+            pending.grant_provider.as_deref(),
+            (!legacy).then_some("openai#2")
+        );
+        last.grant = signer.issue(&tenant, "openai#2", 800);
+        last.finish_round.notify_one();
+        let done = response_json(last.post(Some(token), &body)).await;
+        assert_eq!(done["response"], "resumed:true:true");
+        assert!(sender.store.read_optional(SNAPSHOT)?.is_none());
+        let ttl = if legacy {
+            FIXED_PROXY_GRANT_TTL_SECS
+        } else {
+            300
+        };
+        for leg in [&middle, &last] {
+            let issued = leg.issued.lock().unwrap();
+            assert_eq!(issued.len(), 1);
+            assert_eq!(issued[0].0, "openai#2");
+            assert!((before + ttl..=now_unix_s() + ttl).contains(&issued[0].1));
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]

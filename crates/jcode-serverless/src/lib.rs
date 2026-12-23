@@ -51,7 +51,9 @@ impl Drop for SecretString {
 
 mod isolation;
 mod tenant;
-pub use tenant::{CredentialTransport, RemoteId, TenantContext, TenantId, TenantStore};
+pub use tenant::{
+    CredentialTransport, ProxyGrant, RemoteId, TenantContext, TenantId, TenantStore, WorkerGrant,
+};
 
 #[cfg(test)]
 mod tests {

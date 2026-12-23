@@ -58,13 +58,13 @@ impl Fixture {
                     .context
                     .as_ref()
                     .is_some_and(|c| c.tool_scope.is_some());
+                let provider = ctx.grant_provider.as_ref().unwrap();
+                let no_replay = workspace.is_some() || scoped || &checkpoint.provider != provider;
+                assert_eq!(checkpoint.pending_dispatch.is_none(), no_replay);
+                assert_eq!(scan_inflight_checkpoints(&storage).is_empty(), no_replay);
                 assert_eq!(
-                    checkpoint.pending_dispatch.is_none(),
-                    workspace.is_some() || scoped
-                );
-                assert_eq!(
-                    scan_inflight_checkpoints(&storage).is_empty(),
-                    workspace.is_some() || scoped
+                    checkpoint.grant_provider.as_ref(),
+                    (!no_replay).then_some(provider)
                 );
                 Box::pin(async { Ok(Arc::new(()) as Arc<dyn Send + Sync>) })
             })),
@@ -120,6 +120,45 @@ impl Fixture {
         .await;
         assert!(!response.contains("canary") && !response.contains("private verifier"));
         response
+    }
+}
+
+#[tokio::test]
+async fn live_grants_keep_the_authenticated_slot_not_the_turn_provider() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut f = Fixture::start(|handlers| {
+        let inner = handlers.turn_executor.take().unwrap();
+        handlers.turn_executor = Some(Arc::new(move |ctx, session, request| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                panic!("missing proxy grant")
+            };
+            tx.send(grant.current().unwrap()).unwrap();
+            inner(ctx, session, request)
+        }));
+    })
+    .await;
+    for provider in ["openai", "openai#2", "anthropic"] {
+        let before = now_unix_s();
+        let response = f.post(TURN, provider, "", BODY).await;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        let (ctx, request) = f.executed.try_recv().unwrap();
+        assert_eq!(request.provider, "openai");
+        let token = rx.try_recv().unwrap();
+        let (tenant, scope, expiry) = f.signer.verify_with_expiry(token.expose()).unwrap();
+        assert_eq!((tenant.as_str(), scope.as_str()), ("alice", provider));
+        assert!((before + 300..=now_unix_s() + 300).contains(&expiry));
+        let checkpoint = ctx
+            .store()
+            .read_scoped("sessions/room.checkpoint.json")
+            .unwrap();
+        let checkpoint = String::from_utf8(checkpoint).unwrap();
+        assert!(!checkpoint.contains("grant_provider"));
+        assert!(!format!("{ctx:?}{response}{checkpoint}").contains(token.expose()));
+        let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+            unreachable!()
+        };
+        assert!(grant.current().is_err());
+        assert!(ctx.stage_worker_grant().is_err());
     }
 }
 

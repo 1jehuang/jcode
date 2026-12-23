@@ -90,12 +90,17 @@ pub struct TurnCheckpoint {
     /// its identity never authorizes recovery or continuation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) recent_attempt_ids: Vec<String>,
+    /// Verified provider/slot, not a bearer token. Older queues without this
+    /// proof remain readable but cannot authorize even a fixed proxy grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) grant_provider: Option<String>,
 }
 
 impl TurnCheckpoint {
     pub(super) fn can_dispatch(&self) -> bool {
         self.in_flight
             && self.provider != "worker"
+            && self.grant_provider.as_deref() == Some(self.provider.as_str())
             && self.context.as_ref().is_none_or(|c| {
                 c.inference_binding.is_none() && !c.worker_owns_loop && !c.worker_handles_tools
             })

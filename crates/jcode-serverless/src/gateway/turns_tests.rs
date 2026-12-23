@@ -7,13 +7,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod worker_rejection_tests;
 
 fn context(root: &std::path::Path) -> TenantContext {
-    TenantContext::remote(
+    let mut ctx = TenantContext::remote(
         TenantId::remote("test-tenant").unwrap(),
         root,
         "http://127.0.0.1:1",
         SecretString::new("test-grant"),
     )
-    .unwrap()
+    .unwrap();
+    ctx.grant_provider = Some("anthropic".into());
+    ctx
 }
 
 fn recovery_metrics(root: &std::path::Path) -> StdMutex<GatewayMetrics> {
@@ -111,6 +113,7 @@ fn checkpoint() -> TurnCheckpoint {
         in_flight: true,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
+        grant_provider: Some("anthropic".into()),
         continuity: None,
         updated_at_unix_s: 1,
         recent_attempt_ids: vec![],
@@ -410,9 +413,107 @@ fn old_prompt_only_requests_and_checkpoints_still_decode() {
     object.insert("in_flight".into(), legacy);
     object.remove("pending_dispatch");
     object.remove("pending_turn_id");
+    object.remove("grant_provider");
     let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
     assert!(checkpoint.context.is_none());
     assert!(!checkpoint.can_dispatch());
+}
+
+#[tokio::test]
+async fn boot_renewal_requires_the_current_queued_provider_proof() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let metrics = recovery_metrics(root.path());
+    let signer = TenantGrantSigner::new(SecretString::new("test-signer"));
+    let before = now_unix_s();
+    let ctx = TenantContext::hosted(
+        TenantId::remote("test-tenant")?,
+        root.path(),
+        "unused",
+        &signer,
+        "anthropic",
+        FIXED_PROXY_GRANT_TTL_SECS,
+    )?;
+    let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+        unreachable!()
+    };
+    let original = grant.current()?;
+    let (_, _, expiry) = signer.verify_with_expiry(original.expose())?;
+    assert!((before + 86_400..=now_unix_s() + 86_400).contains(&expiry));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let executor = TenantContext::with_turn_grants(
+        Arc::new(move |ctx, _, _| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                unreachable!()
+            };
+            tx.send((grant.clone(), grant.current().unwrap())).unwrap();
+            Box::pin(async {
+                Ok(TurnResult {
+                    usage: None,
+                    served_account: None,
+                    context: None,
+                    response: "answer".into(),
+                })
+            })
+        }),
+        signer.clone(),
+    );
+    let cp = checkpoint();
+    let path = "sessions/session.checkpoint.json";
+    let reject_admission: TurnAdmission = Arc::new(|_, _| panic!("unproven boot admission"));
+    for proof in [None, Some("anthropic#2"), Some("openai")] {
+        let mut held = cp.clone();
+        held.grant_provider = proof.map(str::to_owned);
+        store_checkpoint(&ctx, &held)?;
+        let bytes = ctx.store().read_scoped(path)?;
+        assert!(scan_inflight_checkpoints(root.path()).is_empty());
+        // Also try the old, valid inventory snapshot. The on-disk proof
+        // changed without changing the queue ID, so the lease must reject it.
+        for inventory in [held, cp.clone()] {
+            assert!(
+                resume_checkpoint(
+                    ctx.clone(),
+                    inventory,
+                    &executor,
+                    Some(&reject_admission),
+                    &metrics
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(ctx.store().read_scoped(path)?, bytes);
+        }
+    }
+    assert_eq!(metrics.lock().unwrap().total_turns, 0);
+    assert!(
+        ctx.store()
+            .read_optional("sessions/session.json")?
+            .is_none()
+    );
+    store_checkpoint(&ctx, &cp)?;
+    let mut stale = cp.clone();
+    stale.grant_provider = None;
+    assert!(
+        resume_checkpoint(ctx.clone(), stale, &executor, None, &metrics)
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    resume_checkpoint(ctx.clone(), cp.clone(), &executor, None, &metrics).await?;
+    let (ended, issued) = rx.try_recv()?;
+    assert!(ended.current().is_err());
+    let (tenant, scope, expiry) = signer.verify_with_expiry(issued.expose())?;
+    assert_eq!(
+        (tenant.as_str(), scope.as_str()),
+        ("test-tenant", "anthropic")
+    );
+    assert!((before + 300..=now_unix_s() + 300).contains(&expiry));
+    assert!(
+        resume_checkpoint(ctx.clone(), cp, &executor, None, &metrics)
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    Ok(())
 }
 
 #[tokio::test]
@@ -1125,10 +1226,22 @@ async fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let secret = serde_json::json!({"owner":"a"});
     let body = serde_json::to_vec(&request).unwrap();
     let token = lease_a
-        .publish("turn", &request, &body, secret.clone(), None)
+        .publish(
+            "turn",
+            &request,
+            &body,
+            a.grant_provider.as_deref(),
+            secret.clone(),
+            None,
+        )
         .await
         .unwrap();
-    let resume = Some((token.as_str(), body.as_slice(), None));
+    let resume = Some(handoff::Resume {
+        token: &token,
+        body: &body,
+        scope: None,
+        grant_provider: a.grant_provider.as_deref(),
+    });
     let path = "handoffs/shared.json";
     let bytes = a.store().read_scoped(path).unwrap();
     b.store().replace_scoped(path, &bytes).unwrap();
