@@ -835,8 +835,11 @@ pub(super) async fn handle_live_turn(
         context: req.context.clone(),
         prompt: req.prompt.clone(),
         provider: req.provider.clone(),
-        // Never recover a consumed continuation by replaying the original prompt.
-        in_flight: migration.resume.is_none(),
+        // A resumed native turn is still unfinished for observers while its
+        // exclusive lease is held. It can never boot-dispatch: the original
+        // prompt gets neither a queue identity nor a grant on a resume.
+        in_flight: migration.resume.is_none()
+            || (continuity::native_id(session_id) && continuity::uuid(token)),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
         grant_provider: ctx.grant_provider.clone(),
