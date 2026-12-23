@@ -34,7 +34,15 @@ from pathlib import Path
 # `#[path = "..."]` overrides resolution, so both are handled by the caller
 # below rather than by this pattern.
 MOD_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
-MOD_OPEN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+# Not line-anchored: `#[cfg(test)] mod tests {` and `impl F { } mod tests {`
+# are legal shapes, so the match may sit after an attribute or other code.
+MOD_OPEN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{"
+)
+# `mod tests` with the `{` on a following line.
+MOD_OPEN_DELAYED = re.compile(
+    r"(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)$"
+)
 PATH_ATTR = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
 
 
@@ -104,15 +112,22 @@ def char_literal_end(line: str, start: int) -> int:
 
 
 class BraceScanner:
-    """Counts `{` and `}` across a Rust file, ignoring literals and comments."""
+    """Counts `{` and `}` across a Rust file, ignoring literals and comments.
+
+    `feed` also leaves the line's non-literal, non-comment text in
+    `self.stripped`, so callers can match declarations without a second
+    state machine.
+    """
 
     def __init__(self) -> None:
         self.block_comment = 0
         self.in_string = False
         self.raw_hashes: int | None = None
+        self.stripped = ""
 
     def feed(self, line: str) -> int:
         delta = 0
+        kept: list[str] = []
         index = 0
         length = len(line)
         while index < length:
@@ -173,26 +188,55 @@ class BraceScanner:
                 end = char_literal_end(line, index)
                 index = end if end != -1 else index + 1
                 continue
+            kept.append(char)
             if char == "{":
                 delta += 1
             elif char == "}":
                 delta -= 1
             index += 1
+        self.stripped = "".join(kept)
         return delta
+
+
+def strip_literals_and_comments(lines: list[str]) -> list[str]:
+    """Copy of `lines` without string, char-literal, and comment content.
+
+    `MOD_DECL` then cannot see a `mod x;` that only exists inside a multi-line
+    block comment or string, and brace counting needs no separate pass.
+    """
+    scanner = BraceScanner()
+    stripped: list[str] = []
+    for line in lines:
+        scanner.feed(line)
+        stripped.append(scanner.stripped)
+    return stripped
 
 
 def inline_scopes(lines: list[str]) -> list[tuple[str, ...]]:
     """Enclosing inline module names for each line, outermost first."""
     scopes: list[tuple[str, ...]] = []
     stack: list[tuple[str, int]] = []
-    scanner = BraceScanner()
     depth = 0
-    for line in lines:
+    pending: str | None = None
+    for line in strip_literals_and_comments(lines):
         before = depth
-        depth += scanner.feed(line)
-        opened = MOD_OPEN.match(line)
-        if opened and depth > before:
-            stack.append((opened.group(1), before))
+        depth += line.count("{") - line.count("}")
+        for opened in MOD_OPEN.finditer(line):
+            # The scope runs until depth falls back to its value just before
+            # the mod's own `{`, so a same-line `impl F { } mod tests {`
+            # records depth 0 and `mod a { mod b {` nests correctly.
+            prefix = line.count("{", 0, opened.end()) - line.count("}", 0, opened.end())
+            stack.append((opened.group(1), before + prefix - 1))
+        bare = line.strip()
+        if pending is not None:
+            if bare.startswith("{"):
+                stack.append((pending, before))
+                pending = None
+            elif bare:
+                pending = None
+        delayed = MOD_OPEN_DELAYED.fullmatch(bare)
+        if delayed:
+            pending = delayed.group(1)
         while stack and depth <= stack[-1][1]:
             stack.pop()
         scopes.append(tuple(name for name, _ in stack))
@@ -222,19 +266,20 @@ def main() -> int:
             continue
 
         pending_path: str | None = None
+        stripped = strip_literals_and_comments(lines)
         scopes = inline_scopes(lines)
-        for line, enclosing in zip(lines, scopes):
+        for line, bare, enclosing in zip(lines, stripped, scopes):
             attr = PATH_ATTR.search(line)
             if attr:
                 pending_path = attr.group(1)
                 continue
 
-            decl = MOD_DECL.match(line)
+            decl = MOD_DECL.match(bare)
             if not decl:
                 # Any other non-blank, non-attribute line ends the attribute's
                 # scope, so a `#[path]` cannot leak onto an unrelated `mod`.
-                stripped = line.strip()
-                if stripped and not stripped.startswith(("#", "//", "/*", "*")):
+                other = line.strip()
+                if other and not other.startswith(("#", "//", "/*", "*")):
                     pending_path = None
                 continue
 
