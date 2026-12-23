@@ -1030,15 +1030,16 @@ impl Endpoint {
                     .run_once_capture_observed(&input, None, Some(&live))
                     .await
             };
+            // The grant enforces its deadline from staging, not from this
+            // task's first poll. A delayed task may already have timed out.
             let metered = worker_grant.meter(work);
             let (status, report) = tokio::select! {
                 biased;
-                _=token.cancelled()=>("stopped",String::new()),
-                _=tokio::time::sleep(jcode_serverless::WorkerGrant::TIMEOUT)=>("failed","worker timed out".into()),
-                result=std::panic::AssertUnwindSafe(metered).catch_unwind()=>match result {
-                    Ok(Ok(text))=>("completed",text),
-                    Ok(Err(e))=>("failed",e.to_string()),
-                    Err(_)=>("failed","worker panicked".into()),
+                _ = token.cancelled() => ("stopped", String::new()),
+                result = std::panic::AssertUnwindSafe(metered).catch_unwind() => match result {
+                    Ok(Ok(text)) => ("completed", text),
+                    Ok(Err(e)) => ("failed", e.to_string()),
+                    Err(_) => ("failed", "worker panicked".into()),
                 }
             };
             drop(_permit);

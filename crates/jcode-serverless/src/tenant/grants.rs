@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+use tokio::time::Instant;
 
 // Auth Proxy authenticates the headers before reading the body or awaiting
 // vault/refresh I/O. A grant only needs to reach that check, not span a turn.
@@ -94,13 +95,20 @@ tokio::task_local! { static WORKER_FORK: (Weak<Access>, Weak<Access>); }
 pub struct WorkerGrant {
     ctx: TenantContext,
     staged: Option<(Weak<Access>, SecretString)>,
+    deadline: Instant,
 }
 
 impl WorkerGrant {
     pub const TIMEOUT: Duration = Duration::from_secs(3600);
 
+    /// Setup and scheduling consume the same budget as execution. Never start
+    /// billing for an expired launch or poll work after a stalled reservation.
     pub async fn meter<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        crate::gateway::meter_worker(&self.ctx, async {
+        const TIMED_OUT: &str = "worker timed out";
+        let deadline = self.deadline;
+        anyhow::ensure!(Instant::now() < deadline, TIMED_OUT);
+        let metered = crate::gateway::meter_worker(&self.ctx, async {
+            anyhow::ensure!(Instant::now() < deadline, TIMED_OUT);
             let Some((parent, token)) = self.staged else {
                 return work.await;
             };
@@ -108,8 +116,12 @@ impl WorkerGrant {
             WORKER_FORK
                 .scope((parent, Arc::downgrade(&lease.0)), work)
                 .await
-        })
-        .await
+        });
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => anyhow::bail!(TIMED_OUT),
+            result = metered => result,
+        }
     }
 }
 
@@ -140,10 +152,11 @@ impl TenantContext {
 
     /// Stage before committing the launch, while the parent is still live.
     pub fn stage_worker_grant(&self) -> Result<WorkerGrant> {
+        let deadline = Instant::now() + WorkerGrant::TIMEOUT;
         let staged = if let CredentialTransport::AuthProxy { grant, .. } = &self.transport
             && let Source::Metered(access) = &grant.0
         {
-            // Cover the hard worker limit plus a small setup/dispatch margin.
+            // The proxy's wall-clock margin never extends the worker deadline.
             let token = grant.issue(WorkerGrant::TIMEOUT.as_secs() + 60)?;
             Some((access.clone(), token))
         } else {
@@ -152,6 +165,7 @@ impl TenantContext {
         Ok(WorkerGrant {
             ctx: self.clone(),
             staged,
+            deadline,
         })
     }
 }
@@ -162,6 +176,56 @@ mod tests {
     use crate::TenantId;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test(start_paused = true)]
+    async fn worker_deadline_includes_delay_before_the_first_poll() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        // Local execution shares the timeout but has no wall-clock usage ledger.
+        let ctx = TenantContext::local(root.path().to_owned());
+        let start = Instant::now();
+        let staged = ctx.stage_worker_grant()?;
+        tokio::time::advance(Duration::from_secs(3599)).await;
+        let mut started = false;
+        let error = staged
+            .meter(async {
+                started = true;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(started);
+        assert_eq!(error.to_string(), "worker timed out");
+        assert!((Duration::from_secs(3600)..Duration::from_secs(3601)).contains(&start.elapsed()));
+
+        // A real staged child that lost its whole budget must not even open
+        // a usage reservation, much less activate its fixed grant.
+        let mut ctx = TenantContext::remote(
+            TenantId::remote("late-worker")?,
+            root.path(),
+            "unused",
+            SecretString::new("bootstrap"),
+        )?;
+        let owner = Lease::fixed(SecretString::new("staged"));
+        let CredentialTransport::AuthProxy { grant, .. } = &mut ctx.transport else {
+            unreachable!()
+        };
+        *grant = owner.grant();
+        let staged = ctx.stage_worker_grant()?;
+        drop(owner);
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        let error = staged
+            .meter::<()>(async { panic!("expired worker started") })
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "worker timed out");
+        assert!(
+            ctx.store()
+                .read_optional("serverless-usage/usage.json")?
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn lookup_after_the_last_valid_second_does_not_reuse_the_expired_grant() -> Result<()> {

@@ -574,8 +574,10 @@ The 24-hour fixed grant lifetime is not a turn limit. During metered execution
 the gateway issues a five-minute grant for the same tenant and authenticated
 provider or slot before each routing, credential or refresh request. Stop or
 completion ends this access, including for provider forks. A separately metered
-swarm worker gets a fixed grant at launch for its one-hour run. This does not
-extend client grants or retry denials, refresh POSTs or inference.
+swarm worker gets one fixed grant. Its one-hour deadline starts when the gateway
+stages that grant, so setup and scheduling delays reduce the remaining runtime.
+A worker that misses the deadline never starts. This does not extend client
+grants or retry denials, refresh POSTs or inference.
 
 Boot recovery only dispatches an unclaimed queue entry if its verified grant
 scope exactly matches its requested provider, including any slot. The gateway
