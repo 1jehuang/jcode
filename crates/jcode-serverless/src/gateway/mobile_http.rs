@@ -173,7 +173,7 @@ async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Option<s
         .build()
         .ok()?
         .get(format!("http://{host}/v1/vault/{resource}"))
-        .header(GRANT_HEADER, grant.expose())
+        .header(GRANT_HEADER, grant.current().ok()?.expose())
         .send()
         .await
         .ok()?;

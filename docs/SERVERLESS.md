@@ -590,6 +590,21 @@ and numbered slots (`anthropic#2`, `anthropic#3`, etc.), not `openai`. A grant
 for `anthropic#2` covers only that slot. The proxy returns **403** for a
 provider mismatch and **404** for a missing slot within scope.
 
+The 24-hour fixed grant lifetime is not a turn limit. During metered execution
+the gateway issues a five-minute grant for the same tenant and authenticated
+provider or slot before each routing, credential or refresh request. Stop or
+completion ends this access, including for provider forks. A separately metered
+swarm worker gets one fixed grant. Its one-hour deadline starts when the gateway
+stages that grant, so setup and scheduling delays reduce the remaining runtime.
+A worker that misses the deadline never starts. This does not extend client
+grants or retry denials, refresh POSTs or inference.
+
+Boot recovery only dispatches an unclaimed queue entry if its verified grant
+scope exactly matches its requested provider, including any slot. The gateway
+checks that proof again under the session lease. A request alone cannot
+authorize even a fixed proxy grant. Legacy entries without proof stay readable
+and untouched, and mismatched submissions are never queued for replay.
+
 When `/model` changes providers, the native client uses a cached grant for the
 new provider or requests one through a read-only exchange without uploading
 logins. If an older client reuses the previous provider's grant, update the
@@ -674,8 +689,13 @@ end of a complete tool round, a draining gateway saves the typed session in its
 tenant directory and returns a one-use receipt instead of a partial answer.
 The client reconnects the same execution environment and posts the same turn
 ID, byte-identical request body and grant to `/v1/sessions/<id>/resume`. The
-gateway checks the receipt and original body digest under an exclusive
-per-session file lock. It runs the saved request, not a reinterpretation of
+gateway checks the receipt, original body digest and exact authenticated
+provider (including any `#slot`) under an exclusive per-session file lock.
+A different scope returns **409** without consuming the receipt, so the
+original scope can still resume. Receipts predating the scope check use a
+fixed proxy grant without renewal, even after another handoff.
+
+The gateway runs the saved request, not a reinterpretation of
 the client's options by the new generation. Legacy receipts can omit the
 feedback and rate-limit retry opt-ins. Those options stay off if the original
 gateway did not record them. The gateway restores the tool results without
@@ -701,15 +721,30 @@ exactly-once crash recovery.
 `X-Jcode-Turn-Result: v1` on a streaming response permits read-only recovery
 on transport failure, early EOF, or 60 seconds without a complete line (the
 gateway normally sends a heartbeat every 15 seconds). The client uses the
-original grant to GET `/v1/sessions/<session>/turns/<turn>/result`. While
+original tenant and provider to GET `/v1/sessions/<session>/turns/<turn>/result`.
+It may renew an expired grant without uploading credentials or changing routes. While
 offline it waits for connectivity without spending the online retry budget.
 It also rechecks the gateway every 20 seconds in case public probes are
 blocked. Stop interrupts the wait.
 
-A 202 carries cumulative live progress. If the original execution connection
-closed, the client can reconnect the same device for subsequent tools, but
-only with the original session, workspace generation, gateway and grant. It
-never redispatches a tool whose outcome is unknown.
+A 202 carries cumulative live progress by default. On a lost stream, a native
+relay can request `X-Jcode-Progress-From: <event-count>:<text-bytes>` on
+`/result`. Count only complete SSE frames for the current leg, using UTF-8
+byte offsets. Only a 202 with a single exact echo of this header contains
+the unread suffix. The worker map and other display state are still complete.
+Old owners and invalid or ambiguous offsets return the full snapshot without
+an echo. Never add that prefix twice or carry offsets across a handoff.
+
+When only the reverse worker disconnects, use `/progress` with
+`X-Jcode-Progress-From: probe` instead. This returns the sequence and, when
+work was observed, `committed: true`, without replaying accumulated events.
+The probe neither replaces the original streaming response nor suppresses a
+handoff. A legacy full snapshot is also valid evidence, not new UI events.
+
+If the original execution connection closed, the client can reconnect the
+same device for subsequent tools, but only with the original session,
+workspace generation, gateway and grant scope. It never redispatches a tool
+whose outcome is unknown.
 A 200 returns the latest committed answer and served account only
 when the session and turn IDs match. A missing or superseded result, an
 expired grant, or an unsupported gateway leaves the outcome unknown. This

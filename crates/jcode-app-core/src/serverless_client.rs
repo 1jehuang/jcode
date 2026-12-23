@@ -1428,6 +1428,7 @@ async fn read_turn_events(
     body: impl futures::io::AsyncRead + Unpin,
     progress: Option<&ProgressSender>,
     observed: &mut bool,
+    offset: &mut ProgressOffset,
     sync_vault: impl std::future::Future<Output = ()>,
     can_lookup: bool,
 ) -> Result<(reqwest::StatusCode, String)> {
@@ -1480,7 +1481,6 @@ async fn read_turn_events(
     let mut buffer = String::new();
     let mut pending = None;
     let mut sync_vault = Some(sync_vault);
-    let mut offset = ProgressOffset::default();
     loop {
         buffer.clear();
         // The gateway sends a heartbeat every 15s even during long tools.
@@ -1557,12 +1557,18 @@ async fn read_turn_events(
                 for item in events {
                     match serde_json::from_value(item) {
                         Ok(event) => frame.events.push(event),
-                        Err(_) => *observed = true,
+                        Err(_) => {
+                            offset.skip_event();
+                            *observed = true;
+                        }
                     }
                 }
                 *observed = *observed || frame.observed_work();
+                // Count only fully delimited frames, even for a caller that
+                // consumes the stream without a display subscriber.
+                let delta = offset.delta(frame, workers_changed);
                 if let Some(progress) = progress {
-                    let _ = progress.send(offset.delta(frame, workers_changed)).await;
+                    let _ = progress.send(delta).await;
                 }
                 // Only the live, fully delimited SSE frame can request sync.
                 // Receipts, polled progress, end events and tool text cannot.

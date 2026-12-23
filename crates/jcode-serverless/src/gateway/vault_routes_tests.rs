@@ -166,32 +166,46 @@ async fn pending_handoff_survives_old_owner_exit_then_transfers_without_a_gap() 
     let req: TurnRequest = serde_json::from_slice(body)?;
     let lease = handoff::Lease::acquire(&old, "session")?.unwrap();
     let token = lease
-        .publish("turn", &req, body, json!({"completed":1}), None)
+        .publish(
+            "turn",
+            &req,
+            body,
+            Some("openai#2"),
+            json!({"completed":1}),
+            None,
+        )
         .await?;
     drop(lease);
     drop(old);
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
     let next = context(dir.path(), "alice");
     let lease = handoff::Lease::acquire(&next, "session")?.unwrap();
-    assert!(
-        lease
-            .admit("turn", Some(("wrong", body, None)))
-            .await
-            .is_err()
-    );
-    assert!(begin_import(writer.store(), &replacement).await?.is_none());
-    assert!(
-        lease
-            .admit("turn", Some((&token, body, None)))
-            .await?
-            .is_some()
-    );
-    assert!(
-        lease
-            .admit("turn", Some((&token, body, None)))
-            .await
-            .is_err()
-    );
+    let resume = handoff::Resume {
+        token: &token,
+        body,
+        scope: None,
+        grant_provider: Some("openai#2"),
+    };
+    for invalid in [
+        handoff::Resume {
+            token: "wrong",
+            ..resume
+        },
+        handoff::Resume {
+            grant_provider: Some("openai"),
+            ..resume
+        },
+        handoff::Resume {
+            grant_provider: None,
+            ..resume
+        },
+    ] {
+        assert!(lease.admit("turn", Some(invalid)).await.is_err());
+        assert!(next.store().read_optional(bridge_path(&token))?.is_some());
+        assert!(begin_import(writer.store(), &replacement).await?.is_none());
+    }
+    assert!(lease.admit("turn", Some(resume)).await?.is_some());
+    assert!(lease.admit("turn", Some(resume)).await.is_err());
     assert!(next.store().read_optional(bridge_path(&token))?.is_none());
     drop(lease);
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
