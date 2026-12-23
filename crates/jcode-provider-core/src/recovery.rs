@@ -4,6 +4,13 @@ pub use jcode_tool_types::recovery::{
     TurnStop, error_envelope_stop, turn_stop, turn_stop_lowercase,
 };
 
+/// Exact, sanitized gateway reason for a provider rejecting the login when
+/// the vault could not renew it. Not a retry or replay permission.
+pub const HOSTED_LOGIN_REJECTED: &str = concat!(
+    "The provider rejected this login and Jcode could not refresh it. ",
+    "Sign in again with /login, or choose another account with /model."
+);
+
 /// Inspect an error envelope before a transport drops fields or formats a
 /// status. JSON allows any character in the marker to be Unicode-escaped.
 /// Do not use this on successful responses, tool arguments or text deltas.
