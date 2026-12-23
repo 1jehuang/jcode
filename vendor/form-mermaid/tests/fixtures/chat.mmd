@@ -1,0 +1,18 @@
+flowchart TD
+    A[You ask Jcode a question] --> B[AI generates a response]
+    B --> C{Contains Mermaid?}
+    C -->|No| D[Render Markdown]
+    C -->|Yes| E[Form diagram engine]
+    E --> F[Parse graph]
+    F --> G[Calculate layout]
+    G --> H[Render native diagram]
+    H --> I{Interact}
+    I -->|Tap| J[Highlight connections]
+    I -->|Pinch| K[Zoom and pan]
+    I -->|Hold| L[Copy label]
+    J --> M[Explore the diagram]
+    K --> M
+    L --> M
+    D --> N[Continue chatting]
+    M --> N
+    N --> A

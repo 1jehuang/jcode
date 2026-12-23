@@ -103,6 +103,7 @@ members = [
     "crates/jcode-telemetry-core",
     "crates/jcode-tui-workspace",
     "crates/jcode-render-core",
+    "vendor/form-mermaid",
     "vendor/ratatui-jcode/ratatui-core",
     "vendor/ratatui-jcode/ratatui-widgets",
 ]
