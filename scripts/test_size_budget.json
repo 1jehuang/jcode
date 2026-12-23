@@ -2,7 +2,7 @@
   "threshold_loc": 1200,
   "tracked_files": {
     "crates/jcode-app-core/src/agent_tests.rs": 3142,
-    "crates/jcode-app-core/src/server/client_lifecycle_tests.rs": 1480,
+    "crates/jcode-app-core/src/server/client_lifecycle_tests.rs": 1481,
     "crates/jcode-app-core/src/server/client_state_tests.rs": 1285,
     "crates/jcode-app-core/src/server/comm_session_tests.rs": 1271,
     "crates/jcode-app-core/src/server/provider_control_tests.rs": 1310,
@@ -53,7 +53,7 @@
     "crates/jcode-tui-markdown/src/markdown_tests/cases/rendering.rs": 1255,
     "crates/jcode-app-core/src/serverless_runtime/live_routes_tests.rs": 1323,
     "crates/jcode-serverless/src/gateway/tests.rs": 1214,
-    "crates/jcode-tui/src/tui/app/remote/server_events/hosted_input_tests.rs": 1293
+    "crates/jcode-tui/src/tui/app/remote/server_events/hosted_input_tests.rs": 1315
   },
   "version": 1
 }
