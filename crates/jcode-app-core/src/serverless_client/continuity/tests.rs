@@ -1,5 +1,5 @@
-//! An isolated desktop home and an HTTP peer that will answer exact authenticated
-//! GETs only. No inference, execution worker, redirect, or production account.
+//! An isolated desktop home and loopback peer. Receipt tests answer only exact
+//! authenticated GETs. No production endpoint, worker, account or inference.
 use super::*;
 use crate::auth::test_sandbox::AuthTestSandbox;
 use crate::message::{ContentBlock, Message, Role, ToolCall};
@@ -72,7 +72,7 @@ impl Fixture {
     }
 
     pub(crate) async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
-        let (mut reader, headers) = self.request().await?;
+        let (reader, headers) = self.request().await?;
         assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}{suffix} HTTP/1.1\r\n")));
         assert!(
             headers
@@ -83,6 +83,14 @@ impl Fixture {
                 )))
         );
         assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        Self::reply(reader, status, bytes).await
+    }
+
+    pub(crate) async fn reply(
+        mut reader: BufReader<tokio::net::TcpStream>,
+        status: &str,
+        bytes: &str,
+    ) -> Result<()> {
         let response = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bytes}",
             bytes.len()
@@ -558,6 +566,15 @@ async fn missing_result_needs_the_original_scope_and_unchanged_submission() -> R
     let code = unknown_turn_code(SID).expect("verified terminal result");
     assert!(admit(&session, "serverless").is_err());
     let mut recovery = f.open(&session)?;
+    // The stream already recorded a warning. A later receipt check must let
+    // an attached desktop redisplay it without changing the challenge.
+    let check = f.check(&recovery, exact.clone()).await?;
+    assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Unknown));
+    assert!(verified_history_refresh(
+        SID,
+        recovery.refresh_witness().unwrap()
+    ));
+    assert_eq!(unknown_turn_code(SID).as_ref(), Some(&code));
     let check = f.check(&recovery, exact).await?;
     recovery.acknowledge(&session, check, &code)?;
     drop(recovery);

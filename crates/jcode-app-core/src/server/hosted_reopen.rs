@@ -7,7 +7,10 @@ use crate::serverless_client::continuity::{
     notice::{CHECKING, IDLE, VERIFY, describe},
 };
 
-fn idle_recovery(agent: &Arc<Mutex<Agent>>, session: &str) -> Option<Recovery> {
+pub(in crate::server) fn idle_recovery(
+    agent: &Arc<Mutex<Agent>>,
+    session: &str,
+) -> Option<Recovery> {
     let owner = agent.try_lock().ok()?;
     if owner.session_id() != session {
         return None;
@@ -95,6 +98,21 @@ fn notice(message: &'static str, channel: Option<String>) -> ServerEvent {
         },
         message: message.into(),
     }
+}
+
+// Only ask connected viewers to reload their own history. Never send a
+// snapshot or a local acknowledgement code over a notification channel.
+pub(in crate::server) fn recovery_notice(
+    session: &str,
+    recovery: &Recovery,
+    outcome: &Outcome,
+) -> ServerEvent {
+    let channel = (outcome.changed || outcome.warning == Some(Warning::Unknown))
+        .then(|| recovery.refresh_witness())
+        .flatten()
+        .map(|token| format!("hosted-history/{session}/{token}"))
+        .unwrap_or_else(|| format!("hosted-status/{session}"));
+    notice(describe(outcome).unwrap_or(IDLE), Some(channel))
 }
 
 impl Reopen {
@@ -240,15 +258,8 @@ impl Reopen {
                     ..Default::default()
                 });
                 if outcome.changed || !outcome.active {
-                    // Only ask connected viewers to reload their own history.
-                    // Never send a late snapshot on a now-unrelated socket.
-                    let channel = (outcome.changed || outcome.warning == Some(Warning::Unknown))
-                        .then(|| recovery.refresh_witness())
-                        .flatten()
-                        .map(|token| format!("hosted-history/{session}/{token}"));
-                    let text = describe(&outcome).unwrap_or(IDLE);
-                    let channel = channel.or_else(|| Some(format!("hosted-status/{session}")));
-                    fanout_live_client_event(&members, &session, notice(text, channel)).await;
+                    let event = recovery_notice(&session, &recovery, &outcome);
+                    fanout_live_client_event(&members, &session, event).await;
                 }
                 if !outcome.active {
                     return;
