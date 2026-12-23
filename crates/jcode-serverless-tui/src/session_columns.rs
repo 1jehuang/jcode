@@ -1,4 +1,4 @@
-//! One row per session, with the accounting columns kept visible on small terminals.
+//! One row per session, keeping errors and accounting visible on small terminals.
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
@@ -140,84 +140,70 @@ const ORDER: [usize; 21] = [
 
 impl Columns {
     fn new(width: usize) -> Self {
-        // Keep versions, plan, and prompt on one row at normal terminal sizes.
-        let (status, email, versions, plan, dir) = match width {
-            148.. => (16, 25, 16, 10, 10),
-            110.. => (10, 25, 15, 10, 0),
-            86.. => (14, 10, 19, 10, 0),
-            72.. => (13, 0, 19, 10, 0),
-            _ => (12, 0, 0, 0, 0),
-        };
-        let os = if width >= 72 { 5 } else { 0 };
-        let (hours, sub) = if width >= 180 { (16, 14) } else { (0, 0) };
-        let exec = if width >= 150 { 16 } else { 0 };
-        let hardware = if width >= 210 { 13 } else { 0 };
-        let tokens = if width >= 110 { 11 } else { 13 };
-        let runtime = if width >= 200 { 10 } else { 0 };
-        let resources = if width >= 150 { 16 } else { 0 };
-        let fixed = [
-            status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
-        ];
-        // The build column only appears when the error preview can spare it.
-        let spare = width
-            .saturating_sub(fixed.iter().sum::<usize>() + fixed.iter().filter(|&&w| w > 0).count())
-            / 3;
-        let build = if width >= 200 && spare.min(46) >= runtime + 1 + 12 + 11 {
-            11
+        // Reserve LAST ERROR first even though it's painted last.
+        // In the compact email layout, shift three cells from the status and
+        // cost labels to the error message, keeping their combined width fixed.
+        let (status, estimate, error) = if (78..120).contains(&width) {
+            (10, 7, 15)
         } else {
-            0
+            (11, 9, 12)
         };
-        let fixed = [
-            status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
-            build,
-        ];
-        let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
-        let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
-        // Make room for an error preview without crowding out accounting on small terminals.
-        // Main-branch and auto-update flags sit next to the client version.
-        let (main, auto) = if width >= 148 { (4, 4) } else { (0, 0) };
-        // Runtime, build, and flag columns borrow from the error preview, not the prompt.
-        let borrowed = [runtime, build, main, auto, resources]
-            .iter()
-            .map(|&w| w + usize::from(w > 0))
-            .sum::<usize>();
-        let free = free + borrowed;
-        let error = if width >= 110 {
-            (free / 3).clamp(11, 46).saturating_sub(borrowed).max(11)
-        } else {
-            0
-        };
-        let free = free - borrowed;
-        let free = free.saturating_sub(error + usize::from(error > 0));
-        let route = if width >= 110 && free >= 23 {
-            (free * 2 / 3).max(14)
-        } else {
-            free.div_ceil(2)
+        let mut cells = [0; 21];
+        cells[0] = width.min(status);
+        cells[14] = width.saturating_sub(cells[0] + 1).min(error);
+        let mut spare = width.saturating_sub(cells[0] + 1 + cells[14]);
+
+        // Grow in priority order, independent of display order. A new column
+        // costs one separator. Widening an existing column costs only the delta.
+        for (column, target) in [
+            (3, 11),       // tokens
+            (4, estimate), // API estimate
+            (6, 9),        // prompt
+            (5, 10),       // model and provider
+            (1, 10),       // email
+            (2, 15),       // runtime/client
+            (7, 4),        // plan
+            (1, 25),       // full email and age
+            (7, 10),       // plan title
+            (8, 5),        // OS
+            (5, 17),       // full route headings
+            (19, 16),      // CPU, memory and disk
+            (9, 10),       // directory
+            (0, 16),       // detailed status
+            (10, 16),      // hours
+            (14, 20),      // more error context before secondary diagnostics
+            (6, 18),       // longer prompt
+            (11, 12),      // subscription
+            (17, 4),       // main
+            (18, 4),       // auto-update
+            (15, 10),      // runtime kind
+            (12, 16),      // executor
+            (13, 11),      // EC2 estimate
+            (16, 11),      // build
+        ] {
+            let cost = target - cells[column] + usize::from(cells[column] == 0);
+            if cost > spare {
+                break;
+            }
+            cells[column] = target;
+            spare -= cost;
         }
-        .min(44);
-        Self([
-            status,
-            email,
-            versions,
-            tokens,
-            9,
-            route,
-            free - route,
-            plan,
-            os,
-            dir,
-            hours,
-            sub,
-            exec,
-            hardware,
-            error,
-            runtime,
-            build,
-            main,
-            auto,
-            resources,
-            0,
-        ])
+
+        // Share spare space among visible previews. Let the prompt take all
+        // remaining space once the route and error previews reach their caps.
+        if cells[5] != 0 {
+            let route = (spare / 3).min(44 - cells[5]);
+            cells[5] += route;
+            spare -= route;
+        }
+        if cells[6] == 0 {
+            cells[14] += spare;
+        } else {
+            let extra_error = spare.div_ceil(2).min(46 - cells[14]);
+            cells[14] += extra_error;
+            cells[6] += spare - extra_error;
+        }
+        Self(cells)
     }
 
     fn environments(width: usize) -> Self {
@@ -824,7 +810,7 @@ impl<'a> Table<'a> {
                     .usage
                     .and_then(|i| snap.session_usage[i].last_error.as_ref())
                     .map(|e| {
-                        let age = error_age(now, e.at_unix_s);
+                        let age = short_age(now, e.at_unix_s);
                         Line::from(s(
                             clip_str(&format!("Last error ({age} ago): {}", e.message), width),
                             BAD,
@@ -854,18 +840,29 @@ impl<'a> Table<'a> {
 
     fn heading(&self) -> Line<'static> {
         let (columns, width) = (&self.columns, self.width);
+        let label = |index: usize, full: &'static str, short: &'static str| {
+            if columns.0[index] >= full.width() {
+                full
+            } else {
+                short
+            }
+        };
         columns.row(
             "AGE",
             [
-                "SESSION STATUS",
-                "TENANT EMAIL",
+                label(0, "SESSION STATUS", "STATUS"),
+                label(1, "TENANT EMAIL", "EMAIL"),
                 "RUNTIME/CLIENT",
                 "TOKENS",
-                "API EST $",
-                "MODEL\u{1f}PROVIDER",
-                "LAST PROMPT",
-                "PLAN TITLE",
-                if columns.0[8] < 7 { "OS" } else { "LOCAL OS" },
+                label(4, "API EST $", "API EST"),
+                if columns.0[5] < 17 {
+                    "MODEL\u{1f}PROV"
+                } else {
+                    "MODEL\u{1f}PROVIDER"
+                },
+                label(6, "LAST PROMPT", "PROMPT"),
+                label(7, "PLAN TITLE", "PLAN"),
+                label(8, "LOCAL OS", "OS"),
                 "DIR / REPO",
                 "HOURS LEFT/TOTAL",
                 "SUBSCRIPTION",
@@ -909,7 +906,7 @@ impl<'a> Table<'a> {
         let (snap, columns, now, width) = (self.snap, &self.columns, self.now, self.width);
         let row = &snap.rows[key.index];
         let (tenant, session) = (row.tenant.as_str(), row.session.as_str());
-        let (label, color) = row.status(snap, now, width);
+        let (label, color) = row.status(snap, now, columns.0[0]);
         // Gateway-proven onboarding session (tenant had never completed a turn).
         // Marked on the email so the status column keeps its full width.
         let email = if row.background && columns.0[0] == 0 {
@@ -990,7 +987,14 @@ impl<'a> Table<'a> {
         let error_cell = usage
             .filter(|_| columns.0[14] > 0)
             .and_then(|u| u.last_error.as_ref())
-            .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
+            .map(|e| {
+                let age = short_age(now, e.at_unix_s);
+                if width < 110 {
+                    format!("{age} {}", e.message)
+                } else {
+                    format!("{age} ago {}", e.message)
+                }
+            });
         let feedback = if self.page == SessionPage::Accounts {
             accounts::feedback(snap, tenant)
         } else {
@@ -1115,7 +1119,7 @@ fn resource_color(value: &str) -> ratatui::style::Color {
     }
 }
 
-fn error_age(now: u64, at: u64) -> String {
+pub(super) fn short_age(now: u64, at: u64) -> String {
     let seconds = now.saturating_sub(at);
     match seconds {
         0..60 => format!("{seconds}s"),

@@ -384,6 +384,69 @@ fn closed_sessions_turn_red_when_never_answered_or_failed() {
 }
 
 #[test]
+fn sessions_reserve_last_error_even_when_unselected_and_other_columns_appear() {
+    use unicode_width::UnicodeWidthStr;
+    let mut snap = demo_snapshot();
+    snap.session_usage[0].last_error.as_mut().unwrap().at_unix_s = 100;
+    snap.closed_sessions[0].closed_at_unix_s = Some(100);
+    for worker in &mut snap.active_workers {
+        worker.idle_since_unix_s = Some(100);
+    }
+    let snap = Snapshot::prepare(snap);
+    let page = session_columns::SessionPage::Activity;
+    // Use the inner table width. A 102-column terminal has two border cells.
+    for width in 56..=360 {
+        let (rows, _) =
+            session_columns::render_session_rows(&snap, width, 5, page.view(1, false, 225), None);
+        let header = rows[0].to_string();
+        assert!(!header.contains('…'), "{width}: {header}");
+        let (heading_prefix, _) = header
+            .split_once("LAST ERROR")
+            .unwrap_or_else(|| panic!("{width}: {header}"));
+        let row = rows
+            .iter()
+            .find(|row| row.to_string().contains("12K↑"))
+            .unwrap();
+        let text = row.to_string();
+        assert_eq!(rows[0].width(), width, "{width}: {header}");
+        assert_eq!(row.width(), width, "{width}: {text}");
+        // Account for the spinner and ellipses in the row in terminal cells.
+        let prefix = text
+            .split_once("2m")
+            .unwrap_or_else(|| panic!("{width}: {text}"))
+            .0;
+        assert_eq!(prefix.width(), heading_prefix.width(), "{width}: {text}");
+        assert!(
+            row.spans
+                .iter()
+                .any(|s| s.style.fg == Some(BAD) && s.content.contains("409")),
+            "{width}: {text}"
+        );
+        assert!(
+            text.contains("$0.083") && text.contains("3> Run"),
+            "{width}: {text}"
+        );
+        assert!(
+            rows[2].to_string().trim_end().ends_with('-'),
+            "{width}: {}",
+            rows[2]
+        );
+        if width == 100 {
+            assert!(
+                header.starts_with("STATUS ") && header.contains("EMAIL"),
+                "{header}"
+            );
+            assert!(
+                text.contains("409: select") && text.contains("1.2.1/1.5.0-dev"),
+                "{text}"
+            );
+            assert!(rows[2].to_string().starts_with("● Idle 2m"));
+            assert!(rows.iter().any(|r| r.to_string().starts_with("Closed 2m")));
+        }
+    }
+}
+
+#[test]
 fn last_error_shows_age_and_selected_detail_even_on_narrow_terminals() {
     let mut snap = demo_snapshot();
     snap.session_usage[0].last_error.as_mut().unwrap().at_unix_s = 100;
@@ -466,6 +529,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(134));
     assert!(wide.contains("AWS Host"));
     let expanded = dump(&view, &state, 320, 34).unwrap();
+    assert!(expanded.contains("LAST PROMPT") && expanded.contains("LAST ERROR"));
     let worker = expanded.lines().find(|line| line.contains("12K↑")).unwrap();
     assert!(worker.contains("serverless"), "{worker}");
     let wider = dump(&view, &state, 170, 34).unwrap();
@@ -482,7 +546,8 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "12K↑ 840↓",
         "$0.083",
         "sonnet",
-        "LAST PRO",
+        "PROMPT",
+        "LAST ERROR",
         "RUNTIME/CLIENT",
         "1.2.1/1.5.0-dev",
         "PLAN TITLE",
@@ -507,7 +572,8 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "API EST $",
         "12K↑ 840↓",
         "$0.083",
-        "LAST PRO",
+        "PROMPT",
+        "LAST ERROR",
         "3> Run",
     ] {
         assert!(narrow.contains(value), "{narrow}");
