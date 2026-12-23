@@ -804,6 +804,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     let cp = TurnCheckpoint {
+        grant_provider: Some("anthropic".into()),
         context: None,
         tenant_id: tenant.as_key().to_string(),
         session_id: "s-interrupted".to_string(),
@@ -822,6 +823,17 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
             &serde_json::to_vec(&cp).unwrap(),
         )
         .unwrap();
+
+    // This older entry sorts first. A request provider alone must not
+    // bootstrap credentials, consume the queue identity, or hide its prompt.
+    let legacy_path = "sessions/a-unproven.checkpoint.json";
+    let legacy = serde_json::to_vec(&TurnCheckpoint {
+        session_id: "a-unproven".into(),
+        grant_provider: None,
+        ..cp.clone()
+    })
+    .unwrap();
+    ctx.store().write_scoped(legacy_path, &legacy).unwrap();
 
     // 2. Boot the new gateway generation; it should detect & resume the checkpoint automatically.
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
@@ -885,6 +897,17 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     assert!(!cleared.in_flight);
+    assert!(cleared.grant_provider.is_none());
+    assert_eq!(ctx.store().read_scoped(legacy_path).unwrap(), legacy);
+    let held: TurnCheckpoint = serde_json::from_slice(&legacy).unwrap();
+    assert_eq!(held.prompt, cp.prompt);
+    assert!(held.in_flight && !held.can_dispatch());
+    assert!(
+        ctx.store()
+            .read_optional("sessions/a-unproven.json")
+            .unwrap()
+            .is_none()
+    );
 
     // 3. Event-driven POST /v1/admin/reload rejects unauth (401) and accepts valid admin token (202).
     let unauth = http_call(

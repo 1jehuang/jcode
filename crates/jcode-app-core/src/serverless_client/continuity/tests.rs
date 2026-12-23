@@ -511,7 +511,12 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
         tokio::try_join!(serve, recovery.confirm_pending(None, Some(stopped())))
     })
     .await??;
-    assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Failed));
+    assert!(
+        recovery
+            .apply(&mut session, check.context("expected failure")?)?
+            .warning
+            == Some(Warning::Failed)
+    );
     drop(recovery);
     assert_eq!(session.messages.len(), 3);
     assert!(admit(&session, "serverless")?.is_some());
@@ -723,6 +728,151 @@ pub(crate) fn add_tool_round(session: &mut Session, id: &str) {
             is_error: None,
         }],
     );
+}
+
+fn interrupted_with_interleaves(f: &Fixture) -> Result<Session> {
+    let mut s = Session::create_with_id(SID.to_owned(), None, None);
+    s.provider_key = Some("serverless".into());
+    let permit = admit(&s, "serverless")?;
+    let prompt = s.add_message(Role::User, Message::user("original").content);
+    s.model_usage_turn_id = Some(format!("{SID}:{prompt}"));
+    s.save()?;
+    let tracking = Tracking::new(&s, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), FIRST)?;
+    add_tool_round(&mut s, "before");
+    s.add_message(Role::User, Message::user("private caption").content);
+    tracking.record_interleave(&s, Some("user"));
+    s.save()?;
+    s.add_message_with_display_role(
+        Role::User,
+        Message::user("machine notice").content,
+        Some(crate::session::StoredDisplayRole::System),
+    );
+    add_tool_round(&mut s, "between");
+    s.add_message_with_display_role(
+        Role::User,
+        vec![ContentBlock::attachment(
+            "image/webp".into(),
+            "private photo".into(),
+        )],
+        Some(crate::session::StoredDisplayRole::JarvisUser),
+    );
+    tracking.record_interleave(&s, Some("jarvis_user"));
+    s.save()?;
+    assert!(input.pending(FIRST));
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    let proof = std::fs::read_to_string(path(SID)?.with_extension("interleaves.json"))?;
+    for secret in ["private", SID, GRANT, &f.url] {
+        assert!(!proof.contains(secret));
+    }
+    Session::load(SID)
+}
+
+#[tokio::test]
+async fn confirmed_human_interleaves_survive_poll_crash_and_phone_suffix_once() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut s = interrupted_with_interleaves(&f)?;
+    let before = serde_json::to_value(&s.messages)?;
+    let mut r = f.open(&s)?;
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    let poll = f.check(&r, active).await?;
+    assert!(r.apply(&mut s, poll)?.active);
+    let pending = std::fs::read(path(SID)?)?;
+    let body = snapshot("ready", &[(FIRST, false), (SECOND, true)]);
+    let answer = f.check(&r, body.clone()).await?;
+    assert!(r.apply(&mut s, answer)?.changed);
+    drop(r);
+    assert_eq!(serde_json::to_value(&s.messages[..8])?, before);
+    assert_eq!(s.messages[8].id, reply_id(FIRST));
+    assert_eq!(s.messages[10].id, reply_id(SECOND));
+    std::fs::write(path(SID)?, pending)?;
+    let mut restored = Session::load(SID)?;
+    let mut r = f.open(&restored)?;
+    let check = f.check(&r, body).await?;
+    assert!(!r.apply(&mut restored, check)?.changed);
+    drop(r);
+    assert_eq!(restored.messages.len(), 11);
+    assert!(admit(&restored, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interleaves_never_cover_drafts_changed_receipts_or_unknown_effects() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut s = interrupted_with_interleaves(&f)?;
+    let mut r = f.open(&s)?;
+    let refused = blocked("failed", Some(FIRST));
+    let before = std::fs::read(path(SID)?)?;
+    for case in 0..7 {
+        let mut edited = Session::load(SID)?;
+        match case {
+            0 => edited.messages[3].content = Message::user("change").content.into(),
+            1 => edited.messages[7].display_role = None,
+            2 => edited.messages[7].content = Message::user("other media").content.into(),
+            3 => edited.messages.swap(3, 4),
+            4 => edited.messages[6].content = edited.messages[2].content.clone(),
+            5 => {
+                edited.messages.pop();
+            }
+            _ => {
+                edited.add_message(Role::User, Message::user("private caption").content);
+            }
+        }
+        for response in [refused.clone(), snapshot("ready", &[(FIRST, false)])] {
+            let check = f.check(&r, response).await?;
+            assert!(r.apply(&mut edited, check).is_err(), "case {case}");
+            assert_eq!(std::fs::read(path(SID)?)?, before);
+        }
+    }
+    let file = path(SID)?.with_extension("interleaves.json");
+    let proof = std::fs::read(&file)?;
+    let check = f.check(&r, refused.clone()).await?;
+    std::fs::remove_file(&file)?;
+    assert!(r.apply(&mut s, check).is_err());
+    drop(r);
+    // Same model-usage anchor, unmodified text, surrounding complete tools
+    // and an older .bak are insufficient without the original proofs.
+    let mut r = f.open(&s)?;
+    let check = f.check(&r, refused).await?;
+    assert!(r.apply(&mut s, check).is_err());
+    drop(r);
+    std::fs::write(&file, proof)?;
+    let mut r = f.open(&s)?;
+    let check = f.check(&r, blocked("unknown_outcome", Some(FIRST))).await?;
+    assert!(r.apply(&mut s, check)?.warning == Some(Warning::Unknown));
+    drop(r);
+    assert!(unknown_turn_code(SID).is_some());
+    assert!(admit(&s, "serverless").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unlabelled_interleave_or_replaced_submission_cannot_witness_a_prompt() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut s = Session::create_with_id(SID.to_owned(), None, None);
+    s.provider_key = Some("serverless".into());
+    let permit = admit(&s, "serverless")?;
+    s.add_message(Role::User, Message::user("first").content);
+    s.save()?;
+    let tracking = Tracking::new(&s, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), FIRST)?;
+    add_tool_round(&mut s, "first");
+    s.add_message(Role::User, Message::user("possible draft").content);
+    tracking.record_interleave(&s, None);
+    tracking.record_interleave(&s, Some("unknown"));
+    input.before.submitting(&input.message, SECOND)?.save(SID)?;
+    tracking.record_interleave(&s, Some("user"));
+    assert!(!path(SID)?.with_extension("interleaves.json").exists());
+    add_tool_round(&mut s, "second");
+    s.save()?;
+    drop((tracking, permit));
+    let mut r = f.open(&s)?;
+    let check = f.check(&r, blocked("failed", Some(SECOND))).await?;
+    assert!(r.apply(&mut s, check).is_err());
+    Ok(())
 }
 
 #[tokio::test]

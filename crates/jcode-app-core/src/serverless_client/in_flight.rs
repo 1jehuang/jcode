@@ -5,9 +5,32 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
+use std::sync::Arc;
 use uuid::Uuid;
 
-pub(super) struct Guard(File);
+// The agent and HTTP driver have different cancellation paths. Keep one OS
+// reservation until BOTH finish, then unlock explicitly. Close alone waits
+// for incidental references to the file description (e.g. fork before exec)
+// and can make our very next receipt read collide with our own admission.
+#[derive(Clone)]
+pub(super) struct Guard(Arc<Reservation>);
+
+struct Reservation {
+    file: File,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Err(error) = self.file.unlock() {
+            crate::logging::warn(&format!("Releasing hosted turn reservation: {error}"));
+        }
+    }
+}
+
+/// A failed local reservation precedes submission. It does not identify a
+/// window: the same daemon can be observing the original turn on reattach.
+/// Keep the legacy stop prefix so older clients also hold this input.
+pub const HOSTED_BUSY: &str = "hosted turn outcome unknown: The original serverless turn is still running or being checked. This message was not sent.";
 
 /// The local client no longer has the gateway environment. Carry only the
 /// opaque lock identity, never a URL, grant or writable file path.
@@ -27,7 +50,7 @@ impl HostedTurnKey {
         )
     }
 
-    fn acquire(&self) -> Result<Guard, TryLockError> {
+    fn path(&self) -> Result<std::path::PathBuf, TryLockError> {
         let directory = crate::storage::runtime_dir().join("jcode-hosted-turns");
         std::fs::create_dir_all(&directory).map_err(TryLockError::Error)?;
         let name = self
@@ -35,22 +58,24 @@ impl HostedTurnKey {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        Guard::acquire(&directory.join(name))
+        Ok(directory.join(name))
     }
 
     /// Exclude competing windows without recording or taking over a turn.
     /// Unlike hosted submission, local continuation has no gateway arbiter.
     pub fn reserve_local_resume(&self) -> Result<File, TryLockError> {
-        self.acquire().map(|guard| guard.0)
+        // The F2 handoff intentionally passes its file to a new process.
+        Guard::lock_file(&self.path()?)
     }
 }
 
 pub(super) fn enter(gateway: &str, session: &str) -> anyhow::Result<Option<Guard>> {
-    match HostedTurnKey::new(gateway, session).acquire() {
+    match HostedTurnKey::new(gateway, session)
+        .path()
+        .and_then(|p| Guard::acquire(&p))
+    {
         Ok(guard) => Ok(Some(guard)),
-        Err(TryLockError::WouldBlock) => anyhow::bail!(
-            "hosted turn outcome unknown: session already has an active turn in another window"
-        ),
+        Err(TryLockError::WouldBlock) => anyhow::bail!(HOSTED_BUSY),
         Err(TryLockError::Error(error)) => {
             // The gateway still enforces exclusivity. A storage failure is
             // never evidence of a crashed owner.
@@ -61,7 +86,7 @@ pub(super) fn enter(gateway: &str, session: &str) -> anyhow::Result<Option<Guard
 }
 
 impl Guard {
-    fn acquire(path: &Path) -> Result<Self, TryLockError> {
+    fn lock_file(path: &Path) -> Result<File, TryLockError> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -71,17 +96,16 @@ impl Guard {
         }
         let file = options.open(path).map_err(TryLockError::Error)?;
         file.try_lock()?;
-        Ok(Self(file))
+        Ok(file)
     }
 
-    // Duplicating an already locked handle retains the very same reservation
-    // while the provider task and the agent have different cancellation paths.
-    pub(super) fn duplicate(&self) -> std::io::Result<Self> {
-        self.0.try_clone().map(Self)
+    fn acquire(path: &Path) -> Result<Self, TryLockError> {
+        let file = Self::lock_file(path)?;
+        Ok(Self(Arc::new(Reservation { file })))
     }
 
     pub(super) fn previous(&mut self) -> std::io::Result<Option<Uuid>> {
-        if self.0.metadata()?.len() == 0 {
+        if self.0.file.metadata()?.len() == 0 {
             return Ok(None);
         }
         let previous = self.read_marker()?;
@@ -92,10 +116,11 @@ impl Guard {
     }
 
     fn read_marker(&mut self) -> std::io::Result<Option<Uuid>> {
-        self.0.rewind()?;
+        let mut file = &self.0.file;
+        file.rewind()?;
         let mut bytes = [0; 36];
-        let previous = if self.0.metadata()?.len() == bytes.len() as u64 {
-            self.0.read_exact(&mut bytes)?;
+        let previous = if file.metadata()?.len() == bytes.len() as u64 {
+            file.read_exact(&mut bytes)?;
             match Uuid::try_parse_ascii(&bytes) {
                 Ok(id) => Some(id),
                 Err(_) => {
@@ -110,25 +135,26 @@ impl Guard {
     }
 
     pub(super) fn clear(&self) -> std::io::Result<()> {
-        self.0.set_len(0)
+        self.0.file.set_len(0)
     }
 
     pub(super) fn record(mut self, id: &str) -> std::io::Result<(Recorded, Option<Uuid>)> {
         let previous = self.read_marker()?;
-        self.0.rewind()?;
-        self.0.set_len(0)?;
-        self.0.write_all(id.as_bytes())?;
-        Ok((Recorded(self.0), previous))
+        let mut file = &self.0.file;
+        file.rewind()?;
+        file.set_len(0)?;
+        file.write_all(id.as_bytes())?;
+        Ok((Recorded(self), previous))
     }
 }
 
 // Preflight failure leaves the predecessor intact. From submission through
 // handoffs and result lookup, only process death should leave the ID behind.
-pub(super) struct Recorded(File);
+pub(super) struct Recorded(Guard);
 
 impl Drop for Recorded {
     fn drop(&mut self) {
-        if let Err(error) = self.0.set_len(0) {
+        if let Err(error) = self.0.clear() {
             crate::logging::warn(&format!("Clearing hosted turn marker: {error}"));
         }
     }
@@ -137,6 +163,32 @@ impl Drop for Recorded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_real_turn_holders_can_delay_the_next_receipt_read() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("turn");
+        let agent = Guard::acquire(&path).unwrap();
+        // Pin the open file description past close, as can happen between
+        // fork and exec, even for a close-on-exec file.
+        let inherited = agent.0.file.try_clone().unwrap();
+        let provider = agent.clone();
+        let (recorded, _) = provider.record(&Uuid::new_v4().to_string()).unwrap();
+        drop(agent);
+        assert!(matches!(
+            Guard::acquire(&path),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(recorded);
+        let mut reader = Guard::acquire(&path).expect("same-daemon receipt check");
+        assert_eq!(reader.previous().unwrap(), None);
+        drop(inherited);
+        assert!(matches!(
+            Guard::acquire(&path),
+            Err(TryLockError::WouldBlock)
+        ));
+    }
 
     #[test]
     fn local_resume_reserves_the_original_endpoint_without_touching_the_marker() {
@@ -154,11 +206,17 @@ mod tests {
             Err(TryLockError::WouldBlock)
         ));
         let prior = Uuid::new_v4();
-        let mut file = owner.0;
-        file.write_all(prior.to_string().as_bytes()).unwrap();
-        drop(file);
+        (&owner.0.file)
+            .write_all(prior.to_string().as_bytes())
+            .unwrap();
+        drop(owner);
         let local = key.reserve_local_resume().unwrap();
-        assert!(enter(url, "test").is_err());
+        let error = enter(url, "test").err().expect("competing reservation");
+        assert_eq!(error.to_string(), HOSTED_BUSY);
+        assert_eq!(
+            crate::network_retry::hosted_turn_stop(HOSTED_BUSY),
+            Some(crate::network_retry::HostedTurnStop::Unknown)
+        );
         assert!(enter(url, "other").is_ok());
         drop(local);
         assert_eq!(

@@ -16,7 +16,7 @@ use tokio::io::AsyncWriteExt;
 pub(in crate::gateway) struct Viewer {
     pub(in crate::gateway) mobile: bool,
     pub(super) known: Option<String>,
-    pub(super) local_only: bool,
+    pub(in crate::gateway) local_only: bool,
     pub(in crate::gateway) revision: Option<String>,
 }
 
@@ -118,7 +118,7 @@ pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Resu
 // A draining gateway has its own progress registry. A durable in-flight
 // record alone does NOT mean the executor survived. Do not create a lock
 // file, write to it or hold it while reading history.
-fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
+pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     let file = ctx.store().scoped_reader(format!("handoffs/{id}.lock"))?;
     match file.try_lock_shared() {
         Ok(()) => {

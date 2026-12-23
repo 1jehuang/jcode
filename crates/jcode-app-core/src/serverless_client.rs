@@ -14,6 +14,7 @@ use jcode_provider_core::{ExecutionEnvironment, SessionApiCost};
 use jcode_serverless::auth_proxy::GRANT_HEADER;
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod cancellation;
@@ -31,7 +32,7 @@ use credential_lifecycle::reupload_local_vault;
 pub use credential_lifecycle::{exchange_grant, exchange_grant_with_routing};
 mod exact_route;
 mod in_flight;
-pub use in_flight::HostedTurnKey;
+pub use in_flight::{HOSTED_BUSY, HostedTurnKey};
 mod mobile_relay;
 pub use mobile_relay::bootstrap_mobile_relay;
 pub(crate) use mobile_relay::execution as mobile_execution;
@@ -635,9 +636,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 biased;
                 _ = tx.closed() => {
                     forward.abort();
-                    if let Some(fwd) = &interleaves {
-                        fwd.restore_unconfirmed();
-                    }
                     return;
                 }
                 outcome = outcome => outcome,
@@ -652,11 +650,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 // Never log the panic payload: the task handles private turn text.
                 Err(_) => crate::logging::warn("Hosted turn progress task ended unexpectedly"),
             }
-            // Interleaves the remote loop never reached go back to the local
-            // queue and run as the next turn, as before forwarding existed.
-            if let Some(fwd) = &interleaves {
-                fwd.restore_unconfirmed();
-            }
+            // A terminal reply may overtake an injection event after stream
+            // loss. Only the coordinator's explicit refusal can put a sent
+            // interrupt back in the cancellable queue. The TUI holds the rest.
             match outcome {
                 Ok(result) => {
                     live_relay::finish(&tx, result, &selection.provider, &streamed, binding).await;
@@ -1428,6 +1424,7 @@ async fn read_turn_events(
     body: impl futures::io::AsyncRead + Unpin,
     progress: Option<&ProgressSender>,
     observed: &mut bool,
+    offset: &mut ProgressOffset,
     sync_vault: impl std::future::Future<Output = ()>,
     can_lookup: bool,
 ) -> Result<(reqwest::StatusCode, String)> {
@@ -1480,7 +1477,6 @@ async fn read_turn_events(
     let mut buffer = String::new();
     let mut pending = None;
     let mut sync_vault = Some(sync_vault);
-    let mut offset = ProgressOffset::default();
     loop {
         buffer.clear();
         // The gateway sends a heartbeat every 15s even during long tools.
@@ -1557,12 +1553,18 @@ async fn read_turn_events(
                 for item in events {
                     match serde_json::from_value(item) {
                         Ok(event) => frame.events.push(event),
-                        Err(_) => *observed = true,
+                        Err(_) => {
+                            offset.skip_event();
+                            *observed = true;
+                        }
                     }
                 }
                 *observed = *observed || frame.observed_work();
+                // Count only fully delimited frames, even for a caller that
+                // consumes the stream without a display subscriber.
+                let delta = offset.delta(frame, workers_changed);
                 if let Some(progress) = progress {
-                    let _ = progress.send(offset.delta(frame, workers_changed)).await;
+                    let _ = progress.send(delta).await;
                 }
                 // Only the live, fully delimited SSE frame can request sync.
                 // Receipts, polled progress, end events and tool text cannot.
@@ -1655,11 +1657,11 @@ fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome
 
 /// Forwards user messages queued locally during a remote turn to the gateway,
 /// which injects them at the remote agent's next safe point. Messages the
-/// remote loop never confirms are restored to the local queue at turn end.
+/// remote loop may have accepted must never appear unsent to cancel-by-id.
 #[derive(Clone)]
 struct InterleaveForwarder {
     queue: jcode_agent_runtime::SoftInterruptQueue,
-    sent: std::sync::Arc<std::sync::Mutex<Vec<jcode_agent_runtime::SoftInterruptMessage>>>,
+    sent: Arc<std::sync::Mutex<Vec<Arc<jcode_agent_runtime::SoftInterruptMessage>>>>,
 }
 
 impl InterleaveForwarder {
@@ -1677,16 +1679,6 @@ impl InterleaveForwarder {
             .iter()
             .position(|m| matches!(m.source, S::User | S::JarvisUser))?;
         Some(queue.remove(index))
-    }
-
-    fn requeue(&self, messages: Vec<jcode_agent_runtime::SoftInterruptMessage>) {
-        if messages.is_empty() {
-            return;
-        }
-        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let rest = std::mem::take(&mut *queue);
-        queue.extend(messages);
-        queue.extend(rest);
     }
 
     /// Move originals from the confirmed input to its local history event.
@@ -1729,7 +1721,10 @@ impl InterleaveForwarder {
             None
         });
         if let Some(group) = group {
-            return sent.drain(group).flat_map(|m| m.images).collect();
+            return sent
+                .drain(group)
+                .flat_map(|m| Arc::unwrap_or_clone(m).images)
+                .collect();
         }
         // If the gateway also injected input from elsewhere, only explicit
         // caller ids can safely identify our contribution to the receipt.
@@ -1737,13 +1732,8 @@ impl InterleaveForwarder {
         sent.extract_if(.., |m| {
             same_source(m) && m.client_id.as_ref().is_some_and(|id| ids.remove(id))
         })
-        .flat_map(|m| m.images)
+        .flat_map(|m| Arc::unwrap_or_clone(m).images)
         .collect()
-    }
-
-    fn restore_unconfirmed(&self) {
-        let pending = std::mem::take(&mut *self.sent.lock().unwrap_or_else(|e| e.into_inner()));
-        self.requeue(pending);
     }
 
     /// Forward queued messages until the gateway refuses one (turn finished
@@ -1786,17 +1776,38 @@ impl InterleaveForwarder {
                 // A handoff may drop this future during send. Track the message
                 // before awaiting, leaving later messages in the local queue.
                 let content_bytes = message.content.len();
+                let message = Arc::new(message);
+                let sent = Arc::downgrade(&message);
                 self.sent
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(message);
-                let response = request.send().await;
-                let accepted = matches!(&response, Ok(r) if r.status().is_success());
-                if !accepted {
-                    crate::logging::info(&format!(
-                        "SERVERLESS_INTERLEAVE_REJECTED status={:?}; falling back to next turn",
-                        response.as_ref().map(|r| r.status()).ok()
-                    ));
+                let Ok(response) = request.send().await else {
+                    crate::logging::info("Hosted interleave delivery unconfirmed");
+                    return;
+                };
+                if !response.status().is_success() {
+                    // A 5xx, interrupted request or unrelated 409 can follow
+                    // injection. Only restore the exact refused entry, never
+                    // another pending input with identical text or images.
+                    const REFUSED: &[u8] = b"turn not running";
+                    if response.status() == reqwest::StatusCode::CONFLICT
+                        && response.url().as_str() == url
+                        && response.content_length() == Some(REFUSED.len() as u64)
+                        && response.bytes().await.is_ok_and(|b| b.as_ref() == REFUSED)
+                    {
+                        let refused = self
+                            .sent
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pop_if(|m| std::sync::Weak::ptr_eq(&sent, &Arc::downgrade(m)));
+                        if let Some(message) = refused {
+                            self.queue
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(0, Arc::unwrap_or_clone(message));
+                        }
+                    }
                     return;
                 }
                 crate::logging::info(&format!(

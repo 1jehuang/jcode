@@ -17,8 +17,14 @@ use tokio::net::{UnixListener, UnixStream};
 const LIMIT: Duration = Duration::from_secs(1);
 
 pub(super) enum Request {
-    Progress,
-    Result { serving_model: bool },
+    Progress {
+        probe: bool,
+    },
+    Result {
+        serving_model: bool,
+        after: Option<(usize, usize)>,
+    },
+    Cancel,
     Worker([u8; 32]),
 }
 
@@ -52,18 +58,32 @@ pub(in crate::gateway) async fn route_read(
     session: &str,
     turn: &str,
     endpoint: &str,
-    serving_model: bool,
+    receipts: &response_usage::ReceiptHeaders,
     metrics: &Metrics,
 ) -> bool {
     let request = match endpoint {
-        "progress" => Request::Progress,
-        "result" => Request::Result { serving_model },
+        "progress" => Request::Progress {
+            probe: receipts.probe(),
+        },
+        "result" => Request::Result {
+            serving_model: receipts.serving_model,
+            after: receipts.after(),
+        },
         _ => return false,
     };
     valid_session_id(session)
         && continuity::uuid(turn)
         && live(metrics, ctx, session, turn).is_none()
         && transfer(stream, ctx, session, turn, request).await
+}
+
+pub(in crate::gateway) async fn route_cancel(
+    stream: &TcpStream,
+    ctx: &TenantContext,
+    session: &str,
+    turn: &str,
+) -> bool {
+    transfer(stream, ctx, session, turn, Request::Cancel).await
 }
 
 pub(super) async fn transfer(
@@ -81,17 +101,31 @@ pub(super) async fn transfer(
         if !same_service(&peer) {
             return Ok(false);
         }
-        let (kind, fingerprint) = match request {
-            Request::Progress => (b'P', [0; 32]),
+        // Old owners ignore the 32 bytes on reads and return full snapshots.
+        // Old senders zero them. Never reinterpret a worker fingerprint.
+        let mut metadata = [0u8; 32];
+        let kind = match request {
+            Request::Progress { probe } => {
+                metadata[0] = u8::from(probe);
+                b'P'
+            }
             Request::Result {
-                serving_model: false,
-            } => (b'R', [0; 32]),
-            Request::Result {
-                serving_model: true,
-            } => (b'M', [0; 32]),
-            Request::Worker(origin) => (b'W', origin),
+                serving_model,
+                after,
+            } => {
+                if let Some((events, text)) = after {
+                    metadata[..8].copy_from_slice(&(events as u64).to_be_bytes());
+                    metadata[8..16].copy_from_slice(&(text as u64).to_be_bytes());
+                }
+                if serving_model { b'M' } else { b'R' }
+            }
+            Request::Cancel => b'C',
+            Request::Worker(origin) => {
+                metadata = origin;
+                b'W'
+            }
         };
-        peer.write_all(&fingerprint).await?;
+        peer.write_all(&metadata).await?;
         // The single final byte and the socket are transferred atomically.
         // After success the accepting generation never reads or writes again.
         peer.async_io(Interest::WRITABLE, || {
@@ -114,8 +148,8 @@ pub(super) async fn transfer(
 }
 
 async fn receive(mut peer: UnixStream) -> io::Result<(TcpStream, Request)> {
-    let mut fingerprint = [0; 32];
-    peer.read_exact(&mut fingerprint).await?;
+    let mut metadata = [0; 32];
+    peer.read_exact(&mut metadata).await?;
     let invalid = || io::Error::other("invalid owner request");
     let mut kind = [0];
     let fd = peer
@@ -143,17 +177,80 @@ async fn receive(mut peer: UnixStream) -> io::Result<(TcpStream, Request)> {
         })
         .await?;
     let request = match kind[0] {
-        b'P' => Request::Progress,
-        b'R' | b'M' => Request::Result {
-            serving_model: kind[0] == b'M',
+        b'P' => Request::Progress {
+            probe: metadata[0] == 1,
         },
-        b'W' => Request::Worker(fingerprint),
+        b'R' | b'M' => {
+            let field = |b: &[u8]| usize::try_from(u64::from_be_bytes(b.try_into().ok()?)).ok();
+            let after = field(&metadata[..8])
+                .zip(field(&metadata[8..16]))
+                .filter(|pair| *pair != (0, 0));
+            Request::Result {
+                serving_model: kind[0] == b'M',
+                after,
+            }
+        }
+        b'C' if metadata == [0; 32] => Request::Cancel,
+        b'W' => Request::Worker(metadata),
         _ => return Err(invalid()),
     };
     let socket = std::net::TcpStream::from(fd);
     socket.peer_addr()?;
     socket.set_nonblocking(true)?;
     Ok((TcpStream::from_std(socket)?, request))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn queued_read_cannot_claim_or_reject_the_next_leg() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let root = tempfile::tempdir()?;
+    let ctx = TenantContext::remote(
+        crate::TenantId::remote("tenant")?,
+        root.path(),
+        "unused",
+        crate::SecretString::new("test"),
+    )?;
+    let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
+        "unused".into(),
+        root.path().to_owned(),
+    )));
+    let registry = metrics.lock().unwrap().cancellations.clone();
+    let turn = uuid::Uuid::new_v4().to_string();
+    let prior = registry.register("tenant", "session", &turn)?;
+    let target = Target {
+        ctx,
+        session: "session".into(),
+        turn: turn.clone(),
+        active: Arc::downgrade(&prior.progress),
+        metrics,
+    };
+    // Dispatch can be scheduled after the lease has already moved on.
+    drop(prior);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    for replacement in [false, true] {
+        let next = replacement.then(|| registry.register("tenant", "session", &turn).unwrap());
+        for request in [
+            Request::Result {
+                serving_model: true,
+                after: Some((0, 3)),
+            },
+            Request::Progress { probe: true },
+            Request::Cancel,
+        ] {
+            let mut client = TcpStream::connect(listener.local_addr()?).await?;
+            let (stream, _) = listener.accept().await?;
+            target.dispatch(stream, request).await?;
+            let mut response = String::new();
+            client.read_to_string(&mut response).await?;
+            assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+        }
+        if let Some(next) = next {
+            assert!(!next.progress.snapshot().delivery_lost);
+            assert!(!*next.signal.borrow());
+        }
+    }
+    Ok(())
 }
 
 struct Target {
@@ -176,16 +273,39 @@ impl Target {
         let Some(current) =
             live(metrics, ctx, session, turn).filter(|p| Weak::ptr_eq(&Arc::downgrade(p), active))
         else {
-            return rejected(stream).await;
+            // A read may have queued just as the owner committed. Only the
+            // front has the full terminal opt-ins. Let it retry the GET, not
+            // the turn, rather than returning a permanent worker rejection.
+            return match request {
+                Request::Progress { .. } | Request::Result { .. } => {
+                    respond(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        "text/plain",
+                        b"turn owner changed",
+                    )
+                    .await
+                }
+                Request::Cancel => cancellation::unconfirmed(&mut stream).await,
+                Request::Worker(_) => rejected(stream).await,
+            };
         };
         match request {
-            Request::Progress => {
-                cancellation::handle_progress(&mut stream, ctx, "GET", session, turn, metrics).await
+            Request::Progress { probe } => current.respond_progress(&mut stream, probe).await,
+            Request::Result {
+                serving_model,
+                after,
+            } => {
+                let receipts = response_usage::ReceiptHeaders::forwarded(serving_model, after);
+                turns::respond_pending(&mut stream, &current, &receipts).await
             }
-            Request::Result { serving_model } => {
-                let mut receipts = response_usage::ReceiptHeaders::default();
-                receipts.serving_model = serving_model;
-                turns::handle_result(&mut stream, ctx, "GET", session, turn, receipts, metrics)
+            Request::Cancel => {
+                let registry = metrics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cancellations
+                    .clone();
+                cancellation::cancel_live(&mut stream, ctx, session, turn, &registry, &current)
                     .await
             }
             Request::Worker(origin) => {

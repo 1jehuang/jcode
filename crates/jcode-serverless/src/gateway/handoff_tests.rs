@@ -9,6 +9,7 @@ struct Fixture {
     grant: SecretString,
     store: crate::TenantStore,
     finish_round: Arc<Notify>,
+    issued: Arc<StdMutex<Vec<(String, u64)>>>,
 }
 
 const SNAPSHOT: &str = "handoffs/session.json";
@@ -58,7 +59,17 @@ impl Fixture {
         let store = crate::TenantStore::for_tenant(root.path(), tenant).unwrap();
         let finish_round = Arc::new(Notify::new());
         let gate = finish_round.clone();
-        let executor: TurnExecutor = Arc::new(move |_, _, request| {
+        let issued = Arc::new(StdMutex::new(Vec::new()));
+        let observed = issued.clone();
+        let verifier = signer.clone();
+        let executor: TurnExecutor = Arc::new(move |ctx, _, request| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                panic!("missing proxy grant")
+            };
+            let (_, slot, expiry) = verifier
+                .verify_with_expiry(grant.current().unwrap().expose())
+                .unwrap();
+            observed.lock().unwrap().push((slot, expiry));
             let gate = gate.clone();
             Box::pin(async move {
                 let context = request.context.unwrap();
@@ -71,7 +82,28 @@ impl Fixture {
                         partial: true,
                     });
                 }
+                if request.prompt == "large prefix" {
+                    cancellation::current_progress().unwrap().update(|p| {
+                        p.text = "πtail".to_owned();
+                        p.events = vec![
+                            LiveTurnEvent::ToolInput {
+                                id: None,
+                                delta: "x".repeat(256 * 1024),
+                            },
+                            LiveTurnEvent::Text {
+                                text: "tail".into(),
+                            },
+                        ];
+                        p.seq += 1;
+                    });
+                }
                 let resumed = resume.is_some();
+                if !resumed || request.prompt == "handoff chain" {
+                    tokio::time::timeout(Duration::from_secs(5), gate.notified())
+                        .await
+                        .unwrap();
+                    assert_eq!(requested(), yield_state(json!({"completed": 1})));
+                }
                 let response = if let Some(state) = resume {
                     assert_eq!(state, json!({"completed": 1}));
                     if request.prompt == "missing after handoff" {
@@ -83,10 +115,6 @@ impl Fixture {
                         context.feedback_enabled, context.retry_recoverable_rate_limits
                     )
                 } else {
-                    tokio::time::timeout(Duration::from_secs(5), gate.notified())
-                        .await
-                        .unwrap();
-                    assert_eq!(requested(), yield_state(json!({"completed": 1})));
                     "finished here".into()
                 };
                 if request.prompt == "metered" {
@@ -123,6 +151,7 @@ impl Fixture {
             grant,
             store,
             finish_round,
+            issued,
         }
     }
 
@@ -247,6 +276,16 @@ async fn reconnect_across_generations_preserves_the_delivery_channel() {
         assert_eq!(next.lookup(&other, "progress").await.status(), 404);
         assert_eq!(next.lookup(&other, "result").await.status(), 404);
         assert_eq!(next.lookup(&turn, "progress").await.status(), 200);
+        let proof = response_json(
+            next.read(&turn, "progress")
+                .header(PROGRESS_FROM_HEADER, "probe"),
+        )
+        .await;
+        assert!(proof["seq"].is_u64());
+        assert!(
+            proof.get("committed").is_none(),
+            "an idle proof must not invent work"
+        );
         if replacing_stream {
             assert_eq!(next.lookup(&turn, "result").await.status(), 202);
         }
@@ -258,6 +297,132 @@ async fn reconnect_across_generations_preserves_the_delivery_channel() {
             assert_eq!(next.lookup(&turn, "result").await.status(), 200);
         }
         assert_eq!(next.lookup(&turn, "progress").await.status(), 404);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stop_after_cutover_reaches_only_the_original_active_turn() -> Result<()> {
+    let owner = Fixture::new(600).await;
+    let next = Fixture::on_volume(600, owner.root.clone()).await;
+    let elsewhere = Fixture::new(600).await;
+    let turn = uuid::Uuid::new_v4().to_string();
+    let stream = owner
+        .post_turn(&turn, None, &native_request())
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await?
+        .error_for_status()?;
+    owner.drain().await;
+    let stop = |f: &Fixture, id: &str| {
+        f.client
+            .post(format!(
+                "http://{}/v1/sessions/session/turns/{id}/cancel",
+                f.gateway.addr()
+            ))
+            .header(GRANT_HEADER, f.grant.expose())
+    };
+    assert_eq!(stop(&elsewhere, &turn).send().await?.status(), 202);
+    assert_eq!(
+        stop(&next, &uuid::Uuid::new_v4().to_string())
+            .send()
+            .await?
+            .status(),
+        202
+    );
+    assert_eq!(
+        stop(&next, &turn)
+            .header("x-jcode-continuity-view", "mobile")
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    assert_eq!(next.lookup(&turn, "progress").await.status(), 200);
+    assert_eq!(stop(&next, &turn).send().await?.status(), 202);
+    let terminal = tokio::time::timeout(Duration::from_secs(2), stream.text())
+        .await
+        .expect("Stop acknowledged without signalling the live owner")?;
+    assert!(terminal.contains("turn explicitly cancelled"), "{terminal}");
+    assert_eq!(next.lookup(&turn, "progress").await.status(), 404);
+    assert_eq!(owner.issued.lock().unwrap().len(), 1);
+    assert!(next.issued.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_reads_skip_the_already_delivered_prefix() {
+    for forwarded in [false, true] {
+        if forwarded && !cfg!(target_os = "linux") {
+            continue;
+        }
+        let owner = Fixture::new(600).await;
+        let next = Fixture::on_volume(600, owner.root.clone()).await;
+        let relay = if forwarded { &next } else { &owner };
+        let turn = uuid::Uuid::new_v4().to_string();
+        let mut request = native_request();
+        request["prompt"] = json!("large prefix");
+        let stream = owner
+            .post_turn(&turn, None, &request)
+            .header(STREAM_TURN_HEADER, "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        owner.drain().await;
+        let full: LiveTurnProgress = relay.lookup(&turn, "progress").await.json().await.unwrap();
+        assert_eq!(full.events.len(), 2);
+        let read = |endpoint, from| {
+            relay
+                .read(&turn, endpoint)
+                .header("x-jcode-progress-from", from)
+                .send()
+        };
+        let proof = read("progress", "probe")
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert!(proof.len() < 80, "unbounded proof: {} bytes", proof.len());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&proof).unwrap(),
+            json!({"seq":full.seq,"committed":true})
+        );
+        // Invalid UTF-8 boundary, overrun and an ambiguous cursor all fall back
+        // to an ordinary complete snapshot without echoing a delta header.
+        for r in [
+            read("result", "1:1").await.unwrap(),
+            read("result", "3:2").await.unwrap(),
+            read("result", "+1:2").await.unwrap(),
+            relay
+                .read(&turn, "result")
+                .header("x-jcode-progress-from", "1:2")
+                .header("x-jcode-progress-from", "1:2")
+                .send()
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(r.status(), 202);
+            assert!(!r.headers().contains_key("x-jcode-progress-from"));
+            assert_eq!(r.json::<LiveTurnProgress>().await.unwrap(), full);
+        }
+        let delta = read("result", "1:2").await.unwrap();
+        assert_eq!(delta.status(), 202);
+        assert_eq!(delta.headers()["x-jcode-progress-from"], "1:2");
+        let suffix = delta.json::<LiveTurnProgress>().await.unwrap();
+        assert_eq!(suffix.text, "tail");
+        assert_eq!(suffix.events, full.events[1..]);
+        assert_eq!(suffix.seq, full.seq);
+        owner.finish_round.notify_one();
+        assert_eq!(terminal_body(stream).await["response"], "finished here");
+        let terminal = read("result", "1:2").await.unwrap();
+        assert_eq!(terminal.status(), 200);
+        assert!(!terminal.headers().contains_key("x-jcode-progress-from"));
+        assert_eq!(read("progress", "probe").await.unwrap().status(), 404);
     }
 }
 
@@ -653,6 +818,77 @@ async fn a_restarted_owner_can_supersede_only_its_recorded_turn() {
     );
     f.finish_round.notify_one();
     assert!(replacement.text().await.unwrap().contains("finished here"));
+}
+
+#[tokio::test]
+async fn handoff_chain_binds_verified_slot_and_never_upgrades_legacy_receipts() -> Result<()> {
+    let signer = TenantGrantSigner::new(SecretString::new("test-key"));
+    let tenant = TenantId::remote("rolling")?;
+    let mut body = native_request();
+    body["prompt"] = json!("handoff chain");
+    for legacy in [false, true] {
+        let mut sender = Fixture::new(600).await;
+        let mut middle = Fixture::on_volume(600, sender.root.clone()).await;
+        let mut last = Fixture::on_volume(600, sender.root.clone()).await;
+        sender.grant = signer.issue(&tenant, "openai#2", 600);
+        let first = sender.drain_during_round(&body).await;
+        let token = first["handoff"].as_str().unwrap();
+        let bytes = sender.store.read_scoped(SNAPSHOT)?;
+        let mut pending: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(pending["grant_provider"], "openai#2");
+        assert!(!String::from_utf8_lossy(&bytes).contains(sender.grant.expose()));
+        if legacy {
+            pending.as_object_mut().unwrap().remove("grant_provider");
+            sender
+                .store
+                .replace_scoped(SNAPSHOT, &serde_json::to_vec(&pending)?)?;
+        } else {
+            for wrong in ["openai", "openai#3", "anthropic"] {
+                middle.grant = signer.issue(&tenant, wrong, 600);
+                let response = middle.post(Some(token), &body).send().await?;
+                assert_eq!(response.status(), 409);
+                assert_eq!(sender.store.read_scoped(SNAPSHOT)?, bytes);
+                assert!(middle.issued.lock().unwrap().is_empty());
+            }
+        }
+
+        // The same verified scope can use a new client token. Force another
+        // yield and inspect both the new receipt and the actual proxy grants.
+        let before = now_unix_s();
+        middle.grant = signer.issue(&tenant, "openai#2", 700);
+        let stream = middle
+            .post(Some(token), &body)
+            .header(STREAM_TURN_HEADER, "1")
+            .send()
+            .await?
+            .error_for_status()?;
+        middle.drain().await;
+        middle.finish_round.notify_one();
+        let second = terminal_body(stream).await;
+        let token = second["handoff"].as_str().unwrap();
+        let pending: Pending = serde_json::from_slice(&sender.store.read_scoped(SNAPSHOT)?)?;
+        assert_eq!(
+            pending.grant_provider.as_deref(),
+            (!legacy).then_some("openai#2")
+        );
+        last.grant = signer.issue(&tenant, "openai#2", 800);
+        last.finish_round.notify_one();
+        let done = response_json(last.post(Some(token), &body)).await;
+        assert_eq!(done["response"], "resumed:true:true");
+        assert!(sender.store.read_optional(SNAPSHOT)?.is_none());
+        let ttl = if legacy {
+            FIXED_PROXY_GRANT_TTL_SECS
+        } else {
+            300
+        };
+        for leg in [&middle, &last] {
+            let issued = leg.issued.lock().unwrap();
+            assert_eq!(issued.len(), 1);
+            assert_eq!(issued[0].0, "openai#2");
+            assert!((before + ttl..=now_unix_s() + ttl).contains(&issued[0].1));
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]

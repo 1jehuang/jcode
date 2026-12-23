@@ -218,7 +218,9 @@ impl App {
             } else if message.role == "error" {
                 // History is display-only. A saved rejection never authorizes a resend.
                 let error = message.content.as_str();
-                if crate::network_retry::committed_hosted_quota_error(error) {
+                if let Some(notice) = hosted_input::busy_notice(error) {
+                    message.content = notice.into();
+                } else if crate::network_retry::committed_hosted_quota_error(error) {
                     message.content = Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
                 } else if error.starts_with("turn failed (429 Too Many Requests): ")
                     && error == error.trim_end()

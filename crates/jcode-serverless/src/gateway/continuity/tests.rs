@@ -54,6 +54,11 @@ impl Fixture {
                     if request.prompt == "moving" {
                         if let Some(state) = handoff::take_resume() {
                             ensure!(state == json!({"completed": 1}));
+                            live_event_reporter().unwrap()(LiveTurnEvent::Text {
+                                text: "resuming".into(),
+                            });
+                            entered.notify_one();
+                            release.notified().await;
                         } else {
                             entered.notify_one();
                             release.notified().await;
@@ -474,7 +479,50 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
     let proof = body["handoff"].as_str().unwrap();
     assert_eq!(post().send().await?.status(), 409);
     assert_eq!(resume("invalid")?.await?.status(), 409);
-    assert_eq!(resume(proof)?.await?.status(), 200);
+    let continuing = tokio::spawn(resume(proof)?);
+    tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    assert_eq!(f.wait_for("active").await?["active_turn_id"], SECOND);
+    let successor = ServerlessGateway::start(
+        "127.0.0.1:0".parse()?,
+        f._root.path().to_owned(),
+        "unused".into(),
+        f.signer.clone(),
+    )
+    .await?;
+    let remote: Value = f
+        .client
+        .get(format!(
+            "http://{}/v1/sessions/{ID}/continuity",
+            successor.addr()
+        ))
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(remote["state"], "active");
+    assert_eq!(remote["active_turn_id"], SECOND);
+    let cp: TurnCheckpoint = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert!(cp.in_flight && !cp.can_dispatch());
+    assert!(cp.pending_dispatch.is_none() && cp.grant_provider.is_none());
+    assert!(scan_inflight_checkpoints(f._root.path()).is_empty());
+    let progress = f
+        .client
+        .get(f.url(&format!("/v1/sessions/{ID}/turns/{SECOND}/progress")))
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .header("x-jcode-continuity-view", "mobile")
+        .send()
+        .await?;
+    assert_eq!(
+        progress.status(),
+        200,
+        "an active resume must be visible to its owner"
+    );
+    let projected: Value = progress.json().await?;
+    assert!(projected["seq"].is_u64() && projected.get("text").is_none());
+    f.finish.notify_one();
+    assert_eq!(continuing.await??.status(), 200);
     assert_eq!(resume(proof)?.await?.status(), 409);
     assert_eq!(f.desktop(FIRST, "duplicate").send().await?.status(), 409);
     let cp: Value = serde_json::from_slice(&std::fs::read(path)?)?;

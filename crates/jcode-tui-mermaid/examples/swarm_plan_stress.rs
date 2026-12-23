@@ -1,8 +1,5 @@
-//! Stress probe: build the mermaid source that `jcode_plan::mermaid::
-//! swarm_plan_mermaid` (the production swarm plan-graph generator, re-exported
-//! to the TUI via `crate::tui::swarm_plan_graph`) emits for realistic +
-//! hostile plan data, then render through the real pipeline
-//! (`render_mermaid_untracked`).
+//! Stress probe: run the plan generator on realistic and hostile inputs,
+//! then render through the real terminal pipeline (`render_mermaid_untracked`).
 //!
 //!   scripts/dev_cargo.sh run -p jcode-tui-mermaid --features renderer \
 //!       --example swarm_plan_stress
@@ -12,11 +9,11 @@
 //!       snapshot of ~/.jcode/state/swarm/_home_jeremy_jcode__git.json)
 //!   (a23) first 23 items of the fixture (the original task shape)
 //!   (b) 40-node plan -> truncation with the linked 'more' summary node
-//!   (c) labels at exactly the label cap with unicode glyphs
+//!   (c) intact Unicode labels for the source fallback
 //!   (d) hostile label chars: quotes, backtick, backslash, #, %, &, <, >, |
 //!   (e) duplicate sanitized ids (a-1 vs a_1) + self-dependency
 //!   (f) an item whose id is literally "more" alongside the summary node
-//!   (g) gate hexagons + wide fan-in (deep-mode shape)
+//!   (g) gate diamonds + wide fan-in (deep-mode shape)
 
 use jcode_plan::PlanItem;
 use jcode_plan::mermaid::swarm_plan_mermaid;
@@ -44,13 +41,13 @@ fn probe(name: &str, src: &str) -> bool {
         } => {
             // Degenerate aspect ratios (slivers) are unreadable even when the
             // renderer technically succeeds.
-            let sliver = width < 120 || height < 60;
+            let sliver = width < 120 || height < 60 || width > height.saturating_mul(12);
             println!(
                 "{}   {name}: {width}x{height} -> {}",
                 if sliver { "THIN" } else { "OK  " },
                 path.display()
             );
-            true
+            !sliver
         }
         jcode_tui_mermaid::RenderResult::Error(err) => {
             println!("FAIL {name}: {err}");
@@ -104,8 +101,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let src_b = swarm_plan_mermaid(&items_b).ok_or("graph render returned None")?;
-    assert!(src_b.contains("…and 10 more tasks"), "summary node missing");
+    assert!(
+        src_b.contains("...and 10 more tasks"),
+        "summary node missing"
+    );
     assert!(src_b.contains("-.-> more"), "summary node must be linked");
+    assert!(src_b.contains("(after #10)"));
+    assert!(src_b.contains("(after #20)"));
     ok &= probe("b-truncation-40", &src_b);
 
     // (c) labels at/over the cap with unicode glyphs.
@@ -117,7 +119,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let src_c = swarm_plan_mermaid(&items_c).ok_or("graph render returned None")?;
     println!("--- (c) unicode mermaid ---\n{src_c}");
-    ok &= probe("c-unicode-max-label", &src_c);
+    assert!(src_c.contains(&exact));
+    assert!(matches!(
+        jcode_tui_mermaid::render_mermaid_untracked(&src_c, Some(100)),
+        jcode_tui_mermaid::RenderResult::Error(err) if err.contains("ASCII flowchart")
+    ));
+    println!("OK     c-unicode-max-label: source fallback");
+    // An otherwise identical, ASCII-only chart must not have a syntax error.
+    ok &= probe(
+        "c-ascii-control",
+        &src_c.replace(|c: char| !c.is_ascii(), "x"),
+    );
 
     // (d) hostile label chars, including the quote-shatter hazard.
     let items_d = vec![
@@ -132,17 +144,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         item(
             "h5",
-            "verify the work of 'fix-swarm-member-task' with a lone \" quote",
+            "check 'fix-swarm-member-task' and \"quote\"",
             "queued",
             &["h4"],
         ),
     ];
     let src_d = swarm_plan_mermaid(&items_d).ok_or("graph render returned None")?;
     println!("--- (d) hostile-label mermaid ---\n{src_d}");
-    assert!(
-        !src_d.contains('\''),
-        "raw apostrophes must never reach the renderer"
-    );
+    assert!(src_d.contains("'fix-swarm-member-task' and 'quote'"));
     ok &= probe("d-hostile-labels", &src_d);
 
     // (d2) each hostile char in isolation so a failure names the culprit.
@@ -208,7 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(src_f.contains("\n    more["), "summary more node missing");
     ok &= probe("f-more-id-collision", &src_f);
 
-    // (g) deep-mode shape: hexagonal gate collecting a wide fan-in.
+    // (g) deep-mode shape: diamond gate collecting a wide fan-in.
     let mut items_g: Vec<PlanItem> = (0..12)
         .map(|i| {
             let mut it = item(
@@ -235,7 +244,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         src_g.starts_with("flowchart LR"),
         "wide fan-in must switch to LR"
     );
-    assert!(src_g.contains("{{\""), "gate must render as hexagon");
+    assert!(
+        src_g.contains("t_parent__gate{\""),
+        "gate must render as diamond"
+    );
     ok &= probe("g-gate-fan-in", &src_g);
 
     println!(

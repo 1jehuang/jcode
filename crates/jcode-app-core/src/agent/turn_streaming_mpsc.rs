@@ -997,6 +997,7 @@ impl Agent {
                         local_attachments,
                     } => {
                         let event = self.record_relayed_soft_interrupt(
+                            &hosted,
                             content,
                             display_role,
                             client_ids,

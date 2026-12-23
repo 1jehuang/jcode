@@ -12,11 +12,16 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod interleaves;
 pub(crate) mod notice;
 mod reopen;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) use reopen::{Check, Outcome, Recovery, StoppedSubmission, Warning};
+
+/// Sharing the *reader*, not a second file descriptor, serializes the
+/// periodic observer with a fresh witnessed check. Empty once settled.
+pub(crate) type RecoverySlot = tokio::sync::Mutex<Option<Recovery>>;
 
 pub const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
 pub const UNKNOWN_TOOL_OUTCOME: &str = "hosted turn outcome unknown: tool outcome unknown: The hosted turn stopped without a tool result. Check its effects in the original workspace before continuing.";
@@ -303,6 +308,7 @@ pub(super) struct LocalInput {
     before: Cursor,
     owner: in_flight::Guard,
     received: Mutex<Option<Received>>,
+    interleaves: Mutex<Option<interleaves::Receipts>>,
 }
 
 /// The HTTP driver can outlive the future awaiting its response. Only one
@@ -348,7 +354,8 @@ impl Tracking {
             message: message.id.clone(),
             before,
             received: Mutex::default(),
-            owner: permit.owner.duplicate().context(UNVERIFIED)?,
+            interleaves: Mutex::default(),
+            owner: permit.owner.clone(),
         }))))
     }
 
@@ -432,8 +439,8 @@ impl Tracking {
 }
 
 impl LocalInput {
-    pub(super) fn owner(&self) -> Result<in_flight::Guard> {
-        self.owner.duplicate().context(UNVERIFIED)
+    pub(super) fn owner(&self) -> in_flight::Guard {
+        self.owner.clone()
     }
 
     fn pending(&self, turn: &str) -> bool {
@@ -507,6 +514,8 @@ impl LocalInput {
         cursor
             .save(&self.session)
             .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+        *self.interleaves.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(interleaves::Receipts::new(turn_id));
         Ok(match cursor.head {
             Some(head) => post.header(REVISION, head.turn_id),
             None => post,

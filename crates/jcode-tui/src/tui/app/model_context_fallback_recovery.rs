@@ -5,6 +5,9 @@ use super::*;
 fn hosted_unknown_notice(reason: &str) -> Option<&'static str> {
     use crate::network_retry::{HostedTurnStop::Unknown, hosted_turn_stop};
     use crate::serverless_client::{UNKNOWN_TOOL_OUTCOME, UNVERIFIED};
+    if let Some(notice) = hosted_input::busy_notice(reason) {
+        return Some(notice);
+    }
     let message = reason.trim();
     match message.strip_prefix("Stream error: ").unwrap_or(message) {
         UNVERIFIED => Some("Last turn unverified. Reopen the original chat. Nothing resent."),

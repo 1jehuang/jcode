@@ -1,7 +1,7 @@
 //! A successful daemon write may outlive the TUI, even when it came from the
 //! queue or was an interleave. No new Message is needed to restore the result.
 use super::*;
-use crate::serverless_client::{UNKNOWN_TOOL_OUTCOME, UNVERIFIED};
+use crate::serverless_client::{HOSTED_BUSY, UNKNOWN_TOOL_OUTCOME, UNVERIFIED};
 use crate::tui::app::{PendingRemoteMessage, remote};
 use crate::tui::backend::soft_interrupt_client_id;
 
@@ -39,6 +39,13 @@ fn no_resend(app: &App) {
     assert!(app.rate_limit_reset.is_none());
     assert!(app.rate_limit_pending_message.is_none());
     assert!(!app.submit_input_on_startup);
+    assert!(app.pending_prompt_after_model_switch.is_none());
+    assert!(app.pending_prompt_before_history.is_none());
+    assert!(app.pending_fallback_resend.is_none());
+    assert!(app.queued_commands.is_empty());
+    assert!(app.queued_command_attachments.is_empty());
+    assert!(app.interleave_message.is_none());
+    assert!(app.interleave_images.is_empty());
     assert!(app.queued_messages.is_empty());
     assert!(app.queued_images.is_empty());
     assert!(app.hidden_queued_system_messages.is_empty());
@@ -57,22 +64,96 @@ fn unknown_error(id: u64, message: &str) -> ServerEvent {
 }
 
 #[test]
+fn only_exact_hosted_admission_collisions_say_not_sent_and_keep_the_draft() {
+    const OLD_BUSY: &str =
+        "hosted turn outcome unknown: session already has an active turn in another window";
+    isolated(async {
+        for (message, busy, overlapping) in [
+            (OLD_BUSY.to_owned(), true, false),
+            (format!("Stream error: {HOSTED_BUSY}"), true, false),
+            (HOSTED_BUSY.to_owned(), true, true),
+            (format!("{OLD_BUSY}: transport failed"), false, false),
+            (format!("lost response: {HOSTED_BUSY}"), false, false),
+        ] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            handle_server_event(&mut app, history(), &mut remote);
+            app.replace_display_messages(vec![
+                DisplayMessage::error(message.clone()),
+                DisplayMessage::user(message.clone()),
+            ]);
+            assert_eq!(
+                app.display_messages()[0].content.starts_with("Not sent."),
+                busy
+            );
+            assert_eq!(app.display_messages()[1].content, message);
+            assert!(!app.has_hosted_draft());
+            app.current_message_id = Some(7);
+            app.is_processing = true;
+            app.rate_limit_pending_message = Some(pending(true, false));
+            app.pending_images = image("newer");
+            if overlapping {
+                handle_server_event(
+                    &mut app,
+                    ServerEvent::TurnStarted {
+                        identity: crate::protocol::TurnIdentity {
+                            runtime_generation: "another".into(),
+                            turn_id: 9,
+                        },
+                    },
+                    &mut remote,
+                );
+            }
+            let before = app.display_messages().len();
+            handle_server_event(&mut app, unknown_error(7, &message), &mut remote);
+            let notices = &app.display_messages()[before..];
+            let has = |text: &str| notices.iter().any(|row| row.content.contains(text));
+            assert_eq!(has("Not sent."), busy, "{message}");
+            assert_eq!(has("The action may still"), !busy, "{message}");
+            if busy {
+                assert!(has("still running or being checked"));
+                assert!(!has("outcome unknown") && !has("another window"));
+                assert_eq!(notices.len(), 2);
+            }
+            assert!(has("Ctrl+S") && !has("hidden delivery token"));
+            assert_eq!(app.is_processing, overlapping);
+            assert!(app.local_resume.is_none());
+            no_resend(&app);
+            assert_eq!(app.input, "unsubmitted draft");
+            assert_eq!(app.pending_images, image("newer"));
+            app.input.clear();
+            app.pending_images.clear();
+            assert!(app.recall_hosted_draft());
+            assert_eq!(app.input, "earlier [image 1]");
+            assert_eq!(app.pending_images, image("earlier"));
+            assert!(!app.has_hosted_draft());
+        }
+    });
+}
+
+fn write_pending() {
+    let path = crate::storage::jcode_dir()
+        .unwrap()
+        .join("cloud/native-turns")
+        .join(format!("{:x}.json", Sha256::digest(SID.as_bytes())));
+    let cursor = json!({
+        "scope": vec![0_u8; 32], "head": null,
+        "pending": {"turn_id": TURN, "message_id": "old-input"}
+    });
+    crate::storage::write_json_secret(&path, &cursor).unwrap();
+}
+
+#[test]
 fn only_a_fresh_desktop_enter_can_request_an_exact_pending_check() {
     isolated(async {
-        let path = crate::storage::jcode_dir()
-            .unwrap()
-            .join("cloud/native-turns")
-            .join(format!("{:x}.json", Sha256::digest(SID.as_bytes())));
-        let cursor = json!({
-            "scope": vec![0_u8; 32], "head": null,
-            "pending": {"turn_id": TURN, "message_id": "old-input"}
-        });
-        crate::storage::write_json_secret(&path, &cursor).unwrap();
+        write_pending();
         for case in [
             "typed",
             "synthetic",
             "repeat",
             "startup",
+            "pre-history",
+            "model-setup",
             "different",
             "unknown",
         ] {
@@ -80,13 +161,17 @@ fn only_a_fresh_desktop_enter_can_request_an_exact_pending_check() {
             let mut remote = RemoteConnection::dummy();
             remote.set_session_id(SID.into());
             let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
-            handle_server_event(&mut app, history(), &mut remote);
+            if case != "pre-history" {
+                handle_server_event(&mut app, history(), &mut remote);
+            }
             app.hold_hosted_input("never resend this".into(), image("held"));
             app.set_input_for_test("keep going");
             let mut enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
             match case {
                 "repeat" => enter.kind = KeyEventKind::Repeat,
                 "startup" => app.submit_input_on_startup = true,
+                "pre-history" => app.queued_messages.push("queued before receipt".into()),
+                "model-setup" => app.remote_model_switch_in_flight = true,
                 "different" => remote.set_session_id(OTHER.into()),
                 "unknown" => write_witness(None, true),
                 _ => (),
@@ -99,6 +184,32 @@ fn only_a_fresh_desktop_enter_can_request_an_exact_pending_check() {
                 handle_remote_key_event(&mut app, enter, &mut remote)
                     .await
                     .unwrap();
+            }
+            if matches!(case, "repeat" | "startup" | "pre-history" | "model-setup") {
+                no_resend(&app);
+                if case == "repeat" {
+                    assert_eq!(app.input, "keep going");
+                } else {
+                    assert!(app.input.is_empty());
+                    assert!(app.recall_hosted_draft());
+                    assert_eq!(app.input, "never resend this [image 1]");
+                    app.input.clear();
+                    app.pending_images.clear();
+                    if case == "pre-history" {
+                        assert!(app.recall_hosted_draft());
+                        assert_eq!(app.input, "queued before receipt");
+                        app.input.clear();
+                    }
+                    assert!(app.recall_hosted_draft());
+                    assert_eq!(app.input, "keep going");
+                    assert!(!app.has_hosted_draft());
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), lines.next_line())
+                        .await
+                        .is_err()
+                );
+                continue;
             }
             let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
                 .await
@@ -127,6 +238,255 @@ fn only_a_fresh_desktop_enter_can_request_an_exact_pending_check() {
                     .await
                     .is_err()
             );
+        }
+    });
+}
+
+#[test]
+fn reconnect_enter_is_held_if_the_receipt_is_pending_at_either_boundary() {
+    isolated(async {
+        for known_offline in [true, false] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            if known_offline {
+                write_pending();
+            } else {
+                write_witness(None, false);
+            }
+            app.set_input_for_test("keep going [image 1]");
+            app.pending_images = image("original");
+            remote::handle_disconnected_key_event(&mut app, enter).unwrap();
+            assert_eq!(app.has_hosted_draft(), known_offline);
+            if known_offline {
+                write_witness(Some(WITNESS), false); // recovered before History
+            } else {
+                write_pending(); // first visible when the queue is about to drain
+            }
+            app.set_input_for_test("newer [image 1]");
+            app.pending_images = image("newer");
+            handle_server_event(&mut app, history(), &mut remote);
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            no_resend(&app);
+            assert_eq!(app.input, "newer [image 1]");
+            assert_eq!(app.pending_images, image("newer"));
+            assert!(
+                app.display_messages()
+                    .iter()
+                    .any(|m| m.content.starts_with("Ctrl+S"))
+            );
+            assert!(
+                !app.display_messages()
+                    .iter()
+                    .any(|m| m.content.contains("keep going"))
+            );
+            app.input.clear();
+            app.pending_images.clear();
+            app.toggle_input_stash();
+            let repeat = KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..enter
+            };
+            remote::handle_disconnected_key_event(&mut app, repeat).unwrap();
+            handle_remote_key_event(&mut app, repeat, &mut remote)
+                .await
+                .unwrap();
+            assert_eq!(app.input, "keep going [image 1]");
+            assert_eq!(app.pending_images, image("original"));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), lines.next_line())
+                    .await
+                    .is_err()
+            );
+            handle_remote_key_event(&mut app, enter, &mut remote)
+                .await
+                .unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let Request::Message {
+                reconcile_turn,
+                content,
+                images,
+                ..
+            } = serde_json::from_str(&line).unwrap()
+            else {
+                panic!("expected the reviewed prompt");
+            };
+            assert_eq!(reconcile_turn.as_deref(), (!known_offline).then_some(TURN));
+            assert_eq!(content, "keep going [image 1]");
+            assert_eq!(images.len(), 1);
+        }
+    });
+}
+
+#[test]
+fn blocked_startup_keeps_markerless_images_and_text_matching_history_editable() {
+    isolated(async {
+        for (text, images, expected, blocked_at_restore) in [
+            ("", image("startup"), "[image 1]", true),
+            ("", image("startup"), "[image 1]", false),
+            ("first", vec![], "first", false),
+        ] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            if blocked_at_restore {
+                write_pending();
+            } else {
+                write_witness(None, false);
+            }
+            App::save_startup_submission_for_session(SID, text.into(), images.clone());
+            app.apply_restored_reload_input(App::restore_input_for_reload(SID).unwrap());
+            assert_eq!(app.submit_input_on_startup, !blocked_at_restore);
+            if blocked_at_restore {
+                write_witness(Some(WITNESS), false);
+            } else {
+                write_witness(None, true);
+            }
+            handle_server_event(&mut app, history(), &mut remote);
+            no_resend(&app);
+            write_witness(Some(WITNESS), false);
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            app.sync_input_image_attachments();
+            assert_eq!(app.input, expected);
+            assert_eq!(app.cursor_pos, expected.len());
+            assert_eq!(app.pending_images, images);
+            assert!(!app.has_hosted_draft());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), lines.next_line())
+                    .await
+                    .is_err()
+            );
+        }
+    });
+}
+
+#[test]
+fn blocked_reload_disarms_saved_retry_and_command_before_the_watcher_finishes() {
+    isolated(async {
+        for cold in [false, true] {
+            let mut original = fixture();
+            original.rate_limit_pending_message = Some(pending(false, true));
+            original.rate_limit_reset = Some(Instant::now() + Duration::from_secs(60));
+            original.queued_commands.push("/review [image 1]".into());
+            original.queued_command_attachments.push(image("command"));
+            original.save_input_for_reload(SID);
+            write_pending();
+            let mut app = fixture();
+            if cold {
+                app.remote_session_id = None;
+                app.resume_session_id = Some(SID.into());
+                app.remote_provider_name = None;
+            }
+            app.apply_restored_reload_input(App::restore_input_for_reload(SID).unwrap());
+            if !cold {
+                no_resend(&app);
+                write_witness(Some(WITNESS), false);
+            }
+            let mut remote = RemoteConnection::dummy();
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            handle_server_event(&mut app, history(), &mut remote);
+            no_resend(&app);
+            write_witness(Some(WITNESS), false);
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            assert_eq!(app.input, "unsubmitted draft");
+            for (text, label) in [
+                ("earlier [image 1]", "earlier"),
+                ("/review [image 1]", "command"),
+            ] {
+                app.input.clear();
+                app.pending_images.clear();
+                assert!(app.recall_hosted_draft());
+                assert_eq!(app.input, text);
+                assert_eq!(app.pending_images, image(label));
+            }
+            assert!(!app.has_hosted_draft());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), lines.next_line())
+                    .await
+                    .is_err()
+            );
+        }
+    });
+}
+
+#[test]
+fn idle_receipt_guard_disarms_startup_retry_and_both_queue_drains() {
+    isolated(async {
+        for (tick, due) in [(true, true), (true, false), (false, false)] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            handle_server_event(&mut app, history(), &mut remote);
+            write_pending();
+            app.submit_input_on_startup = true;
+            app.pending_images = image("startup");
+            app.queued_messages = vec![
+                "one [image 1]".into(),
+                "[SYSTEM: private reminder]".into(),
+                "two [image 2]".into(),
+            ];
+            app.queued_images = [image("one"), image("two")].concat();
+            app.hidden_queued_system_messages.push("hidden".into());
+            app.is_processing = true;
+            app.status = ProcessingStatus::Streaming;
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            assert_eq!(
+                app.queued_messages.len(),
+                3,
+                "a live stream still owns the queue"
+            );
+            app.is_processing = false;
+            app.status = ProcessingStatus::Idle;
+            app.rate_limit_pending_message = Some(pending(false, true));
+            // A due retry short-circuits the timer's independent queue drain.
+            app.rate_limit_reset =
+                Some(Instant::now() + Duration::from_secs(if due { 0 } else { 60 }));
+            if tick {
+                remote::handle_tick(&mut app, &mut remote).await;
+            } else {
+                remote::process_remote_followups(&mut app, &mut remote).await;
+            }
+            no_resend(&app);
+            assert_eq!(app.input, "unsubmitted draft [image 1]");
+            assert_eq!(app.cursor_pos, 3);
+            assert_eq!(app.pending_images, image("startup"));
+            assert!(
+                app.display_messages()
+                    .iter()
+                    .any(|m| m.content.starts_with("Not sent."))
+            );
+            assert!(
+                !app.display_messages()
+                    .iter()
+                    .any(|m| m.content.contains("reminder"))
+            );
+            write_witness(Some(WITNESS), false);
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            app.input.clear();
+            app.pending_images.clear();
+            assert!(app.recall_hosted_draft());
+            assert_eq!(app.input, "earlier [image 1]");
+            assert_eq!(app.pending_images, image("earlier"));
+            app.input.clear();
+            app.pending_images.clear();
+            assert!(app.recall_hosted_draft());
+            assert_eq!(app.input, "one [image 1]\n\ntwo [image 2]");
+            assert_eq!(app.pending_images, [image("one"), image("two")].concat());
+            assert!(!app.has_hosted_draft());
+            // The normal tick can poll account usage but must not send a turn.
+            while let Ok(Ok(Some(line))) =
+                tokio::time::timeout(Duration::from_millis(20), lines.next_line()).await
+            {
+                assert!(matches!(
+                    serde_json::from_str::<Request>(&line).unwrap(),
+                    Request::AccountUsage { .. }
+                ));
+            }
         }
     });
 }
@@ -707,15 +1067,23 @@ fn failed_writes_and_stall_cancel_never_requeue_a_hosted_attempt() {
         let mut failed = RemoteConnection::dummy();
         failed.mark_history_loaded();
         drop(failed.take_dummy_peer());
-        let mut queued = fixture();
-        queued.queued_messages.push("earlier [image 1]".into());
-        queued.queued_images = image("earlier");
-        queued
-            .hidden_queued_system_messages
-            .push("hidden delivery token".into());
-        remote::process_remote_followups(&mut queued, &mut failed).await;
-        no_resend(&queued);
-        assert!(queued.has_hosted_draft());
+        for (tick, hidden_only) in [(false, false), (true, false), (true, true)] {
+            let mut queued = fixture();
+            if !hidden_only {
+                queued.queued_messages.push("earlier [image 1]".into());
+                queued.queued_images = image("earlier");
+            }
+            queued
+                .hidden_queued_system_messages
+                .push("hidden delivery token".into());
+            if tick {
+                remote::handle_tick(&mut queued, &mut failed).await;
+            } else {
+                remote::process_remote_followups(&mut queued, &mut failed).await;
+            }
+            no_resend(&queued);
+            assert_eq!(queued.has_hosted_draft(), !hidden_only);
+        }
         let mut timer = fixture();
         timer.rate_limit_pending_message = Some(pending(false, true));
         timer.rate_limit_reset = Some(Instant::now());
@@ -732,6 +1100,23 @@ fn failed_writes_and_stall_cancel_never_requeue_a_hosted_attempt() {
         no_resend(&stalled);
         assert!(stalled.has_hosted_draft());
         assert!(!stalled.is_processing);
+    });
+}
+
+#[test]
+fn hosted_interleave_daemon_ack_does_not_prove_gateway_injection() {
+    isolated(async {
+        let mut app = fixture();
+        app.track_pending_soft_interrupt_with_images(3, "review [image 1]".into(), image("3"));
+        assert!(app.acknowledge_pending_soft_interrupt(3));
+        app.soft_interrupt_recovery = Some((7, Instant::now()));
+        assert!(app.finish_soft_interrupt_recovery(7, &[], &[soft_interrupt_client_id(3)]));
+        no_resend(&app);
+        app.input.clear();
+        assert!(app.recall_hosted_draft());
+        assert_eq!(app.input, "review [image 1]");
+        assert_eq!(app.pending_images, image("3"));
+        assert!(!app.has_hosted_draft());
     });
 }
 

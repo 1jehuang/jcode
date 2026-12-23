@@ -125,7 +125,8 @@ impl DaemonSessions {
         let _activity = crate::runtime_activity::global()
             .try_enter_session(session)
             .map_err(|_| SESSION_CHANGED)?;
-        let mut recovery = idle_recovery(&agent, session).ok_or(CHECK)?;
+        let mut reader = idle_recovery(&agent, session).map_err(|_| CHECK)?;
+        let recovery = reader.as_mut().ok_or(CHECK)?;
         let check = tokio::time::timeout(Duration::from_secs(3), recovery.check())
             .await
             .ok()
@@ -150,16 +151,21 @@ impl DaemonSessions {
             {
                 return Err(SESSION_CHANGED);
             }
-            super::run_blocking_io(|| owner.apply_serverless_check(&mut recovery, check))
+            super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
                 .map_err(|_| CHECK)?
         };
         if outcome.pending_failed {
+            reader.take();
             return Ok(owner);
         }
         drop(owner);
-        if outcome.changed || outcome.warning == Some(Warning::Unknown) {
-            let event = recovery_notice(session, &recovery, &outcome);
-            drop(recovery);
+        let event = (outcome.changed || outcome.warning == Some(Warning::Unknown))
+            .then(|| recovery_notice(session, recovery, &outcome));
+        if !outcome.active {
+            reader.take();
+        }
+        drop(reader);
+        if let Some(event) = event {
             fanout_live_client_event(&self.swarm.members, session, event).await;
         }
         Err(if outcome.warning == Some(Warning::Unknown) {

@@ -115,58 +115,82 @@ pub(super) async fn handle_result(
         .unwrap_or_else(|e| e.into_inner())
         .cancellations
         .clone();
-    let (status, body) = if let Some(mut progress) =
-        registry.result_progress(ctx.tenant_id().as_key(), session_id, turn_id)
-    {
-        if !receipts.serving_model {
-            progress.served_model = None;
-        }
-        ("202 Accepted", serde_json::to_vec(&progress)?)
-    } else {
-        let transcript = load_transcript(ctx, session_id)?;
-        let Some(last) = transcript
-            .turns
-            .last()
-            .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
-        else {
-            return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
-        };
-        let mut result = serde_json::json!({
-            "session_id": session_id, "turn_id": turn_id,
-            "response": last.response, "served_account": transcript.last_served_account,
-        });
-        if let Some(model) = transcript
-            .last_served_model
-            .filter(|m| valid_served_model(m))
-        {
-            if receipts.serving_model {
-                result["served_model"] = model.into();
-            }
-            if receipts.include_usage()
-                && let Some(usage) = transcript.last_response_usage.filter(|u| !u.is_empty())
-            {
-                result["response_usage"] = serde_json::to_value(usage)?;
-            }
-        }
-        if receipts.include_environments()
-            && valid_mobile_id(session_id)
-            && let Some(rows) = transcript.last_execution_environments
-        {
-            result["execution_environments"] = serde_json::json!(rows);
-        }
-        if receipts.include_session_api_cost()
-            && let Some(cost) = transcript.last_session_api_cost
-        {
-            result["session_api_cost"] = serde_json::json!(cost);
-        }
-        ("200 OK", serde_json::to_vec(&result)?)
+    if let Some(active) = registry.live_progress(ctx.tenant_id().as_key(), session_id, turn_id) {
+        return respond_pending(stream, &active, &receipts).await;
+    }
+    let transcript = load_transcript(ctx, session_id)?;
+    let Some(last) = transcript
+        .turns
+        .last()
+        .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
+    else {
+        return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
     };
+    let mut result = serde_json::json!({
+        "session_id": session_id, "turn_id": turn_id,
+        "response": last.response, "served_account": transcript.last_served_account,
+    });
+    if let Some(model) = transcript
+        .last_served_model
+        .filter(|m| valid_served_model(m))
+    {
+        if receipts.serving_model {
+            result["served_model"] = model.into();
+        }
+        if receipts.include_usage()
+            && let Some(usage) = transcript.last_response_usage.filter(|u| !u.is_empty())
+        {
+            result["response_usage"] = serde_json::to_value(usage)?;
+        }
+    }
+    if receipts.include_environments()
+        && valid_mobile_id(session_id)
+        && let Some(rows) = transcript.last_execution_environments
+    {
+        result["execution_environments"] = serde_json::json!(rows);
+    }
+    if receipts.include_session_api_cost()
+        && let Some(cost) = transcript.last_session_api_cost
+    {
+        result["session_api_cost"] = serde_json::json!(cost);
+    }
+    result_response(stream, "200 OK", "", &serde_json::to_vec(&result)?).await
+}
+
+pub(super) async fn respond_pending(
+    stream: &mut TcpStream,
+    active: &cancellation::LiveProgress,
+    receipts: &response_usage::ReceiptHeaders,
+) -> Result<()> {
+    let (mut progress, partial) = active.result_progress(receipts.after());
+    let mut projection = String::new();
+    if partial && let Some((events, text)) = receipts.after() {
+        projection = format!("{PROGRESS_FROM_HEADER}: {events}:{text}\r\n");
+    }
+    if !receipts.serving_model {
+        progress.served_model = None;
+    }
+    result_response(
+        stream,
+        "202 Accepted",
+        &projection,
+        &serde_json::to_vec(&progress)?,
+    )
+    .await
+}
+
+async fn result_response(
+    stream: &mut TcpStream,
+    status: &str,
+    projection: &str,
+    body: &[u8],
+) -> Result<()> {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n{projection}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
-    stream.write_all(&body).await?;
+    stream.write_all(body).await?;
     Ok(())
 }
 
@@ -194,6 +218,7 @@ fn seal_dispatch(ctx: &TenantContext, checkpoint: &TurnCheckpoint, outcome: Outc
         ctx,
         &TurnCheckpoint {
             pending_dispatch: None,
+            grant_provider: None,
             pending_turn_id: None,
             in_flight: outcome == Outcome::Executing,
             continuity: continuity::Seal::new(checkpoint, outcome),
@@ -299,7 +324,7 @@ pub(super) async fn resume_checkpoint(
 }
 
 async fn resume_under_lease(
-    ctx: TenantContext,
+    mut ctx: TenantContext,
     checkpoint: TurnCheckpoint,
     executor: &TurnExecutor,
     admission: Option<&TurnAdmission>,
@@ -317,10 +342,12 @@ async fn resume_under_lease(
         saved.can_dispatch()
             && saved.pending_dispatch == checkpoint.pending_dispatch
             && saved.session_id == checkpoint.session_id
-            && saved.provider == checkpoint.provider,
+            && saved.provider == checkpoint.provider
+            && saved.grant_provider == checkpoint.grant_provider,
         "stale checkpoint"
     );
     let checkpoint = saved;
+    ctx.grant_provider.clone_from(&checkpoint.grant_provider);
     let token = cancellation_token(checkpoint.pending_turn_id.as_deref());
     let mut request = TurnRequest {
         plan_title: None,
@@ -407,7 +434,7 @@ async fn execute_turn(
     let http_req = format!(
         "POST /v1/messages HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         GRANT_HEADER,
-        grant.expose(),
+        grant.current()?.expose(),
         crate::auth_proxy::PROVIDER_HEADER,
         req.provider,
         upstream_body.len(),
@@ -654,10 +681,12 @@ pub(super) async fn handle_live_turn(
     // The other generation may have recorded the initial submission after
     // we started. Refresh before even a rejected receipt can write an error.
     let errors = errors.under_lease(&lease);
-    let resume = migration
-        .resume
-        .as_deref()
-        .map(|receipt| (receipt, body, req.tool_scope()));
+    let resume = migration.resume.as_deref().map(|token| handoff::Resume {
+        token,
+        body,
+        scope: req.tool_scope(),
+        grant_provider: ctx.grant_provider.as_deref(),
+    });
     // Check even if the last turn failed and has no transcript row. Read
     // before consuming a handoff so a storage error cannot burn its proof.
     let Ok((previous, recent_attempt_ids)) =
@@ -675,6 +704,16 @@ pub(super) async fn handle_live_turn(
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
+    };
+    // An older receipt proves no original scope. Keep the fixed transport,
+    // but never enable renewal from the resume header, even on a later yield.
+    let mut legacy;
+    let ctx = if resumed.as_ref().is_some_and(|p| p.grant_provider.is_none()) {
+        legacy = ctx.clone();
+        legacy.grant_provider = None;
+        &legacy
+    } else {
+        ctx
     };
     let (mut req, resumed, prior_usage, original_history) = match resumed {
         // admit verified the resume body against the original submission,
@@ -796,12 +835,19 @@ pub(super) async fn handle_live_turn(
         context: req.context.clone(),
         prompt: req.prompt.clone(),
         provider: req.provider.clone(),
-        // Never recover a consumed continuation by replaying the original prompt.
-        in_flight: migration.resume.is_none(),
+        // A resumed native turn is still unfinished for observers while its
+        // exclusive lease is held. It can never boot-dispatch: the original
+        // prompt gets neither a queue identity nor a grant on a resume.
+        in_flight: migration.resume.is_none()
+            || (continuity::native_id(session_id) && continuity::uuid(token)),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
+        grant_provider: ctx.grant_provider.clone(),
         pending_dispatch: (migration.resume.is_none()
             && req.provider != "worker"
+            // Older gateways recover using only request.provider. Never queue
+            // a mismatched scope, even if this generation could preserve it.
+            && ctx.grant_provider.as_deref() == Some(req.provider.as_str())
             // A rollback may boot a gateway that ignores tool_scope. It must
             // not pick up a restricted turn that was waiting for admission.
             && req.tool_scope().is_none()
@@ -816,6 +862,9 @@ pub(super) async fn handle_live_turn(
         updated_at_unix_s: now_unix_s(),
         recent_attempt_ids,
     };
+    if !checkpoint.can_dispatch() {
+        checkpoint.grant_provider = None;
+    }
     if native_phone {
         // Never acknowledge a phone prompt before its identity is on disk.
         // No handoff or boot redispatch is permitted. Like a native SSE loss,
@@ -953,7 +1002,14 @@ pub(super) async fn handle_live_turn(
                 .map_err(|e| ("500 Internal Server Error", e))?;
             receipt = Some(
                 lease
-                    .publish(token, &req, body, state, result.usage)
+                    .publish(
+                        token,
+                        &req,
+                        body,
+                        ctx.grant_provider.as_deref(),
+                        state,
+                        result.usage,
+                    )
                     .await
                     .map_err(|e| ("500 Internal Server Error", e))?,
             );
