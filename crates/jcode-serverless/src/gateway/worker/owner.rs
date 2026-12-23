@@ -24,6 +24,7 @@ pub(super) enum Request {
         serving_model: bool,
         after: Option<(usize, usize)>,
     },
+    Cancel,
     Worker([u8; 32]),
 }
 
@@ -76,6 +77,15 @@ pub(in crate::gateway) async fn route_read(
         && transfer(stream, ctx, session, turn, request).await
 }
 
+pub(in crate::gateway) async fn route_cancel(
+    stream: &TcpStream,
+    ctx: &TenantContext,
+    session: &str,
+    turn: &str,
+) -> bool {
+    transfer(stream, ctx, session, turn, Request::Cancel).await
+}
+
 pub(super) async fn transfer(
     stream: &TcpStream,
     ctx: &TenantContext,
@@ -109,6 +119,7 @@ pub(super) async fn transfer(
                 }
                 if serving_model { b'M' } else { b'R' }
             }
+            Request::Cancel => b'C',
             Request::Worker(origin) => {
                 metadata = origin;
                 b'W'
@@ -179,6 +190,7 @@ async fn receive(mut peer: UnixStream) -> io::Result<(TcpStream, Request)> {
                 after,
             }
         }
+        b'C' if metadata == [0; 32] => Request::Cancel,
         b'W' => Request::Worker(metadata),
         _ => return Err(invalid()),
     };
@@ -224,6 +236,7 @@ async fn queued_read_cannot_claim_or_reject_the_next_leg() -> Result<()> {
                 after: Some((0, 3)),
             },
             Request::Progress { probe: true },
+            Request::Cancel,
         ] {
             let mut client = TcpStream::connect(listener.local_addr()?).await?;
             let (stream, _) = listener.accept().await?;
@@ -234,6 +247,7 @@ async fn queued_read_cannot_claim_or_reject_the_next_leg() -> Result<()> {
         }
         if let Some(next) = next {
             assert!(!next.progress.snapshot().delivery_lost);
+            assert!(!*next.signal.borrow());
         }
     }
     Ok(())
@@ -272,6 +286,7 @@ impl Target {
                     )
                     .await
                 }
+                Request::Cancel => cancellation::unconfirmed(&mut stream).await,
                 Request::Worker(_) => rejected(stream).await,
             };
         };
@@ -283,6 +298,15 @@ impl Target {
             } => {
                 let receipts = response_usage::ReceiptHeaders::forwarded(serving_model, after);
                 turns::respond_pending(&mut stream, &current, &receipts).await
+            }
+            Request::Cancel => {
+                let registry = metrics
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cancellations
+                    .clone();
+                cancellation::cancel_live(&mut stream, ctx, session, turn, &registry, &current)
+                    .await
             }
             Request::Worker(origin) => {
                 reconnect(stream, turn, current, origin, metrics.clone()).await
