@@ -61,6 +61,27 @@ pub(crate) enum VoicePoll {
     Transcript(String),
 }
 
+/// Which backend `/voice` and the voice key record with.
+enum VoiceBackend {
+    /// Built-in voice input: audio streams to Nari while recording.
+    Nari(String),
+    /// No Nari key, but `[dictation].command` is configured: record with it.
+    LocalDictation,
+    /// Neither backend is configured.
+    Unconfigured,
+}
+
+/// Nari wins when it is configured, because `/voice`'s streaming meter and live
+/// transcript only exist on that path; the local dictation command is the
+/// fallback for users who only set up `[dictation].command` (#2858).
+fn voice_backend(nari_key: Option<String>, dictation_command: &str) -> VoiceBackend {
+    match nari_key {
+        Some(key) => VoiceBackend::Nari(key),
+        None if !dictation_command.trim().is_empty() => VoiceBackend::LocalDictation,
+        None => VoiceBackend::Unconfigured,
+    }
+}
+
 impl App {
     pub(crate) fn voice_input_key_label(&self) -> Option<&str> {
         self.voice_input_key.label.as_deref()
@@ -144,14 +165,27 @@ impl App {
 
     fn start_voice_input(&mut self) {
         self.cancel_jarvis_speech();
-        let Some(key) = voice::nari_api_key() else {
-            self.push_display_message(DisplayMessage::error(
-                "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
-                 `NARI_API_KEY=...` to `~/.config/jcode/nari.env`."
-                    .to_string(),
-            ));
-            self.set_status_notice("Voice input not configured");
-            return;
+        let backend = voice_backend(
+            voice::nari_api_key(),
+            &crate::config::config().dictation.command,
+        );
+        let key = match backend {
+            VoiceBackend::Nari(key) => key,
+            // The user configured a local transcription command, so `/voice` and
+            // the voice key use it instead of failing on the missing Nari key.
+            VoiceBackend::LocalDictation => {
+                self.handle_dictation_trigger();
+                return;
+            }
+            VoiceBackend::Unconfigured => {
+                self.push_display_message(DisplayMessage::error(
+                    "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
+                     `NARI_API_KEY=...` to `~/.config/jcode/nari.env`."
+                        .to_string(),
+                ));
+                self.set_status_notice("Voice input not configured");
+                return;
+            }
         };
         let recorder = crate::config::config().dictation.recorder.clone();
         if !voice::NATIVE_CAPTURE
@@ -579,6 +613,26 @@ mod tests {
         };
         assert!(external_voice_line(&transcribing, Duration::from_secs(4)).is_some());
         assert!(external_voice_line(&VoiceActivity::Idle, Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn voice_backend_prefers_nari_and_falls_back_to_local_dictation() {
+        assert!(matches!(
+            voice_backend(Some("key".into()), ""),
+            VoiceBackend::Nari(key) if key == "key"
+        ));
+        assert!(matches!(
+            voice_backend(Some("key".into()), "~/bin/dictate"),
+            VoiceBackend::Nari(_)
+        ));
+        assert!(matches!(
+            voice_backend(None, "~/bin/dictate"),
+            VoiceBackend::LocalDictation
+        ));
+        assert!(matches!(
+            voice_backend(None, "   "),
+            VoiceBackend::Unconfigured
+        ));
     }
 
     #[test]
