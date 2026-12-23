@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
+mod phone;
+
 const ID: &str = "session_finch_1770000000000_cafe000000000000";
 const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
 const SECOND: &str = "a57c7591-f4e0-45ab-bc30-1c5af41f2092";
@@ -78,10 +80,14 @@ impl Fixture {
                         entered.notify_one();
                         return std::future::pending().await;
                     }
-                    if request.prompt == "follow" {
+                    if matches!(request.prompt.as_str(), "follow" | "local-follow") {
                         let report = live_event_reporter().unwrap();
-                        report(LiveTurnEvent::Reasoning { text: "private".into() });
-                        report(LiveTurnEvent::Text { text: "still working".into() });
+                        report(LiveTurnEvent::Reasoning {
+                            text: "private".into(),
+                        });
+                        report(LiveTurnEvent::Text {
+                            text: "still working".into(),
+                        });
                         let mut inbox = live_interleave_receiver().unwrap();
                         entered.notify_one();
                         let messages = inbox.recv().await;
@@ -93,6 +99,14 @@ impl Fixture {
                         });
                         release.notified().await;
                         ensure!(live_interleave_taker().unwrap()().is_empty());
+                        if request.prompt == "local-follow" {
+                            ensure!(
+                                !cancellation::current_progress()
+                                    .unwrap()
+                                    .snapshot()
+                                    .delivery_lost
+                            );
+                        }
                     }
                     if request.prompt == "pause" {
                         let report = live_event_reporter().unwrap();

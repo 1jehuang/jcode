@@ -14,14 +14,18 @@ use tokio::io::AsyncWriteExt;
 
 #[derive(Default)]
 pub(in crate::gateway) struct Viewer {
-    mobile: bool,
-    known: Option<String>,
+    pub(in crate::gateway) mobile: bool,
+    pub(super) known: Option<String>,
+    pub(super) local_only: bool,
     pub(in crate::gateway) revision: Option<String>,
 }
 
 impl Viewer {
     pub(in crate::gateway) fn record(&mut self, name: &str, value: &str) -> bool {
         match name {
+            // A peer can only narrow routing, never authorize an operation.
+            // Pre-upgrade owners ignore this non-continuity header.
+            "x-jcode-phone-local" if !self.local_only && value == "1" => self.local_only = true,
             "x-jcode-continuity-view" if !self.mobile && value == "mobile" => self.mobile = true,
             "x-jcode-continuity-known"
                 if self.known.is_none()
@@ -98,12 +102,16 @@ pub(in crate::gateway) async fn observe(
                 .await;
             }
         };
+    respond_private(stream, &body).await
+}
+
+pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Result<()> {
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;
-    stream.write_all(&body).await?;
+    stream.write_all(body).await?;
     Ok(())
 }
 
@@ -142,12 +150,7 @@ fn snapshot(
         reply["provider"] = cp.provider.as_str().into();
     }
     let local = active.active_turn_id(tenant, id);
-    let pending = cp.pending_turn_id.as_deref().or_else(|| {
-        cp.continuity
-            .as_ref()
-            .filter(|s| s.outcome == Outcome::Executing)
-            .map(|s| s.turn_id.as_str())
-    });
+    let pending = pending_turn(&cp);
     // Registration can briefly precede checkpoint publication or outlive the
     // commit. Never show the previous attempt as the newly registered turn.
     let running = if let Some(token) = &local {
@@ -157,6 +160,7 @@ fn snapshot(
         );
         Some(token.as_str())
     } else if cp.in_flight && pending.is_some() && other_owner(ctx, id)? {
+        ensure!(pending != revision, "turn transitioning");
         pending
     } else {
         None

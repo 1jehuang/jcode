@@ -111,8 +111,17 @@ async fn check_from_new_gateway(root: PathBuf) -> Result<()> {
         .await?;
     assert_eq!(observed["state"], "active");
     assert_eq!(observed["active_turn_id"], FIRST);
-    // No automatic repair of a worker or ownership of the original SSE response.
-    assert_eq!(get(FIRST, "progress").send().await?.status(), 404);
+    // A desktop may have its own read bridge. Phone-local and malformed
+    // marked reads cannot fall through to that bridge or claim its stream.
+    let progress = || get(FIRST, "progress").header(VIEW, "mobile");
+    for request in [
+        progress().header("x-jcode-phone-local", "1"),
+        progress().header("x-jcode-continuity-known", "a".repeat(64)),
+        progress().header(TURN_ID_HEADER, SECOND),
+        progress().body("unexpected"),
+    ] {
+        assert_eq!(request.send().await?.status(), 404);
+    }
     assert_eq!(
         get(FIRST, "result")
             .header(VIEW, "mobile")
@@ -140,15 +149,54 @@ async fn check_from_new_gateway(root: PathBuf) -> Result<()> {
             .status(),
         404
     );
-    let progress = || get(FIRST, "progress").header(VIEW, "mobile");
+    let worker = signer.issue(&TenantId::remote("owner")?, "worker", 600);
+    assert_eq!(
+        client
+            .get(url(FIRST, "progress"))
+            .header(VIEW, "mobile")
+            .header(GRANT_HEADER, worker.expose())
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    assert_eq!(
+        client
+            .get(url(FIRST, "progress"))
+            .header(VIEW, "mobile")
+            .header(GRANT_HEADER, "bad")
+            .send()
+            .await?
+            .status(),
+        403
+    );
     let before = progress().send().await?;
     assert_eq!(
         before.status(),
         200,
         "the live owner, not the front's empty registry, has progress"
     );
+    assert_eq!(before.headers()["cache-control"], "no-store");
     let before: Value = before.json().await?;
-    assert!(before["seq"].is_u64() && !before.to_string().contains("private"));
+    assert!(before["seq"].is_u64());
+    assert_eq!(before, json!({"seq":before["seq"], "events":[]}));
+    let viewer = signer.issue(&TenantId::remote("owner")?, "openai", 600);
+    // An account viewer and the original write slot need not coincide.
+    let read = || {
+        client
+            .get(url(FIRST, "progress"))
+            .header(VIEW, "mobile")
+            .header(GRANT_HEADER, viewer.expose())
+    };
+    assert_eq!(read().send().await?.status(), 200);
+    for invalid in [viewer.expose(), worker.expose(), other.expose()] {
+        let denied = client
+            .post(url(FIRST, "interleave"))
+            .header(VIEW, "mobile")
+            .header(GRANT_HEADER, invalid)
+            .json(&json!({"content":"new input", "display_role":"user", "client_id":SECOND}));
+        assert_eq!(denied.send().await?.status(), 409);
+    }
     let send = |turn: &str| {
         client
             .post(url(turn, "interleave"))
@@ -167,7 +215,7 @@ async fn check_from_new_gateway(root: PathBuf) -> Result<()> {
     // A queued reply isn't delivery. Wait for the original executor to inject it.
     tokio::time::timeout(Duration::from_secs(4), async {
         loop {
-            let r: Value = progress().send().await?.error_for_status()?.json().await?;
+            let r: Value = read().send().await?.error_for_status()?.json().await?;
             assert!(!r.to_string().contains("new input") && !r.to_string().contains("private"));
             if r["events"].as_array().is_some_and(|e| !e.is_empty()) {
                 assert_eq!(
