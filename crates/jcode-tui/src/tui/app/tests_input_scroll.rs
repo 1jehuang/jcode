@@ -339,7 +339,7 @@ fn test_remote_ctrl_h_does_not_insert_text() {
 }
 
 #[test]
-fn test_remote_ctrl_enter_queues_while_processing() {
+fn test_remote_ctrl_enter_forces_send_while_processing() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut app = create_test_app();
@@ -350,16 +350,20 @@ fn test_remote_ctrl_enter_queues_while_processing() {
         .unwrap();
     rt.block_on(app.handle_remote_key(KeyCode::Char('i'), KeyModifiers::empty(), &mut remote))
         .unwrap();
+    let next_id = remote.next_request_id_for_test();
     rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::CONTROL, &mut remote))
         .unwrap();
 
+    // Sent as an interleave, then the running turn is cancelled: nothing waits in the queue.
     assert!(app.input().is_empty());
-    assert_eq!(app.queued_messages().len(), 1);
-    assert_eq!(app.queued_messages()[0], "hi");
+    assert!(app.queued_messages().is_empty());
+    assert!(app.has_pending_user_followup());
+    assert_eq!(remote.next_request_id_for_test(), next_id + 2);
+    assert!(app.remote_interrupt_ack_deadline.is_some());
 }
 
 #[test]
-fn test_remote_cmd_enter_queues_while_processing() {
+fn test_remote_cmd_enter_forces_send_while_processing() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut app = create_test_app();
@@ -370,10 +374,14 @@ fn test_remote_cmd_enter_queues_while_processing() {
         .unwrap();
     rt.block_on(app.handle_remote_key(KeyCode::Char('i'), KeyModifiers::empty(), &mut remote))
         .unwrap();
+    let next_id = remote.next_request_id_for_test();
     rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::SUPER, &mut remote))
         .unwrap();
 
+    // Sent as an interleave, then the running turn is cancelled: nothing waits in the queue.
     assert!(app.input().is_empty());
-    assert_eq!(app.queued_messages().len(), 1);
-    assert_eq!(app.queued_messages()[0], "hi");
+    assert!(app.queued_messages().is_empty());
+    assert!(app.has_pending_user_followup());
+    assert_eq!(remote.next_request_id_for_test(), next_id + 2);
+    assert!(app.remote_interrupt_ack_deadline.is_some());
 }

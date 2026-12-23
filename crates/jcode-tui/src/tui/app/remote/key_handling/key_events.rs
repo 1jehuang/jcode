@@ -724,12 +724,19 @@ async fn handle_key_with_origin(
 
             match app.send_action(true) {
                 SendAction::Submit => submit_prepared_remote_input(app, remote, prepared).await?,
-                SendAction::Queue => {
-                    queue_prepared_remote_input(app, prepared);
-                }
-                SendAction::Interleave => {
+                // Ctrl+Enter while busy = send now: hand the prompt to the server, then
+                // cut the current answer through the same redirect Esc uses.
+                SendAction::Queue | SendAction::Interleave => {
                     app.send_interleave_now(prepared.expanded, prepared.images, remote)
                         .await;
+                    if app.has_pending_user_followup() {
+                        remote
+                            .cancel_with_reason("keyboard_escape_redirect")
+                            .await?;
+                        app.remote_interrupt_ack_deadline =
+                            Some(Instant::now() + std::time::Duration::from_secs(3));
+                        app.set_status_notice("Interrupting... sending your prompt now");
+                    }
                 }
             }
         }

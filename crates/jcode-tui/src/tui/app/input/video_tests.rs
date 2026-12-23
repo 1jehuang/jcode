@@ -290,13 +290,15 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
         let _guard = rt.enter();
         for (prefix, busy, modifiers) in [
             ("", false, KeyModifiers::NONE),
-            ("", true, KeyModifiers::CONTROL),
+            ("", true, KeyModifiers::NONE),
             ("/fork ", false, KeyModifiers::NONE),
             ("/btw ", true, KeyModifiers::CONTROL),
         ] {
             let mut app = create_test_app();
             app.is_remote = true;
             app.is_processing = busy;
+            // Ctrl+Enter force-sends while busy; queue mode is the queueing path.
+            app.queue_mode = busy && prefix.is_empty();
             let mut remote = RemoteConnection::dummy();
             enable_video(&mut remote);
             remote.mark_history_loaded();

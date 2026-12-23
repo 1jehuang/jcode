@@ -52,10 +52,11 @@ fn every_interleave_send_path_carries_the_staged_images() {
 }
 
 #[test]
-fn remote_image_queue_keeps_complete_draft_for_both_enter_shortcuts() {
+fn remote_image_queue_keeps_complete_draft() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
-    for (queue_mode, modifiers) in [(true, KeyModifiers::NONE), (false, KeyModifiers::CONTROL)] {
+    // Ctrl+Enter while busy force-sends (see key_events.rs), so only queue mode queues.
+    for (queue_mode, modifiers) in [(true, KeyModifiers::NONE)] {
         let mut app = create_test_app();
         app.is_remote = true;
         app.is_processing = true;
@@ -92,10 +93,11 @@ fn remote_image_queue_keeps_complete_draft_for_both_enter_shortcuts() {
 }
 
 #[test]
-fn remote_text_only_queue_still_accepts_both_enter_shortcuts() {
+fn remote_text_only_queue_still_queues() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
-    for (queue_mode, modifiers) in [(true, KeyModifiers::NONE), (false, KeyModifiers::CONTROL)] {
+    // Ctrl+Enter while busy force-sends (see key_events.rs), so only queue mode queues.
+    for (queue_mode, modifiers) in [(true, KeyModifiers::NONE)] {
         let mut app = create_test_app();
         app.is_remote = true;
         app.is_processing = true;
