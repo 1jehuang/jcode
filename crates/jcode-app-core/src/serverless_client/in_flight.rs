@@ -9,6 +9,11 @@ use uuid::Uuid;
 
 pub(super) struct Guard(File);
 
+/// A failed local reservation precedes submission. It does not identify a
+/// window: the same daemon can be observing the original turn on reattach.
+/// Keep the legacy stop prefix so older clients also hold this input.
+pub const HOSTED_BUSY: &str = "hosted turn outcome unknown: The original serverless turn is still running or being checked. This message was not sent.";
+
 /// The local client no longer has the gateway environment. Carry only the
 /// opaque lock identity, never a URL, grant or writable file path.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -48,9 +53,7 @@ impl HostedTurnKey {
 pub(super) fn enter(gateway: &str, session: &str) -> anyhow::Result<Option<Guard>> {
     match HostedTurnKey::new(gateway, session).acquire() {
         Ok(guard) => Ok(Some(guard)),
-        Err(TryLockError::WouldBlock) => anyhow::bail!(
-            "hosted turn outcome unknown: session already has an active turn in another window"
-        ),
+        Err(TryLockError::WouldBlock) => anyhow::bail!(HOSTED_BUSY),
         Err(TryLockError::Error(error)) => {
             // The gateway still enforces exclusivity. A storage failure is
             // never evidence of a crashed owner.
@@ -158,7 +161,12 @@ mod tests {
         file.write_all(prior.to_string().as_bytes()).unwrap();
         drop(file);
         let local = key.reserve_local_resume().unwrap();
-        assert!(enter(url, "test").is_err());
+        let error = enter(url, "test").err().expect("competing reservation");
+        assert_eq!(error.to_string(), HOSTED_BUSY);
+        assert_eq!(
+            crate::network_retry::hosted_turn_stop(HOSTED_BUSY),
+            Some(crate::network_retry::HostedTurnStop::Unknown)
+        );
         assert!(enter(url, "other").is_ok());
         drop(local);
         assert_eq!(
