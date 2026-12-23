@@ -1086,15 +1086,10 @@ pub fn render_markdown(text: &str) -> Vec<Line<'static>> {
     render_markdown_with_width(text, None)
 }
 
-/// Escape dollar signs that look like currency amounts so the math parser
-/// doesn't swallow them.  Currency: `$` followed by a digit (e.g. `$35`,
-/// `$5.99`).  We turn those into `\$` which pulldown-cmark passes through
-/// as literal text rather than starting an inline-math span.
-///
-/// We skip dollars inside code spans/fences and already-escaped `\$`.
 #[path = "markdown_text_preprocess.rs"]
 pub(crate) mod text_preprocess;
-pub(crate) use text_preprocess::{escape_currency_dollars, preserve_line_oriented_softbreaks};
+pub(crate) use jcode_render_core::escape_currency_dollars;
+pub(crate) use text_preprocess::preserve_line_oriented_softbreaks;
 
 pub fn debug_stats() -> MarkdownDebugStats {
     if let Ok(state) = MARKDOWN_DEBUG.lock() {

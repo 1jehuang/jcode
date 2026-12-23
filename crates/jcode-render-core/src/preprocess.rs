@@ -2,9 +2,7 @@
 //!
 //! pulldown-cmark's math extension is aggressive: any `$`-delimited run can be
 //! treated as inline math, so plain currency like `$5` or `$5x$` gets parsed as
-//! math. The TUI renderer guards against this by escaping `$`-then-digit into
-//! `\$` before parsing. We mirror that behavior here so the shared core matches
-//! the authoritative renderer.
+//! math. Both renderers escape `$`-then-digit into `\$` before parsing.
 
 const DISPLAY_MATH_ENVIRONMENTS: &[&str] = &[
     "equation",
@@ -828,13 +826,14 @@ pub fn escape_currency_dollars(text: &str) -> String {
             continue;
         }
 
-        let marker_run = if matches!(c, '`' | '~') {
-            count_marker(&chars, i, c)
-        } else {
-            0
-        };
-        let maybe_fence = inline_code_len == 0 && marker_run >= 3;
-        if maybe_fence && at_line_start && leading_spaces <= 3 {
+        let can_start_fence = inline_code_len == 0 && at_line_start && leading_spaces <= 3;
+        let marker_run =
+            if (can_start_fence && matches!(c, '`' | '~')) || (code_fence.is_none() && c == '`') {
+                count_marker(&chars, i, c)
+            } else {
+                0
+            };
+        if can_start_fence && marker_run >= 3 {
             let run = marker_run;
             let line_end = chars[i + run..]
                 .iter()
@@ -866,7 +865,7 @@ pub fn escape_currency_dollars(text: &str) -> String {
         }
 
         if c == '`' {
-            let run = count_marker(&chars, i, '`');
+            let run = marker_run;
             if inline_code_len > 0 {
                 if run == inline_code_len {
                     inline_code_len = 0;
@@ -973,6 +972,17 @@ mod tests {
         assert_eq!(escape_currency_dollars(tilde), tilde);
         let longer = "````text\n``` is content and $5\n````";
         assert_eq!(escape_currency_dollars(longer), longer);
+    }
+
+    #[test]
+    fn preserves_marker_runs_inside_fences_and_escapes_later_currency() {
+        let backticks = "`".repeat(256);
+        let tildes = "~".repeat(256);
+        let fenced = format!("~~~text\nvalue = {backticks} {tildes} $5\n    {tildes} $5\n   ~~~\n");
+        assert_eq!(
+            escape_currency_dollars(&format!("{fenced}Total: $6")),
+            format!("{fenced}Total: \\$6")
+        );
     }
 
     #[test]
