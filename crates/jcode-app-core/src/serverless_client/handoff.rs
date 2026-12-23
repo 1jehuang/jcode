@@ -624,16 +624,23 @@ impl Submission<'_> {
             // The SSE is authoritative. Dropping the watcher also cancels
             // any in-progress check or upgrade before a handoff or lookup.
             let result = if let Some(watcher) = &mut repair {
-                tokio::pin!(events);
-                tokio::select! {
-                    biased;
-                    end = &mut events => end,
-                    _ = self.cancel.stopped() => anyhow::bail!(jcode_provider_core::recovery::CANCELLED),
-                    _ = watcher.watch(self, client) => events.await,
+                let watch = watcher.watch(self, client);
+                tokio::pin!(events, watch);
+                let mut watching = true;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = self.cancel.stopped() => anyhow::bail!(jcode_provider_core::recovery::CANCELLED),
+                        end = &mut events => break end,
+                        _ = &mut watch, if watching => watching = false,
+                    }
                 }
             } else {
                 events.await
             };
+            // A read-only probe can overtake SSE frames. Never relay its
+            // contents twice or mistake a late rejection for pre-work failure.
+            observed |= repair.as_ref().is_some_and(|r| r.observed_work);
             match result {
                 Ok(end) => end,
                 Err(error) if can_lookup && error.is::<std::io::Error>() => {
