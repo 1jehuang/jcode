@@ -2440,7 +2440,7 @@ impl SessionPicker {
         let mouse_capture = perf_policy.enable_mouse_capture;
         crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
         if mouse_capture {
-            crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
+            jcode_tui_style::terminal_modes::enable_mouse_capture()?;
         }
 
         let mut no_sessions_found = false;
@@ -2509,7 +2509,7 @@ impl SessionPicker {
 
         let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
         if mouse_capture {
-            let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
+            let _ = jcode_tui_style::terminal_modes::disable_mouse_capture();
         }
         if keyboard_enhanced {
             super::disable_keyboard_enhancement();

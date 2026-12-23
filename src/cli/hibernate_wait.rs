@@ -62,7 +62,7 @@ fn draw_notice() {
 fn wait_for_input() {
     // Raw mode is inherited from the exited client. Ensure it anyway so a
     // single key wakes us instead of waiting for Enter.
-    let _ = crossterm::terminal::enable_raw_mode();
+    let _ = jcode_tui_style::terminal_modes::enable_raw_mode();
     #[cfg(unix)]
     {
         let mut byte = [0u8; 1];
@@ -85,6 +85,13 @@ fn wait_for_input() {
     #[cfg(not(unix))]
     {
         let _ = crossterm::event::read();
+        // Windows has no tcflush: drain any remaining bytes of the wake
+        // key's escape sequence so they are not typed into the draft on
+        // resume (mirrors the unix drain above).
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        while crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+            let _ = crossterm::event::read();
+        }
     }
 }
 
