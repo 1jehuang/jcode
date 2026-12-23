@@ -359,6 +359,14 @@ impl App {
             return false;
         }
         let mut routes = self.fallback_candidate_routes();
+        // A model-scoped OpenRouter cooldown leaves sibling models usable, but a
+        // cooled model must not be offered as the fallback target.
+        routes.retain(|route| {
+            let is_openrouter = route.api_method.eq_ignore_ascii_case("openrouter")
+                || route.provider.to_ascii_lowercase().contains("openrouter");
+            !(is_openrouter
+                && crate::provider::models::openrouter_model_cooldown(&route.model).is_some())
+        });
         if self.is_serverless_session() && !self.automatic_failover_targets.is_empty() {
             // Filter before ranking, so a spent first choice cannot hide a
             // healthy third account, even under a different model name.

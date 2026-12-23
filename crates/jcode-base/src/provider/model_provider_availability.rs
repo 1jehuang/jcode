@@ -17,7 +17,15 @@ fn has_http_status(error: &str, code: &str) -> bool {
 }
 
 fn openrouter_model_key(model: &str) -> String {
-    format!("openrouter::model::{}", model.trim())
+    // A pinned request carries an `@<pin>` suffix in provider_model() while the
+    // request guard uses the bare model. Key the cooldown by the bare model so
+    // both paths agree.
+    let model = model.trim();
+    let base = match model.split_once('@') {
+        Some((base, pin)) if !base.is_empty() && !pin.is_empty() => base,
+        _ => model,
+    };
+    format!("openrouter::model::{}", base)
 }
 
 const ROUTER_COOLDOWN: &str = "OpenRouter model cooldown:";

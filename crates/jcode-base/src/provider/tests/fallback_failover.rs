@@ -10,6 +10,21 @@ fn openrouter_upstream_limit_matches_joined_error_chain() {
 }
 
 #[test]
+fn openrouter_model_cooldown_ignores_explicit_provider_pin() {
+    with_clean_provider_test_env(|| {
+        // The request guard keys on the bare model while pinned streams record
+        // `model@pin`, so both must map to the same cooldown entry.
+        let pinned = "~vendor/flash-latest@Inceptron";
+        let plain = "~vendor/flash-latest";
+        use crate::provider::models::{openrouter_model_cooldown, record_openrouter_upstream_limit};
+        record_openrouter_upstream_limit(pinned);
+        assert!(openrouter_model_cooldown(plain).is_some());
+        assert!(openrouter_model_cooldown(pinned).is_some());
+        assert!(openrouter_model_cooldown("another/model").is_none());
+    });
+}
+
+#[test]
 fn openrouter_upstream_limit_blocks_only_the_requested_model_across_workers() {
     #[derive(Clone)]
     struct Router(&'static str);
