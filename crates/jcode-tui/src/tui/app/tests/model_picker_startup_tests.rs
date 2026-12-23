@@ -266,6 +266,7 @@ fn test_open_model_picker_without_routes_shows_actionable_guidance() {
 
 #[test]
 fn test_remote_model_picker_during_startup_waits_for_session_catalog() {
+    let _env_lock = picker_env_guard();
     let mut app = create_test_app();
     app.is_remote = true;
     app.set_remote_startup_phase(crate::tui::app::RemoteStartupPhase::LoadingSession);
