@@ -26,6 +26,7 @@ use tokio::process::Command as TokioCommand;
 
 const MAX_OUTPUT_LEN: usize = 30000;
 const DEFAULT_TIMEOUT_MS: u64 = 120000;
+pub(super) const MAX_FOREGROUND_TIMEOUT_MS: u64 = 600_000;
 const PROGRESS_MARKER_PREFIX: &str = "JCODE_PROGRESS ";
 const CHECKPOINT_MARKER_PREFIX: &str = "JCODE_CHECKPOINT ";
 const BASH_TOOL_DESCRIPTION: &str =
@@ -84,7 +85,9 @@ fn timeout_message(timeout_ms: u64) -> String {
 
 /// Keep admission in the runtime and actual foreground execution in sync.
 pub(super) fn foreground_timeout_ms(requested: Option<u64>) -> u64 {
-    requested.unwrap_or(DEFAULT_TIMEOUT_MS).min(600_000)
+    requested
+        .unwrap_or(DEFAULT_TIMEOUT_MS)
+        .min(MAX_FOREGROUND_TIMEOUT_MS)
 }
 
 /// Timeout applied to a background command.
@@ -795,6 +798,22 @@ fn format_command_output(mut output: String, exit_code: Option<i32>) -> String {
     }
 }
 
+/// Carry the process status separately from arbitrary stdout. In particular,
+/// a successful RPC can have a nonzero exit or have ended on a signal.
+fn command_receipt(output: String, code: Option<i32>) -> ToolOutput {
+    let empty = output.trim().is_empty();
+    let mut text = format_command_output(output, code);
+    if code.is_none() {
+        if empty {
+            text.clear();
+        } else {
+            text.push_str("\n\n");
+        }
+        text.push_str("Command terminated without an exit code.");
+    }
+    ToolOutput::new(text).with_metadata(json!({"exit_code": code}))
+}
+
 #[cfg(test)]
 #[path = "bash_utf8_truncation_tests.rs"]
 mod utf8_truncation_tests;
@@ -990,7 +1009,7 @@ impl BashTool {
                 stdout.push('\n');
             }
             stdout.push_str(&stderr);
-            ToolOutput::new(format_command_output(stdout, code)).with_title(title_for_work)
+            command_receipt(stdout, code).with_title(title_for_work)
         };
 
         if shared {
@@ -1148,14 +1167,12 @@ impl BashTool {
                     .unwrap_or_default();
                 let _ = tokio::fs::remove_file(&info.output_file).await;
                 let _ = tokio::fs::remove_file(&info.status_file).await;
-                return Ok(
-                    ToolOutput::new(format_command_output(output, status.code())).with_title(
-                        params
-                            .intent
-                            .clone()
-                            .unwrap_or_else(|| params.command.clone()),
-                    ),
-                );
+                return Ok(command_receipt(output, status.code()).with_title(
+                    params
+                        .intent
+                        .clone()
+                        .unwrap_or_else(|| params.command.clone()),
+                ));
             }
 
             if started.elapsed() >= timeout_duration {
