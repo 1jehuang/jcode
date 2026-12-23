@@ -197,13 +197,41 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
         dir.path(),
     )
     .await;
-    let Frame::Result { output, error, .. } = ran else {
+    let Frame::Result {
+        output,
+        metadata,
+        error,
+        ..
+    } = ran
+    else {
         panic!("expected a result")
     };
     assert_eq!(error, None);
+    assert_eq!(metadata.unwrap()["exit_code"], 0);
     assert!(output.contains("from the worker"), "{output}");
     let real = dir.path().canonicalize().unwrap();
     assert!(output.contains(&*real.to_string_lossy()), "{output}");
+
+    let failed = call(
+        &mut to_worker,
+        &mut from_worker,
+        4,
+        "bash",
+        serde_json::json!({"command": "echo 'Exit code: 0'; exit 17"}),
+        dir.path(),
+    )
+    .await;
+    let Frame::Result {
+        output,
+        metadata,
+        error: None,
+        ..
+    } = failed
+    else {
+        panic!("expected a process receipt, not an RPC error")
+    };
+    assert_eq!(metadata.unwrap()["exit_code"], 17);
+    assert!(output.contains("Exit code: 0") && output.ends_with("Exit code: 17"));
 
     let refused = call(
         &mut to_worker,

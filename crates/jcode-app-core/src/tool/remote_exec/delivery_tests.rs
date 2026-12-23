@@ -51,6 +51,100 @@ fn hook_result(id: u64) -> Frame {
     }
 }
 
+fn bash_call(session: &str, id: u64) -> Frame {
+    Frame::Call {
+        id,
+        name: "bash".into(),
+        input: serde_json::json!({"command":"not executed", "timeout":600000}),
+        session_id: session.into(),
+        message_id: "m".into(),
+        tool_call_id: "t".into(),
+        working_dir: None,
+    }
+}
+
+#[tokio::test]
+async fn bash_receipt_can_use_both_writes_without_following_a_replacement() -> Result<()> {
+    let session = "transport::bash-receipt";
+    let (client, mut original) = attach(session).await;
+    let late = client.submit(bash_call(session, 1))?;
+    let lost = client.submit(bash_call(session, 2))?;
+    for expected in [1, 2] {
+        assert!(matches!(read(&mut original).await, Frame::Call { id, .. } if id == expected));
+    }
+    let (_, mut replacement) = attach(session).await;
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let (late, lost, ()) = tokio::join!(
+        receive_call(late, session),
+        receive_call(lost, session),
+        async {
+            tokio::time::sleep(Duration::from_secs(659)).await;
+            send(
+                &mut original,
+                Frame::Result {
+                    id: 1,
+                    output: "on original worker".into(),
+                    metadata: None,
+                    title: None,
+                    error: None,
+                    images: vec![],
+                },
+            )
+            .await;
+        }
+    );
+    assert!((675..677).contains(&start.elapsed().as_secs()));
+    tokio::time::resume();
+    assert_eq!(late?.output, "on original worker");
+    let error = lost.unwrap_err();
+    assert!(error.is::<UnknownToolOutcome>() && error.to_string().contains("deadline"));
+    assert!(matches!(read(&mut original).await, Frame::Cancel { id: 2 }));
+    assert_eq!(client.pending_count(), 0);
+    unregister_session_worker(session).await;
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut replacement))
+            .await??
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bash_receipt_on_worker_timeout_cannot_complete_or_wake_the_gateway_task() -> Result<()> {
+    let session = "transport::bash-promotion";
+    let (client, mut peer) = attach(session).await;
+    let request = client.submit(bash_call(session, 1))?;
+    assert!(matches!(read(&mut peer).await, Frame::Call { id: 1, .. }));
+    let dir = tempfile::tempdir()?;
+    let manager = crate::background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let task = manager
+        .adopt_with_options(
+            "bash",
+            None,
+            session,
+            true,
+            true,
+            tokio::spawn(receive_call(request, session)),
+        )
+        .await;
+    send(&mut peer, Frame::Result {
+        id: 1, output: "private worker path".into(),
+        metadata: Some(serde_json::json!({"background":true,"timeout_promoted":true,"task_id":"worker-only"})),
+        title: None, error: None, images: vec![],
+    }).await;
+    let saved = manager
+        .wait(&task.task_id, LIMIT, false)
+        .await
+        .unwrap()
+        .task;
+    assert!(saved.outcome_unknown() && saved.notify && !saved.wake);
+    assert_eq!(saved.exit_code, None);
+    assert!(!saved.error.unwrap().contains("private worker path"));
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     for bytes in [

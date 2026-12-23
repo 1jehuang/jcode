@@ -75,11 +75,16 @@ const ROUTED: &[&str] = &["bash", "read", "write", "edit", "apply_patch", "agent
 
 /// Longest foreground command the worker runs before `bash` promotes it into
 /// the worker's own background manager, where the runtime cannot follow.
-const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = 600_000;
-/// Include delivery time in both the caller's deadline and the reverse worker's
-/// grace period for returning already accepted calls on a retiring connection.
+const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = super::bash::MAX_FOREGROUND_TIMEOUT_MS;
+const BASH_WIRE_BUDGET: std::time::Duration = transport::WRITE_LIMIT.saturating_mul(2);
+/// The clock starts before the outbound write, not when the shell starts.
+/// Allow both writes plus some scheduling/settlement time. Retirement uses
+/// the same maximum so it cannot truncate an accepted command's receipt.
 const TOOL_REPLY_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS + 30_000);
+    std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS)
+        .saturating_add(BASH_WIRE_BUDGET)
+        .saturating_add(std::time::Duration::from_secs(15));
+const OTHER_TOOL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(630);
 
 /// Set in the worker process so it executes locally instead of re-routing.
 static WORKER_MODE: AtomicBool = AtomicBool::new(false);
@@ -824,7 +829,7 @@ pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Resu
             super::bash::foreground_timeout_ms(input.get("timeout").and_then(Value::as_u64));
         // Both frame writes are outside the worker's own foreground timer.
         super::codemode::bash_start_deadline(
-            std::time::Duration::from_millis(timeout_ms) + transport::WRITE_LIMIT * 2,
+            std::time::Duration::from_millis(timeout_ms) + BASH_WIRE_BUDGET,
         )?
     } else {
         None
@@ -942,7 +947,12 @@ async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<tran
 async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
-    let frame = request.recv(TOOL_REPLY_TIMEOUT).await.map_err(|err| {
+    let limit = if request.bash {
+        TOOL_REPLY_TIMEOUT
+    } else {
+        OTHER_TOOL_REPLY_TIMEOUT
+    };
+    let frame = request.recv(limit).await.map_err(|err| {
         let hint = if policy::scoped(session_id) {
             " A dispatched tool may have run. Do not replay it.".to_owned()
         } else {
@@ -964,7 +974,7 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     if let Some(error) = error {
         return Err(anyhow::Error::msg(error));
     }
-    Ok(ToolOutput {
+    let receipt = ToolOutput {
         output,
         title,
         metadata,
@@ -976,7 +986,21 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
                 label: image.label,
             })
             .collect(),
-    })
+    };
+    // Older workers promote even gateway-owned background Bash to their own
+    // background manager on timeout. The gateway cannot follow that ID. It
+    // is neither an exit nor permission to continue or dispatch again.
+    if request.bash
+        && receipt
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m["timeout_promoted"] == true)
+    {
+        return Err(UnknownToolOutcome::new(
+            "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
+        ).with_partial(receipt).into());
+    }
+    Ok(receipt)
 }
 
 // Keep the original public path for runtime and TUI callers.
