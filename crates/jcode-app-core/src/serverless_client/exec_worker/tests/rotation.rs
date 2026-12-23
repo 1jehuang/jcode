@@ -7,7 +7,7 @@ async fn rotation_drains_only_accepted_rpcs_and_keeps_cancels_on_the_old_socket(
 }
 
 #[tokio::test]
-async fn matching_recovery_never_reuses_a_retired_socket_that_is_still_flushing() {
+async fn matching_recovery_never_replaces_a_retired_socket_that_is_still_flushing() {
     assert_isolated_rotation(true).await;
 }
 
@@ -18,7 +18,12 @@ async fn assert_isolated_rotation(recover: bool) {
     let mut old = turn_socket(&execution, &listener, "grant").await;
     let mut first = pending_callback(&execution, &mut old, 1).await;
     let cancelled = pending_callback(&execution, &mut old, 2).await;
-    let mut new = if recover {
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let (session, generation) = execution.session_binding();
+    let pending = execution
+        .pending_worker(&gateway, "grant", &session, generation, "turn")
+        .unwrap();
+    let rotated = if recover {
         // Reproduce the state between observing input EOF and finishing a
         // backpressured write. Hold open the old test peer to inspect it too.
         {
@@ -27,19 +32,22 @@ async fn assert_isolated_rotation(recover: bool) {
             worker.retire.cancel();
             assert!(!worker.task.is_finished());
         }
-        let gateway = format!("http://{}", listener.local_addr().unwrap());
-        let (session, generation) = execution.session_binding();
-        upgraded_socket(
-            &listener,
-            execution.reconnect_pending(&gateway, "grant", &session, generation),
-        )
-        .await
+        assert!(!pending.disconnected());
+        assert!(futures::poll!(Box::pin(pending.wait_for_exit())).is_pending());
+        pending.reconnect("renewed").await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        None
     } else {
-        turn_socket(&execution, &listener, "grant").await
+        // On a normal rotation the same IDs can be active on both sockets.
+        let mut new = turn_socket(&execution, &listener, "grant").await;
+        let current = pending_callback(&execution, &mut new, 2).await;
+        Some((new, current))
     };
-    // The same IDs can be active on both sockets. No late work is allowed
-    // on the old connection, even with a previously unused ID.
-    let mut current = pending_callback(&execution, &mut new, 2).await;
+    // No late work is allowed on the old socket, even with an unused ID.
     worker_write_frame(
         &mut old,
         serde_json::json!({
@@ -67,6 +75,18 @@ async fn assert_isolated_rotation(recover: bool) {
     );
     assert!(cancelled.is_closed() && cancelled.is_empty());
     assert!(!dir.path().join("late").exists());
+    let (mut new, mut current) = if let Some(pair) = rotated {
+        pair
+    } else {
+        assert!(
+            timeout(Duration::from_secs(5), pending.wait_for_exit())
+                .await
+                .unwrap()
+        );
+        let mut socket = upgraded_socket(&listener, pending.reconnect("renewed")).await;
+        let current = pending_callback(&execution, &mut socket, 2).await;
+        (socket, current)
+    };
     worker_write_frame(&mut new, receipt(2, "current")).await;
     assert_eq!(reply(&mut new).await.unwrap()["type"], "infer_end");
     assert_eq!(

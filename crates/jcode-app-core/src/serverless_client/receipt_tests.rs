@@ -98,10 +98,29 @@ pub(super) async fn accept_worker(
     session: &str,
     env: &str,
 ) -> BufReader<TcpStream> {
+    accept_worker_grant(listener, session, env, "grant", None).await
+}
+
+async fn accept_worker_grant(
+    listener: &TcpListener,
+    session: &str,
+    env: &str,
+    grant: &str,
+    recovery: Option<&str>,
+) -> BufReader<TcpStream> {
     let (mut socket, headers) = next_request(listener).await;
     assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/worker ")));
     assert_eq!(header(&headers, CLIENT_ENV_HEADER), env);
-    assert_eq!(header(&headers, GRANT_HEADER), "grant");
+    assert_eq!(header(&headers, GRANT_HEADER), grant);
+    let turn_headers: Vec<_> = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter_map(|(name, value)| {
+            name.eq_ignore_ascii_case(TURN_ID_HEADER)
+                .then(|| value.trim())
+        })
+        .collect();
+    assert_eq!(turn_headers, recovery.as_slice());
     socket.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
     socket
 }
@@ -641,7 +660,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         let mut lookup = next_lookup(&listener, session, id).await;
         let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
         lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-        let _replacement = accept_worker(&listener, session, &env).await;
+        let _replacement = accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
         let mut last = next_lookup(&listener, session, id).await;
         let result = json!({"session_id":session,"turn_id":id,"response":"hello!","served_model":"claude-snapshot",
             "session_api_cost":{"nanos":"456","partial":true}});
@@ -710,7 +729,90 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
 }
 
 #[tokio::test]
-async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
+async fn worker_repair_keeps_healthy_sse_and_probes_only_after_eof() -> Result<()> {
+    use jcode_serverless::gateway::CAP_TURN_STREAM_V1;
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let gateway = format!("http://{}", listener.local_addr()?);
+    let session = "worker-eof";
+    let execution = exec_worker::ExecutionWorker::new(home.root().to_owned());
+    execution.set_session_id(session);
+    let env = execution.client_env.to_string();
+    let (progress, mut events) = live_relay::progress_channel();
+    let native = NativeTurn {
+        local_input: None,
+        execution: &execution,
+        generation: execution.generation(),
+        grant_lifecycle: None,
+        progress: &progress,
+        interleaves: None,
+    };
+    let request = TurnRequest {
+        plan_title: None,
+        provider: "anthropic".into(),
+        prompt: "only once".into(),
+        context: None,
+    };
+    let server = async {
+        let worker = accept_worker(&listener, session, &env).await;
+        let (mut health, headers) = next_request(&listener).await;
+        assert!(headers.starts_with("GET /health "));
+        let caps =
+            json!({"capabilities":["turn_context.v1", "turns.cancel.v1", CAP_TURN_STREAM_V1]});
+        reply(&mut health, "application/json", &caps.to_string()).await;
+        let (mut stream, headers) = next_request(&listener).await;
+        assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turn ")));
+        let id = header(&headers, TURN_ID_HEADER);
+        let mut body = vec![0; header(&headers, "content-length").parse()?];
+        stream.read_exact(&mut body).await?;
+        stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await?;
+        assert!(
+            matches!(events.recv().await, Some(Progress::Delta { frame, .. }) if frame.text == "hel")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err()
+        );
+        drop(worker);
+        let path = format!("/v1/sessions/{session}/turns/{id}/progress");
+        let mut probe = receipt_get(&listener, &path, "grant").await?;
+        reply(
+            &mut probe,
+            "application/json",
+            r#"{"seq":2,"text":"never relay this snapshot"}"#,
+        )
+        .await;
+        let _replacement = accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), listener.accept())
+                .await
+                .is_err()
+        );
+        let end = json!({"type":"end", "status":"200 OK", "body":r#"{"response":"hello"}"#});
+        stream
+            .get_mut()
+            .write_all(format!("data: {end}\n\n").as_bytes())
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(
+            server,
+            submit(&gateway, session, "grant", request, Some(&native))
+        )
+    })
+    .await??;
+    assert_eq!(result.response, "hello");
+    assert!(
+        events.try_recv().is_err(),
+        "probe replaced live SSE progress"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
     let home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let _key = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "synthetic-receipt-key");
     for (tenant, denied) in [("tenant", false), ("other", false), ("tenant", true)] {
@@ -730,6 +832,13 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
         );
         let execution = exec_worker::ExecutionWorker::new(home.root().to_owned());
         execution.set_session_id(session);
+        let env = execution.client_env.to_string();
+        let (worker, ready) = tokio::join!(
+            accept_worker_grant(&listener, session, &env, expired, None),
+            execution.ensure_ready_for_turn(&gateway, expired),
+        );
+        ready?;
+        drop(worker);
         let (progress, _events) = live_relay::progress_channel();
         let native = NativeTurn {
             local_input: None,
@@ -792,11 +901,19 @@ async fn lost_stream_renews_only_the_original_result_grant() -> Result<()> {
                 socket.get_mut().write_all(denial).await.unwrap();
                 return;
             }
+            socket.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"seq\":1}").await.unwrap();
+            let _replacement =
+                accept_worker_grant(&listener, session, &env, &fresh, Some(&id)).await;
+            let path = format!("/v1/sessions/{session}/turns/{id}/result");
+            let mut socket = receipt_get(&listener, &path, &fresh).await.unwrap();
             let result = json!({"session_id":session,"turn_id":id,"response":"finished once"});
             reply(&mut socket, "application/json", &result.to_string()).await;
         };
         let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(server, submission.lookup_result(&client, None))
+            tokio::join!(
+                server,
+                submission.lookup_result(&client, None, submission.worker_repair())
+            )
         })
         .await?;
         if tenant == "tenant" && !denied {
