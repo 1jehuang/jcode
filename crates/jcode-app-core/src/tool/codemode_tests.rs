@@ -221,6 +221,188 @@ async fn compound_env_waits_share_one_deadline_without_changing_standalone_defau
     Ok(())
 }
 
+mod bash_budget {
+    use super::*;
+    use crate::tool::{bash, remote_exec};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::time::{advance, timeout};
+
+    type Peer = BufReader<DuplexStream>;
+
+    async fn attach(session: &str, probes: bool) -> Peer {
+        let (client, device) = tokio::io::duplex(8192);
+        let (read, write) = tokio::io::split(client);
+        let _closed = remote_exec::attach_gateway_worker_stream(
+            session,
+            Some("device".into()),
+            None,
+            read,
+            write,
+            None,
+            probes,
+        )
+        .await;
+        BufReader::new(device)
+    }
+
+    async fn next(peer: &mut Peer) -> Result<Value> {
+        let mut line = String::new();
+        timeout(Duration::from_secs(5), peer.read_line(&mut line)).await??;
+        Ok(serde_json::from_str(&line)?)
+    }
+
+    async fn reply(peer: &mut Peer, call: &Value, output: &str) -> Result<()> {
+        let result = json!({"type":"result", "id":call["id"], "output":output});
+        peer.get_mut()
+            .write_all(format!("{result}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn script_admits_default_bash_but_rejects_oversized_calls_before_dispatch() -> Result<()>
+    {
+        let session = "codemode::bash-budget";
+        let registry = registry().await;
+        registry
+            .register("bash".into(), Arc::new(bash::BashTool::new()))
+            .await;
+        let mut peer = attach(session, false).await;
+        // 230s fits in 285s with one write allowance, but not with both.
+        let code = r#"
+            const results = [await tools.bash({command:'default'})];
+            for (const timeout of [230000, 600000]) {
+                try { await tools.bash({command:'never', timeout}); }
+                catch (error) { results.push(error.message); }
+            }
+            results.push(await tools.bash({command:'short', timeout:1000}));
+            return results;
+        "#;
+        let (report, ()) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(
+                registry.execute("codemode", json!({"code":code}), ctx(session)),
+                async {
+                    for input in [
+                        json!({"command":"default"}),
+                        json!({"command":"short", "timeout":1000}),
+                    ] {
+                        let call = next(&mut peer).await?;
+                        assert_eq!(call["type"], "call");
+                        assert_eq!(call["input"], input);
+                        reply(&mut peer, &call, "received").await?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                }
+            )
+        })
+        .await??;
+        remote_exec::unregister_session_worker(session).await;
+        assert_eq!(report.output.matches(BASH_NOT_RUN).count(), 2, "{report:?}");
+        assert_eq!(report.output.matches("received").count(), 2);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_probe_consumes_admission_time_without_dispatching_bash() -> Result<()> {
+        let session = "codemode::bash-probe";
+        let mut peer = attach(session, true).await;
+        advance(Duration::from_secs(6)).await; // force an idle-worker probe
+        let start = Instant::now();
+        let context = ctx(session);
+        let input = json!({"command":"never", "timeout":null});
+        // Only two seconds remain for admission, less than the probe limit.
+        let (result, frames) = tokio::join!(
+            WAIT_DEADLINE.scope(
+                start + Duration::from_secs(182),
+                remote_exec::execute("bash", input, &context)
+            ),
+            async {
+                let probe = next(&mut peer).await?;
+                assert_eq!(probe["type"], "probe_env");
+                let cancel = next(&mut peer).await?;
+                assert_eq!(cancel["type"], "cancel");
+                assert_eq!(cancel["id"], probe["id"]);
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        frames?;
+        assert!(start.elapsed() < Duration::from_secs(3));
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), BASH_NOT_RUN);
+        assert!(!error.is::<remote_exec::UnknownToolOutcome>());
+        remote_exec::unregister_session_worker(session).await;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn elapsed_script_time_limits_admission_not_an_accepted_receipt() -> Result<()> {
+        let session = "codemode::bash-elapsed";
+        let mut peer = attach(session, false).await;
+        let context = ctx(session);
+        let deadline = Instant::now() + Duration::from_secs(285);
+        advance(Duration::from_secs(223)).await;
+        // 62s remain: insufficient for the default, enough for a 1s command.
+        let error = WAIT_DEADLINE
+            .scope(
+                deadline,
+                remote_exec::execute("bash", json!({"command":"never"}), &context),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), BASH_NOT_RUN);
+        let input = json!({"command":"short", "timeout":1000});
+        let (output, ()) = tokio::try_join!(
+            WAIT_DEADLINE.scope(deadline, remote_exec::execute("bash", input, &context)),
+            async {
+                let call = next(&mut peer).await?;
+                assert_eq!(call["input"]["command"], "short");
+                advance(Duration::from_secs(3)).await;
+                reply(&mut peer, &call, "original receipt").await
+            }
+        )?;
+        assert_eq!(output.output, "original receipt");
+        remote_exec::unregister_session_worker(session).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_bash_has_no_wire_cost_and_other_dispatches_keep_their_policy() -> Result<()> {
+        assert_eq!(bash::foreground_timeout_ms(Some(u64::MAX)), 600_000);
+        let local = bash::BashTool::new();
+        let deadline = Instant::now() + Duration::from_secs(125);
+        let run =
+            |input| WAIT_DEADLINE.scope(deadline, local.execute(input, ctx("codemode-local-bash")));
+        let output = run(json!({"command":"echo local"})).await?;
+        assert!(output.output.contains("local"));
+        let error = run(json!({"command":"echo never", "timeout":u64::MAX}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), BASH_NOT_RUN);
+
+        // Without a device these paths still reach ordinary worker admission.
+        let context = ctx("codemode::bash-offline");
+        let dispatch = |name, input| remote_exec::execute(name, input, &context);
+        let ordinary = dispatch("bash", json!({"command":"test", "timeout":u64::MAX}))
+            .await
+            .unwrap_err();
+        assert!(ordinary.to_string().contains("was not run"));
+        for (name, input) in [
+            (
+                "bash",
+                json!({"command":"test", "timeout":600000, "run_in_background":true}),
+            ),
+            ("read", json!({"file_path":"test"})),
+        ] {
+            let error = WAIT_DEADLINE
+                .scope(Instant::now(), dispatch(name, input))
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), ordinary.to_string());
+        }
+        Ok(())
+    }
+}
+
 struct ParallelTool {
     started: tokio::sync::Barrier,
     finished: AtomicUsize,

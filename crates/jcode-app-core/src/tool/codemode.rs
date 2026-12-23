@@ -43,6 +43,21 @@ pub(super) fn cap_wait_seconds(seconds: u64) -> u64 {
         .unwrap_or(seconds)
 }
 
+pub(super) const BASH_NOT_RUN: &str = "Bash command was not started: its foreground timeout and receipt do not fit the remaining codemode budget. Run the command separately or use run_in_background: true and check it with bg.";
+
+/// A wait can be shortened, but shortening Bash can move work into the
+/// worker's own background manager. Refuse before launch instead.
+pub(super) fn bash_start_deadline(required: Duration) -> Result<Option<Instant>> {
+    let Ok(deadline) = WAIT_DEADLINE.try_with(|deadline| *deadline) else {
+        return Ok(None);
+    };
+    let latest = deadline
+        .checked_sub(required)
+        .filter(|latest| *latest > Instant::now())
+        .ok_or_else(|| anyhow::anyhow!(BASH_NOT_RUN))?;
+    Ok(Some(latest))
+}
+
 const DESCRIPTION: &str = "Run sandboxed JavaScript to chain, filter, or parallelize tool calls, including MCP. Supply an async function body using await/return; only returned values and console.log reach the conversation.\n\
 For large or repeated searches, filter tools.agentgrep results here and return only relevant paths, line numbers, and matching lines.\n\
 tools.<name>(args) or callTool(name, args) takes normal tool arguments; JSON output becomes objects, and failures throw. Use Promise.all for independent calls.\n\

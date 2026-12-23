@@ -26,6 +26,7 @@ pub(in crate::tui::app) async fn begin_remote_send(
         auto_retry,
         retry_attempts,
         false,
+        None,
     )
     .await
 }
@@ -41,6 +42,7 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
     auto_retry: bool,
     retry_attempts: u8,
     jarvis_voice: bool,
+    reconcile_turn: Option<String>,
 ) -> Result<u64> {
     if let Err(error) = app.prepare_local_tools(remote).await {
         crate::logging::info(&format!(
@@ -88,6 +90,7 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
             system_reminder.clone(),
             app.active_skill.clone(),
             jarvis_voice,
+            reconcile_turn,
         )
         .await;
     let msg_id = match msg_id {
@@ -219,6 +222,15 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
+    submit_with_receipt_check(app, remote, prepared, None).await
+}
+
+pub(super) async fn submit_with_receipt_check(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+    reconcile_turn: Option<String>,
+) -> Result<()> {
     if app.remote_model_switch_in_flight || app.auth_catalog_refresh_pending {
         crate::logging::info(&format!(
             "RECOVERY_SUBMISSION_DEFERRED session_id={:?} request_id={:?} reason=model_setup content_bytes={} images={} replacing_pending={}",
@@ -297,14 +309,19 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     // Keyboard dispatch propagates Err to the TUI event loop. A failed write
     // is recoverable: keep the consumed composer (including attachments) and
     // report it here rather than exiting the client or claiming delivery.
-    if let Err(error) = app
-        .begin_remote_send(
-            remote,
-            prepared.expanded.clone(),
-            prepared.images.clone(),
-            false,
-        )
-        .await
+    if let Err(error) = begin_remote_send_with_origin(
+        app,
+        remote,
+        prepared.expanded.clone(),
+        prepared.images.clone(),
+        false,
+        None,
+        false,
+        0,
+        false,
+        reconcile_turn,
+    )
+    .await
     {
         crate::logging::info(&format!(
             "RECOVERY_SUBMISSION_RESTORED session_id={:?} request_id={:?} content_bytes={} images={} queued={}",
@@ -350,7 +367,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
         // Box the shared dispatcher because its non-SSH fallback can call
         // this entry point. The SSH branch terminates in a wire send instead.
         return Box::pin(super::key_handling::submit_prepared_remote_enter_input(
-            app, remote, prepared,
+            app, remote, prepared, false,
         ))
         .await;
     }

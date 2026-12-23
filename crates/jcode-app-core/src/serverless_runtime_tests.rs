@@ -304,6 +304,7 @@ async fn native_mock(
                 .build()
                 .unwrap(),
             native_endpoint: Some(format!("{endpoint}/v1/{path}")),
+            fallbacks: Default::default(),
             routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
             vault_sync: Default::default(),
             vault_routes: Default::default(),
@@ -713,6 +714,118 @@ async fn byok_astra_api_persistent_retries_at_max_on_clock_rejection() {
             .iter()
             .any(|e| matches!(e, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
     );
+}
+
+#[tokio::test]
+async fn byok_turn_remembers_only_a_working_persistent_repair_on_the_same_route() -> Result<()> {
+    use futures::TryStreamExt;
+    let routing = ("get /v1/vault/routing ", 200, openai_routing_response());
+    let login = (
+        "x-jcode-provider: openai\r\n",
+        200,
+        credential(PRIMARY_SECRET),
+    );
+    let original = "sk-primary-regression-secret|model|gpt-6.3-astra|effort|disabled";
+    let repaired = "sk-primary-regression-secret|model|gpt-6.3-astra|effort|max";
+    let rejection = r#"{"detail":"Use a configuration_update to switch to persistent reasoning after the first request."}"#;
+    let (provider, server) = openai_mock(vec![
+        routing.clone(),
+        login.clone(),
+        (original, 400, rejection.into()),
+        (repaired, 200, responses_sse("one")),
+        // Tool rounds still resolve credentials, but need no doomed POST.
+        routing.clone(),
+        login.clone(),
+        (repaired, 200, responses_sse("two")),
+        // A new worker fork does not inherit its parent's permission.
+        routing.clone(),
+        login,
+        (original, 200, responses_sse("fork")),
+        // Even the same slot and revision can contain a renewed secret.
+        routing,
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (
+            "sk-alternate-regression-secret|model|gpt-6.3-astra|effort|disabled",
+            200,
+            responses_sse("fresh"),
+        ),
+    ])
+    .await;
+    provider.set_model("openai-oauth@a:gpt-6.3-astra")?;
+    provider.set_reasoning_effort("persistent")?;
+    let fork = provider.fork();
+    for (route, text) in [
+        (&provider as &dyn Provider, "one"),
+        (&provider, "two"),
+        (fork.as_ref(), "fork"),
+        (&provider, "fresh"),
+    ] {
+        let events = route
+            .complete(&[Message::user("question")], &[], "", None)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::TextDelta(t) if t == text))
+        );
+        assert_eq!(route.reasoning_effort().as_deref(), Some("persistent"));
+    }
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_turn_remembers_an_accepted_plan_fallback_but_not_after_pinning() -> Result<()> {
+    use futures::TryStreamExt;
+    let routing = ("get /v1/vault/routing ", 200, openai_routing_response());
+    let login = (
+        "x-jcode-provider: openai\r\n",
+        200,
+        credential(PRIMARY_SECRET),
+    );
+    let original = "sk-primary-regression-secret|model|gpt-6.1-sol";
+    let repaired = "sk-primary-regression-secret|model|gpt-6-luna";
+    let denial = r#"{"error":{"code":"model_not_in_account"}}"#;
+    let (provider, server) = openai_mock(vec![
+        routing.clone(),
+        login.clone(),
+        (original, 400, denial.into()),
+        (repaired, 200, responses_sse("one")),
+        routing.clone(),
+        login.clone(),
+        (repaired, 200, responses_sse("two")),
+        routing,
+        login,
+        (original, 400, denial.into()),
+    ])
+    .await;
+    provider.set_model("openai-oauth@a:gpt-6.1-sol")?;
+    provider.set_automatic_model_fallback(Some(true));
+    for _ in 0..2 {
+        provider
+            .complete(&[], &[], "", None)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+    }
+    provider.set_automatic_model_fallback(Some(false));
+    let err = provider
+        .complete(&[], &[], "", None)
+        .await
+        .err()
+        .expect("pinned model was substituted");
+    assert!(
+        err.is::<jcode_provider_core::models::ChatGptModelUnavailable>(),
+        "{err:#}"
+    );
+    server.await?;
+    Ok(())
 }
 
 #[tokio::test]

@@ -362,19 +362,18 @@ impl ByokTenantProvider {
         allow_model_fallback: bool,
         request: &Completion<'_>,
     ) -> Result<native_transport::Accepted> {
+        let effort = self.reasoning_effort();
         let provider = native_transport::instantiate(
-            &self.provider_name,
-            request.model,
+            self,
+            credential,
+            request,
             allow_model_fallback,
-            &credential.secret,
-            credential.oauth,
-            credential.account_id.clone(),
-            self.native_endpoint.clone(),
+            effort.as_deref(),
         )?;
         if let Some(key) = &request.cache_key {
             provider.set_session_id(key);
         }
-        if let Some(effort) = self.reasoning_effort() {
+        if let Some(effort) = effort {
             provider.set_reasoning_effort(&effort)?;
         }
         native_transport::complete(

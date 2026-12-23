@@ -1,5 +1,5 @@
-//! An isolated desktop home and an HTTP peer that will answer exact authenticated
-//! GETs only. No inference, execution worker, redirect, or production account.
+//! An isolated desktop home and loopback peer. Receipt tests answer only exact
+//! authenticated GETs. No production endpoint, worker, account or inference.
 use super::*;
 use crate::auth::test_sandbox::AuthTestSandbox;
 use crate::message::{ContentBlock, Message, Role, ToolCall};
@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 
 pub(crate) const SID: &str = "session_desktop_reopen";
 const TENANT: &str = "desktop-fixture";
-const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";
+pub(crate) const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";
 pub(crate) const FIRST: &str = "00000000-1111-4222-8333-444444444440";
 pub(crate) const SECOND: &str = "00000000-1111-4222-8333-444444444441";
 const THIRD: &str = "00000000-1111-4222-8333-444444444442";
@@ -61,13 +61,18 @@ impl Fixture {
         Recovery::open(session, "serverless")?.context("expected a witnessed session")
     }
 
-    pub(crate) async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
+    pub(crate) async fn request(&self) -> Result<(BufReader<tokio::net::TcpStream>, String)> {
         let (socket, _) = self.listener.accept().await?;
         let mut reader = BufReader::new(socket);
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
             ensure!(reader.read_line(&mut headers).await? > 0);
         }
+        Ok((reader, headers))
+    }
+
+    pub(crate) async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
+        let (reader, headers) = self.request().await?;
         assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}{suffix} HTTP/1.1\r\n")));
         assert!(
             headers
@@ -78,6 +83,14 @@ impl Fixture {
                 )))
         );
         assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+        Self::reply(reader, status, bytes).await
+    }
+
+    pub(crate) async fn reply(
+        mut reader: BufReader<tokio::net::TcpStream>,
+        status: &str,
+        bytes: &str,
+    ) -> Result<()> {
         let response = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bytes}",
             bytes.len()
@@ -402,6 +415,7 @@ async fn interrupted_is_neither_active_nor_permission_to_send_but_exact_failure_
         assert!(!result.active && !result.changed && result.warning == Some(Warning::Interrupted));
         drop(recovery);
         assert!(unknown_turn_code(SID).is_none());
+        assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
         assert!(admit(&session, "serverless").is_err());
     }
     let mut recovery = f.open(&session)?;
@@ -433,18 +447,37 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
     let saved = std::fs::read(path(SID)?)?;
     let mut recovery = f.open(&session)?;
     // A hint from before the previous commit cannot even start a GET.
-    assert!(stale.confirm_failure(&recovery).await.is_err());
+    assert!(recovery.confirm_pending(None, Some(stale)).await.is_err());
+    assert!(recovery.confirm_pending(None, None).await.is_err());
+    assert!(recovery.confirm_pending(Some(FIRST), None).await.is_err());
+    {
+        let _no_grant = EnvVarGuard::remove(SERVERLESS_GRANT_ENV);
+        let _no_tenant = EnvVarGuard::remove(SERVERLESS_TENANT_ENV);
+        assert_eq!(pending_turn_id(SID).as_deref(), Some(SECOND));
+        assert!(pending_turn_id("session_other").is_none());
+    }
     let stopped = || StoppedSubmission::capture(SID).unwrap();
     let mut failed = snapshot("blocked", &[(FIRST, false)]);
     failed["reason"] = "failed".into();
     failed["failed_turn_id"] = SECOND.into();
-    let mut unknown = failed.clone();
-    unknown["reason"] = "unknown_outcome".into();
     let mut later = snapshot("blocked", &[(FIRST, false), (SECOND, false)]);
     later["reason"] = "failed".into();
     later["failed_turn_id"] = THIRD.into();
+    let mut divergent = Session::load(SID)?;
+    divergent.messages[1].id = "other-local-tip".into();
+    let check = f.check(&recovery, failed.clone()).await?;
+    assert!(recovery.apply(&mut divergent, check).is_err());
+    assert_eq!(std::fs::read(path(SID)?)?, saved);
+    // A GET made for the old pending turn cannot clear its replacement.
+    let check = f.check(&recovery, failed.clone()).await?;
+    let mut replacement = local_cursor(SID).unwrap();
+    replacement.pending.as_mut().unwrap().turn_id = THIRD.into();
+    replacement.save(SID)?;
+    assert!(recovery.apply(&mut session, check).is_err());
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(THIRD));
+    std::fs::write(path(SID)?, &saved)?;
     for body in [
-        unknown,
+        blocked("unknown_outcome", Some(SECOND)),
         later,
         blocked("interrupted", None),
         blocked("failed", Some(SECOND)), // Missing the previously confirmed revision.
@@ -454,7 +487,7 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
         let (served, result) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
                 f.respond("/continuity", "200 OK", &body),
-                stopped().confirm_failure(&recovery),
+                recovery.confirm_pending(Some(SECOND), None),
             )
         })
         .await?;
@@ -475,7 +508,7 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
             .await
     };
     let ((), check) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::try_join!(serve, stopped().confirm_failure(&recovery))
+        tokio::try_join!(serve, recovery.confirm_pending(None, Some(stopped())))
     })
     .await??;
     assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Failed));
@@ -553,6 +586,15 @@ async fn missing_result_needs_the_original_scope_and_unchanged_submission() -> R
     let code = unknown_turn_code(SID).expect("verified terminal result");
     assert!(admit(&session, "serverless").is_err());
     let mut recovery = f.open(&session)?;
+    // The stream already recorded a warning. A later receipt check must let
+    // an attached desktop redisplay it without changing the challenge.
+    let check = f.check(&recovery, exact.clone()).await?;
+    assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Unknown));
+    assert!(verified_history_refresh(
+        SID,
+        recovery.refresh_witness().unwrap()
+    ));
+    assert_eq!(unknown_turn_code(SID).as_ref(), Some(&code));
     let check = f.check(&recovery, exact).await?;
     recovery.acknowledge(&session, check, &code)?;
     drop(recovery);
@@ -664,7 +706,7 @@ async fn ownership_change_or_a_newer_journal_during_get_revokes_the_write() -> R
     Ok(())
 }
 
-fn add_tool_round(session: &mut Session, id: &str) {
+pub(crate) fn add_tool_round(session: &mut Session, id: &str) {
     let call = ToolCall {
         id: id.into(),
         name: "read".into(),

@@ -11,6 +11,7 @@ fn spec(oauth: bool) -> TenantNativeProviderSpec {
     TenantNativeProviderSpec {
         model: "gpt-tenant-future-model".to_owned(),
         allow_model_fallback: false,
+        fallbacks: Default::default(),
         access_token: "injected-token".to_owned(),
         oauth,
         account_id: Some("injected-account".to_owned()),
@@ -217,6 +218,51 @@ async fn truncated_sse_preserves_transport_cause() {
 }
 
 const PLAN_REJECTION: &str = r#"{"error":{"code":"model_not_in_account"}}"#;
+
+#[tokio::test]
+async fn failed_repair_does_not_teach_the_next_tenant_request() {
+    let partial = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+        "data: {\"type\":\"error\",\"error\":{\"message\":\"server_error\"}}\n\n"
+    );
+    for (oauth, denial) in [
+        (true, PLAN_REJECTION),
+        (false, r#"{"detail":"Unsupported tool type: clock"}"#),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut route = spec(oauth);
+        route.endpoint = Some(format!(
+            "http://{}/responses",
+            listener.local_addr().unwrap()
+        ));
+        route.model = "gpt-6.3-astra".into();
+        route.allow_model_fallback = true;
+        route.fallbacks = Some(Default::default());
+        let provider = TenantOpenAIProvider::new(route.clone()).unwrap();
+        provider.set_reasoning_effort("persistent").unwrap();
+        let expected = provider.request(&[], &[], "");
+        let server = tokio::spawn(async move {
+            serve(&listener, 400, denial, 0).await;
+            serve(&listener, 200, partial, 0).await
+        });
+        let events: Vec<_> = provider
+            .complete(&[], &[], "", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Ok(StreamEvent::TextDelta(t)) if t == "partial"))
+        );
+        assert!(events.iter().any(Result::is_err));
+        assert_ne!(server.await.unwrap().1, expected);
+        let next = TenantOpenAIProvider::new(route).unwrap();
+        next.set_reasoning_effort("persistent").unwrap();
+        assert_eq!(next.request(&[], &[], ""), expected);
+    }
+}
 
 #[tokio::test]
 async fn terminal_detail_prevents_quota_reformatting_and_request_repair() {

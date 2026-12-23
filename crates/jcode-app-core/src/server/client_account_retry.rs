@@ -149,6 +149,7 @@ mod tests {
             images: vec![("image/png".into(), "YWJj".into())],
             system_reminder: Some("remember".into()),
             active_skill: None,
+            pending_check: None,
             server_failover: false,
         }
     }

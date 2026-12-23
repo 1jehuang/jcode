@@ -24,9 +24,7 @@ use futures::FutureExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-#[cfg(test)]
-use tokio::sync::Mutex;
-use tokio::sync::{OwnedMutexGuard, RwLock, broadcast};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, broadcast};
 
 use super::SessionAgents;
 
@@ -144,6 +142,14 @@ pub(super) async fn spawn_tracked_live_turn(
         swarm,
     )
     .await
+    .is_ok()
+}
+
+pub(super) enum LiveTurnError {
+    Unavailable,
+    // This is not lock contention. Only an explicit input may ask to check
+    // the earlier receipt, and only on the runtime that refused admission.
+    VerifyHosted(Arc<Mutex<Agent>>),
 }
 
 pub(super) async fn spawn_tracked_live_turn_with_images(
@@ -151,7 +157,9 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
     mut agent: OwnedMutexGuard<Agent>,
     input: LiveTurnInput,
     swarm: LiveTurnSwarmContext,
-) -> bool {
+) -> Result<(), LiveTurnError> {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+
     let LiveTurnInput {
         message,
         images,
@@ -160,12 +168,16 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         display_role,
         status_detail,
     } = input;
-    let Ok(_admission) = crate::runtime_activity::global().try_enter_session(session_id) else {
-        return false;
-    };
-    let Ok(turn_lease) = agent.claim_server_turn() else {
-        return false;
-    };
+    let _admission = crate::runtime_activity::global()
+        .try_enter_session(session_id)
+        .map_err(|_| LiveTurnError::Unavailable)?;
+    let turn_lease = agent.claim_server_turn().map_err(|error| {
+        if turn_stop(&error.to_string()) == Some(TurnStop::Unknown) {
+            LiveTurnError::VerifyHosted(Arc::clone(OwnedMutexGuard::mutex(&agent)))
+        } else {
+            LiveTurnError::Unavailable
+        }
+    })?;
     if swarm
         .members
         .read()
@@ -293,7 +305,8 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         events.finish().await;
         drop(turn_lease);
     })
-    .is_some()
+    .map(|_| ())
+    .ok_or(LiveTurnError::Unavailable)
 }
 
 /// Run `message` immediately as a tracked turn if the session is live and

@@ -608,6 +608,7 @@ pub(super) async fn dispatch_due_remote_retry(
         pending.auto_retry,
         pending.retry_attempts,
         pending.jarvis_voice,
+        None,
     )
     .await
     {

@@ -6,15 +6,19 @@
 //! prompt typed in the session's own window: it starts a turn when the
 //! session is idle and is queued behind the current turn when it is busy.
 
+use super::client_session::{idle_recovery, recovery_notice};
 use super::live_turn::{
-    LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_tracked_live_turn_with_images,
+    LiveTurnError, LiveTurnInput, LiveTurnSwarmContext, idle_live_agent,
+    spawn_tracked_live_turn_with_images,
 };
 use super::state::{fanout_live_client_event, queue_soft_interrupt_with_images_for_session};
-use super::{SessionAgents, SessionInterruptQueues};
+use super::{SessionAgents, SessionInterruptQueues, SwarmMember};
+use crate::agent::Agent;
 use crate::mobile_runner::{
     LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionActions, LocalSessionHost,
 };
 use crate::protocol::ServerEvent;
+use crate::serverless_client::continuity::Warning;
 use anyhow::{Context, Result, ensure};
 use jcode_agent_runtime::SoftInterruptSource;
 use std::collections::HashMap;
@@ -22,6 +26,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[path = "mobile_session_actions.rs"]
 mod actions;
@@ -33,6 +38,16 @@ pub(super) use context::mobile_session_info;
 /// attach, save) before the message is queued instead of started.
 const IDLE_START_WAIT: Duration = Duration::from_secs(4);
 const IDLE_START_RETRY: Duration = Duration::from_millis(100);
+const SESSION_CHANGED: &str = "Not sent. The session changed. Check this chat on your computer.";
+
+fn can_control_idle_session(member: &SwarmMember, session_id: &str) -> bool {
+    member.session_id == session_id
+        && matches!(member.status.as_str(), "ready" | "idle" | "failed")
+        && (member.is_headless
+            || !member.event_tx.is_closed()
+            || member.event_txs.values().any(|tx| !tx.is_closed()))
+        && crate::mobile_runner::local_commands_enabled()
+}
 
 pub(super) struct DaemonSessions {
     pub provider: Arc<dyn crate::provider::Provider>,
@@ -62,15 +77,9 @@ impl DaemonSessions {
         let _mutation = agent.claim_runtime_mutation()?;
         let members = self.swarm.members.try_read()?;
         let member = members.get(session_id).context("session detached")?;
-        let drivable = member.is_headless
-            || !member.event_tx.is_closed()
-            || member.event_txs.values().any(|tx| !tx.is_closed());
         ensure!(
             agent.session_id() == session_id
-                && member.session_id == session_id
-                && drivable
-                && matches!(member.status.as_str(), "ready" | "idle" | "failed")
-                && crate::mobile_runner::local_commands_enabled()
+                && can_control_idle_session(member, session_id)
                 && !super::session_manager::another_daemon_owns_session(session_id),
             "session not available for account switching"
         );
@@ -103,6 +112,67 @@ impl DaemonSessions {
         live
     }
 
+    /// A blocked hosted admission did not start a turn. Read the original
+    /// receipt once, with no agent or registry lock held over the network.
+    /// Only the exact failure of the pending submission permits fresh input.
+    async fn verify_phone_input(
+        &self,
+        session: &str,
+        agent: Arc<Mutex<Agent>>,
+    ) -> Result<OwnedMutexGuard<Agent>, &'static str> {
+        const CHECK: &str =
+            "Not sent. Reopen this chat on your computer to check the previous serverless turn.";
+        let _activity = crate::runtime_activity::global()
+            .try_enter_session(session)
+            .map_err(|_| SESSION_CHANGED)?;
+        let mut recovery = idle_recovery(&agent, session).ok_or(CHECK)?;
+        let check = tokio::time::timeout(Duration::from_secs(3), recovery.check())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or(CHECK)?;
+        let mut owner = agent
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| SESSION_CHANGED)?;
+        let outcome = {
+            // Pin the same live owner through the local write. Recovery also
+            // verifies the provider, on-disk cursor, lease and transcript.
+            let sessions = self.sessions.try_read().map_err(|_| SESSION_CHANGED)?;
+            let members = self.swarm.members.try_read().map_err(|_| SESSION_CHANGED)?;
+            if !sessions
+                .get(session)
+                .is_some_and(|current| Arc::ptr_eq(current, &agent))
+                || owner.session_id() != session
+                || !members
+                    .get(session)
+                    .is_some_and(|m| can_control_idle_session(m, session))
+            {
+                return Err(SESSION_CHANGED);
+            }
+            super::run_blocking_io(|| owner.apply_serverless_check(&mut recovery, check))
+                .map_err(|_| CHECK)?
+        };
+        if outcome.pending_failed {
+            return Ok(owner);
+        }
+        drop(owner);
+        if outcome.changed || outcome.warning == Some(Warning::Unknown) {
+            let event = recovery_notice(session, &recovery, &outcome);
+            drop(recovery);
+            fanout_live_client_event(&self.swarm.members, session, event).await;
+        }
+        Err(if outcome.warning == Some(Warning::Unknown) {
+            "Not sent. A tool may have run. Check its effects and follow the warning in this chat on your computer."
+        } else if outcome.active {
+            "Not sent. The previous serverless turn is still running. Check this chat on your computer."
+        } else if outcome.changed {
+            "Not sent. Review the recovered reply on your computer before sending again."
+        } else {
+            CHECK
+        })
+    }
+
     async fn deliver_message(
         &self,
         session_id: &str,
@@ -126,25 +196,40 @@ impl DaemonSessions {
         if !self.sessions.read().await.contains_key(session_id) {
             anyhow::bail!("that session is no longer running on this computer");
         }
+        let start = |agent| {
+            spawn_tracked_live_turn_with_images(
+                session_id,
+                agent,
+                LiveTurnInput {
+                    message: text.to_string(),
+                    images: images.clone(),
+                    inline_html,
+                    system_reminder: None,
+                    display_role: None,
+                    status_detail: None,
+                },
+                self.swarm.clone(),
+            )
+        };
         let deadline = tokio::time::Instant::now() + IDLE_START_WAIT;
         loop {
             let started = if let Some(agent) =
                 idle_live_agent(session_id, &self.sessions, &self.swarm.members).await
             {
-                spawn_tracked_live_turn_with_images(
-                    session_id,
-                    agent,
-                    LiveTurnInput {
-                        message: text.to_string(),
-                        images: images.clone(),
-                        inline_html,
-                        system_reminder: None,
-                        display_role: None,
-                        status_detail: None,
-                    },
-                    self.swarm.clone(),
-                )
-                .await
+                match start(agent).await {
+                    Ok(()) => true,
+                    Err(LiveTurnError::Unavailable) => false,
+                    Err(LiveTurnError::VerifyHosted(owner)) => {
+                        // The first attempt never started. Never queue behind a
+                        // missing receipt or let the busy loop repeat the GET.
+                        let agent = self
+                            .verify_phone_input(session_id, owner)
+                            .await
+                            .map_err(anyhow::Error::msg)?;
+                        ensure!(start(agent).await.is_ok(), SESSION_CHANGED);
+                        true
+                    }
+                }
             } else {
                 false
             };

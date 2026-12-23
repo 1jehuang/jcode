@@ -2,11 +2,12 @@
 //! may submit a prompt, never a reconnect or a continuity check.
 use super::*;
 use crate::serverless_client::{
+    UNKNOWN_TOOL_OUTCOME, UNVERIFIED,
     continuity::{
         seed_pending_for_test,
         tests::{FIRST, Fixture, SECOND, SID, blocked, snapshot},
     },
-    conversation, unknown_turn_code, verified_history_refresh,
+    conversation, pending_turn_id, unknown_turn_code, verified_history_refresh,
 };
 use crate::session::Session;
 use tokio::time::timeout;
@@ -16,7 +17,7 @@ type Submission = (String, serde_json::Value);
 #[derive(Clone)]
 enum Hosted {
     ReadOnly,
-    Pending(mpsc::UnboundedSender<Submission>),
+    Pending(mpsc::UnboundedSender<Submission>, Arc<tokio::sync::Notify>),
 }
 
 #[async_trait]
@@ -40,12 +41,16 @@ impl Provider for Hosted {
         system: &str,
         _: Option<&str>,
     ) -> Result<EventStream> {
-        let Self::Pending(requests) = self else {
+        let Self::Pending(requests, lost) = self else {
             panic!("a reconnect must not submit another model request")
         };
         let (prompt, context) = conversation::prepare_turn(messages, system)?;
         requests.send((prompt, context.current_message.expect("native input")))?;
-        Ok(Box::pin(stream::pending()))
+        let lost = lost.clone();
+        Ok(Box::pin(stream::once(async move {
+            lost.notified().await;
+            anyhow::bail!("hosted turn outcome unknown: turn stream interrupted")
+        })))
     }
 }
 
@@ -122,11 +127,12 @@ async fn submit(
     id: u64,
     prompt: &str,
     images: &[(String, String)],
+    reconcile_turn: Option<&str>,
 ) -> Result<crate::protocol::TurnIdentity> {
     assert!(requests.is_empty(), "unsolicited model request");
     send(
         writer,
-        json!({"type":"message", "id":id, "content":prompt, "images":images}),
+        json!({"type":"message", "id":id, "content":prompt, "images":images, "reconcile_turn":reconcile_turn}),
     )
     .await;
     let started = loop {
@@ -158,6 +164,28 @@ async fn cancel(reader: &mut Reader, writer: &mut crate::transport::WriteHalf, i
     }
 }
 
+async fn rejected(reader: &mut Reader, id: u64) -> String {
+    loop {
+        match turn_payload(receive(reader).await) {
+            ServerEvent::Error {
+                id: reply,
+                message,
+                retry_after_secs,
+            } => {
+                assert_eq!(id, reply);
+                assert!(retry_after_secs.is_none());
+                return message;
+            }
+            ServerEvent::Done { id: prior } if prior != id => (),
+            event @ (ServerEvent::TurnStarted { .. }
+            | ServerEvent::SoftInterruptInjected { .. }
+            | ServerEvent::ContextMessageAdded { .. }
+            | ServerEvent::Done { .. }) => panic!("unexpected {event:?}"),
+            _ => (),
+        }
+    }
+}
+
 const ORIGINAL: &str = "cancel this desktop turn";
 const FRESH: &str = "new desktop request";
 const IMAGE_ONLY: &str = "[image 1]";
@@ -169,6 +197,7 @@ fn png() -> Vec<(String, String)> {
 
 async fn pending_stream(
     clients: Clients,
+    lost_stream: bool,
 ) -> Result<(
     TestConnection,
     mpsc::UnboundedReceiver<Submission>,
@@ -181,12 +210,34 @@ async fn pending_stream(
     session.save_prepared()?;
 
     let (tx, mut requests) = mpsc::unbounded_channel();
-    let (task, mut reader, mut writer) = subscribe(Hosted::Pending(tx), clients).await;
+    let lost = Arc::new(tokio::sync::Notify::new());
+    let (task, mut reader, mut writer) =
+        subscribe(Hosted::Pending(tx, lost.clone()), clients).await;
     assert!(history(&mut reader).await.is_empty());
-    let first = submit(&mut reader, &mut writer, &mut requests, 2, ORIGINAL, &[]).await?;
+    let first = submit(
+        &mut reader,
+        &mut writer,
+        &mut requests,
+        2,
+        ORIGINAL,
+        &[],
+        None,
+    )
+    .await?;
     // Model the pre-POST witness on the actual input row while its stream is open.
     let before = Session::load(SID)?;
     seed_pending_for_test(&before, FIRST)?;
+    if lost_stream {
+        lost.notify_one();
+        assert!(
+            rejected(&mut reader, 2)
+                .await
+                .contains("hosted turn outcome unknown:")
+        );
+    } else {
+        cancel(&mut reader, &mut writer, 3).await;
+    }
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
     Ok((
         (task, reader, writer),
         requests,
@@ -197,27 +248,43 @@ async fn pending_stream(
 
 #[tokio::test]
 async fn cancel_then_exact_failure_admits_only_fresh_input_on_the_same_socket() -> Result<()> {
-    exact_failure_admits(FRESH, vec![]).await
+    exact_failure_admits(false, FRESH, vec![]).await
 }
 
 #[tokio::test]
 async fn cancel_then_exact_failure_admits_image_only_input_once_on_the_same_socket() -> Result<()> {
-    exact_failure_admits(IMAGE_ONLY, png()).await
+    exact_failure_admits(false, IMAGE_ONLY, png()).await
 }
 
-async fn exact_failure_admits(fresh: &str, images: Vec<(String, String)>) -> Result<()> {
+#[tokio::test]
+async fn lost_stream_then_exact_failure_admits_only_fresh_input_on_the_same_socket() -> Result<()> {
+    exact_failure_admits(true, FRESH, vec![]).await
+}
+
+async fn exact_failure_admits(
+    lost_stream: bool,
+    fresh: &str,
+    images: Vec<(String, String)>,
+) -> Result<()> {
     let f = Fixture::new().await?;
     let ((task, mut reader, mut writer), mut requests, first, original_id) =
-        pending_stream(Clients::default()).await?;
+        pending_stream(Clients::default(), lost_stream).await?;
 
-    // The GET may start at Cancel or on Message(4), but the new submission
-    // must not reach the provider before the authenticated response.
-    let failed = blocked("failed", Some(FIRST)).to_string();
+    // The new submission must not reach the provider before the authenticated response.
+    let mut failed = blocked("failed", Some(FIRST));
+    // A desktop launched with an Anthropic grant can switch to an OpenAI model.
+    failed["provider"] = "openai".into();
+    let failed = failed.to_string();
     let second = timeout(Duration::from_secs(10), async {
-        let follow_up = async {
-            cancel(&mut reader, &mut writer, 3).await;
-            submit(&mut reader, &mut writer, &mut requests, 4, fresh, &images).await
-        };
+        let follow_up = submit(
+            &mut reader,
+            &mut writer,
+            &mut requests,
+            4,
+            fresh,
+            &images,
+            lost_stream.then_some(FIRST),
+        );
         tokio::pin!(follow_up);
         tokio::select! {
             biased;
@@ -230,7 +297,18 @@ async fn exact_failure_admits(fresh: &str, images: Vec<(String, String)>) -> Res
     assert_eq!(second.runtime_generation, first.runtime_generation);
     assert!(second.turn_id > first.turn_id);
 
+    // A duplicate can arrive while the new turn owns the stream, or after
+    // it ends. Neither is permission to reuse a settled witness.
+    let replay = json!({"type":"message", "id":7, "content":fresh, "reconcile_turn":FIRST});
+    if lost_stream {
+        send(&mut writer, replay.clone()).await;
+        assert_eq!(rejected(&mut reader, 7).await, UNVERIFIED);
+    }
     cancel(&mut reader, &mut writer, 5).await;
+    if lost_stream {
+        send(&mut writer, replay).await;
+        assert_eq!(rejected(&mut reader, 7).await, UNVERIFIED);
+    }
     send(&mut writer, json!({"type":"get_history", "id":6})).await;
     assert_eq!(
         history_with_images(&mut reader, &images).await,
@@ -258,15 +336,26 @@ async fn exact_failure_admits(fresh: &str, images: Vec<(String, String)>) -> Res
 #[tokio::test]
 async fn cancel_with_unknown_effect_keeps_new_input_out_of_history_and_releases_busy_flag()
 -> Result<()> {
+    unknown_effect_stays_fenced(false).await
+}
+
+#[tokio::test]
+async fn lost_stream_exposes_only_a_local_acknowledgement_and_never_sends_held_input() -> Result<()>
+{
+    unknown_effect_stays_fenced(true).await
+}
+
+async fn unknown_effect_stays_fenced(lost_stream: bool) -> Result<()> {
     let f = Fixture::new().await?;
     let clients = Clients::default();
     let ((task, mut reader, mut writer), requests, _, original_id) =
-        pending_stream(clients.clone()).await?;
-    cancel(&mut reader, &mut writer, 3).await;
+        pending_stream(clients.clone(), lost_stream).await?;
+    let mut challenge = None;
     for (id, prompt, images) in [(4, IMAGE_ONLY, png()), (5, FRESH, vec![])] {
+        let observed = (lost_stream && id == 4).then_some(FIRST);
         send(
             &mut writer,
-            json!({"type":"message", "id":id, "content":prompt, "images":images}),
+            json!({"type":"message", "id":id, "content":prompt, "images":images, "reconcile_turn":observed}),
         )
         .await;
         if id == 4 {
@@ -277,19 +366,19 @@ async fn cancel_with_unknown_effect_keeps_new_input_out_of_history_and_releases_
             )
             .await??;
         }
-        loop {
-            match turn_payload(receive(&mut reader).await) {
-                ServerEvent::Error {
-                    id: reply, message, ..
-                } => {
-                    assert_eq!(id, reply);
-                    assert!(message.starts_with("hosted turn outcome unknown:"));
-                    break;
-                }
-                ServerEvent::TurnStarted { .. } => panic!("unverified request started a turn"),
-                _ => (),
+        let message = rejected(&mut reader, id).await;
+        assert_eq!(
+            message,
+            if id == 4 {
+                UNKNOWN_TOOL_OUTCOME
+            } else {
+                UNVERIFIED
             }
-        }
+        );
+        assert!(pending_turn_id(SID).is_none());
+        let code = unknown_turn_code(SID).expect("confirmed tool loss requires explicit review");
+        assert_eq!(&code, challenge.get_or_insert(code.clone()));
+        assert!(!message.contains(&code));
     }
     send(&mut writer, json!({"type":"get_history", "id":6})).await;
     assert_eq!(history(&mut reader).await, [ORIGINAL]);
@@ -309,6 +398,62 @@ async fn cancel_with_unknown_effect_keeps_new_input_out_of_history_and_releases_
     assert_eq!(session.messages.last().unwrap().id, original_id);
     assert!(!crate::session::has_rendered_images(&session));
     assert!(crate::serverless_client::continuity::admit(&session, "serverless").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_followup_cannot_clear_a_different_turn_or_send_under_recovered_history() -> Result<()>
+{
+    let f = Fixture::new().await?;
+    let ((task, mut reader, mut writer), requests, _, _) =
+        pending_stream(Clients::default(), true).await?;
+    // A timer, a reminder, a context append or a stale desktop cannot even
+    // initiate the GET, let alone submit an input or create a challenge.
+    for request in [
+        json!({"type":"message", "id":4, "content":FRESH}),
+        json!({"type":"message", "id":4, "content":FRESH, "reconcile_turn":FIRST, "system_reminder":"continue"}),
+        json!({"type":"message", "id":4, "content":FRESH, "reconcile_turn":FIRST, "no_reply":true}),
+        json!({"type":"message", "id":4, "content":"  ", "reconcile_turn":FIRST}),
+        json!({"type":"message", "id":4, "content":crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE, "reconcile_turn":FIRST}),
+        json!({"type":"message", "id":4, "content":FRESH, "reconcile_turn":SECOND}),
+    ] {
+        send(&mut writer, request).await;
+        tokio::select! {
+            _ = f.respond("/continuity", "200 OK", "{}") => panic!("unexpected receipt check"),
+            message = rejected(&mut reader, 4) => assert_eq!(message, UNVERIFIED),
+        }
+    }
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    let mut advanced = snapshot("blocked", &[(SECOND, true)]);
+    advanced["reason"] = "unknown_outcome".into();
+    advanced["failed_turn_id"] = FIRST.into();
+    for body in [
+        active,
+        advanced,
+        blocked("failed", Some(SECOND)),
+        snapshot("ready", &[(FIRST, false)]),
+    ] {
+        send(
+            &mut writer,
+            json!({"type":"message", "id":5, "content":FRESH, "reconcile_turn":FIRST}),
+        )
+        .await;
+        timeout(
+            Duration::from_secs(5),
+            f.respond("/continuity", "200 OK", &body.to_string()),
+        )
+        .await??;
+        assert_eq!(rejected(&mut reader, 5).await, UNVERIFIED);
+        assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+        assert!(unknown_turn_code(SID).is_none());
+    }
+    send(&mut writer, json!({"type":"get_history", "id":6})).await;
+    assert_eq!(history(&mut reader).await, [ORIGINAL]);
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    assert!(requests.is_empty());
+    assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 1);
     Ok(())
 }
 

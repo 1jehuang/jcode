@@ -16,6 +16,9 @@ const MAX_DRAINING_WORKERS: usize = 32;
 struct Worker {
     task: AbortOnDropHandle<Result<()>>,
     retire: CancellationToken,
+    // Retirement can precede the last write. Recovery must wait for that
+    // write too, and must also wake on a worker I/O error, not just clean EOF.
+    exited: CancellationToken,
     images: Arc<ReceiptImages>,
     // Polls can overtake buffered SSE. This legacy machine hint describes
     // only the attached, live worker, unlike the hosted turn's history.
@@ -31,7 +34,7 @@ impl Worker {
 enum Attach<'a> {
     Reuse,
     NewTurn,
-    Recover { session: &'a str, generation: u64 },
+    Recover(PendingWorker<'a>),
 }
 
 struct State {
@@ -48,6 +51,8 @@ struct State {
     session_api_cost: Option<SessionApiCost>,
     cost_seq: Option<u64>,
     attachment: Option<(String, String)>,
+    // A new submission supersedes recovery even on the same grant and URL.
+    attachment_epoch: u64,
 }
 
 impl State {
@@ -73,6 +78,61 @@ pub(super) struct ExecutionWorker {
     pub(super) client_env: uuid::Uuid,
     state: Mutex<State>,
     startup: tokio::sync::Mutex<()>,
+}
+
+/// Pinned before delivery. Only this turn's own recovery may rotate its
+/// authentication without revoking unrelated sockets still returning results.
+#[derive(Clone, Copy)]
+pub(super) struct PendingWorker<'a> {
+    execution: &'a ExecutionWorker,
+    gateway: &'a str,
+    session: &'a str,
+    turn_id: &'a str,
+    generation: u64,
+    epoch: u64,
+}
+
+impl PendingWorker<'_> {
+    fn original<'s>(&self, state: &'s State) -> Option<&'s Worker> {
+        (state.generation == self.generation
+            && state.session_id == self.session
+            && state.attachment_epoch == self.epoch
+            && state.attachment.as_ref()?.0 == self.gateway)
+            .then_some(state.worker.as_ref()?)
+    }
+
+    pub(super) fn disconnected(self) -> bool {
+        let state = self
+            .execution
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.original(&state)
+            .is_some_and(|worker| worker.task.is_finished())
+    }
+
+    pub(super) async fn wait_for_exit(self) -> bool {
+        let exited = {
+            let state = self
+                .execution
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(worker) = self.original(&state) else {
+                return false;
+            };
+            worker.exited.clone()
+        };
+        exited.cancelled().await;
+        true
+    }
+
+    pub(super) async fn reconnect(self, authenticated_grant: &str) -> Result<()> {
+        self.execution
+            .ensure_ready_inner(self.gateway, authenticated_grant, Attach::Recover(self))
+            .await
+            .map(|_| ())
+    }
 }
 
 /// Owned by the progress forwarder, not the longer-lived reverse socket.
@@ -175,6 +235,7 @@ impl ExecutionWorker {
                 session_api_cost: None,
                 cost_seq: None,
                 attachment: None,
+                attachment_epoch: 0,
             }),
             startup: tokio::sync::Mutex::new(()),
         })
@@ -288,26 +349,31 @@ impl ExecutionWorker {
             .await
     }
 
-    /// The gateway may still be waiting for this device for its next tool.
-    /// Never put an old turn's grant back after a rebind, or replace a live
-    /// socket that might be delivering a receipt for work already dispatched.
-    pub(super) async fn reconnect_pending(
-        &self,
-        gateway: &str,
+    /// Only a device attached with the original submission grant is eligible.
+    pub(super) fn pending_worker<'a>(
+        &'a self,
+        gateway: &'a str,
         grant: &str,
-        session: &str,
+        session: &'a str,
         generation: u64,
-    ) -> Result<()> {
-        self.ensure_ready_inner(
+        turn_id: &'a str,
+    ) -> Option<PendingWorker<'a>> {
+        if !jcode_serverless::gateway::valid_session_id(session)
+            || !jcode_serverless::gateway::valid_session_id(turn_id)
+        {
+            return None;
+        }
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = PendingWorker {
+            execution: self,
             gateway,
-            grant,
-            Attach::Recover {
-                session,
-                generation,
-            },
-        )
-        .await
-        .map(|_| ())
+            session,
+            turn_id,
+            generation,
+            epoch: state.attachment_epoch,
+        };
+        pending.original(&state)?;
+        (state.attachment.as_ref()?.1 == grant).then_some(pending)
     }
 
     async fn ensure_ready_inner(
@@ -317,48 +383,53 @@ impl ExecutionWorker {
         mode: Attach<'_>,
     ) -> Result<String> {
         let _startup = self.startup.lock().await;
-        let (session_id, working_dir, generation) = {
+        let (session_id, working_dir, generation, images) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let same_attachment = state
-                .attachment
-                .as_ref()
-                .is_some_and(|(url, token)| url == gateway && token == grant);
-            if let Attach::Recover {
-                session,
-                generation,
-            } = mode
-            {
-                anyhow::ensure!(
-                    same_attachment
-                        && state.generation == generation
-                        && state.session_id == session,
-                    "original execution workspace is no longer attached"
-                );
-            }
-            let new_turn = matches!(mode, Attach::NewTurn);
             state.draining.retain(|task| !task.is_finished());
-            state.worker.take_if(|worker| worker.task.is_finished());
-            if !same_attachment {
-                // A renewed grant or endpoint revokes every prior generation.
-                state.abort_workers();
-            } else if !new_turn && state.worker.as_ref().is_some_and(Worker::accepting) {
-                return Ok(state.session_id.clone());
-            } else {
-                anyhow::ensure!(
-                    state.worker.is_none() || state.draining.len() < MAX_DRAINING_WORKERS,
-                    "too many execution workers still returning results before turn submission"
-                );
-                if let Some(worker) = state.worker.take() {
-                    worker.retire.cancel();
-                    state.draining.push(worker.task);
+            let images = if let Attach::Recover(pending) = mode {
+                // Recheck under the startup lock, after the authenticated GET.
+                // Never let a new token abort a live or half-closed original.
+                let worker = pending
+                    .original(&state)
+                    .context("original execution workspace is no longer attached")?;
+                if !worker.task.is_finished() {
+                    return Ok(state.session_id.clone());
                 }
-                // Keep the binding even if the next upgrade fails. A later
-                // change of grant/URL must still revoke these retiring tasks.
-            }
+                worker.images.clone()
+            } else {
+                let same_attachment = state
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|(url, token)| url == gateway && token == grant);
+                state.worker.take_if(|worker| worker.task.is_finished());
+                if !same_attachment {
+                    // A different preflight grant or endpoint revokes every
+                    // prior generation, unlike authenticated in-turn renewal.
+                    state.abort_workers();
+                } else if matches!(mode, Attach::Reuse)
+                    && state.worker.as_ref().is_some_and(Worker::accepting)
+                {
+                    return Ok(state.session_id.clone());
+                } else {
+                    anyhow::ensure!(
+                        state.worker.is_none() || state.draining.len() < MAX_DRAINING_WORKERS,
+                        "too many execution workers still returning results before turn submission"
+                    );
+                    if let Some(worker) = state.worker.take() {
+                        worker.retire.cancel();
+                        state.draining.push(worker.task);
+                    }
+                    // Keep the binding even if the next upgrade fails. A later
+                    // change of grant/URL must still revoke these retiring tasks.
+                }
+                state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
+                Arc::new(ReceiptImages::default())
+            };
             (
                 state.session_id.clone(),
                 state.working_dir.clone(),
                 state.generation,
+                images,
             )
         };
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -369,13 +440,19 @@ impl ExecutionWorker {
         let dir = working_dir.clone();
         let client_env = self.client_env;
         let retire = CancellationToken::new();
-        let images = Arc::new(ReceiptImages::default());
+        let exited = CancellationToken::new();
+        let exit = exited.clone().drop_guard();
         let lifecycle = WorkerLifecycle {
             ready: Some(ready_tx),
             retire: retire.clone(),
             images: Some(images.clone()),
+            recovery_turn_id: match mode {
+                Attach::Recover(pending) => Some(pending.turn_id.to_owned()),
+                Attach::Reuse | Attach::NewTurn => None,
+            },
         };
         let mut task = AbortOnDropHandle::new(tokio::spawn(async move {
+            let _exit = exit;
             connect_worker_to_gateway_controlled(
                 &gateway,
                 &sid,
@@ -410,6 +487,7 @@ impl ExecutionWorker {
         let worker = Worker {
             task,
             retire,
+            exited,
             images,
             machine: None,
         };
@@ -440,6 +518,7 @@ mod tests {
         execution.state.lock().unwrap().worker = Some(Worker {
             task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
             retire: CancellationToken::new(),
+            exited: CancellationToken::new(),
             images: Default::default(),
             machine: None,
         });
@@ -595,8 +674,36 @@ mod tests {
         let request = headers(&mut socket).await;
         assert!(request.contains(jcode_serverless::gateway::CAP_EXEC_WORKER_V1));
         assert!(!request.contains(jcode_serverless::gateway::CAP_IDLE_CLOSE_V1));
+        assert!(!request.contains(jcode_serverless::gateway::TURN_ID_HEADER));
         drop(socket);
         assert!(task.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn worker_repair_rejects_invalid_turn_headers_before_connecting() {
+        for id in [
+            "",
+            "../turn",
+            "turn\t",
+            "turn\0",
+            "t\r\nx-injected: bad",
+            &"a".repeat(129),
+        ] {
+            let error = connect_worker_to_gateway_controlled(
+                "127.0.0.1:0",
+                "session",
+                "grant",
+                None,
+                uuid::Uuid::new_v4(),
+                WorkerLifecycle {
+                    recovery_turn_id: Some(id.into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.to_string(), "invalid execution worker upgrade header");
+        }
     }
 
     #[tokio::test]
@@ -637,21 +744,22 @@ mod tests {
         let generation = execution.generation();
         // Recovery must reuse the live socket. The server accepts exactly
         // two connections, with the second reserved for normal rotation.
-        execution
-            .reconnect_pending(&gateway, grants[0], &sid, generation)
-            .await
+        let pending = execution
+            .pending_worker(&gateway, grants[0], &sid, generation, "turn")
             .unwrap();
+        assert!(!pending.disconnected());
+        pending.reconnect("refreshed").await.unwrap();
         for (url, grant, session, epoch) in [
             (gateway.as_str(), grants[0], "other", generation),
             (&gateway, grants[0], &sid, generation + 1),
             (&gateway, "different-grant", &sid, generation),
             ("other-gateway", grants[0], &sid, generation),
         ] {
-            let error = execution
-                .reconnect_pending(url, grant, session, epoch)
-                .await
-                .unwrap_err();
-            assert!(error.to_string().contains("no longer attached"));
+            assert!(
+                execution
+                    .pending_worker(url, grant, session, epoch, "turn")
+                    .is_none()
+            );
         }
         if fresh_turn {
             execution
@@ -661,6 +769,8 @@ mod tests {
         } else {
             execution.ensure_ready(&gateway, grants[1]).await.unwrap();
         }
+        let error = pending.reconnect("refreshed").await.unwrap_err();
+        assert!(error.to_string().contains("no longer attached"));
         drop(execution);
         tokio::time::timeout(std::time::Duration::from_secs(10), server)
             .await
