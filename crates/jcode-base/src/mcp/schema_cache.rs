@@ -183,9 +183,8 @@ fn writer_lock() -> std::io::Result<std::fs::File> {
     }
 }
 
-/// Digest of a reported catalog plus the cache file's identity, so an
-/// external edit (another process, a manual reset) is never masked by the
-/// in-process memo.
+/// Hash of a reported catalog (config + every tool schema). The expensive
+/// half of the memo digest; computed once per report, outside any lock.
 fn catalog_digest(config: &McpServerConfig, tools: &[McpToolDef]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -195,6 +194,15 @@ fn catalog_digest(config: &McpServerConfig, tools: &[McpToolDef]) -> u64 {
         tool.description.hash(&mut hasher);
         tool.input_schema.to_string().hash(&mut hasher);
     }
+    hasher.finish()
+}
+
+/// Fold the cache file's identity onto a catalog digest, so an external edit
+/// (another process, a manual reset) is never masked by the in-process memo.
+fn with_file_stamp(catalog: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    catalog.hash(&mut hasher);
     if let Some(path) = cache_path()
         && let Ok(meta) = std::fs::metadata(&path)
     {
@@ -206,14 +214,15 @@ fn catalog_digest(config: &McpServerConfig, tools: &[McpToolDef]) -> u64 {
 }
 
 /// True when this process already reported the identical catalog under the
-/// same config, so callers can skip cloning tools and touching the lock.
-fn memo_covers(server: &str, config: &McpServerConfig, tools: &[McpToolDef]) -> bool {
-    SEEN.lock().is_ok_and(|seen| {
-        seen.get(server) == Some(&catalog_digest(config, tools))
-            && (!config.shared
-                || !config.is_stdio()
-                || McpSchemaCache::load().can_defer(server, config))
-    })
+/// same config. Only the map lookup runs under the SEEN lock; hashing and
+/// `can_defer`'s file read stay outside it.
+fn memo_covers(server: &str, config: &McpServerConfig, catalog: u64) -> bool {
+    let digest = with_file_stamp(catalog);
+    SEEN.lock()
+        .is_ok_and(|seen| seen.get(server) == Some(&digest))
+        && (!config.shared
+            || !config.is_stdio()
+            || McpSchemaCache::load().can_defer(server, config))
 }
 
 impl McpSchemaCache {
@@ -319,7 +328,18 @@ impl McpSchemaCache {
     /// cloned, compared, and rewrote the whole cache hundreds of times
     /// (~30ms CPU each). Returns true when the file was written.
     pub fn sync_server(server: &str, config: &McpServerConfig, tools: &[McpToolDef]) -> bool {
-        if memo_covers(server, config, tools) {
+        Self::sync_server_with(server, config, tools, catalog_digest(config, tools))
+    }
+
+    /// Body of [`Self::sync_server`] with a precomputed catalog digest, so
+    /// async callers never serialize the catalog twice.
+    fn sync_server_with(
+        server: &str,
+        config: &McpServerConfig,
+        tools: &[McpToolDef],
+        catalog: u64,
+    ) -> bool {
+        if memo_covers(server, config, catalog) {
             return false;
         }
         let _lock = match writer_lock() {
@@ -337,7 +357,7 @@ impl McpSchemaCache {
             cache.save();
         }
         if let Ok(mut seen) = SEEN.lock() {
-            seen.insert(server.to_string(), catalog_digest(config, tools));
+            seen.insert(server.to_string(), with_file_stamp(catalog));
         }
         written
     }
@@ -350,15 +370,18 @@ impl McpSchemaCache {
         tools: &[McpToolDef],
     ) -> bool {
         // The memo hit is the common case; check it borrowed before any clone.
-        if memo_covers(server, config, tools) {
+        let catalog = catalog_digest(config, tools);
+        if memo_covers(server, config, catalog) {
             return false;
         }
         let server = server.to_string();
         let config = config.clone();
         let tools = tools.to_vec();
-        tokio::task::spawn_blocking(move || Self::sync_server(&server, &config, &tools))
-            .await
-            .is_ok_and(|written| written)
+        tokio::task::spawn_blocking(move || {
+            Self::sync_server_with(&server, &config, &tools, catalog)
+        })
+        .await
+        .is_ok_and(|written| written)
     }
 
     /// Insert/replace the cached schemas for a server. Returns true if the entry

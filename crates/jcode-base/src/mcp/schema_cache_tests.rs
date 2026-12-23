@@ -305,23 +305,25 @@ async fn sync_server_async_does_not_pin_the_single_runtime_worker() {
     peer.lock().expect("test peer must hold the writer lock");
 
     let config = cfg("node", &["wedged-async.js"]);
-    let waiter = {
+    let (waiter, deadline) = {
         let config = config.clone();
         let tools = vec![tool("a")];
-        tokio::spawn(async move { McpSchemaCache::sync_server_async("srv", &config, &tools).await })
+        // Arm the clock before the waiter exists: if the lock wait blocked the
+        // runtime thread, the probe below must miss its deadline, not start
+        // after the blocking already finished.
+        let deadline =
+            std::time::Instant::now() + WRITER_LOCK_TIMEOUT - std::time::Duration::from_millis(50);
+        let waiter =
+            tokio::spawn(
+                async move { McpSchemaCache::sync_server_async("srv", &config, &tools).await },
+            );
+        (waiter, deadline)
     };
-    // Let the waiter run so it is parked on the lock before probing.
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
-    let probe = tokio::time::timeout(
-        WRITER_LOCK_TIMEOUT - std::time::Duration::from_millis(50),
-        async {
-            for _ in 0..10 {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        },
-    )
+    let probe = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+        for _ in 0..10 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
     .await;
     assert!(
         probe.is_ok(),
