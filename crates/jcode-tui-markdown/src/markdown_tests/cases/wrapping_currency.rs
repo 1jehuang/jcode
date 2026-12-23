@@ -162,6 +162,33 @@ fn test_bold_with_dollar_signs() {
 }
 
 #[test]
+fn unchanged_markdown_borrows_the_original_utf8() {
+    let text = "plain 🦀, **bold** and `fn main()`\n".repeat(4096);
+    for s in [text.as_str(), "$$5$$ and `$1` and \\$30", "\n⠋ Loading\n"] {
+        assert!(matches!(
+            escape_currency_dollars(s),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            preserve_line_oriented_softbreaks(s),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+}
+
+#[test]
+fn currency_escapes_only_unpaired_unescaped_amounts_outside_code() {
+    assert_eq!(
+        escape_currency_dollars(r"界$1 👩‍💻$$2 $$$3 \$4 \\$5 ``a `$6`` $7"),
+        r"界\$1 👩‍💻$$2 $$\$3 \$4 \\\$5 ``a `$6`` \$7"
+    );
+    assert_eq!(
+        preserve_line_oriented_softbreaks("日本語\ntool: a\n✓ b\n🦀\n~~~\ntool: c\n✓ d\n~~~\n"),
+        "日本語\n\ntool: a  \n✓ b\n\n🦀\n~~~\ntool: c\n✓ d\n~~~\n"
+    );
+}
+
+#[test]
 fn test_escape_currency_preserves_math() {
     assert_eq!(escape_currency_dollars("$x^2$"), "$x^2$");
     assert_eq!(escape_currency_dollars("$$E=mc^2$$"), "$$E=mc^2$$");

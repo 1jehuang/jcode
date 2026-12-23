@@ -22,7 +22,7 @@ fn render_markdown_lazy_with_link_urls(
     let text = jcode_render_core::normalize_latex_math(text);
     let text = escape_currency_dollars(&text);
     let text = preserve_line_oriented_softbreaks(&text);
-    let text = text.as_str();
+    let text: &str = text.as_ref();
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut current_spans: Vec<Span<'static>> = Vec::new();
     let deferred_mermaid_mode = deferred_mermaid_render_context_enabled();
