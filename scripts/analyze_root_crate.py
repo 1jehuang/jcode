@@ -21,6 +21,8 @@ import sys
 import json
 from collections import defaultdict
 
+from rust_safety_scan import code_only
+
 SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 SRC = os.path.normpath(SRC)
 
@@ -247,7 +249,7 @@ def outbound_refs(files: list[str], self_name: str, exclude_tests: bool = True):
                     in_test_block = True
                     test_block_depth = depth
                     pending_cfg_test = False
-                elif re.search(r";\s*(?://[^\"']*)?$", stripped):
+                elif code_only(stripped).rstrip().endswith(";"):
                     pending_cfg_test = False
                     continue
                 else:

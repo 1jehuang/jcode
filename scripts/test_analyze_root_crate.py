@@ -78,6 +78,16 @@ class OutboundRefsCfgTestTests(unittest.TestCase):
         ])
         self.assertEqual(self.refs_for(source), {"real"})
 
+    def test_trailing_comments_after_semicolon_cfg_test_item_do_not_leak(self):
+        cases = [
+            "#[cfg(test)]\nmod tests; // don't include this\nfn prod() { crate::real::call(); }",
+            "#[cfg(test)]\nmod tests; /* test helpers */\nfn prod() { crate::real::call(); }",
+            '#[cfg(test)]\nconst URL: &str = "https://a.example"; // don\'t leak\nfn prod() { crate::real::call(); }',
+        ]
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertEqual(self.refs_for(source), {"real"})
+
 
 if __name__ == "__main__":
     unittest.main()
