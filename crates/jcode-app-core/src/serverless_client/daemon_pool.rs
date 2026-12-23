@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "jcode-sl-";
 const CURRENT: &[u8] = b"jcode-interactive-relay-v3";
+const NATIVE_PROTOCOLS: &[&str] = &[
+    jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
+    "desktop.reconcile-turn.v2",
+];
 #[cfg(any(test, target_os = "linux"))]
 const PREVIOUS: &[u8] = b"jcode-interactive-relay-v2";
 pub(super) const SOCKET_ENV: &str = "JCODE_SERVERLESS_POOL_SOCKET";
@@ -46,8 +50,11 @@ pub fn launch_provider(socket: &Path) -> Result<String> {
         "Cannot restart this serverless daemon without its launch context. Relaunch with --serverless."
     );
     let provider = jcode_env::var(PROVIDER_ENV).context("Missing serverless launch provider")?;
+    let matches = socket == pool_path(&provider)?;
+    #[cfg(target_os = "linux")]
+    let matches = matches || reload::handoff_path(&provider).is_ok_and(|path| path == socket);
     ensure!(
-        socket == pool_path(&provider)?,
+        matches,
         "Serverless launch settings changed. Relaunch with --serverless."
     );
     Ok(provider)
@@ -56,7 +63,10 @@ pub fn launch_provider(socket: &Path) -> Result<String> {
 /// Move the background launch from its private fallback to the authenticated
 /// socket. Never bind a local fallback at a shared serverless address.
 pub fn select(provider: &str) -> Result<()> {
-    let path = pool_path(provider)?;
+    select_path(provider, pool_path(provider)?)
+}
+
+fn select_path(provider: &str, path: PathBuf) -> Result<()> {
     let path = path
         .to_str()
         .context("Invalid serverless runtime directory")?;
@@ -74,14 +84,7 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
     // The first reconcile-turn relay competes with its own reopen observer.
     // Let its existing windows drain without routing new clients to it.
     // This identifies the local relay, not the gateway's live capabilities.
-    pool_path_for_relay(
-        provider,
-        CURRENT,
-        &[
-            jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
-            "desktop.reconcile-turn.v2",
-        ],
-    )
+    pool_path_for_relay(provider, CURRENT, NATIVE_PROTOCOLS)
 }
 
 fn pool_path_for_relay(
