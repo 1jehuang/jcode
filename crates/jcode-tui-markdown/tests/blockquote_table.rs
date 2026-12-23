@@ -41,3 +41,23 @@ fn nested_quoted_table_keeps_every_chunk_of_a_mixed_width_cell() {
         assert!(lines.iter().all(|line| line.width() <= 7));
     }
 }
+
+#[test]
+fn quoted_table_uses_compact_rows_when_columns_cannot_fit() {
+    for (quote, width) in [("> ", 5), ("> ", 6), ("> > ", 4)] {
+        let markdown =
+            format!("{quote}| A | B |\n{quote}| --- | --- |\n{quote}| abcdefghij | klmnopqrst |");
+        for lines in [
+            render_markdown_with_width(&markdown, Some(width)),
+            render_markdown_lazy(&markdown, Some(width), 0..100),
+        ] {
+            let mut cells = String::new();
+            for line in lines {
+                assert!(line.width() <= width, "{line:?}");
+                let line = line.to_string();
+                cells.push_str(line.strip_prefix("│ ").expect("quoted row has a gutter"));
+            }
+            assert_eq!(cells.replace([' ', '─'], ""), "A|Babcdefghij|klmnopqrst");
+        }
+    }
+}
