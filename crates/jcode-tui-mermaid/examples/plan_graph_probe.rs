@@ -1,7 +1,7 @@
-//! Probe: render a swarm-plan-style flowchart (the exact shape
-//! `jcode-tui`'s `swarm_plan_graph` emits) through the real mermaid pipeline
-//! and report success/error. Useful when iterating on the renderer:
+//! Render the real plan generator's output through the terminal pipeline:
 //!   cargo run -p jcode-tui-mermaid --features renderer --example plan_graph_probe
+use jcode_plan::{PlanItem, mermaid::swarm_plan_mermaid};
+
 fn probe(name: &str, src: &str) -> bool {
     match jcode_tui_mermaid::render_mermaid_untracked(src, Some(100)) {
         jcode_tui_mermaid::RenderResult::Image { width, height, .. } => {
@@ -18,19 +18,16 @@ fn probe(name: &str, src: &str) -> bool {
 fn main() {
     let mut ok = true;
     ok &= probe("minimal", "flowchart TD\nA-->B\n");
-    ok &= probe(
-        "plan-graph",
-        concat!(
-            "flowchart TD\n",
-            "    t_a_1[\"✓ wire the bus tap\"]:::done\n",
-            "    t_b_2[\"▶ carve the gallery band · @worker-fox\"]:::active\n",
-            "    t_c_3[\"· run the ui tests\"]:::pending\n",
-            "    t_a_1 --> t_b_2\n",
-            "    t_b_2 --> t_c_3\n",
-            "    classDef done fill:#1d3a1d,stroke:#64c864,color:#a8e0a8\n",
-            "    classDef active fill:#3a321d,stroke:#ffc864,color:#ffe0a8\n",
-            "    classDef pending fill:#26262e,stroke:#8c8c96,color:#b4b4be\n",
-        ),
-    );
+    let plan: Vec<PlanItem> = serde_json::from_str(
+        r#"[
+        {"id":"a-1", "content":"wire the bus tap", "priority":"normal", "status":"completed"},
+        {"id":"b-2", "content":"carve the gallery band", "priority":"normal", "status":"running",
+         "blocked_by":["a-1"], "assigned_to":"worker-fox"},
+        {"id":"c-3", "content":"run the UI tests", "priority":"normal", "status":"queued",
+         "blocked_by":["b-2"]}
+    ]"#,
+    )
+    .unwrap();
+    ok &= probe("plan-graph", &swarm_plan_mermaid(&plan).unwrap());
     std::process::exit(if ok { 0 } else { 1 });
 }

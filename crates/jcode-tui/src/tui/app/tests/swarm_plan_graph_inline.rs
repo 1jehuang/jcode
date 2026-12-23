@@ -660,8 +660,8 @@ fn test_swarm_plan_event_pushes_inline_plan_graph_message() {
         .find(|m| m.title.as_deref() == Some("Plan graph · v4"))
         .expect("trailing graph message should carry the new version");
     assert!(
-        latest.content.contains(":::done"),
-        "updated status should recolor the node"
+        latest.content.contains("done: write a haiku"),
+        "updated status should appear in the node label"
     );
 }
 
