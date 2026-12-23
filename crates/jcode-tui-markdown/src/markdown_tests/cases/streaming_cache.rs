@@ -337,12 +337,16 @@ fn test_incremental_renderer_streams_fenced_block_before_close() {
 #[cfg(feature = "mermaid-renderer")]
 #[test]
 fn test_incremental_renderer_defers_mermaid_render_until_background_ready() {
-    jcode_tui_mermaid::clear_cache().ok();
-
+    // A fresh source guarantees a cold render without deleting the shared
+    // cache (including diagrams being exercised by other tests).
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let mut renderer = IncrementalMarkdownRenderer::new(Some(80));
-    let text = "Plan:\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n";
+    let text = format!("Plan:\n\n```mermaid\nflowchart LR\n  A{id}[Start] --> B[End]\n```\n");
     let lines =
-        jcode_tui_mermaid::with_image_protocol_override(Some(true), || renderer.update(text));
+        jcode_tui_mermaid::with_image_protocol_override(Some(true), || renderer.update(&text));
     let rendered = lines_to_string(&lines);
 
     assert!(

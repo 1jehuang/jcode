@@ -8,3 +8,6 @@ description = "Bounded, offline evaluation of Form's Mermaid flowchart filter"
 
 [dependencies]
 roxmltree = "0.21.2"
+
+[lints]
+workspace = true

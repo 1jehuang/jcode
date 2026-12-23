@@ -492,15 +492,30 @@ fn render_side_panel_markdown_keeps_text_after_mermaid_block() {
     }
 }
 
+const PANEL_FLOWCHART: &str = "```mermaid\nflowchart TD\n    A[Input] --> B{Valid?}\n    B -->|yes| C[Store]\n    B -->|no| D[Retry]\n```\n";
+
+#[test]
+fn unsupported_mermaid_in_side_panel_preserves_source_instead_of_blank_rows() {
+    let chart = "xychart-beta\n    title \"Volume\"\n    x-axis [A, B, C, D]\n    y-axis \"Count\" 0 --> 100\n    bar [10, 50, 80, 30]";
+    let page = sample_mermaid_page(format!("```mermaid\n{chart}\n```\n"));
+    let rendered = with_mermaid_placeholder_mode(|| {
+        render_side_panel_markdown_cached(&page, Rect::new(0, 0, 48, 30), true, true)
+    });
+    assert!(rendered.image_placements.is_empty());
+    let text: String = rendered.lines.iter().map(ToString::to_string).collect();
+    for line in chart.lines() {
+        assert!(text.contains(line.trim()), "missing {line:?} in {text:?}");
+    }
+}
+
 #[test]
 fn render_side_panel_markdown_late_mermaid_keeps_reasonable_rows() {
     let mut content = String::new();
     for i in 0..24 {
         content.push_str(&format!("Paragraph {} before chart.\n\n", i + 1));
     }
-    content.push_str(
-            "```mermaid\nxychart-beta\n    title \"Volume\"\n    x-axis [A, B, C, D]\n    y-axis \"Count\" 0 --> 100\n    bar [10, 50, 80, 30]\n```\n\nTail text after chart.\n",
-        );
+    content.push_str(PANEL_FLOWCHART);
+    content.push_str("\nTail text after chart.\n");
 
     let page = sample_mermaid_page(content);
 
@@ -616,9 +631,9 @@ fn render_side_panel_markdown_without_native_protocol_shows_mermaid_source() {
 
 #[test]
 fn render_side_panel_markdown_trailing_text_reduces_mermaid_rows() {
-    let chart = "```mermaid\nxychart-beta\n    title \"Volume\"\n    x-axis [A, B, C, D]\n    y-axis \"Count\" 0 --> 100\n    bar [10, 50, 80, 30]\n```\n";
-    let page_without_tail = sample_mermaid_page(chart);
-    let page_with_tail = sample_mermaid_page(format!("{chart}\nTail text after chart.\n"));
+    let page_without_tail = sample_mermaid_page(PANEL_FLOWCHART);
+    let page_with_tail =
+        sample_mermaid_page(format!("{PANEL_FLOWCHART}\nTail text after chart.\n"));
 
     let (without_tail, with_tail) = with_mermaid_placeholder_mode(|| {
         (

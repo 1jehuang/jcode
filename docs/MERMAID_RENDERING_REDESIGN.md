@@ -17,17 +17,27 @@ Observed pain points:
 - Deferred rendering has its own dedupe/epoch/global queue and also performs active registration, increasing race risk.
 - Image protocol rendering, PNG generation, image-state caches, and viewport rendering are mixed into the same public surface.
 
-## Size API direction
+## Current renderer: Form Mermaid
 
-The renderer now has an `mmdr-size-api` path guarded by the `mmdr-size-api` feature plus `JCODE_MMDR_SIZE_API_AVAILABLE=1`. That should become the primary path for the redesign:
+The TUI runs the same [bounded Rust filter](../vendor/form-mermaid/README.md)
+as Jcode Mobile. Use a fenced `mermaid` block starting with `flowchart` or
+`graph` and `TD`, `TB`, `BT`, `LR` or `RL`. Use ASCII labels, quote literal
+punctuation, and put statements on separate lines or separate them with `;`.
+For example, `graph LR; A[Start] --> B{Ready?}; B -->|yes| C(Done)`.
 
-- Renderer should ask Mermaid/layout for measured SVG/canvas dimensions instead of relying on source text complexity estimates for final PNG sizing.
-- `calculate_render_size` should become a request target hint, not the source of truth for output dimensions.
-- The fallback SVG-retargeting path should remain only as compatibility code until the patched renderer is always available.
-- Debug stats should report `render_size_backend` and fail loudly in tests when the size API path is expected but unavailable.
-- Cache keys should include normalized target/profile inputs, while artifacts should store measured output dimensions returned by the size API.
+The filter runs offline. It accepts up to 16,384 input bytes and produces
+at most 65,536 SVG bytes. An unsupported feature (including subgraphs,
+styles, Unicode labels and other diagram types), incomplete input or an
+exhausted work budget leaves the original copyable code block visible.
+Terminals without a native image protocol also show source.
 
-This reduces bugs from aspect-ratio retargeting, blurry upscaling, placeholder height mismatch, and pane resize oscillation.
+The layout cache keeps up to 32 complete Form SVGs. A resize or pane aspect
+change can reuse the same routes. `calculate_render_size` gives a bounding
+box, not a forced canvas: `resvg` fits the natural aspect into the requested
+box and the placeholder uses the actual PNG dimensions. The PNG cache keys
+separate renderer, theme, width bucket and aspect profile. The debug backend
+is `form-mermaid`. The Form call is timed as one layout stage, followed by
+SVG tree preparation and PNG encoding.
 
 ## Target design
 
@@ -130,7 +140,7 @@ Markdown/side-panel preparation should insert placeholders based on `RenderStatu
 
 - Inline image placeholder lines for chat/side panel.
 - Sidebar marker for side-only mode.
-- Error block for failed render.
+- Original source block for failed or unsupported diagrams.
 - Pending placeholder for deferred/streaming render.
 
 Image widget rendering should consume `RenderArtifact` plus `PlacementPlan`, not know Mermaid source or render scheduling.

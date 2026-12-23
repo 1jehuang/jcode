@@ -1,30 +1,9 @@
-//! Pixel-parity probe for the Layout-tier cache (commit 72bd457b, see
-//! `mermaid_cache_render.rs`: `LAYOUT_CACHE`, `layout_cache_get`,
-//! `render_mermaid_sized_internal`).
+//! Same-width pixel parity for the Form SVG cache.
 //!
-//! Confirms there is NO behavioral difference between a cached-layout render
-//! and a fresh-layout render: for three different diagram kinds (flowchart,
-//! sequence, pie) and two terminal widths (a typical width and a non-default
-//! one), render once fresh (layout computed), evict ONLY the PNG tier, render
-//! again (layout-cache hit, asserted via debug stats), and require the two
-//! PNGs to be byte-identical. If bytes ever differ, the probe decodes both
-//! PNGs and pixel-compares before declaring failure, so PNG-encoder
-//! nondeterminism (pixel-equal, byte-different) is reported as its own
-//! finding instead of a parity failure.
-//!
-//! This is an integration test, so it drives the crate through its public
-//! API only. `evict_render_cache_for_test` is `#[cfg(test)] pub(super)` and
-//! not reachable from here; instead the probe deletes the rendered PNG file
-//! on disk. That is an equivalent PNG-tier eviction: the memory-tier entry
-//! self-invalidates on the `path.exists()` check inside `MermaidCache::get`,
-//! and `discover_on_disk` finds nothing because every fixture embeds a
-//! per-run nonce (fresh content hash, no stale files). The layout tier is
-//! keyed on content/theme/profile and is untouched by the file deletion.
-//!
-//! Each (fixture, width) cell uses unique content so the first render of the
-//! cell is always a layout-tier MISS even though layouts are terminal-width
-//! independent. Global hit/miss counters are safe to delta-assert because
-//! this binary contains exactly one test.
+//! For each flowchart and width, delete the first PNG from a private cache.
+//! This invalidates its memory entry on lookup without evicting the SVG. The
+//! second render must hit the SVG tier and match the original pixels. Report
+//! differences limited to PNG encoding separately.
 //!
 //! `#[ignore]`-d: run explicitly with
 //! `cargo test -p jcode-tui-mermaid --test layout_cache_pixel_parity -- --ignored --nocapture`
@@ -54,30 +33,24 @@ fn decode_rgba(label: &str, bytes: &[u8]) -> image::RgbaImage {
 
 #[test]
 #[ignore = "pixel-parity probe: run explicitly with --ignored --nocapture"]
-fn layout_cache_hit_renders_pixel_identical_png_across_diagram_kinds_and_widths() {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+fn layout_cache_hit_renders_pixel_identical_png_across_flowcharts_and_widths() {
+    let cache = tempfile::tempdir().expect("create isolated cache");
+    let _guards = ["XDG_CACHE_HOME", "LOCALAPPDATA", "HOME"]
+        .map(|key| jcode_env::EnvVarGuard::set(key, cache.path()));
+    assert_eq!(debug_stats().render_size_backend, "form-mermaid");
 
-    // Three genuinely different diagram kinds (different parse + layout code
-    // paths in mermaid-rs-renderer). The `{cell}` marker is replaced with a
-    // per-(fixture,width) unique token so every cell gets a fresh hash.
-    let fixtures: [(&str, String); 3] = [
+    let fixtures = [
         (
-            "flowchart",
-            "flowchart LR\n    A{cell}[Ingest] --> B{cell}{Valid?}\n    B{cell} -->|yes| C{cell}[Store]\n    B{cell} -->|no| D{cell}[Reject]\n    C{cell} --> E{cell}[Index]\n    E{cell} --> F{cell}[Serve]"
-                .to_string(),
+            "branch-merge",
+            include_str!("../../../vendor/form-mermaid/tests/fixtures/build.mmd"),
         ),
         (
-            "sequence",
-            "sequenceDiagram\n    participant U as User{cell}\n    participant S as Server{cell}\n    participant D as Db{cell}\n    U->>S: request {cell}\n    S->>D: query\n    D-->>S: rows\n    S-->>U: response"
-                .to_string(),
+            "parallel-loop",
+            include_str!("../../../vendor/form-mermaid/tests/fixtures/labels.mmd"),
         ),
         (
-            "pie",
-            "pie title Cache mix {cell}\n    \"hits\" : 70\n    \"misses\" : 25\n    \"errors\" : 5"
-                .to_string(),
+            "dashed-thick",
+            "flowchart RL\nInbox[Inbox] -.-> Draft[Draft] ==> Sent((Sent))",
         ),
     ];
     // 90 matches the width used across the crate's unit tests; 147 is a
@@ -89,9 +62,10 @@ fn layout_cache_hit_renders_pixel_identical_png_across_diagram_kinds_and_widths(
     let mut encoder_nondeterminism: Vec<String> = Vec::new();
 
     for width in widths {
-        for (kind, template) in &fixtures {
-            let cell = format!("N{nonce}W{width}");
-            let content = template.replace("{cell}", &cell);
+        for (kind, source) in &fixtures {
+            // A comment changes the source key, not the diagram. Both widths
+            // get a cold baseline despite the width-independent SVG cache.
+            let content = format!("{source}\n%% width {width}");
             let label = format!("{kind}@w{width}");
 
             // (1) Fresh render: unique content per cell, so the layout tier
@@ -109,17 +83,26 @@ fn layout_cache_hit_renders_pixel_identical_png_across_diagram_kinds_and_widths(
                 "{label}: fresh render must not hit the layout tier"
             );
 
-            // (2) Evict ONLY the PNG tier: remove the on-disk PNG. The
-            // memory-tier entry for this hash is dropped on its next access
-            // (path.exists() fails), and no other file can satisfy
-            // discover_on_disk because the hash is fresh this run. The layout
-            // cache stays warm.
+            // (2) Evict only the PNG tier.
+            assert!(
+                path_a.starts_with(cache.path()),
+                "{label}: expected a private cache"
+            );
             std::fs::remove_file(&path_a)
                 .unwrap_or_else(|e| panic!("{label}: evict {} failed: {e}", path_a.display()));
 
             let (hash_b, path_b, bytes_b) = render_png(&label, &content, width);
             let stats2 = debug_stats();
             assert_eq!(hash, hash_b, "{label}: content hash must be stable");
+            assert_eq!(
+                path_a, path_b,
+                "{label}: same width must use the same PNG path"
+            );
+            assert_eq!(
+                stats2.last_layout_ms,
+                Some(0.0),
+                "{label}: cached SVG must skip Form"
+            );
             assert_eq!(
                 stats2.layout_cache_hits,
                 stats1.layout_cache_hits + 1,

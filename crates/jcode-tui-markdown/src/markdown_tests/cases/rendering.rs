@@ -94,6 +94,9 @@ fn unicode_inline_math_spans_map_back_to_latex_source() {
 
 #[test]
 fn missing_tex_toolchain_shows_install_hint_once_in_image_mode() {
+    // The source-only Mermaid adapter has no terminal image protocol, even
+    // when a test requests one. Installing TeX cannot enable images there.
+    let expected_hints = usize::from(cfg!(feature = "mermaid-renderer"));
     let md = "$$\n\\frac{a_{41}}{b}\n$$\n\ntext\n\n$$\n\\sqrt{c_{41}}\n$$";
     let render = |missing| {
         crate::latex_image::with_toolchain_missing_override(missing, || {
@@ -103,13 +106,21 @@ fn missing_tex_toolchain_shows_install_hint_once_in_image_mode() {
         })
     };
     let missing = render(true);
-    assert_eq!(missing.matches(crate::LATEX_INSTALL_HINT_TEXT).count(), 1, "{missing}");
+    assert_eq!(
+        missing.matches(crate::LATEX_INSTALL_HINT_TEXT).count(),
+        expected_hints,
+        "{missing}"
+    );
     let lazy = crate::latex_image::with_toolchain_missing_override(true, || {
         mermaid::with_image_protocol_override(Some(true), || {
             lines_to_string(&render_markdown_lazy(md, Some(80), 0..100))
         })
     });
-    assert_eq!(lazy.matches(crate::LATEX_INSTALL_HINT_TEXT).count(), 1, "{lazy}");
+    assert_eq!(
+        lazy.matches(crate::LATEX_INSTALL_HINT_TEXT).count(),
+        expected_hints,
+        "{lazy}"
+    );
     // Without an image-capable terminal the hint would be misleading.
     let no_protocol = crate::latex_image::with_toolchain_missing_override(true, || {
         mermaid::with_image_protocol_override(Some(false), || {
@@ -546,6 +557,62 @@ fn mermaid_gate_accepts_native_protocol_and_rejects_halfblock_fallback() {
         });
         mermaid::with_image_protocol_override(Some(true), || {
             assert!(should_render_mermaid_block(Some("mermaid")));
+        });
+    });
+}
+
+#[cfg(feature = "mermaid-renderer")]
+#[test]
+fn rejected_mermaid_preserves_copyable_source_in_full_and_lazy_markdown() {
+    mermaid::with_image_protocol_override(Some(true), || {
+        for source in [
+            "sequenceDiagram\n    Alice->>Bob: Hello",
+            "graph LR\n    A[開始] --> B[完了]",
+            "flowchart TD\n    A -->",
+        ] {
+            let md = format!("Before\n\n```mermaid\n{source}\n```\n\nAfter");
+            let render = || {
+                (
+                    render_markdown_with_width(&md, Some(80)),
+                    render_markdown_lazy(&md, Some(80), 0..80),
+                    render_markdown_lazy(&md, Some(80), 80..160),
+                )
+            };
+            let disabled = with_mermaid_rendering_override(Some(false), render);
+            let rejected = with_mermaid_rendering_override(Some(true), render);
+            assert_eq!(rejected, disabled, "source fallback for {source:?}");
+
+            let (full, visible, offscreen) = rejected;
+            for lines in [full, visible] {
+                let targets = extract_copy_targets_from_rendered_lines(&lines);
+                assert_eq!(targets.len(), 1);
+                assert_eq!(
+                    targets[0].kind,
+                    CopyTargetKind::CodeBlock {
+                        language: Some("mermaid".into()),
+                    }
+                );
+                assert_eq!(targets[0].content, source);
+            }
+            assert!(lines_to_string(&offscreen).contains("[mermaid block: 2 lines]"));
+        }
+    });
+}
+
+#[cfg(feature = "mermaid-renderer")]
+#[test]
+fn supported_mermaid_graph_keeps_image_output_in_full_and_lazy_markdown() {
+    let source = "graph LR\n    Input --> Output\n";
+    let md = format!("```mermaid\n{source}```");
+    with_mermaid_rendering_override(Some(true), || {
+        mermaid::with_image_protocol_override(Some(true), || {
+            let result = mermaid::render_mermaid_untracked(source, None);
+            assert!(matches!(result, mermaid::RenderResult::Image { .. }));
+            // With no real picker the renderer emits a size label instead of an
+            // inline marker. Preserve its output in either environment.
+            let expected = mermaid::result_to_lines(result, None);
+            assert_eq!(render_markdown(&md), expected);
+            assert_eq!(render_markdown_lazy(&md, None, 0..80), expected);
         });
     });
 }
