@@ -1,8 +1,9 @@
-//! A lost event stream is not a failed turn. Read the original result only.
+//! Repair only the lost channel. Neither a dead worker nor a lost event stream
+//! authorizes another turn, a continuation or a tool receipt replay.
 use super::{
     FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, RESPONSE_USAGE_HEADER,
     ResponseUsage, SERVING_MODEL_HEADER, SESSION_API_COST_HEADER, SessionApiCost, Submission,
-    TurnOutcome,
+    TurnOutcome, exec_worker::PendingWorker,
 };
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
@@ -16,6 +17,7 @@ const MAX_MISSES: u8 = 10;
 const POLL_DELAY: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const OFFLINE_RECHECK: Duration = Duration::from_secs(20);
+const MAX_WORKER_ATTEMPTS: u32 = 7;
 
 // This endpoint has no continuation variant. In particular a handoff field
 // must not be accepted, even alongside an otherwise valid final response.
@@ -36,8 +38,51 @@ struct Receipt {
 }
 
 enum Lookup {
-    Pending(LiveTurnProgress),
+    Pending(LiveTurnProgress, String),
     Finished(Receipt),
+}
+
+/// Shared by the original stream and any later result lookup. Even a gateway
+/// that accepts upgrades then immediately closes them cannot spin this loop.
+pub(super) struct WorkerRepair<'a> {
+    worker: PendingWorker<'a>,
+    attempts: u32,
+}
+
+impl WorkerRepair<'_> {
+    fn backoff(&self) -> Option<Duration> {
+        (self.attempts < MAX_WORKER_ATTEMPTS).then(|| Duration::from_millis(250 << self.attempts))
+    }
+
+    async fn reconnect(&mut self, grant: &str) {
+        self.attempts += 1;
+        if let Err(error) = self.worker.reconnect(grant).await {
+            // Never echo a private upgrade response or retry a refusal.
+            crate::logging::debug("Hosted turn still pending without its original worker");
+            if !error.is::<std::io::Error>() && !error.is::<tokio::time::error::Elapsed>() {
+                self.attempts = MAX_WORKER_ATTEMPTS;
+            }
+        }
+    }
+
+    pub(super) async fn watch(&mut self, turn: &Submission<'_>, client: &reqwest::Client) {
+        while let Some(delay) = self.backoff() {
+            if !self.worker.wait_for_exit().await {
+                return;
+            }
+            // A normal end frame can race worker EOF. Keep consuming the SSE
+            // while it settles and while probing or waiting for the upgrade.
+            tokio::time::sleep(delay).await;
+            if !self.worker.disconnected() || turn.check_cancelled().is_err() {
+                return;
+            }
+            match turn.active_worker_grant(client).await {
+                Ok(grant) => self.reconnect(&grant).await,
+                Err(error) if retryable_get(&error) => self.attempts += 1,
+                Err(_) => return,
+            }
+        }
+    }
 }
 
 pub(in crate::serverless_client) fn exact_reply(
@@ -58,14 +103,7 @@ pub(in crate::serverless_client) fn exact_reply(
 }
 
 async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) -> Result<Lookup> {
-    // A long tool call or network outage can outlast the submission grant.
-    // Renew only the GET via the original tenant and provider's read-only
-    // exchange. The reverse socket stays pinned to its original attachment.
-    let grant = match turn.native.and_then(|native| native.grant_lifecycle) {
-        Some(lifecycle) => lifecycle.grant(&turn.request.provider).await?,
-        None => turn.grant.to_owned(),
-    };
-    turn.check_cancelled()?;
+    let grant = turn.lookup_grant().await?;
     let response = request
         .header(GRANT_HEADER, &grant)
         .timeout(REQUEST_TIMEOUT)
@@ -104,7 +142,7 @@ async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) ->
     if status == StatusCode::OK {
         Ok(Lookup::Finished(serde_json::from_slice(&bytes)?))
     } else {
-        Ok(Lookup::Pending(serde_json::from_slice(&bytes)?))
+        Ok(Lookup::Pending(serde_json::from_slice(&bytes)?, grant))
     }
 }
 
@@ -190,10 +228,74 @@ fn lookup_error(error: anyhow::Error) -> anyhow::Error {
 }
 
 impl Submission<'_> {
+    pub(super) fn worker_repair(&self) -> Option<WorkerRepair<'_>> {
+        let native = self.native?;
+        let worker = native.execution.pending_worker(
+            self.gateway_url,
+            self.grant,
+            self.session_id,
+            native.generation,
+            self.turn_id,
+        )?;
+        Some(WorkerRepair {
+            worker,
+            attempts: 0,
+        })
+    }
+
+    async fn lookup_grant(&self) -> Result<String> {
+        // Long tools can outlast the submission grant. Only the original
+        // tenant's read-only lifecycle can renew it for this exact provider.
+        let grant = match self.native.and_then(|native| native.grant_lifecycle) {
+            Some(lifecycle) => lifecycle.grant(&self.request.provider).await?,
+            None => self.grant.to_owned(),
+        };
+        self.check_cancelled()?;
+        Ok(grant)
+    }
+
+    async fn active_worker_grant(&self, client: &reqwest::Client) -> Result<String> {
+        // /result would mark the original delivery lost and invalidate a
+        // one-use handoff. /progress authenticates this live turn only.
+        let grant = self.lookup_grant().await?;
+        let url = format!(
+            "{}/v1/sessions/{}/turns/{}/progress",
+            self.gateway_url.trim_end_matches('/'),
+            self.session_id,
+            self.turn_id,
+        );
+        let response = client
+            .get(&url)
+            .header(GRANT_HEADER, &grant)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await?
+            .error_for_status()?;
+        ensure!(
+            response.status() == StatusCode::OK && response.url().as_str() == url,
+            "expected active turn progress"
+        );
+        let bytes = response.bytes().await?;
+        // LiveTurnProgress defaults every field, so an empty or unrelated
+        // object isn't proof of life. The gateway always serializes seq.
+        let object: serde_json::Value = serde_json::from_slice(&bytes)?;
+        ensure!(
+            object.get("seq").is_some_and(serde_json::Value::is_u64)
+                && ["session_id", "turn_id", "response", "handoff", "error"]
+                    .iter()
+                    .all(|key| object.get(*key).is_none()),
+            "expected active turn progress"
+        );
+        serde_json::from_slice::<LiveTurnProgress>(&bytes)?;
+        self.check_cancelled()?;
+        Ok(grant)
+    }
+
     pub(super) async fn lookup_result(
         &self,
         client: &reqwest::Client,
         progress: Option<&ProgressSender>,
+        repair: Option<WorkerRepair<'_>>,
     ) -> Result<TurnOutcome> {
         crate::logging::info("Hosted stream lost, checking original turn without resubmitting");
         notify(
@@ -207,7 +309,7 @@ impl Submission<'_> {
         let result = tokio::select! {
             biased;
             _ = self.cancel.stopped() => anyhow::bail!(CANCELLED),
-            result = self.poll_result(client, progress) => result,
+            result = self.poll_result(client, progress, repair) => result,
         };
         self.check_cancelled().context(CANCELLED)?;
         let receipt = result.map_err(lookup_error)?;
@@ -224,6 +326,7 @@ impl Submission<'_> {
         &self,
         client: &reqwest::Client,
         progress: Option<&ProgressSender>,
+        mut repair: Option<WorkerRepair<'_>>,
     ) -> Result<Receipt> {
         let url = format!(
             "{}/v1/sessions/{}/turns/{}/result",
@@ -234,6 +337,7 @@ impl Submission<'_> {
         let mut last_seq = None;
         let mut misses = 0;
         let mut connected = false;
+        let mut retry_worker_at = tokio::time::Instant::now();
         loop {
             self.check_cancelled()?;
             let result = read_result(
@@ -254,7 +358,7 @@ impl Submission<'_> {
                     );
                     return Ok(receipt);
                 }
-                Ok(Lookup::Pending(snapshot)) => {
+                Ok(Lookup::Pending(snapshot, grant)) => {
                     if !connected {
                         notify(
                             progress,
@@ -274,23 +378,14 @@ impl Submission<'_> {
                     }
                     // Only a live 202 can need the submitting device. A GET
                     // failure, 404 or finished turn never starts a worker.
-                    if let Some(native) = self.native
-                        && native
-                            .execution
-                            .reconnect_pending(
-                                self.gateway_url,
-                                self.grant,
-                                self.session_id,
-                                native.generation,
-                            )
-                            .await
-                            .is_err()
+                    if let Some(repair) = &mut repair
+                        && let Some(delay) = repair.backoff()
+                        && tokio::time::Instant::now() >= retry_worker_at
+                        && repair.worker.disconnected()
                     {
-                        // A new result can still arrive while the worker is
-                        // unreachable. Keep observing, never rerun the prompt.
-                        crate::logging::debug(
-                            "Hosted turn still pending without its original worker",
-                        );
+                        self.check_cancelled()?;
+                        repair.reconnect(&grant).await;
+                        retry_worker_at = tokio::time::Instant::now() + delay;
                     }
                     misses = 0;
                 }
