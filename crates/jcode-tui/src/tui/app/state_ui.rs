@@ -297,14 +297,14 @@ impl App {
     pub(super) fn restore_input_for_reload(session_id: &str) -> Option<RestoredReloadInput> {
         let jcode_dir = crate::storage::jcode_dir().ok()?;
         let path = jcode_dir.join(format!("client-input-{}", session_id));
-        if !path.exists() {
-            return None;
-        }
         let data = std::fs::read_to_string(&path).ok()?;
-        if let Err(error) = std::fs::remove_file(&path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            crate::logging::warn(&format!("Could not remove restored input file: {error}"));
+        // Two viewers can read the same session's handoff during one update.
+        // Only the one that consumed it may restore the draft or submission.
+        if let Err(error) = std::fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::warn(&format!("Could not claim restored input file: {error}"));
+            }
+            return None;
         }
 
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {

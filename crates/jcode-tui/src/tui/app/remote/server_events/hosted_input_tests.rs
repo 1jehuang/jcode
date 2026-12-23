@@ -1101,6 +1101,28 @@ fn disconnect_and_idle_history_do_not_replay_any_dispatched_shape() {
 }
 
 #[test]
+fn simultaneous_hosted_reload_only_consumes_one_copy_of_a_draft() {
+    isolated(async {
+        let mut app = fixture();
+        app.hold_hosted_input("held".into(), image(&"x".repeat(256 * 1024)));
+        app.save_input_for_reload(SID);
+        let gate = std::sync::Barrier::new(2);
+        let take = || {
+            gate.wait();
+            App::restore_input_for_reload(SID)
+                .and_then(|input| input.hosted_drafts)
+                .map_or(0, |drafts| drafts.len())
+        };
+        let taken = std::thread::scope(|scope| {
+            let other = scope.spawn(take);
+            take() + other.join().unwrap()
+        });
+        assert_eq!(taken, 1);
+        assert!(App::restore_input_for_reload(SID).is_none());
+    });
+}
+
+#[test]
 fn saved_held_inputs_are_not_startup_prompts_or_part_of_the_unsent_queue() {
     isolated(async {
         for (system, retry) in [(false, false), (true, false), (true, true)] {
