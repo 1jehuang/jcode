@@ -1737,6 +1737,9 @@ pub struct App {
     voice_input: Option<voice_input::VoiceInput>,
     // Last voice key press, to tell a held key's auto-repeat from a new press
     voice_input_last_press: Option<Instant>,
+    // When the voice key started a local dictation command instead of recording
+    // through `voice_input`; Esc and held-key release route on this.
+    voice_dictation_started: Option<Instant>,
     // Push-to-talk captured outside this client (`jcode companion`), with the
     // time it was last updated so a vanished sender cannot leave it stuck.
     external_voice: Option<(crate::protocol::VoiceActivity, Instant)>,

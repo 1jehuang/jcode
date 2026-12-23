@@ -65,19 +65,9 @@ impl App {
         }
 
         if self.dictation_in_flight {
-            if let Some(active) = self.dictation_session.take() {
-                let dictation_id = self.dictation_request_id.clone().unwrap_or_default();
-                let session_id = self.dictation_target_session_id.clone();
+            if self.dictation_session.is_some() {
                 self.set_status_notice("🎙 Stopping dictation...");
-                tokio::spawn(async move {
-                    if let Err(error) = active.request_stop().await {
-                        Bus::global().publish(BusEvent::DictationFailed {
-                            dictation_id,
-                            session_id,
-                            message: error,
-                        });
-                    }
-                });
+                self.request_dictation_stop();
             } else {
                 self.set_status_notice("Dictation already running");
             }
@@ -165,6 +155,45 @@ impl App {
         true
     }
 
+    /// SIGINT the running local dictation command, if one is still tracked.
+    fn request_dictation_stop(&mut self) {
+        let Some(active) = self.dictation_session.take() else {
+            return;
+        };
+        let dictation_id = self.dictation_request_id.clone().unwrap_or_default();
+        let session_id = self.dictation_target_session_id.clone();
+        tokio::spawn(async move {
+            if let Err(error) = active.request_stop().await {
+                Bus::global().publish(BusEvent::DictationFailed {
+                    dictation_id,
+                    session_id,
+                    message: error,
+                });
+            }
+        });
+    }
+
+    /// Held voice key released: stop the dictation it started and keep the
+    /// transcript, the same as pressing the voice key again.
+    pub(crate) fn stop_voice_dictation(&mut self) {
+        if self.voice_dictation_started.take().is_none() {
+            return;
+        }
+        self.set_status_notice("🎙 Stopping dictation...");
+        self.request_dictation_stop();
+    }
+
+    /// Esc on a dictation the voice key started: stop it and drop the result.
+    pub(crate) fn cancel_voice_dictation(&mut self, notice: &str) {
+        if self.voice_dictation_started.is_none() {
+            return;
+        }
+        // Stop first, then clear tracking so the pending result is dropped.
+        self.request_dictation_stop();
+        self.clear_dictation_tracking();
+        self.set_status_notice(notice.to_string());
+    }
+
     pub(crate) fn dictation_key_matches(&self, code: KeyCode, modifiers: KeyModifiers) -> bool {
         self.dictation_key
             .binding
@@ -210,6 +239,7 @@ impl App {
     }
 
     fn clear_dictation_tracking(&mut self) {
+        self.voice_dictation_started = None;
         self.dictation_in_flight = false;
         self.dictation_session = None;
         self.dictation_request_id = None;

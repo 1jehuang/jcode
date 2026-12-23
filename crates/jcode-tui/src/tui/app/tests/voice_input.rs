@@ -281,3 +281,43 @@ fn unfocused_session_id_does_not_clobber_last_focused_session() {
         crate::env::remove_var("JCODE_HOME");
     }
 }
+
+#[test]
+fn esc_discards_a_local_dictation_the_voice_key_started() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    let mut app = create_test_app();
+    app.dictation_in_flight = true;
+    app.dictation_request_id = Some("dictation_esc".into());
+    app.voice_dictation_started = Some(std::time::Instant::now());
+
+    let esc = KeyEvent {
+        code: KeyCode::Esc,
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    };
+    assert!(app.handle_voice_key_event(&esc), "Esc is consumed");
+    assert!(!app.dictation_in_flight);
+    assert!(app.voice_dictation_started.is_none());
+    assert!(
+        !app.owns_dictation_event("dictation_esc", None),
+        "a canceled dictation must not deliver its transcript"
+    );
+}
+
+#[test]
+fn releasing_the_voice_key_stops_local_dictation_but_keeps_the_transcript() {
+    let mut app = create_test_app();
+    app.dictation_in_flight = true;
+    app.dictation_request_id = Some("dictation_release".into());
+    app.voice_dictation_started = Some(std::time::Instant::now());
+
+    app.stop_voice_dictation();
+
+    assert!(app.dictation_in_flight, "release sends, so the result stays owned");
+    assert!(
+        app.voice_dictation_started.is_none(),
+        "a second release must not stop anything"
+    );
+    assert!(app.owns_dictation_event("dictation_release", None));
+}

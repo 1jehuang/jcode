@@ -104,17 +104,25 @@ impl App {
     /// Voice keys, handled before any other key routing so they work from
     /// every screen. Returns true when the event was consumed.
     pub(crate) fn handle_voice_key_event(&mut self, event: &KeyEvent) -> bool {
-        if self.voice_input.is_some() && event.code == KeyCode::Esc {
+        if (self.voice_input.is_some() || self.voice_dictation_started.is_some())
+            && event.code == KeyCode::Esc
+        {
             if event.kind == KeyEventKind::Press {
-                let discarded = self
-                    .voice_input
-                    .as_ref()
-                    .is_some_and(|voice| voice.phase == VoicePhase::Transcribing);
-                self.cancel_voice_input(if discarded {
-                    "Voice input discarded"
+                if self.voice_dictation_started.is_some() {
+                    // Local dictation lives outside `voice_input`, so Esc has to
+                    // reach it through its own state (#2862).
+                    self.cancel_voice_dictation("Voice input canceled");
                 } else {
-                    "Voice input canceled"
-                });
+                    let discarded = self
+                        .voice_input
+                        .as_ref()
+                        .is_some_and(|voice| voice.phase == VoicePhase::Transcribing);
+                    self.cancel_voice_input(if discarded {
+                        "Voice input discarded"
+                    } else {
+                        "Voice input canceled"
+                    });
+                }
             }
             return true;
         }
@@ -150,9 +158,12 @@ impl App {
         }
         let held_long_enough = self.voice_input.as_ref().is_some_and(|voice| {
             voice.phase == VoicePhase::Recording && voice.pressed_at.elapsed() >= HOLD_TO_TALK
-        });
+        }) || self
+            .voice_dictation_started
+            .is_some_and(|at| at.elapsed() >= HOLD_TO_TALK);
         if held_long_enough {
             self.stop_voice_input();
+            self.stop_voice_dictation();
         }
     }
 
@@ -181,7 +192,11 @@ impl App {
             // The user configured a local transcription command, so `/voice` and
             // the voice key use it instead of failing on the missing Nari key.
             VoiceBackend::LocalDictation => {
+                let was_recording = self.dictation_in_flight;
                 self.handle_dictation_trigger();
+                if self.dictation_in_flight && !was_recording {
+                    self.voice_dictation_started = Some(Instant::now());
+                }
                 return;
             }
             VoiceBackend::Unconfigured => {
