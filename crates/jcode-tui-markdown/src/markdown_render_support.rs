@@ -158,6 +158,21 @@ fn strip_blockquote_gutter(text: &str) -> &str {
     }
 }
 
+pub(super) fn extend_table_lines(
+    lines: &mut Vec<Line<'static>>,
+    rows: &[Vec<String>],
+    max_width: Option<usize>,
+    alignments: &[jcode_render_core::Alignment],
+    blockquote_depth: usize,
+) {
+    let table_width = max_width.map(|width| width.saturating_sub(blockquote_depth * 2));
+    lines.extend(
+        render_table_aligned(rows, table_width, alignments)
+            .into_iter()
+            .map(|line| with_blockquote_prefix(line, blockquote_depth)),
+    );
+}
+
 /// Render a table as ASCII-style lines, honouring the delimiter row's
 /// per-column alignment.
 ///
@@ -333,12 +348,14 @@ fn wrap_table_cell(cell: &str, width: usize) -> Vec<String> {
             current.push_str(word);
             current_width = word_width;
         } else {
-            for chunk in wrap_long_table_word(word, width) {
-                if UnicodeWidthStr::width(chunk.as_str()) == width {
+            let mut chunks = wrap_long_table_word(word, width).into_iter().peekable();
+            while let Some(chunk) = chunks.next() {
+                let chunk_width = UnicodeWidthStr::width(chunk.as_str());
+                if chunks.peek().is_some() || chunk_width >= width {
                     lines.push(chunk);
                 } else {
                     current = chunk;
-                    current_width = UnicodeWidthStr::width(current.as_str());
+                    current_width = chunk_width;
                 }
             }
         }
