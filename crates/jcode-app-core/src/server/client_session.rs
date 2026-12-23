@@ -31,7 +31,9 @@ use super::SessionAgents;
 
 #[path = "hosted_reopen.rs"]
 mod hosted_reopen;
-pub(super) use hosted_reopen::{PendingCheck, acknowledge_hosted_turn};
+pub(super) use hosted_reopen::{
+    PendingCheck, acknowledge_hosted_turn, idle_recovery, recovery_notice,
+};
 
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);

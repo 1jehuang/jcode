@@ -19,6 +19,13 @@ The check never resends the earlier message or acknowledges a tool effect.
 Queued input, automatic retries and key repeats cannot request this check
 after a lost stream.
 
+If you send from your phone to an open computer session, the computer can
+check a blocked turn once before accepting the new message. If the phone
+says **Not sent**, check the original chat on your computer. Read any
+recovered reply or follow the tool warning there. The phone cannot
+acknowledge a tool outcome. Review the held message and attachments on
+your phone before deciding whether to send them.
+
 Use the same Jcode account, gateway and local profile. Reopen the **original
 chat** from the session picker or use `jcode --serverless --resume <session-id>`.
 A new chat or a fork does not have the original turn's receipt. Keep the

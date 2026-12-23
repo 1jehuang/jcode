@@ -224,6 +224,9 @@ pub(crate) enum Warning {
 pub(crate) struct Outcome {
     pub changed: bool,
     pub active: bool,
+    /// Only the exact, durably witnessed pending turn failed, with no new
+    /// commits. A failure after a recovered answer is not such a receipt.
+    pub pending_failed: bool,
     pub warning: Option<Warning>,
 }
 
@@ -550,6 +553,14 @@ impl Recovery {
                 UNVERIFIED
             );
             if matches!(&check.evidence, Evidence::Failed(id) if id == &input.turn_id) {
+                // Reject a changed revision before clearing the durable fence.
+                // Refusing just this send would otherwise unlock the next tap.
+                ensure!(
+                    check.committed.last().map(|c| &c.turn_id)
+                        == next.head.as_ref().map(|h| &h.turn_id),
+                    UNVERIFIED
+                );
+                outcome.pending_failed = !self.volatile_only;
                 next.pending = None;
             }
         } else {
@@ -601,14 +612,14 @@ impl Recovery {
                 }
                 old => {
                     outcome.warning = Some(Warning::Unknown);
+                    // The live stream can already have recorded the warning
+                    // without a refresh witness. Keep its local code stable.
+                    if next.refresh.is_none() || !matches!(old, Some(Fence::Unknown { .. })) {
+                        next.refresh = Some(uuid::Uuid::new_v4().to_string());
+                    }
                     match old {
                         Some(Fence::Unknown { .. }) => old.clone(),
-                        _ => {
-                            // A delayed terminal warning also needs a verified
-                            // refresh. The notification never carries its code.
-                            next.refresh = Some(uuid::Uuid::new_v4().to_string());
-                            Some(Fence::unknown(turn_id))
-                        }
+                        _ => Some(Fence::unknown(turn_id)),
                     }
                 }
             },
