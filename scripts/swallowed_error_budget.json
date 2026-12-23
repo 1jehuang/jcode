@@ -3,7 +3,7 @@
   "totals_by_pattern": {
     "dot_ok": 1655,
     "let_underscore": 1286,
-    "unwrap_or_default": 949
+    "unwrap_or_default": 950
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -2082,7 +2082,7 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-serverless/src/gateway/mobile_http.rs": {
-      "dot_ok": 6,
+      "dot_ok": 7,
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
@@ -2599,7 +2599,7 @@
     "crates/jcode-tui/src/tui/app/hosted_input.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
-      "unwrap_or_default": 1
+      "unwrap_or_default": 2
     },
     "crates/jcode-tui/src/tui/app/hotkey_feedback.rs": {
       "dot_ok": 1,
@@ -3317,7 +3317,7 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-serverless/src/gateway/worker/owner.rs": {
-      "dot_ok": 0,
+      "dot_ok": 1,
       "let_underscore": 1,
       "unwrap_or_default": 0
     },
@@ -3328,6 +3328,11 @@
     },
     "crates/jcode-serverless/src/gateway/continuity/phone/peer.rs": {
       "dot_ok": 6,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-serverless/src/tenant/grants.rs": {
+      "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
     }
