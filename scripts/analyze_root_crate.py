@@ -247,7 +247,7 @@ def outbound_refs(files: list[str], self_name: str, exclude_tests: bool = True):
                     in_test_block = True
                     test_block_depth = depth
                     pending_cfg_test = False
-                elif ";" in stripped:
+                elif re.search(r";\s*(?://[^\"']*)?$", stripped):
                     pending_cfg_test = False
                     continue
                 else:

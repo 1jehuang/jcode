@@ -67,6 +67,17 @@ class OutboundRefsCfgTestTests(unittest.TestCase):
         ])
         self.assertEqual(self.refs_for(source), {"real"})
 
+    def test_array_semicolon_in_split_cfg_test_signature_stays_excluded(self):
+        source = "\n".join([
+            "#[cfg(test)]",
+            "fn helper(data: [u8; 4],",
+            "    count: usize) {",
+            "    crate::only_test::call();",
+            "}",
+            "fn prod() { crate::real::call(); }",
+        ])
+        self.assertEqual(self.refs_for(source), {"real"})
+
 
 if __name__ == "__main__":
     unittest.main()
