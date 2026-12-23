@@ -154,7 +154,7 @@ pub(super) async fn submit(
     // Claim the session before a second daemon can attach a competing worker.
     let local = native.and_then(|n| n.local_input);
     let mut owner = match local {
-        Some(input) => Some(input.owner()?),
+        Some(input) => Some(input.owner()),
         None => in_flight::enter(gateway_url, session_id)?,
     };
     if let Some(input) = local {

@@ -355,7 +355,7 @@ impl Tracking {
             before,
             received: Mutex::default(),
             interleaves: Mutex::default(),
-            owner: permit.owner.duplicate().context(UNVERIFIED)?,
+            owner: permit.owner.clone(),
         }))))
     }
 
@@ -439,8 +439,8 @@ impl Tracking {
 }
 
 impl LocalInput {
-    pub(super) fn owner(&self) -> Result<in_flight::Guard> {
-        self.owner.duplicate().context(UNVERIFIED)
+    pub(super) fn owner(&self) -> in_flight::Guard {
+        self.owner.clone()
     }
 
     fn pending(&self, turn: &str) -> bool {
