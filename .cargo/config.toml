@@ -35,10 +35,3 @@ rustc-wrapper = "scripts/rustc-parallel-frontend"
 # memory-safe on a ~15 GiB machine while staying parallel. The adaptive
 # dev_cargo.sh path uses more cores when memory allows.
 jobs = 4
-
-[env]
-# libtest threads inherit Rust's 2 MiB default stack, and the root crate's
-# clap command tree no longer fits in it: parser tests abort with "stack
-# overflow" at that size. Tests that already run on a wider thread
-# (on_cli_parser_stack) are unaffected; this covers everything else.
-RUST_MIN_STACK = "16777216"
