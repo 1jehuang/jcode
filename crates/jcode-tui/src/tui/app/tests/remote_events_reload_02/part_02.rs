@@ -321,15 +321,19 @@ fn test_handle_server_event_compaction_shows_completion_message_in_remote_mode()
     assert!(!app.context_warning_shown);
     assert_eq!(app.status_notice(), Some("Context compacted".to_string()));
 
-    let last = app
-        .display_messages()
-        .last()
-        .expect("missing compaction message");
-    assert_eq!(last.role, "system");
+    let messages = app.display_messages();
+    let usage = messages
+        .get(messages.len().saturating_sub(2))
+        .expect("missing compaction usage message");
+    assert_eq!(usage.role, "system");
     assert_eq!(
-        last.content,
+        usage.content,
         "📦 Compacted (semantic): ~12,345 tokens (6.2%) → ~4,321 tokens (2.2%)"
     );
+    let last = messages.last().expect("missing compaction receipt");
+    assert_eq!(last.role, "system");
+    assert!(last.content.starts_with("📦 compaction receipt"));
+    assert!(last.content.contains("24 messages summarized"));
 }
 
 #[test]
