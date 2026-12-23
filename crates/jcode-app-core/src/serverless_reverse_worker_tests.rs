@@ -96,8 +96,8 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     // in a test process). The usage record pairs `execution_env_local` with
     // the worker's announced name, so pin one through the env overlay.
     let _env_guard = crate::storage::lock_test_env();
-    let prev_env_name = jcode_env::var_os(remote_exec::ENV_NAME_ENV);
-    crate::env::set_var(remote_exec::ENV_NAME_ENV, "test-reverse-host");
+    let _env_name_guard =
+        crate::env::EnvVarGuard::set(remote_exec::ENV_NAME_ENV, "test-reverse-host");
     let worker_task = tokio::spawn(async move {
         let _ = remote_exec::connect_worker_to_gateway_ready(
             &gw_addr,
@@ -169,10 +169,6 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
     assert_eq!(record["row"]["execution_env_local"], true);
 
-    match prev_env_name {
-        Some(value) => crate::env::set_var(remote_exec::ENV_NAME_ENV, value),
-        None => crate::env::remove_var(remote_exec::ENV_NAME_ENV),
-    }
     remote_exec::unregister_session_worker(&scoped).await;
     worker_task.abort();
 }
@@ -457,14 +453,14 @@ async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
             factory.clone(),
         )
     };
-    let original = jcode_env::var_os("JCODE_ADMIN_TOKEN");
-    crate::env::set_var("JCODE_ADMIN_TOKEN", "roll-admin");
-    let old = start().await?;
-    let new = start().await?;
-    if let Some(value) = original {
-        crate::env::set_var("JCODE_ADMIN_TOKEN", value)
-    } else {
-        crate::env::remove_var("JCODE_ADMIN_TOKEN")
+    // Hold the admin token only across the two gateway starts that read it, as
+    // the manual save/restore did, so a panic cannot leak it into a sibling.
+    let old;
+    let new;
+    {
+        let _admin_guard = crate::env::EnvVarGuard::set("JCODE_ADMIN_TOKEN", "roll-admin");
+        old = start().await?;
+        new = start().await?;
     }
     let client = reqwest::Client::builder().no_proxy().build()?;
     let drain = format!("http://{}/v1/admin/drain", old.addr());
