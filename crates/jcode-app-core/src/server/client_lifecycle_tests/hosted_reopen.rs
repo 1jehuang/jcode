@@ -89,12 +89,16 @@ async fn history_with_images(reader: &mut Reader, expected: &[(String, String)])
 type Clients = Arc<RwLock<HashMap<String, ClientConnectionInfo>>>;
 
 async fn subscribe(provider: Hosted, clients: Clients) -> TestConnection {
-    let (task, reader, mut writer) = daemon_connections_with_state(
-        provider,
-        SessionAgents::default(),
-        clients,
-        Default::default(),
-    )();
+    subscribe_in(provider, clients, SessionAgents::default()).await
+}
+
+async fn subscribe_in(
+    provider: Hosted,
+    clients: Clients,
+    sessions: SessionAgents,
+) -> TestConnection {
+    let (task, reader, mut writer) =
+        daemon_connections_with_state(provider, sessions, clients, Default::default())();
     send(
         &mut writer,
         json!({"type":"subscribe", "id":1, "target_session_id": SID,
@@ -453,6 +457,62 @@ async fn idle_followup_cannot_clear_a_different_turn_or_send_under_recovered_his
     drop((reader, writer));
     timeout(Duration::from_secs(10), task).await???;
     assert!(requests.is_empty());
+    assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn immediate_receipt_read_survives_the_deferred_history_save() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.pending()?;
+    let sessions = SessionAgents::default();
+    let (task, mut reader, mut writer) =
+        subscribe_in(Hosted::ReadOnly, Clients::default(), sessions.clone()).await;
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    let body = active.to_string();
+    let (served, rows) = tokio::join!(
+        f.respond("/continuity", "200 OK", &body),
+        history(&mut reader)
+    );
+    served?;
+    assert_eq!(rows, ["private desktop input"]);
+    // Finish Subscribe before pinning the same lock as persist_restored_session.
+    send(&mut writer, json!({"type":"get_history", "id":2})).await;
+    assert_eq!(history(&mut reader).await, rows);
+    let agent = sessions.read().await.get(SID).cloned().unwrap();
+    let checkpoint = agent.lock().await;
+    assert!(checkpoint.server_turn_observer().active().is_none());
+    send(
+        &mut writer,
+        json!({"type":"message", "id":3, "content":FRESH, "reconcile_turn":FIRST}),
+    )
+    .await;
+    while !matches!(receive(&mut reader).await, ServerEvent::Ack { id: 3 }) {}
+    tokio::task::yield_now().await;
+    drop(checkpoint);
+    tokio::select! {
+        biased;
+        served = f.respond("/continuity", "200 OK", &body) => served?,
+        early = rejected(&mut reader, 3) => panic!("idle checkpoint prevented receipt read: {early}"),
+    }
+    assert_eq!(rejected(&mut reader, 3).await, HOSTED_BUSY);
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+
+    // An exact failure must not admit input if the owner retired during the GET.
+    send(
+        &mut writer,
+        json!({"type":"message", "id":4, "content":FRESH, "reconcile_turn":FIRST}),
+    )
+    .await;
+    let (peer, headers) = timeout(Duration::from_secs(2), f.request()).await??;
+    assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}/continuity ")));
+    assert!(sessions.remove_if_same(SID, &agent).await);
+    Fixture::reply(peer, "200 OK", &blocked("failed", Some(FIRST)).to_string()).await?;
+    assert_eq!(rejected(&mut reader, 4).await, UNVERIFIED);
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
     assert_eq!(Session::load(SID)?.visible_conversation_messages().len(), 1);
     Ok(())
 }

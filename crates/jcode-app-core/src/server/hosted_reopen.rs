@@ -18,6 +18,10 @@ pub(in crate::server) fn idle_recovery(
     session: &str,
 ) -> Result<ReaderLease, &'static str> {
     let owner = agent.try_lock().map_err(|_| UNVERIFIED)?;
+    receipt_reader(&owner, session)
+}
+
+fn receipt_reader(owner: &Agent, session: &str) -> Result<ReaderLease, &'static str> {
     if owner.session_id() != session || owner.provider_handle().name() != "serverless" {
         return Err(UNVERIFIED);
     }
@@ -41,9 +45,60 @@ pub(in crate::server) fn idle_recovery(
         .map_err(|_| UNVERIFIED)
 }
 
+// History is sent before the deferred restore checkpoint. That save holds the
+// agent mutex but not a turn. Allow it to finish within the existing GET budget,
+// never turning a witnessed keypress into a queue behind someone else's turn.
+struct IdleWindow {
+    runtime: crate::agent::TurnObserver,
+    latest: u64,
+    deadline: tokio::time::Instant,
+}
+
+impl IdleWindow {
+    fn capture(sessions: &SessionAgents, session: &str) -> Result<Self, &'static str> {
+        let runtime = sessions.turn_observer(session).ok_or(UNVERIFIED)?;
+        let (latest, None) = runtime.snapshot() else {
+            return Err(UNVERIFIED);
+        };
+        Ok(Self {
+            runtime,
+            latest,
+            deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+        })
+    }
+
+    async fn owner<'a>(
+        &self,
+        sessions: &SessionAgents,
+        session: &str,
+        agent: &'a Mutex<Agent>,
+    ) -> Result<tokio::sync::MutexGuard<'a, Agent>, &'static str> {
+        if self.runtime.snapshot() != (self.latest, None) {
+            return Err(UNVERIFIED);
+        }
+        let owner = tokio::time::timeout_at(self.deadline, agent.lock())
+            .await
+            .map_err(|_| HOSTED_BUSY)?;
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err(HOSTED_BUSY);
+        }
+        let generation = self.runtime.runtime_generation();
+        if owner.session_id() != session
+            || owner.server_turn_observer().runtime_generation() != generation
+            || self.runtime.snapshot() != (self.latest, None)
+            || sessions
+                .turn_observer(session)
+                .is_none_or(|current| current.runtime_generation() != generation)
+        {
+            return Err(UNVERIFIED);
+        }
+        Ok(owner)
+    }
+}
+
 /// A pending turn can outlive either Stop or a lost stream. Keep the hosted
 /// reservation, not the agent lock, from the GET through normal admission.
-pub(in crate::server) struct PendingCheck(ReaderLease, Check);
+pub(in crate::server) struct PendingCheck(ReaderLease, Check, IdleWindow);
 
 impl PendingCheck {
     pub(in crate::server) async fn prepare(
@@ -52,6 +107,7 @@ impl PendingCheck {
         stopped: &mut Option<StoppedSubmission>,
         session: &str,
         agent: &Arc<Mutex<Agent>>,
+        sessions: &SessionAgents,
     ) -> Result<Option<Box<Self>>, &'static str> {
         let (requested, content, images) = match request {
             Request::Message {
@@ -85,28 +141,35 @@ impl PendingCheck {
             return Err(UNVERIFIED);
         }
         let stopped = stopped.take();
-        let reader = idle_recovery(agent, session)?;
+        let idle = IdleWindow::capture(sessions, session)?;
+        let reader = {
+            let owner = idle.owner(sessions, session, agent).await?;
+            receipt_reader(&owner, session)?
+        };
         let recovery = reader.as_ref().ok_or(UNVERIFIED)?;
-        let check = tokio::time::timeout(
-            Duration::from_secs(2),
-            recovery.confirm_pending(requested, stopped),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or(UNVERIFIED)?
-        .ok_or(HOSTED_BUSY)?;
-        Ok(Some(Box::new(Self(reader, check))))
+        let check =
+            tokio::time::timeout_at(idle.deadline, recovery.confirm_pending(requested, stopped))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(UNVERIFIED)?
+                .ok_or(HOSTED_BUSY)?;
+        Ok(Some(Box::new(Self(reader, check, idle))))
     }
 
     /// Called under the same agent lock as claim_server_turn. Only the exact
     /// failure releases input. The TUI reads any challenge from its local file.
-    pub(in crate::server) fn apply(
+    pub(in crate::server) async fn apply<'a>(
         self,
-        agent: &Mutex<Agent>,
-    ) -> Result<tokio::sync::MutexGuard<'_, Agent>> {
-        let mut owner = agent.try_lock().map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
-        let Self(mut reader, check) = self;
+        agent: &'a Mutex<Agent>,
+        sessions: &SessionAgents,
+        session: &str,
+    ) -> Result<tokio::sync::MutexGuard<'a, Agent>> {
+        let Self(mut reader, check, idle) = self;
+        let mut owner = idle
+            .owner(sessions, session, agent)
+            .await
+            .map_err(anyhow::Error::msg)?;
         let recovery = reader.as_mut().context(UNVERIFIED)?;
         let outcome =
             super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))

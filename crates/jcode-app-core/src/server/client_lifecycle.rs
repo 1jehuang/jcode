@@ -1092,7 +1092,7 @@ pub(super) async fn handle_client(
             connection_client_name = Some(name.clone());
         }
         let pending_check = match PendingCheck::prepare(
-            &request, client_is_processing, &mut stopped_submission, &client_session_id, &agent,
+            &request, client_is_processing, &mut stopped_submission, &client_session_id, &agent, &sessions,
         ).await {
             Ok(check) => check,
             Err(message) => {

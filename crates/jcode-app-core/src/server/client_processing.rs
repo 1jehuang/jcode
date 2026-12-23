@@ -307,7 +307,7 @@ pub(super) async fn start_processing_message(
     // Serialize recovery acceptance with the agent lock across connections.
     // A stale History frame may submit the same reminder after its first turn.
     let owner = match message.pending_check.take() {
-        Some(check) => check.apply(agent),
+        Some(check) => check.apply(agent, sessions, client_session_id).await,
         None => Ok(agent.lock().await),
     };
     let (mut agent_guard, turn_lease) = match owner.and_then(|owner| {
