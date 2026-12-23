@@ -736,6 +736,9 @@ pub(super) async fn handle_live_turn(
         drop(previous);
         (None, original_history)
     };
+    if worker::routable(ctx, session_id, token) {
+        worker::pin(ctx, session_id, &req, &active.progress, &metrics);
+    }
     let outgoing = Arc::new(StdMutex::new(None));
     // Only a native relay with the live SSE control channel can repair this
     // login. Never ask a standalone, worker-inference or polling client.
@@ -992,6 +995,15 @@ pub(super) async fn handle_live_turn(
             response_usage,
         ))
     };
+    #[cfg(target_os = "linux")]
+    let outcome_future = worker::owner::drive(
+        ctx,
+        session_id,
+        token,
+        &active.progress,
+        &metrics,
+        outcome_future,
+    );
     let outcome: std::result::Result<_, (&str, anyhow::Error)> = match events.as_mut() {
         Some(emitter) => emitter.drive(stream, outcome_future).await,
         None => outcome_future.await,
