@@ -4,14 +4,20 @@
 does not tell you whether the gateway finished, or whether a command ran.
 Do not paste the old prompt again to find out.
 
-If you pressed **Esc** and are still in the same window, you can enter a
-new message, including just an image. If Jcode stopped the first request
-before the connection could send its contents, the new message can go
-through immediately. Otherwise Jcode checks the stopped turn's receipt.
-Only if the gateway confirms that exact turn failed and no newer reply
-needs review does Jcode send the new message. This does not undo earlier
-tool effects. If the result cannot be confirmed, Jcode holds the new input
-for review instead of sending it.
+After **Esc** or a lost stream, you can submit a **new** message in the
+original idle window, including just an image. If the previous request
+stopped before its contents could be sent, the new message can go through
+immediately. If a submission is still unresolved, a fresh **Enter** can
+check its receipt in place. Jcode sends the new message only if the gateway
+confirms that exact attempt failed, the local transcript still matches and
+no newer reply needs review. This does not undo earlier tool effects.
+
+An active turn, a missing result or a newer reply keeps your input on hold.
+Reopen the original chat to check for replies. A confirmed unknown tool
+outcome requires [manual review](#acknowledging-a-tool-with-an-unknown-outcome).
+The check never resends the earlier message or acknowledges a tool effect.
+Queued input, automatic retries and key repeats cannot request this check
+after a lost stream.
 
 Use the same Jcode account, gateway and local profile. Reopen the **original
 chat** from the session picker or use `jcode --serverless --resume <session-id>`.

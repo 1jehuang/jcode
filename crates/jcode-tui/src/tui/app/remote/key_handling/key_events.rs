@@ -823,7 +823,7 @@ async fn handle_key_with_origin(
             app.autocomplete();
         }
         KeyCode::Enter => {
-            submit_remote_enter_input(app, remote).await?;
+            submit_remote_enter_input(app, remote, terminal_enter).await?;
         }
         KeyCode::Up | KeyCode::PageUp => {
             let inc = if code == KeyCode::PageUp { 10 } else { 1 };

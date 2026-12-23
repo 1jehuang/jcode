@@ -19,7 +19,7 @@ use super::client_lightweight_control::{
     LightweightControlContext, handle_lightweight_control_request, parse_swarm_spawn_mode,
 };
 use super::client_session::{
-    handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
+    PendingCheck, handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
 };
 use super::client_state::{
     HistoryPayloadMode, handle_get_compacted_history, handle_get_history, handle_get_model_catalog,
@@ -98,6 +98,7 @@ struct ProcessingMessage {
     images: Vec<(String, String)>,
     system_reminder: Option<String>,
     active_skill: Option<String>,
+    pending_check: Option<Box<PendingCheck>>,
     /// Retry on the next pool account after a usage limit (API clients).
     server_failover: bool,
 }
@@ -1090,15 +1091,17 @@ pub(super) async fn handle_client(
         {
             connection_client_name = Some(name.clone());
         }
-        // Only a fresh request on this connection can prompt a check. Never
-        // replay the stopped input or let a reminder consume the stop hint.
-        if !client_is_processing
-            && matches!(&request, Request::Message { no_reply: false, system_reminder: None, .. }
-                | Request::SoftInterrupt { .. })
-            && let Some(stopped) = stopped_submission.take()
-        {
-            super::client_session::settle_stopped_submission(stopped, &client_session_id, &agent).await;
-        }
+        let pending_check = match PendingCheck::prepare(
+            &request, client_is_processing, &mut stopped_submission, &client_session_id, &agent,
+        ).await {
+            Ok(check) => check,
+            Err(message) => {
+                let _ = client_event_tx.send(ServerEvent::Error {
+                    id: request.id(), message: message.into(), retry_after_secs: None,
+                });
+                continue;
+            }
+        };
         match request {
             Request::ScreenContext { .. } => unreachable!("Passive screen control dispatched before acknowledgment"),
             Request::ConfigureTools { .. } | Request::ListTools { .. } | Request::ToolResult { .. } => unreachable!("SDK controls dispatched before acknowledgment"),
@@ -1110,6 +1113,7 @@ pub(super) async fn handle_client(
                 system_reminder,
                 active_skill,
                 no_reply,
+                reconcile_turn: _,
             } => {
                 if no_reply {
                     account_retry = Default::default();
@@ -1150,6 +1154,7 @@ pub(super) async fn handle_client(
                         images,
                         system_reminder,
                         active_skill,
+                        pending_check,
                         server_failover: supports_server_failover,
                     },
                     &client_session_id,
@@ -1265,6 +1270,7 @@ pub(super) async fn handle_client(
                             images,
                             system_reminder: None,
                             active_skill: None,
+                            pending_check,
                             server_failover: supports_server_failover,
                         },
                         &client_session_id,
@@ -2494,7 +2500,7 @@ pub(super) async fn handle_client(
                                     inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                                     jarvis_voice: false,
                                     id, content, images: Vec::new(), system_reminder: None,
-                                    active_skill: None, server_failover: true,
+                                    active_skill: None, pending_check: None, server_failover: true,
                                 },
                                 &client_session_id,
                                 &mut ProcessingState {

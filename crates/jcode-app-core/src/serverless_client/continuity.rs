@@ -265,6 +265,16 @@ pub fn verified_history_refresh(session: &str, witness: &str) -> bool {
         })
 }
 
+/// The desktop has no grant. It can name the pending turn it saw when the
+/// user pressed Enter, but only the owning daemon can verify the outcome.
+pub fn pending_turn_id(session: &str) -> Option<String> {
+    let cursor = local_cursor(session)?;
+    match cursor.fence {
+        None | Some(Fence::Waiting) => Some(cursor.pending?.turn_id),
+        _ => None,
+    }
+}
+
 pub fn unknown_turn_code(session: &str) -> Option<String> {
     let Fence::Unknown { code, .. } = local_cursor(session)?.fence? else {
         return None;

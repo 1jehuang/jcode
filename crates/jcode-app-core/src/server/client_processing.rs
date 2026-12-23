@@ -276,7 +276,7 @@ async fn pinned_quota_prompt_is_manual_and_only_for_the_rejected_pin() -> Result
 pub(super) async fn start_processing_message(
     sessions: &SessionAgents,
     retry: Option<&mut account_retry::AccountRetry>,
-    message: ProcessingMessage,
+    mut message: ProcessingMessage,
     client_session_id: &str,
     state: &mut ProcessingState<'_>,
     agent: &Arc<Mutex<Agent>>,
@@ -306,9 +306,15 @@ pub(super) async fn start_processing_message(
 
     // Serialize recovery acceptance with the agent lock across connections.
     // A stale History frame may submit the same reminder after its first turn.
-    let mut agent_guard = agent.lock().await;
-    let turn_lease = match agent_guard.claim_server_turn() {
-        Ok(lease) => lease,
+    let owner = match message.pending_check.take() {
+        Some(check) => check.apply(agent),
+        None => Ok(agent.lock().await),
+    };
+    let (mut agent_guard, turn_lease) = match owner.and_then(|owner| {
+        let lease = owner.claim_server_turn()?;
+        Ok((owner, lease))
+    }) {
+        Ok(accepted) => accepted,
         Err(error) => {
             let _ = client_event_tx.send(ServerEvent::Error {
                 id,
@@ -345,6 +351,7 @@ pub(super) async fn start_processing_message(
         images,
         mut system_reminder,
         active_skill,
+        pending_check: _,
         server_failover,
     } = message;
     let reminder_already_delivered = match system_reminder.as_deref() {

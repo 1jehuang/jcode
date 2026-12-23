@@ -402,6 +402,7 @@ async fn interrupted_is_neither_active_nor_permission_to_send_but_exact_failure_
         assert!(!result.active && !result.changed && result.warning == Some(Warning::Interrupted));
         drop(recovery);
         assert!(unknown_turn_code(SID).is_none());
+        assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
         assert!(admit(&session, "serverless").is_err());
     }
     let mut recovery = f.open(&session)?;
@@ -433,18 +434,37 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
     let saved = std::fs::read(path(SID)?)?;
     let mut recovery = f.open(&session)?;
     // A hint from before the previous commit cannot even start a GET.
-    assert!(stale.confirm_failure(&recovery).await.is_err());
+    assert!(recovery.confirm_pending(None, Some(stale)).await.is_err());
+    assert!(recovery.confirm_pending(None, None).await.is_err());
+    assert!(recovery.confirm_pending(Some(FIRST), None).await.is_err());
+    {
+        let _no_grant = EnvVarGuard::remove(SERVERLESS_GRANT_ENV);
+        let _no_tenant = EnvVarGuard::remove(SERVERLESS_TENANT_ENV);
+        assert_eq!(pending_turn_id(SID).as_deref(), Some(SECOND));
+        assert!(pending_turn_id("session_other").is_none());
+    }
     let stopped = || StoppedSubmission::capture(SID).unwrap();
     let mut failed = snapshot("blocked", &[(FIRST, false)]);
     failed["reason"] = "failed".into();
     failed["failed_turn_id"] = SECOND.into();
-    let mut unknown = failed.clone();
-    unknown["reason"] = "unknown_outcome".into();
     let mut later = snapshot("blocked", &[(FIRST, false), (SECOND, false)]);
     later["reason"] = "failed".into();
     later["failed_turn_id"] = THIRD.into();
+    let mut divergent = Session::load(SID)?;
+    divergent.messages[1].id = "other-local-tip".into();
+    let check = f.check(&recovery, failed.clone()).await?;
+    assert!(recovery.apply(&mut divergent, check).is_err());
+    assert_eq!(std::fs::read(path(SID)?)?, saved);
+    // A GET made for the old pending turn cannot clear its replacement.
+    let check = f.check(&recovery, failed.clone()).await?;
+    let mut replacement = local_cursor(SID).unwrap();
+    replacement.pending.as_mut().unwrap().turn_id = THIRD.into();
+    replacement.save(SID)?;
+    assert!(recovery.apply(&mut session, check).is_err());
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(THIRD));
+    std::fs::write(path(SID)?, &saved)?;
     for body in [
-        unknown,
+        blocked("unknown_outcome", Some(SECOND)),
         later,
         blocked("interrupted", None),
         blocked("failed", Some(SECOND)), // Missing the previously confirmed revision.
@@ -454,7 +474,7 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
         let (served, result) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
                 f.respond("/continuity", "200 OK", &body),
-                stopped().confirm_failure(&recovery),
+                recovery.confirm_pending(Some(SECOND), None),
             )
         })
         .await?;
@@ -475,7 +495,7 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
             .await
     };
     let ((), check) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::try_join!(serve, stopped().confirm_failure(&recovery))
+        tokio::try_join!(serve, recovery.confirm_pending(None, Some(stopped())))
     })
     .await??;
     assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Failed));

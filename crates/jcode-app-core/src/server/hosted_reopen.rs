@@ -1,9 +1,10 @@
-//! Check a cold restore or an idle reattach before its initial History. A live
-//! daemon turn already has a receipt reader: never wait behind its agent lock,
-//! replace its worker, or start a competing observer.
+//! Check a cold restore, idle reattach or witnessed follow-up. A live daemon
+//! turn already has a receipt reader: never wait behind its agent lock, replace
+//! its worker, or start a competing observer.
 use super::*;
+use crate::protocol::Request;
 use crate::serverless_client::continuity::{
-    Outcome, Recovery, StoppedSubmission, Warning,
+    Check, Outcome, Recovery, StoppedSubmission, UNKNOWN_TOOL_OUTCOME, UNVERIFIED, Warning,
     notice::{CHECKING, IDLE, VERIFY, describe},
 };
 
@@ -19,28 +20,79 @@ fn idle_recovery(agent: &Arc<Mutex<Agent>>, session: &str) -> Option<Recovery> {
     .ok()?
 }
 
-/// Stop drops the local stream before the gateway can report its result.
-/// Check on the next input, after the old publication pins have drained. No
-/// agent lock spans the GET and normal admission still owns the new message.
-pub(in crate::server) async fn settle_stopped_submission(
-    stopped: StoppedSubmission,
-    session: &str,
-    agent: &Arc<Mutex<Agent>>,
-) {
-    let Some(mut recovery) = idle_recovery(agent, session) else {
-        return;
-    };
-    let Ok(Ok(check)) =
-        tokio::time::timeout(Duration::from_secs(2), stopped.confirm_failure(&recovery)).await
-    else {
-        return;
-    };
-    let Ok(mut owner) = agent.try_lock() else {
-        return;
-    };
-    if super::super::run_blocking_io(|| owner.apply_serverless_check(&mut recovery, check)).is_err()
-    {
-        crate::logging::warn("Could not reconcile the stopped serverless turn before new input");
+/// A pending turn can outlive either Stop or a lost stream. Keep the hosted
+/// reservation, not the agent lock, from the GET through normal admission.
+pub(in crate::server) struct PendingCheck(Recovery, Check);
+
+impl PendingCheck {
+    pub(in crate::server) async fn prepare(
+        request: &Request,
+        processing: bool,
+        stopped: &mut Option<StoppedSubmission>,
+        session: &str,
+        agent: &Arc<Mutex<Agent>>,
+    ) -> Result<Option<Box<Self>>, &'static str> {
+        let (requested, content, images) = match request {
+            Request::Message {
+                reconcile_turn,
+                no_reply: false,
+                system_reminder: None,
+                content,
+                images,
+                ..
+            } if !processing => (reconcile_turn.as_deref(), content, images),
+            Request::SoftInterrupt {
+                content, images, ..
+            } if !processing
+                && stopped.is_some()
+                && !crate::turn_cancel_registry::has_active_turn(session) =>
+            {
+                (None, content, images)
+            }
+            Request::Message {
+                reconcile_turn: Some(_),
+                ..
+            } => return Err(UNVERIFIED),
+            _ => return Ok(None),
+        };
+        if requested.is_none() && stopped.is_none() {
+            return Ok(None);
+        }
+        if (content.trim().is_empty() && images.is_empty())
+            || crate::todo::is_auto_poke_message(content)
+        {
+            return Err(UNVERIFIED);
+        }
+        let stopped = stopped.take();
+        let recovery = idle_recovery(agent, session).ok_or(UNVERIFIED)?;
+        let check = tokio::time::timeout(
+            Duration::from_secs(2),
+            recovery.confirm_pending(requested, stopped),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(UNVERIFIED)?;
+        Ok(Some(Box::new(Self(recovery, check))))
+    }
+
+    /// Called under the same agent lock as claim_server_turn. Only the exact
+    /// failure releases input. The TUI reads any challenge from its local file.
+    pub(in crate::server) fn apply(
+        self,
+        agent: &Mutex<Agent>,
+    ) -> Result<tokio::sync::MutexGuard<'_, Agent>> {
+        let mut owner = agent.try_lock().map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+        let Self(mut recovery, check) = self;
+        match super::super::run_blocking_io(|| owner.apply_serverless_check(&mut recovery, check)) {
+            Ok(outcome) if outcome.warning == Some(Warning::Failed) && !outcome.changed => {
+                Ok(owner)
+            }
+            Ok(outcome) if outcome.warning == Some(Warning::Unknown) => {
+                anyhow::bail!(UNKNOWN_TOOL_OUTCOME)
+            }
+            _ => anyhow::bail!(UNVERIFIED),
+        }
     }
 }
 
