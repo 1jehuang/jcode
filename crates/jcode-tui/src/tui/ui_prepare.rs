@@ -169,7 +169,7 @@ fn push_user_prompt_lines(
     for (line_idx, content_line) in normalized.split('\n').enumerate() {
         let raw_line = raw_plain_lines.len();
         raw_plain_lines.push(content_line.to_string());
-        let prompt_width = unicode_width::UnicodeWidthStr::width(content_line);
+        let prompt_width = ui::line_display_width(content_line);
         let rendered_line_idx = lines.len();
         let is_first_line = line_idx == 0;
         if is_first_line {
@@ -1407,7 +1407,7 @@ impl BodyAcc {
     /// a streaming tool result that updates many times).
     fn push_auto(&mut self, line: Line<'static>) {
         let raw_text = ui::line_plain_text(&line);
-        let raw_width = unicode_width::UnicodeWidthStr::width(raw_text.as_str());
+        let raw_width = ui::line_display_width(&raw_text);
         let raw_line = self.raw_plain_lines.len();
         self.raw_plain_lines.push(raw_text);
         self.lines.push(line);
@@ -2274,7 +2274,7 @@ fn wrap_lines(
     let mut wrapped_lines: Vec<Line> = Vec::new();
     for (orig_idx, line) in lines.into_iter().enumerate() {
         let raw_text = ui::line_plain_text(&line);
-        let raw_width = unicode_width::UnicodeWidthStr::width(raw_text.as_str());
+        let raw_width = ui::line_display_width(&raw_text);
         raw_plain_lines.push(raw_text);
         let is_user_line = user_line_mask.get(orig_idx).copied().unwrap_or(false);
         let wrap_width = if is_user_line { user_width } else { full_width };
@@ -2287,7 +2287,7 @@ fn wrap_lines(
         let repeated_prefix_width = if count > 1 {
             new_lines
                 .iter()
-                .map(|line| line.width())
+                .map(logical_lines::rendered_row_width)
                 .sum::<usize>()
                 .saturating_sub(raw_width)
                 .saturating_sub(first_copy_offset)
@@ -2298,7 +2298,7 @@ fn wrap_lines(
         let mut start_col = 0usize;
 
         for (row_idx, wrapped_line) in new_lines.iter().enumerate() {
-            let width = wrapped_line.width();
+            let width = logical_lines::rendered_row_width(wrapped_line);
             let visual_prefix = if row_idx == 0 {
                 first_copy_offset
             } else {
@@ -2397,7 +2397,7 @@ fn wrap_lines_with_map(
                 (map.raw_line, map.start_col, map.end_col)
             } else {
                 let raw_text = ui::line_plain_text(&line);
-                let raw_width = unicode_width::UnicodeWidthStr::width(raw_text.as_str());
+                let raw_width = ui::line_display_width(&raw_text);
                 let raw_line = raw_plain_lines.len();
                 raw_plain_lines.push(raw_text);
                 (raw_line, 0usize, raw_width)
@@ -2413,7 +2413,7 @@ fn wrap_lines_with_map(
         let repeated_prefix_width = if count > 1 {
             new_lines
                 .iter()
-                .map(|line| line.width())
+                .map(logical_lines::rendered_row_width)
                 .sum::<usize>()
                 .saturating_sub(end_col.saturating_sub(start_col))
                 .saturating_sub(first_copy_offset)
@@ -2424,7 +2424,7 @@ fn wrap_lines_with_map(
         let mut segment_start = start_col;
 
         for (row_idx, wrapped_line) in new_lines.iter().enumerate() {
-            let width = wrapped_line.width();
+            let width = logical_lines::rendered_row_width(wrapped_line);
             let visual_prefix = if row_idx == 0 {
                 first_copy_offset
             } else {

@@ -305,12 +305,16 @@ objc2-user-notifications = "0.3"
 [profile.release]
 opt-level = 1
 debug = 0
-codegen-units = 256
+# Fewer units avoid duplicate relocatable data in every terminal process.
+# Keep distribution builds parallel without requiring cross-crate LTO.
+codegen-units = 16
 incremental = true
 
 [profile.selfdev]
 inherits = "release"
 opt-level = 0
+# Preserve fine-grained incremental compilation for local iteration.
+codegen-units = 256
 
 # The dashboard installer ships selfdev. Its per-second status decoder and
 # indexes are monomorphized here, not in serde_json or the terminal backend.

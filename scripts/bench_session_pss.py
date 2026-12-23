@@ -84,14 +84,16 @@ def gateway(base, common):
 
 
 class Terminal(pool.Terminal):
-    """Use the pool test's per-PID attachment records, but a fixed 80x24 PTY."""
+    """Use the pool test's per-PID attachment records, with an 80x24 PTY by default."""
 
-    def __init__(self, argv, env):
+    def __init__(self, argv, env, *, size=None):
+        self.size = size  # columns, rows
+        self.echo_token = cli.PROBE
         self.cwd = WORK
         self.tail = b""
         self.echoed = threading.Event()
         self.master, slave = pty.openpty()
-        termios.tcsetwinsize(slave, (24, 80))
+        termios.tcsetwinsize(slave, size[::-1] if size else (24, 80))
         self.proc = subprocess.Popen(argv, cwd=WORK, env=env, start_new_session=True,
                                      stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
@@ -101,8 +103,8 @@ class Terminal(pool.Terminal):
     def drain(self):
         try:
             while chunk := os.read(self.master, 65536):
-                self.tail = cli.reply_queries(self.master, self.tail + chunk)[-8192:]
-                if cli.PROBE in cli.strip_ansi(self.tail.decode(errors="replace")):
+                self.tail = cli.reply_queries(self.master, self.tail + chunk, size=self.size)[-8192:]
+                if self.echo_token in cli.strip_ansi(self.tail.decode(errors="replace")):
                     self.echoed.set()
         except OSError:  # PTY closed. attached() checks process liveness.
             return

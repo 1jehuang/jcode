@@ -52,6 +52,32 @@ class SessionPssTests(unittest.TestCase):
         self.assertNotIn(b"\r", write.call_args.args[1])
         self.assertNotIn(b"\n", write.call_args.args[1])
 
+    @patch.object(bench.cli.os, "write")
+    def test_geometry_queries_preserve_default_and_follow_live_pty(self, write):
+        for size, pixels, cells in [
+            (None, b"\x1b[4;600;800t", b"\x1b[8;24;80t"),
+            ((133, 42), b"\x1b[4;672;1064t", b"\x1b[8;42;133t"),
+        ]:
+            write.reset_mock()
+            tail = bench.cli.reply_queries(7, b"a\x1b[14tb\x1b[18tc", size=size)
+            self.assertEqual(tail, b"abc")
+            self.assertEqual([c.args for c in write.call_args_list], [(7, pixels), (7, cells)])
+
+    def test_resize_medians_pair_by_run_and_reject_mismatched_viewports(self):
+        def sample(total, step):
+            rows = [dict(size=list(size), total_mib=total + step * i)
+                    for i, size in enumerate(workload.resize.SIZES)]
+            return rows[0] | {"resize": rows[1:]}
+
+        # At the initial size the median difference is 27, not 127 - 110.
+        runs = [dict(p1=sample(one, 0), p10=sample(ten, 9))
+                for one, ten in [(100, 127), (110, 119), (120, 156)]]
+        self.assertEqual(workload.resize.medians(runs),
+                         {"160x50": 3, "133x42": 4, "102x32": 5, "80x24": 6})
+        runs[0]["p10"]["resize"].reverse()
+        with self.assertRaises(AssertionError):
+            workload.resize.medians(runs)
+
     def test_scripted_requests_are_per_conversation_and_fail_closed(self):
         one = [{"role": "user", "content": workload.TURNS[0]}]
         two = [{"role": "user", "content": workload.TURNS[1]}]

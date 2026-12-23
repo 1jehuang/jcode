@@ -214,15 +214,10 @@ const MAX_STRAY_REMOTE_PROTOCOL_LINES: usize = 32;
 /// because they may contain images, but an authenticated or compromised peer
 /// must not be able to grow the client process without bound.
 const MAX_REMOTE_PROTOCOL_FRAME_BYTES: usize = 256 * 1024 * 1024;
-/// Capacity above which the persistent `read_buffer` is considered oversized
-/// once its backlog drains. A single multi-megabyte protocol line (e.g. a
-/// `History` event with embedded images) would otherwise pin that capacity
-/// for the lifetime of the connection.
-const READ_BUFFER_SHRINK_THRESHOLD: usize = 256 * 1024;
-/// Capacity retained after shrinking an oversized `read_buffer`. Comfortably
-/// above typical streaming line sizes so steady-state traffic never causes
-/// grow/shrink thrash.
-const READ_BUFFER_RETAIN_CAPACITY: usize = 64 * 1024;
+/// Keep room for ordinary catalog and streaming events. A single long reply
+/// can push the buffer to 128 KiB even without a multi-megabyte History.
+const READ_BUFFER_RETAIN_CAPACITY: usize = 32 * 1024;
+const READ_BUFFER_SHRINK_THRESHOLD: usize = 4 * READ_BUFFER_RETAIN_CAPACITY;
 
 /// Caller id attached to a TUI soft interrupt, derived from its request id.
 pub(crate) fn soft_interrupt_client_id(request_id: u64) -> String {
