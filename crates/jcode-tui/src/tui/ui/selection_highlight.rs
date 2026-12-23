@@ -6,6 +6,8 @@
 
 use super::{accent_color, blend_color, rgb};
 use ratatui::prelude::*;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub(crate) fn selection_bg_for(base_bg: Option<Color>) -> Color {
     let fallback = rgb(32, 38, 48);
@@ -52,8 +54,8 @@ pub(crate) fn highlight_line_selection(
         if let Some(fg) = selection_fg_for(span.style.fg) {
             selected_style = selected_style.fg(fg);
         }
-        for ch in span.content.chars() {
-            let width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        for cell in span.content.graphemes(true) {
+            let width = cell.width();
             let selected = if width == 0 {
                 col > start_col && col <= end_col
             } else {
@@ -62,13 +64,11 @@ pub(crate) fn highlight_line_selection(
 
             let style = if selected { selected_style } else { span.style };
 
-            if current_style == Some(style) {
-                current_text.push(ch);
-            } else {
+            if current_style != Some(style) {
                 flush(&mut rebuilt, &mut current_text, &mut current_style);
-                current_text.push(ch);
                 current_style = Some(style);
             }
+            current_text.push_str(cell);
 
             col = col.saturating_add(width);
         }

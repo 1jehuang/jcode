@@ -1,6 +1,7 @@
 use super::App;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 impl App {
     const COPY_VIEWPORT_CONTEXT_LINES: usize = 4;
@@ -173,31 +174,25 @@ impl App {
     fn display_col_to_prev_boundary(text: &str, current: usize) -> usize {
         let mut width = 0usize;
         let mut prev = 0usize;
-        for ch in text.chars() {
-            let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        for cell in text.graphemes(true) {
             if width >= current {
                 break;
             }
             prev = width;
-            width = width.saturating_add(ch_width);
+            width += cell.width();
         }
         prev
     }
 
     fn display_col_to_next_boundary(text: &str, current: usize) -> usize {
         let mut width = 0usize;
-        for ch in text.chars() {
-            let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-            let next = width.saturating_add(ch_width);
-            if width >= current {
-                return next;
+        for cell in text.graphemes(true) {
+            width += cell.width();
+            if width > current {
+                return width;
             }
-            if next > current {
-                return next;
-            }
-            width = next;
         }
-        UnicodeWidthStr::width(text)
+        width
     }
 
     fn move_copy_selection_horizontally(&mut self, direction: i32, extend: bool) -> bool {
@@ -732,5 +727,14 @@ impl App {
             }
             _ => None,
         }
+    }
+}
+
+#[test]
+fn grapheme_selection_arrows_follow_rendered_cells() {
+    let text = "👩‍💻ae\u{301}界";
+    for (start, end) in [(0, 2), (2, 3), (3, 4), (4, 6)] {
+        assert_eq!(App::display_col_to_next_boundary(text, start), end);
+        assert_eq!(App::display_col_to_prev_boundary(text, end), start);
     }
 }

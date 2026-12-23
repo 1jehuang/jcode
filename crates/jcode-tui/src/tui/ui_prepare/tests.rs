@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn grapheme_selection_matches_highlight_and_raw_columns_after_wrapping() {
+    use ui::display_width::display_col_slice_copy;
+    use ui::selection_highlight::highlight_line_selection;
+
+    let text = "aa👩‍💻bcdefghijk";
+    for width in [5, 6, 8, 20] {
+        let prepared = wrap_lines_with_map(
+            vec![Line::raw(text)],
+            Vec::new(),
+            &[],
+            &[],
+            &[],
+            &[],
+            width,
+            &[],
+            &[],
+            &[],
+        );
+        for (row, map) in prepared
+            .wrapped_lines
+            .iter()
+            .zip(prepared.wrapped_line_map.iter())
+        {
+            let shown = ui::line_plain_text(row);
+            assert_eq!(
+                display_col_slice_copy(text, map.start_col, map.end_col),
+                shown
+            );
+            for col in 0..row.width() {
+                let painted = highlight_line_selection(row, col, col + 1);
+                let highlighted: String = painted
+                    .spans
+                    .iter()
+                    .filter(|s| s.style.bg.is_some())
+                    .map(|s| s.content.as_ref())
+                    .collect();
+                let start = map.start_col + col;
+                assert_eq!(
+                    display_col_slice_copy(text, start, start + 1),
+                    highlighted,
+                    "width={width} row={shown:?} col={col}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn body_wrap_moves_selection_text_without_flattening_or_copying_it() {
     let text = "wide 界 selection with combining e\u{301} "
         .repeat(512)

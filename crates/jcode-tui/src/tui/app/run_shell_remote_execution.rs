@@ -41,7 +41,20 @@ fn remote_redraw_deadline(
 impl App {
     /// Run the TUI in remote mode, connecting to a server
     pub async fn run_remote(
-        mut self,
+        self,
+        terminal: DefaultTerminal,
+        remote_working_dir: Option<String>,
+    ) -> Result<RunResult> {
+        Box::new(self)
+            .run_remote_boxed(terminal, remote_working_dir)
+            .await
+    }
+
+    // The CLI already owns a boxed App. Keep the allocation through the
+    // event loop without moving the whole App into its future.
+    #[doc(hidden)]
+    pub async fn run_remote_boxed(
+        mut self: Box<Self>,
         mut terminal: DefaultTerminal,
         remote_working_dir: Option<String>,
     ) -> Result<RunResult> {
@@ -52,7 +65,7 @@ impl App {
         // Clipboard reads can finish before the server even has a socket. Keep
         // one subscription across every retry and the transition to connected.
         let mut bus_receiver_remote = Bus::global().subscribe();
-        let mut redraw_period = crate::tui::redraw_interval(&self);
+        let mut redraw_period = crate::tui::redraw_interval(self.as_ref());
         let mut redraw_interval = redraw_timer(redraw_period);
         let mut status_spinner_interval = status_spinner_interval();
         let mut status_spinner_renderer = StatusSpinnerRenderer::default();
@@ -185,7 +198,7 @@ impl App {
                 } else if self.cloud_job.is_some() {
                     Duration::from_millis(100)
                 } else {
-                    crate::tui::redraw_interval(&self)
+                    crate::tui::redraw_interval(self.as_ref())
                 };
                 if desired_redraw != redraw_period {
                     redraw_period = desired_redraw;
@@ -233,7 +246,11 @@ impl App {
                     // pending update is coalesced into the next allowed frame.
                 }
 
-                refresh_preview_redraw_timer(&self, &mut redraw_period, &mut redraw_interval);
+                refresh_preview_redraw_timer(
+                    self.as_ref(),
+                    &mut redraw_period,
+                    &mut redraw_interval,
+                );
 
                 if self.should_quit {
                     break 'outer;
