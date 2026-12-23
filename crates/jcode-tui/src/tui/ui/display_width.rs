@@ -5,39 +5,51 @@ pub(super) fn line_display_width(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }
 
-pub(super) fn display_col_to_byte_offset(text: &str, display_col: usize) -> usize {
-    let mut width = 0usize;
-    for (idx, ch) in text.char_indices() {
-        if width >= display_col {
-            return idx;
+// Use the same units as the rendered cells. A joined emoji occupies one
+// grapheme, not the sum of the widths of its component code points.
+fn column_offset(text: &str, column: usize, include_partial: bool) -> usize {
+    if column == 0 {
+        return 0;
+    }
+    // Copy-all and multi-line selections usually take the entire row. Avoid
+    // walking all its graphemes again just to recover the last byte offset.
+    if column >= text.len() {
+        return text.len();
+    }
+    // Check the next byte too: an ASCII letter may have a combining mark.
+    if text.as_bytes()[..=column]
+        .iter()
+        .all(|b| (0x20..0x7f).contains(b))
+    {
+        return column;
+    }
+    if include_partial && column >= line_display_width(text) {
+        return text.len();
+    }
+    let mut width = 0;
+    for (i, grapheme) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(text, true) {
+        width += unicode_width::UnicodeWidthStr::width(grapheme);
+        if width > column {
+            return if include_partial {
+                i + grapheme.len()
+            } else {
+                i
+            };
         }
-        let next_width =
-            width.saturating_add(unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0));
-        if next_width > display_col {
-            return idx;
+        if width == column {
+            return i + grapheme.len();
         }
-        width = next_width;
     }
     text.len()
 }
 
-/// Like [`display_col_to_byte_offset`], but when `display_col` lands inside a
-/// wide character the whole character is included. Use for the end of a copy
-/// selection, where the mouse can only reach the right half of a wide char.
+pub(super) fn display_col_to_byte_offset(text: &str, display_col: usize) -> usize {
+    column_offset(text, display_col, false)
+}
+
+/// Include a wide grapheme if a selection ends inside its last display cell.
 pub(super) fn display_col_to_byte_offset_inclusive(text: &str, display_col: usize) -> usize {
-    let mut width = 0usize;
-    for (idx, ch) in text.char_indices() {
-        if width >= display_col {
-            return idx;
-        }
-        let next_width =
-            width.saturating_add(unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0));
-        if next_width > display_col {
-            return idx + ch.len_utf8();
-        }
-        width = next_width;
-    }
-    text.len()
+    column_offset(text, display_col, true)
 }
 
 pub(super) fn clamp_display_col(text: &str, display_col: usize) -> usize {
@@ -87,6 +99,21 @@ mod tests {
         assert_eq!(display_col_slice_copy("a🙂bc", 0, 2), "a🙂");
         assert_eq!(display_col_slice_copy("abc", 0, 2), "ab");
         assert_eq!(display_col_slice_copy("你好", 1, 1), "");
+    }
+
+    #[test]
+    fn copy_preserves_joined_emoji_and_combining_marks_at_both_edges() {
+        let text = "👩‍💻 abcdef";
+        assert_eq!(
+            display_col_slice_copy(text, 0, line_display_width(text)),
+            text
+        );
+        assert_eq!(display_col_slice_copy(text, 0, 1), "👩‍💻");
+        assert_eq!(display_col_slice_copy(text, 1, 3), "👩‍💻 ");
+        assert_eq!(display_col_slice_copy(text, 3, 6), "abc");
+        assert_eq!(display_col_slice_copy("e\u{301}x", 0, 1), "e\u{301}");
+        assert_eq!(display_col_slice_copy("e\u{301}x", 1, 2), "x");
+        assert_eq!(display_col_slice_copy("a🇯🇵b", 1, 2), "🇯🇵");
     }
 
     #[test]
