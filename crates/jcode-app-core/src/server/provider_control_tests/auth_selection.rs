@@ -3,6 +3,8 @@ use super::*;
 #[derive(Clone, Copy)]
 struct AuthModelE2eScenario {
     name: &'static str,
+    preserve_model: bool,
+    prefer_strongest: bool,
     manual_pick_after_first_snapshot: Option<&'static str>,
     prompt_immediately_after_model_pick: bool,
     expected_first_prompt_model: &'static str,
@@ -13,20 +15,41 @@ async fn auth_model_first_prompt_e2e_state_space_is_bounded_by_selection_source(
     let scenarios = [
         AuthModelE2eScenario {
             name: "auth auto-selects matching route when user does not intervene",
+            preserve_model: false,
+            prefer_strongest: false,
             manual_pick_after_first_snapshot: None,
             prompt_immediately_after_model_pick: false,
             expected_first_prompt_model: "logged-in-model",
         },
         AuthModelE2eScenario {
             name: "manual picker selection during auth refresh wins first prompt",
+            preserve_model: false,
+            prefer_strongest: false,
             manual_pick_after_first_snapshot: Some("user-picked-model"),
             prompt_immediately_after_model_pick: true,
             expected_first_prompt_model: "user-picked-model",
+        },
+        AuthModelE2eScenario {
+            name: "catalog-only auth keeps the selected route",
+            preserve_model: true,
+            prefer_strongest: false,
+            manual_pick_after_first_snapshot: None,
+            prompt_immediately_after_model_pick: false,
+            expected_first_prompt_model: "stale-model",
+        },
+        AuthModelE2eScenario {
+            name: "catalog-only auth overrides strongest-model onboarding",
+            preserve_model: true,
+            prefer_strongest: true,
+            manual_pick_after_first_snapshot: None,
+            prompt_immediately_after_model_pick: false,
+            expected_first_prompt_model: "stale-model",
         },
     ];
 
     for scenario in scenarios {
         let _guard = EnvGuard::save(&[
+            "JCODE_GLOBAL_HOME",
             "JCODE_OPENROUTER_API_BASE",
             "JCODE_OPENROUTER_API_KEY_NAME",
             "JCODE_OPENROUTER_ENV_FILE",
@@ -70,6 +93,7 @@ async fn auth_model_first_prompt_e2e_state_space_is_bounded_by_selection_source(
         let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
 
         let mut auth = crate::protocol::AuthChanged::new("cerebras");
+        auth.preserve_model = scenario.preserve_model;
         auth.credential_source = Some(crate::protocol::AuthCredentialSource::ApiKeyFile);
         auth.auth_method = Some(crate::protocol::AuthMethod::RemoteTuiPasteApiKey);
         auth.expected_runtime = Some(crate::protocol::RuntimeProviderKey::new(
@@ -81,7 +105,7 @@ async fn auth_model_first_prompt_e2e_state_space_is_bounded_by_selection_source(
             148,
             None,
             Some(auth),
-            false,
+            scenario.prefer_strongest,
             &provider,
             &provider,
             &sessions,
@@ -167,6 +191,13 @@ async fn auth_model_first_prompt_e2e_state_space_is_bounded_by_selection_source(
             final_message
         );
 
+        assert!(
+            provider_concrete
+                .available_models_display()
+                .contains(&"logged-in-model".to_string()),
+            "{}: new auth catalog must be available",
+            scenario.name
+        );
         let first_prompt_output = if let Some(output) = first_prompt_output {
             output
         } else {

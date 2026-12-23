@@ -149,9 +149,9 @@ fn forced_refresh_with_pinned_model_reports_failure_and_keeps_cache() {
 fn make_test_provider(fetched: Vec<String>) -> CopilotApiProvider {
     CopilotApiProvider {
         client: jcode_base::provider::shared_http_client(),
-        api_base: copilot_auth::COPILOT_API_BASE.to_owned(),
         selection: Arc::new(RwLock::new(ModelSelection::Automatic)),
         github_token: "test-token".to_string(),
+        endpoints: copilot_auth::CopilotEndpoints::from_enterprise_url(None).unwrap(),
         bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
         catalog: Arc::new(RwLock::new(
             ModelCatalog::from_cache(fetched).unwrap_or_default(),

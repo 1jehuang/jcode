@@ -16,6 +16,7 @@ static TRUSTED_EXTERNAL_AUTH_MEMO: std::sync::Mutex<
 impl Config {
     /// Persist only the update preference, without baking in environment overrides.
     pub fn set_update_channel(channel: UpdateChannel) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut config = Self::load_for_update()?;
         config.features.update_channel = channel;
         config.save()
@@ -43,13 +44,63 @@ impl Config {
         Ok(config)
     }
 
+    /// One lock for local config writers, including captured login commits.
+    pub(crate) fn lock_for_update() -> anyhow::Result<crate::auth::account_store::StoreLockGuard> {
+        let home = jcode_dir()?;
+        std::fs::create_dir_all(&home)?;
+        crate::auth::account_store::lock_store(&std::fs::canonicalize(home)?, "config.toml")
+    }
+
+    /// Resolve file links before atomic replacement; a dangling link must survive a failed save.
+    pub(crate) fn write_target() -> anyhow::Result<PathBuf> {
+        let path =
+            std::path::absolute(Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?)?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let target = std::fs::canonicalize(&path)?;
+                anyhow::ensure!(
+                    std::fs::metadata(&target)?.is_file(),
+                    "Config target is not a regular file"
+                );
+                Ok(target)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Replace the captured target without changing permissions on its container.
+    pub(crate) fn write_contents(target: &std::path::Path, content: &str) -> anyhow::Result<()> {
+        use std::io::Write;
+        let parent = target
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("No config directory"))?;
+        std::fs::create_dir_all(parent)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        crate::platform::set_permissions_owner_only(temporary.path())?;
+        #[cfg(unix)]
+        match std::fs::metadata(target) {
+            Ok(metadata) => temporary
+                .as_file()
+                .set_permissions(metadata.permissions())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        temporary.write_all(content.as_bytes())?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(target)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
     /// Load the on-disk config for a read-modify-write operation.
     ///
     /// Unlike [`Self::load`], this never converts a parse error into defaults.
     /// Saving those defaults would destroy the user's existing config. It also
     /// deliberately skips environment overrides so transient process settings
     /// are not baked into the file as a side effect of changing one preference.
-    fn load_for_update() -> anyhow::Result<Self> {
+    pub(crate) fn load_for_update() -> anyhow::Result<Self> {
         Ok(Self::load_from_file_strict()?.unwrap_or_default())
     }
 
@@ -86,15 +137,11 @@ impl Config {
 
     /// Save config to file
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
-
-        // Ensure parent directory exists
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        let _config_lock = Self::lock_for_update()?;
+        let path = Self::write_target()?;
 
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
+        Self::write_contents(&path, &content)?;
         Self::invalidate_cache();
         Ok(())
     }
@@ -115,6 +162,7 @@ impl Config {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         match target {
             "swarm" => cfg.agents.swarm_model = value,
@@ -129,6 +177,7 @@ impl Config {
 
     /// Persist the Anthropic cache duration for clients and the shared daemon.
     pub fn set_anthropic_cache_ttl_1h(enabled: bool) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.anthropic_cache_ttl_1h = enabled;
         cfg.save()
@@ -137,6 +186,7 @@ impl Config {
     /// Update the copilot premium mode in the config file.
     /// Reloads, patches, and saves so it doesn't clobber other fields.
     pub fn set_copilot_premium(mode: Option<&str>) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.copilot_premium = mode.map(|s| s.to_string());
         cfg.save()?;
@@ -148,20 +198,36 @@ impl Config {
     }
 
     /// Update just the default model and provider in the config file.
-    /// This reloads, patches, and saves so it doesn't clobber other fields.
     pub fn set_default_model(model: Option<&str>, provider: Option<&str>) -> anyhow::Result<()> {
+        Self::update_default_selection(|cfg| {
+            cfg.default_model = model.map(str::to_owned);
+            cfg.default_provider = provider.map(str::to_owned);
+        })
+    }
+
+    /// Update just the default provider in the config file.
+    pub fn set_default_provider(provider: Option<&str>) -> anyhow::Result<()> {
+        Self::update_default_selection(|cfg| cfg.default_provider = provider.map(str::to_owned))
+    }
+
+    /// Update just the default model in the config file.
+    pub fn set_default_model_only(model: Option<&str>) -> anyhow::Result<()> {
+        Self::update_default_selection(|cfg| cfg.default_model = model.map(str::to_owned))
+    }
+
+    fn update_default_selection(edit: impl FnOnce(&mut ProviderConfig)) -> anyhow::Result<()> {
+        let config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
-        cfg.provider.default_model = model.map(|s| s.to_string());
-        cfg.provider.default_provider = provider.map(|s| s.to_string());
+        edit(&mut cfg.provider);
         cfg.save()?;
+        // Account-pool writers may update config too; release this lock before entering them.
+        drop(config_lock);
         crate::logging::info(&format!(
             "Saved default model: {}, provider: {}",
-            model.unwrap_or("(none)"),
-            provider.unwrap_or("(auto)")
+            cfg.provider.default_model.as_deref().unwrap_or("(none)"),
+            cfg.provider.default_provider.as_deref().unwrap_or("(auto)")
         ));
-        // The first auto-switch account is the default, so the order follows
-        // whichever path changed it. A failure here must not undo the save.
-        if let Some(route) = provider
+        if let Some(route) = cfg.provider.default_provider.as_deref()
             && let Err(error) = crate::auth::account_pool::sync_order_with_default_route(route)
         {
             crate::logging::error(&format!("Could not sync account order: {error}"));
@@ -169,20 +235,9 @@ impl Config {
         Ok(())
     }
 
-    /// Update just the default provider in the config file.
-    pub fn set_default_provider(provider: Option<&str>) -> anyhow::Result<()> {
-        let cfg = Self::load_for_update()?;
-        Self::set_default_model(cfg.provider.default_model.as_deref(), provider)
-    }
-
-    /// Update just the default model in the config file.
-    pub fn set_default_model_only(model: Option<&str>) -> anyhow::Result<()> {
-        let cfg = Self::load_for_update()?;
-        Self::set_default_model(model, cfg.provider.default_provider.as_deref())
-    }
-
     /// Update the persisted OpenAI reasoning effort preference.
     pub fn set_openai_reasoning_effort(value: Option<&str>) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.openai_reasoning_effort = value.map(|s| s.to_string());
         cfg.save()?;
@@ -195,6 +250,7 @@ impl Config {
 
     /// Update the persisted Anthropic reasoning effort preference.
     pub fn set_anthropic_reasoning_effort(value: Option<&str>) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.anthropic_reasoning_effort = value.map(|s| s.to_string());
         cfg.save()?;
@@ -207,6 +263,7 @@ impl Config {
 
     /// Update the persisted OpenAI transport preference.
     pub fn set_openai_transport(value: Option<&str>) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.openai_transport = value.map(|s| s.to_string());
         cfg.save()?;
@@ -219,6 +276,7 @@ impl Config {
 
     /// Update the persisted OpenAI service tier preference.
     pub fn set_openai_service_tier(value: Option<&str>) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.openai_service_tier = value.map(|s| s.to_string());
         cfg.save()?;
@@ -231,6 +289,7 @@ impl Config {
 
     /// Update the persisted default alignment preference.
     pub fn set_display_centered(centered: bool) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.centered = centered;
         cfg.save()?;
@@ -240,6 +299,7 @@ impl Config {
 
     /// Update the persisted reasoning display mode preference.
     pub fn set_reasoning_display(mode: ReasoningDisplayMode) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.set_reasoning_display(mode);
         cfg.save()?;
@@ -252,6 +312,7 @@ impl Config {
 
     /// Update the persisted compact-notifications preference.
     pub fn set_compact_notifications(compact: bool) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.compact_notifications = compact;
         cfg.save()?;
@@ -264,6 +325,7 @@ impl Config {
 
     /// Update the persisted pinned-todos preference.
     pub fn set_pin_todos(pin: bool) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.pin_todos = pin;
         cfg.save()?;
@@ -273,6 +335,7 @@ impl Config {
 
     /// Update the persisted show-agentgrep-output preference.
     pub fn set_show_agentgrep_output(show: bool) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.show_agentgrep_output = show;
         cfg.save()?;
@@ -285,6 +348,7 @@ impl Config {
 
     /// Update the persisted LaTeX rendering mode.
     pub fn set_latex_rendering(mode: LatexRenderingMode) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.latex_rendering = mode;
         cfg.save()?;
@@ -297,6 +361,7 @@ impl Config {
 
     /// Update the persisted tool-call-details preference.
     pub fn set_tool_call_details(show: bool) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.tool_call_details = show;
         cfg.save()?;
@@ -316,6 +381,7 @@ impl Config {
         entries: Vec<jcode_config_types::LaunchHotkeyEntry>,
         enabled: bool,
     ) -> anyhow::Result<()> {
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         cfg.launch_hotkeys.entries = entries;
         cfg.launch_hotkeys.enabled = Some(enabled);
@@ -451,6 +517,13 @@ impl Config {
     /// Returns `true` when it rewrote the config. Best-effort: errors are
     /// logged and swallowed.
     pub fn migrate_legacy_swarm_spawn_mode_once() -> bool {
+        let _config_lock = match Self::lock_for_update() {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::warn(&format!("Cannot lock config migration: {error}"));
+                return false;
+            }
+        };
         let Ok(dir) = jcode_dir() else {
             return false;
         };
@@ -509,7 +582,7 @@ impl Config {
         if content.ends_with('\n') {
             new_content.push('\n');
         }
-        match std::fs::write(&path, new_content) {
+        match Self::write_target().and_then(|target| Self::write_contents(&target, &new_content)) {
             Ok(()) => {
                 Self::invalidate_cache();
                 write_marker();
@@ -539,6 +612,13 @@ impl Config {
     /// Returns `true` when it rewrote the config. Best-effort: errors are
     /// logged and swallowed.
     pub fn migrate_idle_animation_off_once() -> bool {
+        let _config_lock = match Self::lock_for_update() {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::warn(&format!("Cannot lock config migration: {error}"));
+                return false;
+            }
+        };
         let Ok(dir) = jcode_dir() else {
             return false;
         };
@@ -594,7 +674,7 @@ impl Config {
         if content.ends_with('\n') {
             new_content.push('\n');
         }
-        match std::fs::write(&path, new_content) {
+        match Self::write_target().and_then(|target| Self::write_contents(&target, &new_content)) {
             Ok(()) => {
                 Self::invalidate_cache();
                 write_marker();
@@ -727,6 +807,7 @@ impl Config {
             anyhow::bail!("External auth source id cannot be empty");
         }
 
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         if !cfg
             .auth
@@ -752,6 +833,7 @@ impl Config {
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
         let entry = Self::trusted_external_auth_path_entry(source_id, path)?;
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         if !cfg
             .auth
@@ -776,6 +858,7 @@ impl Config {
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
         let entry = Self::trusted_external_auth_path_entry(source_id, path)?;
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         let before = cfg.auth.trusted_external_source_paths.len();
         cfg.auth
@@ -798,6 +881,7 @@ impl Config {
         if source_id.is_empty() {
             return Ok(());
         }
+        let _config_lock = Self::lock_for_update()?;
         let mut cfg = Self::load_for_update()?;
         let before = cfg.auth.trusted_external_sources.len();
         cfg.auth

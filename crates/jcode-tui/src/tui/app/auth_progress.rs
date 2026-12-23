@@ -38,7 +38,7 @@ pub(in crate::tui::app) fn login_card_title_for_pending(
         PendingLogin::Antigravity { .. } | PendingLogin::AntigravityCli { .. } => {
             Some(ANTIGRAVITY_LOGIN_TITLE)
         }
-        PendingLogin::Copilot => Some(COPILOT_LOGIN_TITLE),
+        PendingLogin::Copilot { .. } => Some(COPILOT_LOGIN_TITLE),
         PendingLogin::GrokBuild => Some(GROK_BUILD_LOGIN_TITLE),
         PendingLogin::MuseSubscription { .. } => Some(MUSE_LOGIN_TITLE),
         PendingLogin::Exchanging { provider } => login_card_title_for_provider(provider),

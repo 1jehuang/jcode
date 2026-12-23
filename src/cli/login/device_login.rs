@@ -9,19 +9,33 @@ use super::{LoginFlowOutcome, maybe_open_browser};
 use crate::auth;
 use anyhow::Result;
 
-pub(super) fn login_copilot_flow(no_browser: bool) -> Result<LoginFlowOutcome> {
-    eprintln!("Starting GitHub Copilot login...");
+pub(super) fn login_copilot_flow(options: &super::LoginOptions) -> Result<LoginFlowOutcome> {
+    let login = super::copilot_host::login_state(options, true)?;
+    eprintln!(
+        "Starting GitHub Copilot login for {}...",
+        login.endpoints()?.host
+    );
 
     tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(login_copilot_device_flow(no_browser))
+        tokio::runtime::Handle::current().block_on(login_copilot_device_flow(
+            options.no_browser,
+            options.no_validate,
+            login,
+        ))
     })?;
     Ok(LoginFlowOutcome::Completed)
 }
 
-async fn login_copilot_device_flow(no_browser: bool) -> Result<()> {
+async fn login_copilot_device_flow(
+    no_browser: bool,
+    no_validate: bool,
+    login: auth::copilot::CopilotLogin,
+) -> Result<()> {
+    let endpoints = login.endpoints()?;
     let client = crate::provider::shared_http_client();
 
-    let device_resp = crate::auth::copilot::initiate_device_flow(&client).await?;
+    let device_resp =
+        crate::auth::copilot::initiate_device_flow_with_endpoints(&client, &endpoints).await?;
 
     eprintln!();
     eprintln!("  Open this URL in your browser:");
@@ -42,18 +56,26 @@ async fn login_copilot_device_flow(no_browser: bool) -> Result<()> {
 
     maybe_open_browser(&device_resp.verification_uri, no_browser);
 
-    let token = crate::auth::copilot::poll_for_access_token(
-        &client,
-        &device_resp.device_code,
-        device_resp.interval,
+    let token = tokio::time::timeout(
+        std::time::Duration::from_secs(device_resp.expires_in),
+        crate::auth::copilot::poll_for_access_token_with_endpoints(
+            &client,
+            &device_resp.device_code,
+            device_resp.interval,
+            &endpoints,
+        ),
     )
-    .await?;
-
-    let username = crate::auth::copilot::fetch_github_username(&client, &token)
-        .await
-        .unwrap_or_else(|_| "unknown".to_string());
-
-    crate::auth::copilot::save_github_token(&token, &username)?;
+    .await
+    .map_err(|_| anyhow::anyhow!("GitHub device code expired; start a new login"))??;
+    if !no_validate {
+        crate::auth::copilot::exchange_github_token_with_endpoints(&client, &token, &endpoints)
+            .await?;
+    }
+    let username =
+        crate::auth::copilot::fetch_github_username_with_endpoints(&client, &token, &endpoints)
+            .await
+            .unwrap_or_else(|_| "unknown".to_string());
+    login.finish(&token, &username)?;
 
     eprintln!("  ✓ Authenticated as {} via GitHub Copilot", username);
     crate::telemetry::record_auth_success("copilot", "oauth_device_code");

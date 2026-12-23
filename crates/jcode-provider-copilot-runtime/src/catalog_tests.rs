@@ -21,10 +21,15 @@ fn sandbox(test: impl Future<Output = ()>) {
         });
 }
 
+/// The catalog cache is scoped to the public endpoint by default.
+fn public_catalog() -> CopilotApiProvider {
+    CopilotApiProvider::new_with_token("fixture".into()).unwrap()
+}
+
 async fn fixture() -> (CopilotApiProvider, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut provider = CopilotApiProvider::new_with_token("fixture".into());
-    provider.api_base = format!("http://{}", listener.local_addr().unwrap());
+    let mut provider = CopilotApiProvider::new_with_token("fixture".into()).unwrap();
+    provider.endpoints.api_base = format!("http://{}", listener.local_addr().unwrap());
     provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
     *provider.bearer_token.write().await = Some(copilot_auth::CopilotApiToken {
         token: "fixture".into(),
@@ -67,7 +72,7 @@ async fn reply(listener: &TcpListener, route: &str, status: &str, body: &str) ->
 #[test]
 fn refresh_replaces_filtered_legacy_cache_with_live_picker_ids_and_preserves_pins() {
     sandbox(async {
-        CopilotApiProvider::persist_catalog(&[
+        public_catalog().persist_catalog(&[
             "claude-opus-4.6".into(),
             "claude-opus-4.6-fast".into(),
             "warm-start-2099".into(),
@@ -131,7 +136,7 @@ fn refresh_replaces_filtered_legacy_cache_with_live_picker_ids_and_preserves_pin
             assert!(result.is_err());
             assert_eq!(provider.model(), "future-brand-2099.7");
             assert_eq!(provider.available_models_display(), ["future-brand-2099.7"]);
-            let persisted = CopilotApiProvider::load_persisted_catalog().unwrap();
+            let persisted = provider.load_persisted_catalog().unwrap();
             assert_eq!(persisted.models, ["future-brand-2099.7"]);
         }
 
@@ -166,8 +171,8 @@ fn refresh_replaces_filtered_legacy_cache_with_live_picker_ids_and_preserves_pin
 #[test]
 fn retired_env_pin_fails_before_post_without_silently_replacing_the_pin() {
     sandbox(async {
-        CopilotApiProvider::persist_catalog(&["claude-opus-4.6".into()]);
-        assert!(CopilotApiProvider::load_persisted_catalog().is_none());
+        public_catalog().persist_catalog(&["claude-opus-4.6".into()]);
+        assert!(public_catalog().load_persisted_catalog().is_none());
         let _pin = EnvVarGuard::set("JCODE_COPILOT_MODEL", "copilot:claude-opus-4.6");
         let (provider, _listener) = fixture().await;
         let error = provider.complete(&[], &[], "", None).await.err().unwrap();

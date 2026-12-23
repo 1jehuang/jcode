@@ -25,6 +25,10 @@ use crossterm::event::{
 use ratatui::{DefaultTerminal, Terminal, backend::Backend};
 use std::time::{Duration, Instant};
 
+use super::auth::auth_events::{
+    auth_changed_event_for_login_provider, auth_provider_hint_for_login_provider,
+};
+
 mod held_network;
 #[cfg(test)]
 pub(super) use held_network::wait_for_held_network_with;
@@ -931,11 +935,16 @@ pub(super) async fn handle_bus_event(
                 app.set_status_notice("Local login does not change SSH server credentials");
                 return true;
             }
+            let Some(login) = app.prepare_copilot_login_event(login) else {
+                return true;
+            };
             let success = login.success && auth_muse_helpers::is_completed_login(&login);
             let provider_hint = auth_provider_hint_for_login_provider(&login.provider);
             let auth = auth_changed_event_for_login_provider(&login.provider);
-            let prefer_strongest = success && app.onboarding_should_prefer_strongest_model();
-            app.handle_login_completed(login);
+            let prefer_strongest = success
+                && !auth.as_ref().is_some_and(|auth| auth.preserve_model)
+                && app.onboarding_should_prefer_strongest_model();
+            app.handle_prepared_login_completed(login);
             if success
                 && let Err(error) = remote
                     .notify_auth_changed_event(provider_hint, auth, prefer_strongest)
@@ -1006,10 +1015,6 @@ pub(super) async fn handle_bus_event(
         _ => false,
     }
 }
-
-#[path = "remote/auth_events.rs"]
-mod auth_events;
-use auth_events::{auth_changed_event_for_login_provider, auth_provider_hint_for_login_provider};
 
 pub(super) async fn check_debug_command(
     app: &mut App,
