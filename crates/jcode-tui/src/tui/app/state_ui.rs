@@ -18,6 +18,7 @@ pub(super) struct RestoredReloadInput {
     pub cursor: usize,
     pub pending_images: Vec<(String, String)>,
     pub submit_on_restore: bool,
+    pub review_if_hosted: bool,
     // None distinguishes legacy snapshots which mixed sent and unsent input.
     pub hosted_drafts: Option<Vec<hosted_input::Draft>>,
     pub queued_messages: Vec<String>,
@@ -514,6 +515,8 @@ impl App {
                 cursor,
                 pending_images,
                 submit_on_restore,
+                review_if_hosted: value.get("review_if_hosted").and_then(|v| v.as_bool())
+                    == Some(true),
                 hosted_drafts: value.get("hosted_drafts").and_then(|drafts| {
                     let mut drafts: Vec<hosted_input::Draft> =
                         serde::Deserialize::deserialize(drafts).ok()?;

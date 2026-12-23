@@ -958,7 +958,9 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
     let same_session_reload_fast_path = !crate::tui::is_ssh_remote()
         // This daemon can have recovered a reply or a phone turn between
         // connections. Do not mark the old display as authoritative.
-        && !app.is_serverless_session()
+        && !app.hosted_input_guard()
+        && (!reload_ctx_available
+            || (app.remote_provider_name.is_some() && !app.remote_session_facts_provisional))
         && !app.local_resume_needs_snapshot()
         && should_use_same_session_fast_path(
             state.reconnect_attempts > 0,
@@ -1133,7 +1135,7 @@ pub(in crate::tui::app) fn queue_reload_continuation_once(
 ) -> bool {
     // A local marker can outlive the process that submitted a hosted turn.
     // Neither this marker nor an older daemon's History authorizes a retry.
-    if app.is_serverless_session() {
+    if app.hosted_input_guard() {
         return false;
     }
     // Initiator notices identify the build even if background-task notes were

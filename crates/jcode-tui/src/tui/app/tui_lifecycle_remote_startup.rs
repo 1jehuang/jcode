@@ -96,6 +96,10 @@ impl App {
         // Bind legacy input to the requested session before restoring it.
         // A missing startup stub leaves a temporary, unrelated session ID.
         app.resume_session_id = resume_session.clone();
+        if reload_fast_start && app.hosted_input_guard() {
+            // A client-only update must not ask a shared relay to restart.
+            app.auto_server_reload = false;
+        }
         // Load session to get canary status (for "client self-dev" badge)
         if let Some(ref session_id) = resume_session {
             if reload_fast_start {
@@ -171,7 +175,8 @@ impl App {
             } else {
                 let restored_input = Self::restore_input_for_reload(session_id);
                 mark("input_read", &mut laps);
-                if let Some(restored) = restored_input {
+                if let Some(mut restored) = restored_input {
+                    restored.review_if_hosted |= reload_fast_start;
                     app.apply_restored_reload_input(restored);
                 }
             }

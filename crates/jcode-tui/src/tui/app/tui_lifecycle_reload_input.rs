@@ -82,16 +82,21 @@ impl App {
         self.queued_command_attachments = restored.queued_command_attachments;
         // Old clients promoted dispatched prompts to startup submissions
         // with an immediate deadline. A fresh headed launch has no deadline.
-        let ambiguous = legacy
-            && (self.rate_limit_reset.is_some()
-                || self.rate_limit_pending_message.is_some()
-                || !self.queued_messages.is_empty()
-                || !self.hidden_queued_system_messages.is_empty());
-        self.legacy_reload_unclassified =
-            ambiguous && self.is_remote && self.remote_provider_name.is_none();
+        // Receipt recovery can finish even before we read this file. A hot
+        // reexec is not a fresh headed launch, even with a modern snapshot.
+        let ambiguous = (restored.review_if_hosted && self.has_automatic_input())
+            || !self.hidden_queued_system_messages.is_empty()
+            || (legacy
+                && (self.rate_limit_reset.is_some()
+                    || self.rate_limit_pending_message.is_some()
+                    || !self.queued_messages.is_empty()
+                    || !self.queued_commands.is_empty()));
+        self.reload_input_unclassified = ambiguous
+            && self.is_remote
+            && (self.remote_provider_name.is_none() || self.remote_session_facts_provisional);
         if ambiguous && self.hosted_input_guard() {
-            self.legacy_reload_unclassified = false;
-            self.hold_legacy_hosted_reload();
+            self.reload_input_unclassified = false;
+            self.hold_hosted_reload_input();
         } else if self.has_automatic_input()
             && let Some(notice) = self.hosted_input_block()
         {
@@ -119,7 +124,7 @@ impl App {
         }
     }
 
-    pub(in crate::tui::app) fn hold_legacy_hosted_reload(&mut self) {
+    pub(in crate::tui::app) fn hold_hosted_reload_input(&mut self) {
         self.set_status_notice("Earlier input may have run. Check the chat before resending.");
         // Sent continuations and interleaves shared the waiting queue. There
         // is no safe boundary, so preserve their attachment order for review.

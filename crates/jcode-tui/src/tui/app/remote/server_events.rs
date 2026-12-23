@@ -92,6 +92,12 @@ pub(super) fn hold_for_hosted_receipt(app: &mut App, remote: &impl RemoteEventSt
     {
         return false;
     }
+    // A local reload directive can predate the provider identity. Neither
+    // drain may deliver it, even if the watcher already cleared pending.
+    if app.reload_recovery_blocks_queue() {
+        app.hold_hosted_reload_input();
+        return true;
+    }
     let Some(notice) = app.hosted_input_block() else {
         return false;
     };
@@ -1817,8 +1823,11 @@ fn handle_server_event_inner(
             // A cold attach can lack both a session stub and a runtime hint.
             // Classify the old snapshot before the initial History clears its
             // retry deadline and releases the queue. Local retries stay armed.
-            if std::mem::take(&mut app.legacy_reload_unclassified) && hosted {
-                app.hold_legacy_hosted_reload();
+            if (std::mem::take(&mut app.reload_input_unclassified)
+                || app.reload_recovery_blocks_queue())
+                && hosted
+            {
+                app.hold_hosted_reload_input();
             }
             remote.set_session_id(session_id.clone());
             app.bind_remote_session(&session_id);
