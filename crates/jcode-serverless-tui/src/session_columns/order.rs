@@ -166,22 +166,30 @@ impl Row {
         now: u64,
         width: usize,
     ) -> (String, ratatui::style::Color) {
-        let age = |ts| fmt_uptime(now.saturating_sub(ts));
+        let elapsed = |state: &str, ts| {
+            if width < 16 {
+                format!("{state} {}", short_age(now, ts))
+            } else {
+                format!("{state} {} ago", fmt_uptime(now.saturating_sub(ts)))
+            }
+        };
         let (label, color) = match self.state {
             State::Working if self.background => ("Working".into(), GOOD),
             State::Working => (format!("{} Working", spinner()), GOOD),
             State::Attached if snap.working_sessions.is_some() || snap.active_turns == 0 => {
-                (self.clock.label(snap, self.turn, now), WARN)
+                (self.clock.label(snap, self.turn, now, width), WARN)
             }
+            State::Attached if width < 11 => ("Connected".into(), INPUT_TINT),
             State::Attached => ("● Connected".into(), INPUT_TINT),
             State::Closed(Reverse(ts)) => (
-                format!("Closed {} ago", age(ts)),
+                elapsed("Closed", ts),
                 closed_status_color(self.usage.map(|i| &snap.session_usage[i])),
             ),
-            State::Offline if width < 72 => ("Offline (?)".into(), BAD),
+            State::Offline if width < 11 => ("Offline ?".into(), BAD),
+            State::Offline if width < 17 => ("Offline (?)".into(), BAD),
             State::Offline => ("Offline · unknown".into(), BAD),
             State::Observed(Reverse(0)) => ("Seen (?)".into(), MUTED),
-            State::Observed(Reverse(ts)) => (format!("Seen {} ago", age(ts)), MUTED),
+            State::Observed(Reverse(ts)) => (elapsed("Seen", ts), MUTED),
         };
         if self.background {
             (format!("BG {label}"), color)
@@ -300,6 +308,13 @@ mod tests {
         snap.recent_turns[0].tenant_id = "another".into();
         snap.recent_turns[0].at_unix_s = 180;
         assert_eq!(label(&snap, &t, &s, 200), "● Idle for at least 20s");
+        let compact = Snapshot::prepare(snap.clone());
+        let row = compact
+            .rows
+            .iter()
+            .find(|r| r.tenant == t && r.session == s)
+            .unwrap();
+        assert_eq!(row.status(&compact, 200, 10).0, "Idle ≥20s");
         snap.active_workers[0].idle_since_unix_s = Some(190);
         assert_eq!(label(&snap, &t, &s, 200), "● Idle for 10s");
     }
