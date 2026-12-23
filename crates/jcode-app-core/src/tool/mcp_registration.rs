@@ -180,7 +180,10 @@ impl Registry {
             tokio::spawn(async move {
                 use futures::StreamExt;
 
-                crate::mcp::McpSchemaCache::prune(&configs.keys().cloned().collect::<Vec<_>>());
+                crate::mcp::McpSchemaCache::prune_async(
+                    configs.keys().cloned().collect::<Vec<_>>(),
+                )
+                .await;
                 let mut connections = futures::stream::FuturesUnordered::new();
                 for (name, config) in configs {
                     // Shared stdio proxies already know how to connect on first

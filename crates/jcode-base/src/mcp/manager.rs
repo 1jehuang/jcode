@@ -537,7 +537,7 @@ impl McpManager {
                         && config.is_stdio()
                         && let Some(tools) = self.server_tools(server).await
                     {
-                        super::McpSchemaCache::sync_server(server, &config, &tools);
+                        super::McpSchemaCache::sync_server_async(server, &config, &tools).await;
                         if let Some(observer) = &self.lazy_catalog_observer {
                             observer(server.to_owned(), tools).await;
                         }
