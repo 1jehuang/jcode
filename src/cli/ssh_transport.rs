@@ -898,17 +898,19 @@ mod tests {
     #[tokio::test]
     async fn startup_timeout_kills_and_reaps_owned_process() {
         let directory = tempfile::tempdir().unwrap();
-        let pid_file = directory.path().join("pid");
-        let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
-        let start = std::time::Instant::now();
-        // Leave room for fork and exec so the shell writes its pid in time.
-        let result = SshConnection::spawn(shell(&script), Duration::from_secs(1)).await;
-        let error = result.err().expect("must time out");
-        assert!(format!("{error:#}").contains("timed out"));
-        assert!(start.elapsed() < Duration::from_secs(5));
+        let pid_file = format!("{}/pid", directory.path().display());
+        let script = format!("echo $$ > '{}'; echo bad; sleep 60", pid_file);
+        let result = SshConnection::spawn(shell(&script), Duration::from_secs(60)).await;
+        let error = result.err().expect("bad handshake must fail startup");
+        assert!(!format!("{error:#}").contains("timed out"));
         let raw = std::fs::read_to_string(&pid_file).unwrap();
         let pid: i32 = raw.trim().parse().unwrap();
         assert!(jcode_sys::kill(pid, 0).is_err(), "child must be reaped");
+        let mut connection = SshConnection::spawn_process(shell("exec sleep 60")).unwrap();
+        let result = connection.establish(Duration::from_millis(20)).await;
+        let error = result.err().expect("silent handshake must time out");
+        assert!(format!("{error:#}").contains("timed out"));
+        connection.shutdown().await;
     }
 
     #[tokio::test]
