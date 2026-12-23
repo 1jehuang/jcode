@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod interleaves;
 pub(crate) mod notice;
 mod reopen;
 #[cfg(test)]
@@ -307,6 +308,7 @@ pub(super) struct LocalInput {
     before: Cursor,
     owner: in_flight::Guard,
     received: Mutex<Option<Received>>,
+    interleaves: Mutex<Option<interleaves::Receipts>>,
 }
 
 /// The HTTP driver can outlive the future awaiting its response. Only one
@@ -352,6 +354,7 @@ impl Tracking {
             message: message.id.clone(),
             before,
             received: Mutex::default(),
+            interleaves: Mutex::default(),
             owner: permit.owner.duplicate().context(UNVERIFIED)?,
         }))))
     }
@@ -511,6 +514,8 @@ impl LocalInput {
         cursor
             .save(&self.session)
             .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+        *self.interleaves.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(interleaves::Receipts::new(turn_id));
         Ok(match cursor.head {
             Some(head) => post.header(REVISION, head.turn_id),
             None => post,

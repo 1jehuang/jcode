@@ -231,6 +231,17 @@ pub(super) async fn submit_with_receipt_check(
     prepared: input::PreparedInput,
     reconcile_turn: Option<String>,
 ) -> Result<()> {
+    // A key press cannot lend receipt-check permission to a deferred send.
+    // Hold this prompt separately from any already queued or newer input.
+    if (!remote.has_loaded_history()
+        || app.remote_model_switch_in_flight
+        || app.auth_catalog_refresh_pending
+        || app.submit_input_on_startup)
+        && let Some(notice) = app.hosted_input_block()
+    {
+        app.hold_deferred_hosted_input(prepared, notice);
+        return Ok(());
+    }
     if app.remote_model_switch_in_flight || app.auth_catalog_refresh_pending {
         crate::logging::info(&format!(
             "RECOVERY_SUBMISSION_DEFERRED session_id={:?} request_id={:?} reason=model_setup content_bytes={} images={} replacing_pending={}",
@@ -276,6 +287,10 @@ pub(super) async fn submit_with_receipt_check(
     if app.remote_server_has_update == Some(true)
         && let Some(delay) = hosted_reload_delay(app, remote)
     {
+        if let Some(notice) = app.hosted_input_block() {
+            app.hold_deferred_hosted_input(prepared, notice);
+            return Ok(());
+        }
         app.remote_queue_retry_not_before = Some(Instant::now() + delay);
         if app.pending_prompt_before_history.is_some() || app.has_queued_followups() {
             restore_prepared_remote_input(app, prepared);

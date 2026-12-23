@@ -198,6 +198,12 @@ async fn missing_result(
             .as_bytes(),
         )
         .await?;
+    if disconnect == Disconnect::DifferentTurn {
+        socket.get_mut().write_all(concat!(
+            "data: {\"type\":\"progress\",\"seq\":2,\"events\":[",
+            "{\"kind\":\"interleaved\",\"content\":\"confirmed addition\",\"display_role\":\"user\"}]}\n\n"
+        ).as_bytes()).await?;
+    }
     drop(socket);
     let path = format!("/v1/sessions/{sid}/turns/{}/result", turns[2]);
     let mut lookup = receipt_get(listener, &path, grant).await?;
@@ -363,15 +369,19 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
         .iter()
         .filter(|m| !m.has_context_display_role())
         .collect();
+    let mut expected = vec![
+        "prompt 0",
+        "same answer",
+        "prompt 1",
+        "same answer",
+        "prompt 2",
+    ];
+    if disconnect == Disconnect::DifferentTurn {
+        expected.push("confirmed addition");
+    }
     assert_eq!(
         chat.iter().map(|m| m.content_preview()).collect::<Vec<_>>(),
-        [
-            "prompt 0",
-            "same answer",
-            "prompt 1",
-            "same answer",
-            "prompt 2"
-        ]
+        expected
     );
     for (index, turn) in turns.iter().take(2).enumerate() {
         assert_eq!(chat[2 * index + 1].role, Role::Assistant);
@@ -393,7 +403,9 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
                 .await
                 .is_err()
         );
-        return Ok(());
+        if disconnect != Disconnect::DifferentTurn {
+            return Ok(());
+        }
     }
     let before = saved.messages.len();
     let mut recovery = continuity::Recovery::open(&saved, "serverless")?.expect("tracked session");

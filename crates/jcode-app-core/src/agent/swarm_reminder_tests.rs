@@ -182,7 +182,13 @@ async fn swarm_parallelism_reminder_relay_preserves_system_role() {
     let mut agent = Agent::new(Arc::new(EffortProvider { effort: None }), Registry::empty());
     let text = crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE;
     for (ids, role) in [(vec![], Some("system")), (vec!["user".into()], None)] {
-        let event = agent.record_relayed_soft_interrupt(text.into(), None, ids, vec![]);
+        let event = agent.record_relayed_soft_interrupt(
+            &Default::default(),
+            text.into(),
+            None,
+            ids,
+            vec![],
+        );
         assert!(
             matches!(event, ServerEvent::SoftInterruptInjected {display_role, ..} if display_role.as_deref() == role)
         );

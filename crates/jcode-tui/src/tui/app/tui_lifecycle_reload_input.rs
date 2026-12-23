@@ -78,6 +78,8 @@ impl App {
 
         self.queued_messages = queued_messages;
         self.queued_images = restored.queued_images;
+        self.queued_commands = restored.queued_commands;
+        self.queued_command_attachments = restored.queued_command_attachments;
         // Old clients promoted dispatched prompts to startup submissions
         // with an immediate deadline. A fresh headed launch has no deadline.
         let ambiguous = legacy
@@ -90,9 +92,14 @@ impl App {
         if ambiguous && self.hosted_input_guard() {
             self.legacy_reload_unclassified = false;
             self.hold_legacy_hosted_reload();
+        } else if self.has_automatic_input()
+            && let Some(notice) = self.hosted_input_block()
+        {
+            // A watcher can finish before the first History. Do not lose a
+            // saved retry or silently send this queue against a newer reply.
+            self.hold_hosted_followups();
+            self.set_status_notice(notice);
         }
-        self.queued_commands = restored.queued_commands;
-        self.queued_command_attachments = restored.queued_command_attachments;
         if self.has_queued_followups() {
             if self.is_remote {
                 // Do not synthesize a processing turn for restored remote follow-ups.
@@ -113,15 +120,9 @@ impl App {
     }
 
     pub(in crate::tui::app) fn hold_legacy_hosted_reload(&mut self) {
-        self.submit_input_on_startup = false;
         self.set_status_notice("Earlier input may have run. Check the chat before resending.");
         // Sent continuations and interleaves shared the waiting queue. There
         // is no safe boundary, so preserve their attachment order for review.
-        self.hold_hosted_sends(self.rate_limit_pending_message.is_some());
-        self.rate_limit_reset = None;
-        self.hidden_queued_system_messages.clear();
-        let text = std::mem::take(&mut self.queued_messages).join("\n\n");
-        let images = std::mem::take(&mut self.queued_images);
-        self.hold_hosted_input(text, images);
+        self.hold_hosted_followups();
     }
 }

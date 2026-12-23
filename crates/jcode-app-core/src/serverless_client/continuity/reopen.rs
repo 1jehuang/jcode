@@ -1,6 +1,8 @@
 //! Read-only desktop reattachment. A matching name, prompt, timestamp, or the
 //! last answer in an arbitrary session export is never an anchor.
-use super::{Anchor, Cursor, Fence, UNVERIFIED, desktop_hosted, scope, valid_turn, writable};
+use super::{
+    Anchor, Cursor, Fence, UNVERIFIED, desktop_hosted, interleaves, scope, valid_turn, writable,
+};
 use crate::message::{ContentBlock, Role};
 use crate::serverless_client::{
     SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
@@ -247,6 +249,7 @@ pub(crate) struct Recovery {
     reader: ReceiptReader,
     credentials: GrantLifecycle,
     cursor: Cursor,
+    interleaves: Vec<[u8; 32]>,
     volatile_only: bool,
 }
 
@@ -320,6 +323,11 @@ impl Recovery {
             provider,
             reader,
             credentials,
+            interleaves: if volatile_only {
+                Vec::new()
+            } else {
+                interleaves::Receipts::load(sid, &cursor)?
+            },
             cursor,
             volatile_only,
         }))
@@ -519,7 +527,8 @@ impl Recovery {
                 && session.has_serverless_route()
                 && writable(session)
                 && self.cursor == check.cursor
-                && Cursor::load(&self.session, self.cursor.scope)? == saved,
+                && Cursor::load(&self.session, self.cursor.scope)? == saved
+                && interleaves::Receipts::load(&self.session, &saved)? == self.interleaves,
             UNVERIFIED
         );
         if let Some(Fence::Unknown { turn_id, .. }) = &self.cursor.fence {
@@ -540,6 +549,7 @@ impl Recovery {
             self.volatile_only = false;
         }
         if self.cursor.pending.is_none() {
+            self.interleaves.clear();
             self.owner.clear()?;
         }
         Ok(())
@@ -562,7 +572,7 @@ impl Recovery {
                 );
             }
             ensure!(
-                merge::after_receipts(session, input)?.is_empty(),
+                merge::after_receipts(session, input, self)?.is_empty(),
                 UNVERIFIED
             );
             if matches!(&check.evidence, Evidence::Failed(id) if id == &input.turn_id) {
@@ -582,13 +592,7 @@ impl Recovery {
                 .as_ref()
                 .or(next.head.as_ref())
                 .context(UNVERIFIED)?;
-            let (rows, head) = merge::plan(
-                session,
-                anchor,
-                next.pending.is_some(),
-                next.declined.as_deref(),
-                &check.committed,
-            )?;
+            let (rows, head) = merge::plan(session, anchor, self, &check.committed)?;
             if !rows.is_empty() {
                 let before = session.messages.len();
                 for row in rows {
@@ -663,7 +667,8 @@ impl Recovery {
         );
         if let Some(pending) = &self.cursor.pending {
             ensure!(
-                pending.turn_id == *turn_id && merge::after_receipts(session, pending)?.is_empty(),
+                pending.turn_id == *turn_id
+                    && merge::after_receipts(session, pending, self)?.is_empty(),
                 UNVERIFIED
             );
         }
