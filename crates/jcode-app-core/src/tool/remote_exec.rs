@@ -816,10 +816,20 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
 
 /// Run one routed tool call in the execution environment.
 pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
-    if name == "bash" && input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
-        return execute_background(input, ctx).await;
-    }
-    call(name, input, ctx).await
+    let start_by = if name == "bash" {
+        if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+            return execute_background(input, ctx).await;
+        }
+        let timeout_ms =
+            super::bash::foreground_timeout_ms(input.get("timeout").and_then(Value::as_u64));
+        // Both frame writes are outside the worker's own foreground timer.
+        super::codemode::bash_start_deadline(
+            std::time::Duration::from_millis(timeout_ms) + transport::WRITE_LIMIT * 2,
+        )?
+    } else {
+        None
+    };
+    call(name, input, ctx, start_by).await
 }
 
 /// `bash` with `run_in_background`: the command runs in the foreground of the
@@ -852,7 +862,7 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
         tokio::spawn(async move { receive_call(request, &session).await })
     } else {
         let task_ctx = ctx.clone();
-        tokio::spawn(async move { call("bash", input, &task_ctx).await })
+        tokio::spawn(async move { call("bash", input, &task_ctx, None).await })
     };
     let info = crate::background::global()
         .adopt_with_options(
@@ -880,8 +890,24 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
     )))
 }
 
-async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
-    let request = submit_call(name, input, ctx).await?;
+async fn call(
+    name: &str,
+    input: Value,
+    ctx: &ToolContext,
+    start_by: Option<tokio::time::Instant>,
+) -> Result<ToolOutput> {
+    let submit = submit_call(name, input, ctx);
+    let request = if let Some(deadline) = start_by {
+        // Admission can await a probe or reconnect. There is no await after
+        // enqueue in submit_call. Never race a submitted call's receipt.
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => anyhow::bail!(super::codemode::BASH_NOT_RUN),
+            result = submit => result?,
+        }
+    } else {
+        submit.await?
+    };
     receive_call(request, &ctx.session_id).await
 }
 
