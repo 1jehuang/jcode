@@ -407,6 +407,7 @@ fn test_remote_catalog_activity_notification_upserts_compact_row() {
 
 #[test]
 fn test_model_picker_copilot_models_have_copilot_route() {
+    let _env_lock = picker_env_guard();
     let mut app = create_test_app();
     configure_test_remote_models_with_copilot(&mut app);
 
