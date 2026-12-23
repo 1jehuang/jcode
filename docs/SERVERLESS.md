@@ -828,6 +828,53 @@ until its connections and turns have finished.
 Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
 units and simulated processes, HTTP responses, systemd and firewall rules.
 
+### Verify the turn, not just the listener
+
+Before approving a gateway, run this on the build host with the exact binary
+that will be checksummed and staged:
+
+```sh
+python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode
+```
+
+The isolated CLI, reverse worker and gateway must
+return a real file receipt and a search result from the restored conversation,
+with nonzero active history. A final HTTP 200 alone can hide a broken tool.
+The fixture also checks that attaching an already bound worker does not try to
+switch models. It does not exercise real provider credentials or account limits.
+
+After the public checks, count terminal receipts on **one** generation. Run
+the following on the gateway host with a reviewed copy of the script. Set
+`unit` to the actual gateway service, not the switch, and `since` and `until`
+to UTC timestamps. Repeat for the previous unit separately during drain.
+
+```bash
+set -o pipefail
+journalctl --no-pager -q -u "$unit" --since "$since" --until "$until" -o cat |
+  python3 -I scripts/serverless/turn_outcomes.py
+```
+
+The report emits fixed categories and counts only. Empty or malformed windows
+return nonzero. `--ledger` accepts raw `gateway-turn-log` JSON lines instead.
+Those files mix generations and stop appending at the per-session size cap.
+Never add journal and ledger counts together. A turn that is still running
+has no terminal receipt. Compare like traffic and client versions over a full
+cycle of the affected job, not the first few minutes after a switch.
+
+* Keep explicit cancellations, rejected logins, usage limits and unresolved
+  execution separate. A 409 is not a cause. Do not repeat an uncertain tool,
+  script or inference to test whether it ran. Verify original receipts first.
+* A worker disconnect near a proxy cancellation is a correlation. To attribute
+  it, record the executor generation, delivery phase and disconnect reason on
+  the same operation. Do not log headers, prompts, tool inputs or raw errors.
+* Compare upstream rejections per inference round separately from failed
+  turns. Count accepted repairs by reason on the exact turn and route. Two
+  adjacent requests, even for the same model, need not be a retry pair.
+* Roll out matching native clients to test idle shutdown, worker-side command
+  handling and scheduled review suppression. A new gateway does not upgrade a
+  connected client. The first denied review should remain visible. Verify that
+  manual prompts, a changed login or another task can still run immediately.
+
 ### Protect the proxy and check for a lost route
 
 On Ubuntu hosts with `needrestart`, install the restart policy alongside the
