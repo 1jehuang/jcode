@@ -46,6 +46,23 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Follow up during an active native reply
+
+An active continuity snapshot is not a writable inbox. A phone must check
+the same tenant, session, provider, prior revision and active turn again,
+then read `GET /v1/sessions/<session>/turns/<turn>/progress` before sending
+text to that turn's `POST .../interleave`. Mark both with
+`X-Jcode-Continuity-View: mobile`. The grant authenticates the tenant, not
+the view header. Reading needs only a hosted account grant. Writing needs
+the original provider and one user message with a fresh client UUID. Don't
+send an account bearer, a replacement turn ID or client history.
+
+The mobile progress response is uncached and includes only a sequence and
+user injection IDs. Only an `interleaved` event for `display_role: user`
+with that client ID proves delivery. A 202 means queued. If the reply ends
+or the connection disappears first, keep the draft for explicit review.
+Never use `/result`, retry a POST, or open another turn to resolve it.
+
 #### Reducing a hosted request
 
 Tool definitions count toward a provider's input allowance even on the first
@@ -811,6 +828,21 @@ original `X-Jcode-Turn-Id` on `/worker`. The owner checks the submitting
 worker's identity, device, workdir and capabilities, and refuses to replace
 a connected worker. A missing route (including a pre-upgrade owner) is not
 proof that a tool failed. Never resubmit a turn to recover its connection.
+
+To let Mobile reach an existing turn across a cutover, install the new
+roll helper **before** the first upgraded gateway. On Linux it rebuilds
+`JCODE_SERVERLESS_PHONE_PEERS` from running, verified private generations
+(PID, process start, loopback port, listener descriptor and socket inode).
+Don't copy old pins or configure client addresses. This route requires a
+loopback gateway with recovery off, shared tenant storage and read access
+to the peer's `/proc/<pid>/{stat,fd,fdinfo}`. Unverified peers are omitted.
+
+Only the exact exclusive session lock holder is eligible. Its identity and
+lock are checked again after connecting and before any grant or input is
+sent. This is a single local hop using the existing tenant grant. Old
+owners can finish without upgrades. The front filters their progress
+responses too. A missing pin, lock or executor leaves the draft on the
+phone. This route never attaches a worker or recovers an abandoned turn.
 
 Failed checks before exposure remove the candidate. After exposure, rollback
 first undrains the old port if necessary, verifies health, disables only the
