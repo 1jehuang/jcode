@@ -167,7 +167,7 @@ pub struct RemoteConnection {
     // Remember the submitted mode, not the possibly changed preference at ack time.
     pub(crate) local_tools_request: Option<(u64, bool)>,
     cloud_callbacks: Vec<tokio::task::AbortHandle>,
-    client_instance_id: Option<String>,
+    pub(super) client_instance_id: Option<String>,
     next_request_id: u64,
     pending_runtime_commands: std::collections::HashSet<u64>,
     // Bootstrap Done is not turn completion. Retain ids for duplicate acks.
@@ -293,12 +293,59 @@ impl RemoteConnection {
         allow_session_takeover: bool,
         remote_working_dir: Option<&str>,
     ) -> Result<Self> {
+        Self::connect_inner(
+            resume_session,
+            client_instance_id,
+            client_has_local_history,
+            history_base,
+            allow_session_takeover,
+            remote_working_dir,
+            None,
+        )
+        .await
+    }
+
+    /// Perform this one-shot Subscribe *before* App startup takes the saved
+    /// composer. No reconnect, bootstrap request or local fallback on failure.
+    #[cfg(target_os = "linux")]
+    pub async fn connect_relay_handoff(sid: &str, digest: [u8; 32]) -> Result<Box<Self>> {
+        let instance = crate::id::new_id("client");
+        let connection = Self::connect_inner(
+            Some(sid),
+            Some(&instance),
+            false,
+            None,
+            false,
+            None,
+            Some(digest),
+        );
+        let conn = tokio::time::timeout(Duration::from_secs(30), connection)
+            .await
+            .map_err(|_| anyhow::anyhow!(crate::serverless_client::UNVERIFIED))??;
+        Ok(Box::new(conn))
+    }
+
+    async fn connect_inner(
+        resume_session: Option<&str>,
+        client_instance_id: Option<&str>,
+        client_has_local_history: bool,
+        history_base: Option<crate::protocol::HistoryBase>,
+        allow_session_takeover: bool,
+        remote_working_dir: Option<&str>,
+        relay_handoff: Option<[u8; 32]>,
+    ) -> Result<Self> {
         let mut timing = super::cloud_latency::Span::new("connect");
         timing.operation("socket_connect");
         let connect_start = Instant::now();
         let socket_connect_start = Instant::now();
         let socket_path = server::socket_path();
         let stream = Stream::connect(&socket_path).await?;
+        if relay_handoff.is_some() {
+            #[cfg(target_os = "linux")]
+            crate::serverless_client::daemon_pool::verify_reload_destination(&stream)?;
+            #[cfg(not(target_os = "linux"))]
+            anyhow::bail!(crate::serverless_client::UNVERIFIED);
+        }
         let socket_connect_ms = socket_connect_start.elapsed().as_millis();
         let (reader, writer) = stream.into_split();
         let quota_setup_start = Instant::now();
@@ -364,11 +411,13 @@ impl RemoteConnection {
         let (working_dir, selfdev) = super::subscribe_metadata(remote_working_dir);
         let resume_target = resume_session
             .filter(|session_id| {
-                super::is_ssh_remote()
+                relay_handoff.is_some()
+                    || super::is_ssh_remote()
                     || crate::session::session_exists(session_id)
                     || crate::session::has_reload_handoff(session_id)
             })
             .map(|session_id| session_id.to_string());
+        let subscribe_id = conn.next_request_id;
         conn.send_request(Request::Subscribe {
             system_prompt: None,
             tool_allowlist: None,
@@ -381,6 +430,7 @@ impl RemoteConnection {
             selfdev,
             target_session_id: resume_target.clone(),
             require_live: false,
+            relay_handoff,
             client_instance_id: conn.client_instance_id.clone(),
             client_has_local_history: client_has_local_history && !super::is_ssh_remote(),
             history_base: subscribe_history_base(history_base, super::is_ssh_remote()),
@@ -397,6 +447,11 @@ impl RemoteConnection {
         .await?;
         let subscribe_ms = subscribe_start.elapsed().as_millis();
         conn.next_request_id += 1;
+        if relay_handoff.is_some() {
+            let sid = resume_session
+                .ok_or_else(|| anyhow::anyhow!(crate::serverless_client::UNVERIFIED))?;
+            conn.confirm_relay_handoff(subscribe_id, sid).await?;
+        }
 
         // If resuming a session, the target-aware Subscribe attaches directly to
         // that session and returns History, so avoid a second bootstrap request.
@@ -446,6 +501,38 @@ impl RemoteConnection {
         timing.operation("complete");
         timing.finish("ok");
         Ok(conn)
+    }
+
+    async fn confirm_relay_handoff(&mut self, request: u64, sid: &str) -> Result<()> {
+        use crate::serverless_client::UNVERIFIED;
+        let mut events = std::collections::VecDeque::new();
+        while events.len() < 1024 {
+            let RemoteRead::Event(event) = self.next_event().await else {
+                anyhow::bail!(UNVERIFIED);
+            };
+            let confirmed = match &event {
+                ServerEvent::History {
+                    id,
+                    session_id,
+                    messages_base_count,
+                    ..
+                } => {
+                    anyhow::ensure!(
+                        *id == request && session_id == sid && messages_base_count.is_none(),
+                        UNVERIFIED
+                    );
+                    true
+                }
+                ServerEvent::Error { .. } => anyhow::bail!(UNVERIFIED),
+                _ => false,
+            };
+            events.push_back(Box::new(event));
+            if confirmed {
+                self.bootstrap_events = events;
+                return Ok(());
+            }
+        }
+        anyhow::bail!(UNVERIFIED)
     }
 
     /// Advisory disk snapshots must not delay Subscribe/History or block the

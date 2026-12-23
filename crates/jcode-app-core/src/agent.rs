@@ -1217,12 +1217,16 @@ impl Agent {
 
     /// Commit a provisional Agent to logical session ownership exactly once.
     pub(crate) fn activate_concurrency_tracking(&mut self) {
+        self.activate_concurrency_with_presence(false);
+    }
+
+    fn activate_concurrency_with_presence(&mut self, preclaimed: bool) {
         if self.concurrency_session.is_some() {
             return;
         }
         // Provisional agents defer their presence markers, telemetry session,
         // and context message until committed.
-        if self.session.status == crate::session::SessionStatus::Active {
+        if !preclaimed && self.session.status == crate::session::SessionStatus::Active {
             self.session.register_presence_markers();
         }
         if self.telemetry_session_deferred {

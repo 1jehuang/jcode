@@ -17,6 +17,8 @@ use std::time::Duration;
 
 #[path = "merge.rs"]
 mod merge;
+#[path = "relay_reload.rs"]
+mod relay_reload;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COMMITS: usize = 32;

@@ -1193,6 +1193,23 @@ request in this new forked session, using the inherited conversation only as con
         self.sync_internal_presence_flag();
     }
 
+    /// A viewer leaving an older daemon must not overwrite a simultaneous
+    /// owner's marker, even a malformed marker or one with our own PID.
+    pub fn claim_relay_presence(&self) -> anyhow::Result<()> {
+        use std::io::Write;
+        anyhow::ensure!(!self.externally_stored, "Expected a local relay snapshot");
+        let dir = active_pids_dir().ok_or_else(|| anyhow::anyhow!("Missing presence directory"))?;
+        std::fs::create_dir_all(&dir)?;
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&dir)?.is_dir(),
+            "Invalid presence directory"
+        );
+        let mut marker = std::fs::File::create_new(dir.join(&self.id))?;
+        write!(marker, "{}", std::process::id())?;
+        self.sync_internal_presence_flag();
+        Ok(())
+    }
+
     /// Mark session as active for a specific PID
     pub fn mark_active_with_pid(&mut self, pid: u32) {
         self.status = SessionStatus::Active;

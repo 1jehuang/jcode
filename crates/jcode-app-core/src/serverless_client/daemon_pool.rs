@@ -11,8 +11,16 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "jcode-sl-";
+const CURRENT: &[u8] = b"jcode-interactive-relay-v3";
+#[cfg(any(test, target_os = "linux"))]
+const PREVIOUS: &[u8] = b"jcode-interactive-relay-v2";
 pub(super) const SOCKET_ENV: &str = "JCODE_SERVERLESS_POOL_SOCKET";
 pub(crate) const PROVIDER_ENV: &str = "JCODE_SERVERLESS_POOL_PROVIDER";
+
+#[cfg(target_os = "linux")]
+mod reload;
+#[cfg(target_os = "linux")]
+pub use reload::{select_for_reload, verify_reload_destination};
 
 /// Reserve just the generated namespace. A secondary client that inherited
 /// only JCODE_SOCKET can attach, but must never replace a dead relay with a
@@ -68,6 +76,7 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
     // This identifies the local relay, not the gateway's live capabilities.
     pool_path_for_relay(
         provider,
+        CURRENT,
         &[
             jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
             "desktop.reconcile-turn.v2",
@@ -75,7 +84,11 @@ fn pool_path(provider: &str) -> Result<PathBuf> {
     )
 }
 
-fn pool_path_for_relay(provider: &str, native_protocols: &[&str]) -> Result<PathBuf> {
+fn pool_path_for_relay(
+    provider: &str,
+    generation: &[u8],
+    native_protocols: &[&str],
+) -> Result<PathBuf> {
     ensure!(
         jcode_env::var(SERVERLESS_RUNTIME_ENV).is_ok_and(|v| v == "serverless")
             && jcode_env::var(SERVERLESS_GRANT_ENV).is_ok_and(|v| !v.trim().is_empty())
@@ -93,7 +106,7 @@ fn pool_path_for_relay(provider: &str, native_protocols: &[&str]) -> Result<Path
     // Previous relays can report an already forwarded interrupt as locally
     // cancelled. Keep existing windows attached, but never trust that verdict
     // when a new client decides whether to send a follow-up automatically.
-    field(b"jcode-interactive-relay-v3");
+    field(generation);
     field(runtime.as_os_str().as_encoded_bytes());
     field(home.as_os_str().as_encoded_bytes());
     field(provider.as_bytes());
@@ -251,7 +264,7 @@ mod tests {
     use crate::serverless_client::ServerlessGatewayProvider;
     use jcode_env::EnvVarGuard as Env;
 
-    fn context(root: &Path) -> Vec<Env> {
+    pub(super) fn context(root: &Path) -> Vec<Env> {
         vec![
             Env::set("JCODE_RUNTIME_DIR", root.join("run")),
             Env::set(SERVERLESS_RUNTIME_ENV, "serverless"),
@@ -367,10 +380,13 @@ mod tests {
                     &[continuity, "desktop.stop-check.v2"],
                     &[continuity, "desktop.reconcile-turn.v1"],
                 ] {
-                    let old = pool_path_for_relay("auto", protocols)?;
-                    assert_eq!(old == fresh, provider == "worker");
-                    let _old = Env::set(SOCKET_ENV, &old);
-                    assert_eq!(launch_provider(&old).is_ok(), provider == "worker");
+                    for generation in [PREVIOUS, CURRENT] {
+                        let old = pool_path_for_relay("auto", generation, protocols)?;
+                        let shared = generation == CURRENT && provider == "worker";
+                        assert_eq!(old == fresh, shared);
+                        let _old = Env::set(SOCKET_ENV, &old);
+                        assert_eq!(launch_provider(&old).is_ok(), shared);
+                    }
                 }
             }
         }

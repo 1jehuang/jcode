@@ -46,7 +46,7 @@ impl App {
         remote_working_dir: Option<String>,
     ) -> Result<RunResult> {
         Box::new(self)
-            .run_remote_boxed(terminal, remote_working_dir)
+            .run_remote_boxed(terminal, remote_working_dir, None)
             .await
     }
 
@@ -57,6 +57,7 @@ impl App {
         mut self: Box<Self>,
         mut terminal: DefaultTerminal,
         remote_working_dir: Option<String>,
+        mut initial_connection: Option<Box<crate::tui::backend::RemoteConnection>>,
     ) -> Result<RunResult> {
         if crate::tui::is_ssh_remote() {
             self.session.working_dir = remote_working_dir.clone();
@@ -124,20 +125,30 @@ impl App {
 
             let session_to_resume = self.reconnect_target_session_id();
 
-            let mut remote_conn = match remote::connect_with_retry(
-                &mut self,
-                &mut terminal,
-                &mut event_stream,
-                &mut bus_receiver_remote,
-                &mut remote_state,
-                session_to_resume.as_deref(),
-                remote_working_dir.as_deref(),
-            )
-            .await?
-            {
-                remote::ConnectOutcome::Connected(remote) => remote,
-                remote::ConnectOutcome::Retry => continue,
-                remote::ConnectOutcome::Quit => break 'outer,
+            let mut remote_conn = if let Some(conn) = initial_connection.take() {
+                // This stream has already confirmed the exact Subscribe. Do
+                // not reconnect, issue a second Subscribe or request takeover.
+                self.remote_client_instance_id = conn
+                    .client_instance_id
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!(crate::serverless_client::UNVERIFIED))?;
+                *conn
+            } else {
+                match remote::connect_with_retry(
+                    &mut self,
+                    &mut terminal,
+                    &mut event_stream,
+                    &mut bus_receiver_remote,
+                    &mut remote_state,
+                    session_to_resume.as_deref(),
+                    remote_working_dir.as_deref(),
+                )
+                .await?
+                {
+                    remote::ConnectOutcome::Connected(remote) => remote,
+                    remote::ConnectOutcome::Retry => continue,
+                    remote::ConnectOutcome::Quit => break 'outer,
+                }
             };
             status_spinner_renderer.invalidate();
 

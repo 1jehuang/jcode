@@ -145,6 +145,7 @@ mod turn_envelope_tests {
 #[derive(Default)]
 pub struct TuiLaunchOptions {
     pub resume_session: Option<String>,
+    pub initial_connection: Option<Box<tui::backend::RemoteConnection>>,
     pub local_resume_from: Option<u32>,
     pub startup_hints: Option<setup_hints::StartupHints>,
     pub server_spawning: bool,
@@ -158,6 +159,7 @@ pub struct TuiLaunchOptions {
 pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     let TuiLaunchOptions {
         resume_session,
+        initial_connection,
         local_resume_from,
         startup_hints,
         server_spawning,
@@ -255,7 +257,8 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
 
     // Do not carry the full event-loop future through every nested CLI
     // dispatcher, including commands that never create a terminal.
-    let result = Box::pin(app.run_remote_boxed(terminal, remote_working_dir)).await;
+    let result =
+        Box::pin(app.run_remote_boxed(terminal, remote_working_dir, initial_connection)).await;
 
     // On the error path, `?` returns here while `tui_runtime` is still alive, so
     // its `Drop` guarantees the terminal is restored (issue #214). On the happy

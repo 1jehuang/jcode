@@ -130,7 +130,7 @@ async fn restored_resume_with_history_backpressure(recovery_turn: bool) -> Resul
             handle_resume_session(
                 46,
                 target_session_id.to_string(),
-                false,
+                ResumeTarget::Normal,
                 None,
                 None,
                 false,
