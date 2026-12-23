@@ -62,6 +62,28 @@ fn on_cli_parser_stack(check: fn()) {
         .unwrap();
 }
 
+#[test]
+fn replay_speed_requires_a_finite_positive_multiplier() {
+    on_cli_parser_stack(|| {
+        let args = Args::try_parse_from(["jcode", "replay", "session"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Some(Command::Replay { speed: 1.0, .. })
+        ));
+        let args = Args::try_parse_from(["jcode", "replay", "session", "--speed", "0.5"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Some(Command::Replay { speed: 0.5, .. })
+        ));
+        for speed in ["0", "-1", "NaN", "inf", "-inf"] {
+            let err =
+                Args::try_parse_from(["jcode", "replay", "session", &format!("--speed={speed}")])
+                    .unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        }
+    });
+}
+
 #[path = "tests/menubar.rs"]
 mod menubar;
 

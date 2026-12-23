@@ -581,7 +581,7 @@ pub(crate) enum Command {
         export: bool,
 
         /// Playback speed multiplier (default: 1.0)
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = parse_replay_speed)]
         speed: f64,
 
         /// Path to an edited timeline JSON file (overrides session timing)
@@ -904,6 +904,14 @@ pub(crate) enum ServerCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+fn parse_replay_speed(value: &str) -> Result<f64, &'static str> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|speed| speed.is_finite() && *speed > 0.0)
+        .ok_or("expected a finite positive playback speed")
 }
 
 fn parse_share_session(value: &str) -> Result<String, &'static str> {
