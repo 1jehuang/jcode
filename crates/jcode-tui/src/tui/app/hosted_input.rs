@@ -27,12 +27,12 @@ pub(super) fn busy_notice(reason: &str) -> Option<&'static str> {
 }
 
 impl App {
-    // During startup the app may only have the original session stub. Once
-    // connected, the daemon's provider wins (including after switching local).
+    // The model header cache is not a provider acknowledgement. Until History,
+    // a local-looking hint must not mask a hosted launch or session stub.
     pub(super) fn hosted_input_guard(&self) -> bool {
         self.is_serverless_session()
             || (self.is_remote
-                && self.remote_provider_name.is_none()
+                && (self.remote_provider_name.is_none() || self.remote_session_facts_provisional)
                 && (self.session.has_serverless_route()
                     || crate::tui::serverless_runtime_label().is_some()))
     }

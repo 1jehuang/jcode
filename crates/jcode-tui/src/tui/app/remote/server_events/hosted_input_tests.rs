@@ -803,6 +803,148 @@ fn missing_startup_stub_keeps_legacy_input_on_the_requested_hosted_chat() {
 }
 
 #[test]
+fn a_reload_marker_cannot_start_a_turn_before_hosted_history() {
+    isolated(async {
+        for provisional in [false, true] {
+            let mut app = fixture();
+            app.remote_session_id = None;
+            app.resume_session_id = Some(SID.into());
+            app.session.provider_key = Some("serverless".into());
+            app.remote_provider_name = provisional.then(|| "openai".into());
+            app.remote_session_facts_provisional = provisional;
+            // The daemon has already mirrored the reply. The old reload hint
+            // can arrive before History and there is no pending file to veto it.
+            write_witness(Some(WITNESS), false);
+            let directive = ReloadContext::recovery_directive(None, true, "", None).unwrap();
+            assert!(!queue_reload_continuation_once(
+                &mut app,
+                SID,
+                directive,
+                "not a new submission",
+            ));
+            assert!(!app.reload_recovery_dispatch_pending);
+            no_resend(&app);
+        }
+    });
+}
+
+#[test]
+fn first_hosted_history_disarms_an_already_queued_reload_directive() {
+    isolated(async {
+        let mut app = fixture();
+        app.remote_provider_name = None;
+        app.remote_session_id = None;
+        app.resume_session_id = Some(SID.into());
+        // A cold client without a stub or runtime hint could not classify
+        // the recovery before the first authenticated History arrived.
+        let directive = ReloadContext::recovery_directive(None, true, "", None).unwrap();
+        assert!(queue_reload_continuation_once(
+            &mut app,
+            SID,
+            directive,
+            "reload pending",
+        ));
+        app.queued_messages.push("review [image 1]".into());
+        app.queued_images = image("queued");
+        write_witness(Some(WITNESS), false);
+        let mut remote = RemoteConnection::dummy();
+        let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+        handle_server_event(&mut app, history(), &mut remote);
+        remote::process_remote_followups(&mut app, &mut remote).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), lines.next_line())
+                .await
+                .is_err(),
+            "a reload marker is not permission to start a hosted turn"
+        );
+        no_resend(&app);
+        assert_eq!(app.input, "unsubmitted draft");
+        app.input.clear();
+        assert!(app.recall_hosted_draft());
+        assert_eq!(app.input, "review [image 1]");
+        assert_eq!(app.pending_images, image("queued"));
+    });
+}
+
+#[test]
+fn hot_reload_holds_modern_queues_even_after_a_terminal_receipt() {
+    isolated(async {
+        for known in [true, false] {
+            let _runtime = known
+                .then(|| crate::env::EnvVarGuard::set("JCODE_SERVERLESS_RUNTIME", "serverless"));
+            let _fast = crate::env::EnvVarGuard::set("JCODE_RELOAD_FAST_START", "1");
+            let mut original = fixture();
+            original.hold_hosted_input("held".into(), vec![]);
+            original.queued_commands.push("/review".into());
+            original.queued_messages.push("queued [image 1]".into());
+            original.queued_images = image("queued");
+            original.save_input_for_reload(SID);
+            write_witness(Some(WITNESS), false);
+            let mut app = tokio::task::block_in_place(|| App::new_for_remote(Some(SID.into())));
+            if known {
+                assert!(!app.auto_server_reload);
+                no_resend(&app);
+            } else {
+                // The second bootstrap must preserve both the review decision
+                // and the pre-existing, separately numbered manual draft.
+                assert!(app.reload_input_unclassified);
+                app.save_input_for_reload(SID);
+                app = tokio::task::block_in_place(|| App::new_for_remote(Some(SID.into())));
+            }
+            let mut remote = RemoteConnection::dummy();
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            handle_server_event(&mut app, history(), &mut remote);
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            no_resend(&app);
+            assert_eq!(app.input, "unsubmitted draft");
+            for text in ["held", "/review", "queued [image 1]"] {
+                app.input.clear();
+                assert!(app.recall_hosted_draft());
+                assert_eq!(app.input, text);
+            }
+            assert_eq!(app.pending_images, image("queued"));
+            assert!(!app.has_hosted_draft());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), lines.next_line())
+                    .await
+                    .is_err()
+            );
+        }
+    });
+}
+
+#[test]
+fn both_drains_reject_a_late_reload_reminder_after_recovery() {
+    isolated(async {
+        for tick in [true, false] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            handle_server_event(&mut app, history(), &mut remote);
+            app.hidden_queued_system_messages
+                .push("reload reminder".into());
+            app.reload_recovery_dispatch_pending = true;
+            write_witness(Some(WITNESS), false);
+            if tick {
+                remote::handle_tick(&mut app, &mut remote).await;
+            } else {
+                remote::process_remote_followups(&mut app, &mut remote).await;
+            }
+            no_resend(&app);
+            assert!(!app.reload_recovery_dispatch_pending);
+            while let Ok(Ok(Some(line))) =
+                tokio::time::timeout(Duration::from_millis(20), lines.next_line()).await
+            {
+                assert!(matches!(
+                    serde_json::from_str::<Request>(&line).unwrap(),
+                    Request::AccountUsage { .. }
+                ));
+            }
+        }
+    });
+}
+
+#[test]
 fn first_history_classifies_an_unlabelled_legacy_reload_before_dispatch() {
     isolated(async {
         for provider in ["openai", "serverless"] {
