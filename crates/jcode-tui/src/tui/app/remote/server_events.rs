@@ -2465,6 +2465,7 @@ fn handle_server_event_inner(
                     if let Some(notice) = swarm_status_transition_notice(&prev, &next) {
                         app.set_status_notice(notice);
                     }
+                    app.record_inbox_swarm_transitions(&prev, &next);
                 }
                 app.remote_swarm_members = members;
                 app.remote_swarm_members_received_at = Some(std::time::Instant::now());
