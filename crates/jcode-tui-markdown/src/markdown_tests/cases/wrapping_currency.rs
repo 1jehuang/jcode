@@ -46,9 +46,28 @@ fn fitting_rows_still_distinguish_word_content_from_spacing() {
     assert_eq!(wrap_line(gutter.clone(), 40), vec![gutter]);
     let combined = Line::from("👩‍💻");
     assert_eq!(combined.width(), 2);
-    // The greedy tokenizer charges each scalar separately even if the
-    // terminal can display the whole sequence in two cells.
-    assert_eq!(wrap_line(combined, 2).len(), 2);
+    assert_eq!(wrap_line(combined.clone(), 2), vec![combined]);
+}
+
+#[test]
+fn grapheme_selection_breaks_long_words_only_between_display_cells() {
+    for emoji in ["👩‍💻", "🇯🇵", "👍🏽", "❤️"] {
+        let word = format!("aa{emoji}bcdefghijk");
+        let rows = wrap_line(Line::from(Span::styled(word, Style::default().bold())), 4);
+        assert_eq!(
+            rows.iter().map(line_to_string).collect::<Vec<_>>(),
+            [
+                format!("aa{emoji}"),
+                "bcde".into(),
+                "fghi".into(),
+                "jk".into()
+            ]
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.spans[0].style == Style::default().bold())
+        );
+    }
 }
 
 #[test]

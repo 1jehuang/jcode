@@ -1,6 +1,7 @@
 use jcode_tui_workspace::color_support::rgb;
 use ratatui::prelude::*;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub fn wrap_line(
     line: Line<'static>,
@@ -49,8 +50,6 @@ pub fn wrap_line(
         .map(|(_, prefix_width)| *prefix_width)
         .unwrap_or(0);
 
-    // Use the same per-character widths as the greedy tokenizer, not
-    // Line::width (which may measure an entire emoji sequence as one glyph).
     if fits_with_content(&line.spans, width, initial_prefix_width) {
         // As in push_merged_span, skip empty spans and coalesce equal styles,
         // but move the original text instead of copying it through word tokens.
@@ -84,7 +83,7 @@ pub fn wrap_line(
     // Tokenize the line into whitespace-delimited words (with their
     // trailing spaces) so that words are kept intact even when they span
     // multiple styled spans. Breaking only happens at whitespace, and words
-    // wider than the available width are split character-by-character.
+    // wider than the available width are split at grapheme boundaries.
     let tokens = tokenize_wrap_words(&line.spans);
 
     let mut result: Vec<Line<'static>> = Vec::new();
@@ -125,99 +124,55 @@ pub fn wrap_line(
             );
         }
 
+        seed_repeated_prefix(
+            &mut current_spans,
+            &mut current_width,
+            &mut pending_repeated_prefix,
+        );
         if token.word.width > width {
-            // Word is too wide to ever fit on one line: split by characters.
-            let mut part = String::new();
-            let mut part_width = 0usize;
-            let mut part_style: Option<Style> = None;
-
-            let flush_part = |current_spans: &mut Vec<Span<'static>>,
-                              current_width: &mut usize,
-                              current_has_content: &mut bool,
-                              part: &mut String,
-                              part_width: &mut usize,
-                              part_style: &mut Option<Style>| {
-                if !part.is_empty() {
-                    let style = part_style.unwrap_or_default();
-                    current_spans.push(Span::styled(std::mem::take(part), style));
-                    let width_before = *current_width;
-                    *current_width += *part_width;
-                    if width_before + *part_width > initial_prefix_width {
-                        *current_has_content = true;
-                    }
-                    *part_width = 0;
-                    *part_style = None;
+            // Breaking a joined emoji in two also shifts the raw copy map:
+            // the individual pieces can occupy more cells than the source.
+            // Only materialize the final slice for each style on each row.
+            let mut first_piece = true;
+            let append = |out: &mut Vec<Span<'static>>, part: &str, style, first| {
+                if first {
+                    out.push(Span::styled(part.to_owned(), style));
+                } else {
+                    push_merged_span(out, part, style);
                 }
             };
-
-            for (c, style) in token
-                .word
-                .pieces()
-                .flat_map(|(text, style)| text.chars().map(move |c| (c, style)))
-            {
-                seed_repeated_prefix(
-                    &mut current_spans,
-                    &mut current_width,
-                    &mut pending_repeated_prefix,
-                );
-                let char_width = c.width().unwrap_or(0);
-
-                if current_width + part_width + char_width > width
-                    && (current_width + part_width) > 0
-                {
-                    flush_part(
-                        &mut current_spans,
-                        &mut current_width,
-                        &mut current_has_content,
-                        &mut part,
-                        &mut part_width,
-                        &mut part_style,
-                    );
-                    if current_has_content {
-                        flush_line(
-                            &mut result,
-                            &mut current_spans,
-                            &mut current_width,
-                            &mut current_has_content,
-                            &mut pending_repeated_prefix,
-                        );
+            for (text, style) in token.word.pieces() {
+                let mut start = 0;
+                for (i, cell_width) in word_cells(text) {
+                    if current_width + cell_width > width && current_width > 0 {
+                        if start < i {
+                            append(&mut current_spans, &text[start..i], style, first_piece);
+                        }
+                        start = i;
+                        first_piece = true;
+                        // Don't emit a row containing only the repeated gutter.
+                        if current_has_content {
+                            flush_line(
+                                &mut result,
+                                &mut current_spans,
+                                &mut current_width,
+                                &mut current_has_content,
+                                &mut pending_repeated_prefix,
+                            );
+                            seed_repeated_prefix(
+                                &mut current_spans,
+                                &mut current_width,
+                                &mut pending_repeated_prefix,
+                            );
+                        }
                     }
-                    seed_repeated_prefix(
-                        &mut current_spans,
-                        &mut current_width,
-                        &mut pending_repeated_prefix,
-                    );
+                    current_width += cell_width;
+                    current_has_content |= current_width > initial_prefix_width;
                 }
-
-                if part_style != Some(style) {
-                    flush_part(
-                        &mut current_spans,
-                        &mut current_width,
-                        &mut current_has_content,
-                        &mut part,
-                        &mut part_width,
-                        &mut part_style,
-                    );
-                    part_style = Some(style);
-                }
-                part.push(c);
-                part_width += char_width;
+                append(&mut current_spans, &text[start..], style, first_piece);
+                first_piece = false;
             }
-
-            flush_part(
-                &mut current_spans,
-                &mut current_width,
-                &mut current_has_content,
-                &mut part,
-                &mut part_width,
-                &mut part_style,
-            );
         } else {
-            seed_repeated_prefix(
-                &mut current_spans,
-                &mut current_width,
-                &mut pending_repeated_prefix,
-            );
             token.word.append_to(&mut current_spans);
             current_width += token.word.width;
             if current_width > initial_prefix_width {
@@ -248,17 +203,55 @@ pub fn wrap_line(
     result
 }
 
+// Segmentation is needed only when a single word must break across rows.
+fn word_cells(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let (ascii, unicode) = if text.is_ascii() {
+        (text, "")
+    } else {
+        ("", text)
+    };
+    ascii
+        .bytes()
+        .enumerate()
+        .map(|(i, b)| (i, usize::from(!b.is_ascii_control())))
+        .chain(unicode.grapheme_indices(true).map(|(i, cell)| {
+            (
+                i,
+                if cell.starts_with(char::is_control) {
+                    0
+                } else {
+                    cell.width()
+                },
+            )
+        }))
+}
+
+// Match the renderer's string width (including joined emoji), but keep
+// controls such as tabs zero-width as in the whitespace tokenizer.
+fn wrap_width(text: &str) -> usize {
+    if text.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return text.len();
+    }
+    text.split(char::is_control)
+        .map(UnicodeWidthStr::width)
+        .sum()
+}
+
 fn fits_with_content(spans: &[Span<'_>], width: usize, prefix: usize) -> bool {
     let mut columns = 0;
     let mut has_content = false;
-    for ch in spans.iter().flat_map(|s| s.content.chars()) {
-        columns += ch.width().unwrap_or(0);
+    for span in spans {
+        let text = span.content.as_ref();
+        let before = columns;
+        columns += wrap_width(text);
         if columns > width {
             return false;
         }
         // The slow path does not emit trailing whitespace as its own line.
-        if columns > prefix && !ch.is_whitespace() {
-            has_content = true;
+        if !has_content && columns > prefix {
+            let trimmed = text.trim_end();
+            has_content = !trimmed.is_empty()
+                && (trimmed.len() == text.len() || before + wrap_width(trimmed) > prefix);
         }
     }
     has_content
@@ -316,21 +309,21 @@ fn tokenize_wrap_words<'a>(spans: &'a [Span<'static>]) -> impl Iterator<Item = W
         .peekable();
     let mut take_run = move |whitespace| {
         let &(first, start, _) = chars.peek()?;
-        let mut width = 0;
         let mut end = None;
         while let Some((index, byte, ch)) =
             chars.next_if(|(_, _, ch)| ch.is_whitespace() == whitespace)
         {
-            width += ch.width().unwrap_or(0);
             end = Some((index, byte + ch.len_utf8()));
         }
         let (last, end) = end?;
-        Some(StyledRun {
+        let mut run = StyledRun {
             spans: &spans[first..=last],
             start,
             end,
-            width,
-        })
+            width: 0,
+        };
+        run.width = run.pieces().map(|(text, _)| wrap_width(text)).sum();
+        Some(run)
     };
     std::iter::from_fn(move || {
         let word = take_run(false).unwrap_or_default();
