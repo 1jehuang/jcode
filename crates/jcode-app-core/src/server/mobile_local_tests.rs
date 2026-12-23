@@ -8,6 +8,9 @@ use crate::mobile_runner::{LiveSession, LocalSessionHost};
 #[path = "mobile_actions_tests.rs"]
 mod actions;
 
+#[path = "mobile_hosted_tests.rs"]
+mod hosted;
+
 #[path = "mobile_quota_tests.rs"]
 mod quota;
 
@@ -25,6 +28,13 @@ async fn fixture() -> Fixture {
 
 async fn fixture_with<P: Provider + 'static>(provider: Arc<P>) -> Fixture<P> {
     let agent = test_agent(provider.fork_for_new_session()).await;
+    fixture_for_agent(provider, agent).await
+}
+
+async fn fixture_for_agent<P: Provider + 'static>(
+    provider: Arc<P>,
+    agent: Arc<Mutex<Agent>>,
+) -> Fixture<P> {
     let session_id = agent.lock().await.session_id().to_string();
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.clone(), agent.clone())]),
