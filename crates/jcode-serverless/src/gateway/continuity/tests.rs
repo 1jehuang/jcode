@@ -11,6 +11,9 @@ const SECOND: &str = "a57c7591-f4e0-45ab-bc30-1c5af41f2092";
 const THIRD: &str = "0d360dbe-10c3-4cdd-9904-38a3852a935c";
 const POST: &str = "/v1/mobile/native-turn";
 
+#[cfg(target_os = "linux")]
+mod phone_owner;
+
 struct Fixture {
     _root: tempfile::TempDir,
     gateway: ServerlessGateway,
@@ -74,6 +77,22 @@ impl Fixture {
                         .await?;
                         entered.notify_one();
                         return std::future::pending().await;
+                    }
+                    if request.prompt == "follow" {
+                        let report = live_event_reporter().unwrap();
+                        report(LiveTurnEvent::Reasoning { text: "private".into() });
+                        report(LiveTurnEvent::Text { text: "still working".into() });
+                        let mut inbox = live_interleave_receiver().unwrap();
+                        entered.notify_one();
+                        let messages = inbox.recv().await;
+                        ensure!(messages.len() == 1 && messages[0].content == "new input");
+                        report(LiveTurnEvent::Interleaved {
+                            content: messages[0].content.clone(),
+                            display_role: messages[0].display_role.clone(),
+                            client_ids: messages[0].client_id.clone().into_iter().collect(),
+                        });
+                        release.notified().await;
+                        ensure!(live_interleave_taker().unwrap()().is_empty());
                     }
                     if request.prompt == "pause" {
                         let report = live_event_reporter().unwrap();

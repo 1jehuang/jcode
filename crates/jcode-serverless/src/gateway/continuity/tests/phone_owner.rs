@@ -1,0 +1,184 @@
+//! Real TCP and advisory locks in two independent gateway processes. A switch
+//! sends new connections to the child without moving the parent's turn.
+use super::*;
+use std::fs;
+
+const ROOT: &str = "JCODE_TEST_PHONE_OWNER_ROOT";
+const VIEW: &str = "x-jcode-continuity-view";
+const PEERS: &str = "JCODE_SERVERLESS_PHONE_PEERS";
+
+fn listener_pin(port: u16) -> Result<String> {
+    let pid = std::process::id();
+    let stat = fs::read_to_string("/proc/self/stat")?;
+    let started = stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap();
+    let tcp = fs::read_to_string("/proc/self/net/tcp")?;
+    let inode = tcp
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.nth(1)? == format!("0100007F:{port:04X}") && fields.nth(1)? == "0A")
+                .then(|| fields.nth(5).unwrap())
+        })
+        .unwrap();
+    let fd = fs::read_dir("/proc/self/fd")?
+        .flatten()
+        .find(|file| {
+            fs::read_link(file.path())
+                .is_ok_and(|p| p == PathBuf::from(format!("socket:[{inode}]")))
+        })
+        .unwrap()
+        .file_name();
+    Ok(format!(
+        "{pid}:{started}:{port}:{}:{inode}",
+        fd.to_string_lossy()
+    ))
+}
+
+#[tokio::test]
+async fn live_phone_observes_and_follows_the_exact_draining_turn() -> Result<()> {
+    if let Some(root) = jcode_env::var_os(ROOT) {
+        return check_from_new_gateway(root.into()).await;
+    }
+    let f = Fixture::start().await?;
+    let pin = listener_pin(f.gateway.addr().port())?;
+    let root = f._root.path().to_owned();
+    let old = f
+        .desktop(FIRST, "follow")
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await?;
+    tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    drop(old);
+    f.client
+        .post(f.url("/v1/admin/drain"))
+        .header(ADMIN_TOKEN_HEADER, "drain-test")
+        .send()
+        .await?
+        .error_for_status()?;
+    let run = tokio::task::spawn_blocking(move || {
+        jcode_env::command(std::env::current_exe().unwrap())
+            .args(["--exact", "gateway::continuity::tests::phone_owner::live_phone_observes_and_follows_the_exact_draining_turn", "--nocapture"])
+            .env(ROOT, root).env(PEERS, pin).env("JCODE_SERVERLESS_RECOVER_INFLIGHT", "off")
+            .output()
+    }).await??;
+    f.finish.notify_one();
+    assert!(
+        run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(f.wait_for("ready").await?["revision"], FIRST);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+async fn check_from_new_gateway(root: PathBuf) -> Result<()> {
+    let signer = TenantGrantSigner::new(SecretString::new("continuity"));
+    let front = ServerlessGateway::start(
+        "127.0.0.1:0".parse()?,
+        root,
+        "unused".into(),
+        signer.clone(),
+    )
+    .await?;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let grant = signer.issue(&TenantId::remote("owner")?, "anthropic", 600);
+    let session = format!("http://{}/v1/sessions/{ID}", front.addr());
+    let url = |turn: &str, action: &str| format!("{session}/turns/{turn}/{action}");
+    let get = |turn: &str, action: &str| {
+        client
+            .get(url(turn, action))
+            .header(GRANT_HEADER, grant.expose())
+    };
+    let observed: Value = client
+        .get(format!("{session}/continuity"))
+        .header(GRANT_HEADER, grant.expose())
+        .header(VIEW, "mobile")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(observed["state"], "active");
+    assert_eq!(observed["active_turn_id"], FIRST);
+    // No automatic repair of a worker or ownership of the original SSE response.
+    assert_eq!(get(FIRST, "progress").send().await?.status(), 404);
+    assert_eq!(
+        get(FIRST, "result")
+            .header(VIEW, "mobile")
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    assert_eq!(
+        get(SECOND, "progress")
+            .header(VIEW, "mobile")
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    let other = signer.issue(&TenantId::remote("other")?, "anthropic", 600);
+    assert_eq!(
+        client
+            .get(url(FIRST, "progress"))
+            .header(GRANT_HEADER, other.expose())
+            .header(VIEW, "mobile")
+            .send()
+            .await?
+            .status(),
+        404
+    );
+    let progress = || get(FIRST, "progress").header(VIEW, "mobile");
+    let before = progress().send().await?;
+    assert_eq!(
+        before.status(),
+        200,
+        "the live owner, not the front's empty registry, has progress"
+    );
+    let before: Value = before.json().await?;
+    assert!(before["seq"].is_u64() && !before.to_string().contains("private"));
+    let send = |turn: &str| {
+        client
+            .post(url(turn, "interleave"))
+            .header(GRANT_HEADER, grant.expose())
+            .json(&json!({"content":"new input", "display_role":"user", "client_id":SECOND}))
+    };
+    assert_eq!(send(FIRST).send().await?.status(), 409);
+    assert_eq!(
+        send(THIRD).header(VIEW, "mobile").send().await?.status(),
+        409
+    );
+    assert_eq!(
+        send(FIRST).header(VIEW, "mobile").send().await?.status(),
+        202
+    );
+    // A queued reply isn't delivery. Wait for the original executor to inject it.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let r: Value = progress().send().await?.error_for_status()?.json().await?;
+            assert!(!r.to_string().contains("new input") && !r.to_string().contains("private"));
+            if r["events"].as_array().is_some_and(|e| !e.is_empty()) {
+                assert_eq!(
+                    r["events"],
+                    json!([{"kind":"interleaved","display_role":"user","client_ids":[SECOND]}])
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    Ok(())
+}
