@@ -174,6 +174,9 @@ async fn receipt_get(
         assert_ne!(socket.read_line(&mut headers).await?, 0);
     }
     assert!(headers.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+    if path.ends_with("/progress") {
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "probe");
+    }
     assert_eq!(header(&headers, GRANT_HEADER), grant);
     assert!(!headers.to_ascii_lowercase().contains("authorization:"));
     Ok(socket)
@@ -693,16 +696,16 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
                     .unwrap(),
             );
         }
-        let mut lookup = receipt_get(&listener, &format!("{turn}/result"), "grant")
-            .await
-            .unwrap();
+        let (mut lookup, headers) = next_lookup_headers(&listener, session, id).await;
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "0:3");
         tokio::time::resume();
-        let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
-        lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let body = r#"{"seq":2,"text":"lo","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
+        lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nx-jcode-progress-from: 0:3\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         let mut replacement =
             accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
         confirm_worker_alive(&mut replacement).await.unwrap();
-        let mut last = next_lookup(&listener, session, id).await;
+        let (mut last, headers) = next_lookup_headers(&listener, session, id).await;
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "0:5");
         let result = json!({"session_id":session,"turn_id":id,"response":"hello!","served_model":"claude-snapshot",
             "session_api_cost":{"nanos":"456","partial":true}});
         reply(&mut last, "application/json", &result.to_string()).await;
@@ -868,7 +871,11 @@ async fn worker_eof(case: WorkerEof) -> Result<()> {
         } else {
             json!({"type":"end", "status":"200 OK", "body":r#"{"response":"hello"}"#})
         };
-        let active = r#"{"seq":3,"text":"never relay this snapshot"}"#;
+        let active = if case == WorkerEof::LateFailure {
+            r#"{"seq":3,"committed":true}"#
+        } else {
+            r#"{"seq":3,"text":"never relay this snapshot"}"#
+        };
         let mut replacement = None;
         match case {
             WorkerEof::Recover => {
@@ -1098,7 +1105,12 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
         let ((), result) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(
                 server,
-                submission.lookup_result(&client, Some(&progress), submission.worker_repair())
+                submission.lookup_result(
+                    &client,
+                    Some(&progress),
+                    submission.worker_repair(),
+                    ProgressOffset::default()
+                )
             )
         })
         .await?;

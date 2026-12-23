@@ -17,8 +17,13 @@ use tokio::net::{UnixListener, UnixStream};
 const LIMIT: Duration = Duration::from_secs(1);
 
 pub(super) enum Request {
-    Progress,
-    Result { serving_model: bool },
+    Progress {
+        probe: bool,
+    },
+    Result {
+        serving_model: bool,
+        after: Option<(usize, usize)>,
+    },
     Worker([u8; 32]),
 }
 
@@ -52,12 +57,17 @@ pub(in crate::gateway) async fn route_read(
     session: &str,
     turn: &str,
     endpoint: &str,
-    serving_model: bool,
+    receipts: &response_usage::ReceiptHeaders,
     metrics: &Metrics,
 ) -> bool {
     let request = match endpoint {
-        "progress" => Request::Progress,
-        "result" => Request::Result { serving_model },
+        "progress" => Request::Progress {
+            probe: receipts.probe(),
+        },
+        "result" => Request::Result {
+            serving_model: receipts.serving_model,
+            after: receipts.after(),
+        },
         _ => return false,
     };
     valid_session_id(session)
@@ -81,17 +91,30 @@ pub(super) async fn transfer(
         if !same_service(&peer) {
             return Ok(false);
         }
-        let (kind, fingerprint) = match request {
-            Request::Progress => (b'P', [0; 32]),
+        // Old owners ignore the 32 bytes on reads and return full snapshots.
+        // Old senders zero them. Never reinterpret a worker fingerprint.
+        let mut metadata = [0u8; 32];
+        let kind = match request {
+            Request::Progress { probe } => {
+                metadata[0] = u8::from(probe);
+                b'P'
+            }
             Request::Result {
-                serving_model: false,
-            } => (b'R', [0; 32]),
-            Request::Result {
-                serving_model: true,
-            } => (b'M', [0; 32]),
-            Request::Worker(origin) => (b'W', origin),
+                serving_model,
+                after,
+            } => {
+                if let Some((events, text)) = after {
+                    metadata[..8].copy_from_slice(&(events as u64).to_be_bytes());
+                    metadata[8..16].copy_from_slice(&(text as u64).to_be_bytes());
+                }
+                if serving_model { b'M' } else { b'R' }
+            }
+            Request::Worker(origin) => {
+                metadata = origin;
+                b'W'
+            }
         };
-        peer.write_all(&fingerprint).await?;
+        peer.write_all(&metadata).await?;
         // The single final byte and the socket are transferred atomically.
         // After success the accepting generation never reads or writes again.
         peer.async_io(Interest::WRITABLE, || {
@@ -114,8 +137,8 @@ pub(super) async fn transfer(
 }
 
 async fn receive(mut peer: UnixStream) -> io::Result<(TcpStream, Request)> {
-    let mut fingerprint = [0; 32];
-    peer.read_exact(&mut fingerprint).await?;
+    let mut metadata = [0; 32];
+    peer.read_exact(&mut metadata).await?;
     let invalid = || io::Error::other("invalid owner request");
     let mut kind = [0];
     let fd = peer
@@ -143,11 +166,20 @@ async fn receive(mut peer: UnixStream) -> io::Result<(TcpStream, Request)> {
         })
         .await?;
     let request = match kind[0] {
-        b'P' => Request::Progress,
-        b'R' | b'M' => Request::Result {
-            serving_model: kind[0] == b'M',
+        b'P' => Request::Progress {
+            probe: metadata[0] == 1,
         },
-        b'W' => Request::Worker(fingerprint),
+        b'R' | b'M' => {
+            let field = |b: &[u8]| usize::try_from(u64::from_be_bytes(b.try_into().ok()?)).ok();
+            let after = field(&metadata[..8])
+                .zip(field(&metadata[8..16]))
+                .filter(|pair| *pair != (0, 0));
+            Request::Result {
+                serving_model: kind[0] == b'M',
+                after,
+            }
+        }
+        b'W' => Request::Worker(metadata),
         _ => return Err(invalid()),
     };
     let socket = std::net::TcpStream::from(fd);
@@ -179,12 +211,23 @@ impl Target {
             return rejected(stream).await;
         };
         match request {
-            Request::Progress => {
-                cancellation::handle_progress(&mut stream, ctx, "GET", session, turn, metrics).await
+            Request::Progress { probe } => {
+                cancellation::handle_progress(
+                    &mut stream,
+                    ctx,
+                    "GET",
+                    session,
+                    turn,
+                    probe,
+                    metrics,
+                )
+                .await
             }
-            Request::Result { serving_model } => {
-                let mut receipts = response_usage::ReceiptHeaders::default();
-                receipts.serving_model = serving_model;
+            Request::Result {
+                serving_model,
+                after,
+            } => {
+                let receipts = response_usage::ReceiptHeaders::forwarded(serving_model, after);
                 turns::handle_result(&mut stream, ctx, "GET", session, turn, receipts, metrics)
                     .await
             }

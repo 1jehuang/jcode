@@ -1,14 +1,15 @@
 //! Repair only the lost channel. Neither a dead worker nor a lost event stream
 //! authorizes another turn, a continuation or a tool receipt replay.
 use super::{
-    FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, RESPONSE_USAGE_HEADER,
-    ResponseUsage, SERVING_MODEL_HEADER, SESSION_API_COST_HEADER, SessionApiCost, Submission,
-    TurnOutcome, exec_worker::PendingWorker,
+    FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressOffset, ProgressSender,
+    RESPONSE_USAGE_HEADER, ResponseUsage, SERVING_MODEL_HEADER, SESSION_API_COST_HEADER,
+    SessionApiCost, Submission, TurnOutcome, exec_worker::PendingWorker,
 };
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
 use anyhow::{Context, Result, ensure};
 use jcode_provider_core::recovery::{CANCELLED, HOSTED_UNKNOWN};
+use jcode_serverless::gateway::PROGRESS_FROM_HEADER;
 use jcode_tool_types::UnknownToolOutcome;
 use reqwest::StatusCode;
 use std::time::Duration;
@@ -38,7 +39,11 @@ struct Receipt {
 }
 
 enum Lookup {
-    Pending(LiveTurnProgress, String),
+    Pending {
+        snapshot: LiveTurnProgress,
+        grant: String,
+        partial: bool,
+    },
     Finished(Receipt),
 }
 
@@ -110,8 +115,33 @@ pub(in crate::serverless_client) fn exact_reply(
     Ok(receipt.response)
 }
 
-async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) -> Result<Lookup> {
+// A live snapshot is not an alternate encoding of a terminal reply. Inspect
+// top-level keys without building a second copy of a large legacy event log.
+fn decode_progress(bytes: &[u8], require_seq: bool) -> Result<LiveTurnProgress> {
+    let fields: std::collections::HashMap<String, &serde_json::value::RawValue> =
+        serde_json::from_slice(bytes)?;
+    ensure!(
+        (!require_seq || fields.contains_key("seq"))
+            && ["session_id", "turn_id", "response", "handoff", "error"]
+                .iter()
+                .all(|key| !fields.contains_key(*key)),
+        "expected active turn progress"
+    );
+    // Deserialize the original bytes so duplicate fields and invalid sequence
+    // values fail instead of being silently normalized by a JSON map.
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+async fn read_result(
+    turn: &Submission<'_>,
+    mut request: reqwest::RequestBuilder,
+    offset: ProgressOffset,
+) -> Result<Lookup> {
     let grant = turn.lookup_grant().await?;
+    let cursor = offset.request_header();
+    if let Some(from) = &cursor {
+        request = request.header(PROGRESS_FROM_HEADER, from);
+    }
     let response = request
         .header(GRANT_HEADER, &grant)
         .timeout(REQUEST_TIMEOUT)
@@ -140,6 +170,20 @@ async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) ->
         matches!(status, StatusCode::OK | StatusCode::ACCEPTED),
         "unexpected lookup status {status}"
     );
+    // Only a unique echo of this exact request can describe a suffix. An
+    // older gateway (or draining owner) has no echo and sends a full snapshot.
+    let mut headers = response.headers().get_all(PROGRESS_FROM_HEADER).iter();
+    let partial = if let Some(from) = headers.next() {
+        ensure!(
+            status == StatusCode::ACCEPTED
+                && headers.next().is_none()
+                && cursor.as_deref().is_some_and(|expected| from == expected),
+            "unexpected hosted progress offset"
+        );
+        true
+    } else {
+        false
+    };
     let bytes = response.bytes().await?;
     // Struct deserialization also accepts positional arrays. Require an object
     // and decode the original bytes so duplicate fields cannot be hidden.
@@ -150,7 +194,12 @@ async fn read_result(turn: &Submission<'_>, request: reqwest::RequestBuilder) ->
     if status == StatusCode::OK {
         Ok(Lookup::Finished(serde_json::from_slice(&bytes)?))
     } else {
-        Ok(Lookup::Pending(serde_json::from_slice(&bytes)?, grant))
+        Ok(Lookup::Pending {
+            // Older gateways may reply with an empty, unprojected 202.
+            snapshot: decode_progress(&bytes, partial)?,
+            grant,
+            partial,
+        })
     }
 }
 
@@ -275,6 +324,7 @@ impl Submission<'_> {
         );
         let response = client
             .get(&url)
+            .header(PROGRESS_FROM_HEADER, "probe")
             .header(GRANT_HEADER, &grant)
             .timeout(REQUEST_TIMEOUT)
             .send()
@@ -287,15 +337,7 @@ impl Submission<'_> {
         let bytes = response.bytes().await?;
         // LiveTurnProgress defaults every field, so an empty or unrelated
         // object isn't proof of life. The gateway always serializes seq.
-        let object: serde_json::Value = serde_json::from_slice(&bytes)?;
-        ensure!(
-            object.get("seq").is_some_and(serde_json::Value::is_u64)
-                && ["session_id", "turn_id", "response", "handoff", "error"]
-                    .iter()
-                    .all(|key| object.get(*key).is_none()),
-            "expected active turn progress"
-        );
-        let snapshot = serde_json::from_slice::<LiveTurnProgress>(&bytes)?;
+        let snapshot = decode_progress(&bytes, true)?;
         self.check_cancelled()?;
         Ok((grant, snapshot.observed_work()))
     }
@@ -305,6 +347,7 @@ impl Submission<'_> {
         client: &reqwest::Client,
         progress: Option<&ProgressSender>,
         repair: Option<WorkerRepair<'_>>,
+        offset: ProgressOffset,
     ) -> Result<TurnOutcome> {
         crate::logging::info("Hosted stream lost, checking original turn without resubmitting");
         // Stop must win even while reading headers, a stalled body, or sleeping
@@ -312,7 +355,7 @@ impl Submission<'_> {
         let result = tokio::select! {
             biased;
             _ = self.cancel.stopped() => anyhow::bail!(CANCELLED),
-            result = self.poll_result(client, progress, repair) => result,
+            result = self.poll_result(client, progress, repair, offset) => result,
         };
         self.check_cancelled().context(CANCELLED)?;
         let receipt = result.map_err(lookup_error)?;
@@ -330,6 +373,7 @@ impl Submission<'_> {
         client: &reqwest::Client,
         progress: Option<&ProgressSender>,
         mut repair: Option<WorkerRepair<'_>>,
+        mut offset: ProgressOffset,
     ) -> Result<Receipt> {
         notify(
             progress,
@@ -356,6 +400,7 @@ impl Submission<'_> {
                     .header(SERVING_MODEL_HEADER, "1")
                     .header(SESSION_API_COST_HEADER, "1")
                     .header(RESPONSE_USAGE_HEADER, "1"),
+                offset,
             )
             .await;
             self.check_cancelled()?;
@@ -367,7 +412,11 @@ impl Submission<'_> {
                     );
                     return Ok(receipt);
                 }
-                Ok(Lookup::Pending(snapshot, grant)) => {
+                Ok(Lookup::Pending {
+                    snapshot,
+                    grant,
+                    partial,
+                }) => {
                     if !connected {
                         notify(
                             progress,
@@ -377,13 +426,19 @@ impl Submission<'_> {
                         .await;
                         connected = true;
                     }
-                    if let Some(tx) = progress
-                        && last_seq.is_none_or(|seq| snapshot.seq > seq)
-                    {
+                    if last_seq.is_none_or(|seq| snapshot.seq > seq) {
                         last_seq = Some(snapshot.seq);
-                        tx.send(Progress::Snapshot(snapshot))
-                            .await
-                            .map_err(|_| anyhow::anyhow!("progress receiver closed"))?;
+                        // A projected receipt still carries the whole worker map.
+                        let frame = if partial {
+                            offset.delta(snapshot, true)
+                        } else {
+                            offset.snapshot(snapshot)
+                        };
+                        if let Some(tx) = progress {
+                            tx.send(frame)
+                                .await
+                                .map_err(|_| anyhow::anyhow!("progress receiver closed"))?;
+                        }
                     }
                     // Only a live 202 can need the submitting device. A GET
                     // failure, 404 or finished turn never starts a worker.

@@ -199,6 +199,133 @@ fn isolated_gateway_test(name: &str) -> Result<bool> {
 }
 
 #[tokio::test]
+async fn byok_stop_retires_forks_but_not_a_staged_metered_worker() -> Result<()> {
+    use jcode_serverless::auth_proxy::{AuthProxyServer, GRANT_HEADER, TenantSecretVault};
+    use jcode_serverless::gateway::TURN_ID_HEADER;
+    use std::time::Duration;
+
+    if !isolated_gateway_test("byok_stop_retires_forks_but_not_a_staged_metered_worker")? {
+        return Ok(());
+    }
+    let storage = tempfile::tempdir()?;
+    let bind = "127.0.0.1:0".parse()?;
+    let signer = TenantGrantSigner::new(SecretString::new("test-issuer"));
+    let client_grant = signer.issue(&TenantId::remote(TEST_GRANT)?, "anthropic#2", 60);
+    let proxy = AuthProxyServer::start(
+        bind,
+        "127.0.0.1:1".parse()?,
+        signer.clone(),
+        TenantSecretVault::new(),
+    )
+    .await?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let gateway = ServerlessGateway::start_with_handlers(
+        bind,
+        storage.path().into(),
+        format!("http://{}", proxy.addr()),
+        signer,
+        GatewayHandlers {
+            turn_executor: Some(Arc::new(move |ctx, _, _| {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    let staged = ctx.stage_worker_grant()?;
+                    assert!(tx.send((ctx, staged)).is_ok());
+                    std::future::pending().await
+                })
+            })),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let post = |path: &str| {
+        client
+            .post(format!("http://{}/v1/sessions/root/{path}", gateway.addr()))
+            .header(GRANT_HEADER, client_grant.expose())
+    };
+    let turn = tokio::spawn(
+        post("turn")
+            .header(TURN_ID_HEADER, "first")
+            .json(&serde_json::json!({"prompt":"test", "provider":"anthropic"}))
+            .send(),
+    );
+    let (ctx, staged) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await?
+        .unwrap();
+    // A real proxy denies the primary: request.provider cannot broaden a slot.
+    let real = byok_provider_factory()(&ctx, "anthropic")?;
+    let denied = real.complete(&[], &[], "", None).await.err().unwrap();
+    assert!(denied.to_string().contains("credential unavailable (403"));
+
+    // Each denial has a distinct next request, so even one retry fails this
+    // ordered fixture. The only inference belongs to the detached worker.
+    let (mut provider, server) = byok_mock(vec![
+        ("get /v1/vault/routing ", 403, PRIMARY_SECRET.into()),
+        ("get /v1/vault/credential |slot|anthropic#2", 403, PRIMARY_SECRET.into()),
+        ("post /v1/vault/credential/refresh |rejected|sk-primary-regression-secret|slot|anthropic#2", 403, PRIMARY_SECRET.into()),
+        ("get /v1/vault/routing ", 200, routing_response()),
+        ("get /v1/vault/credential |slot|anthropic#2", 200, credential(ALTERNATE_SECRET)),
+        (ALTERNATE_SECRET, 200, r#"{"content":[{"type":"text","text":"done"}]}"#.into()),
+    ]).await;
+    let jcode_serverless::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+        unreachable!()
+    };
+    provider.grant = grant.clone();
+    provider.set_model("claude-oauth@b:claude-sonnet-4-6")?;
+    let ordinary = provider.fork();
+    for error in [
+        ordinary.complete(&[], &[], "", None).await.err().unwrap(),
+        provider
+            .fetch_secret_slot("anthropic#2", Some(1))
+            .await
+            .err()
+            .unwrap(),
+        provider
+            .fetch_secret_slot_with("anthropic#2", Some(1), Some(true), Some(PRIMARY_SECRET))
+            .await
+            .err()
+            .unwrap(),
+    ] {
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("403") && !text.contains(PRIMARY_SECRET) && !text.contains(TEST_GRANT)
+        );
+    }
+    post("turns/first/cancel")
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(turn.await??.status(), reqwest::StatusCode::CONFLICT);
+    assert!(rx.try_recv().is_err() && ctx.stage_worker_grant().is_err());
+    for stale in [real, ordinary, provider.fork()] {
+        let error = stale.complete(&[], &[], "", None).await.err().unwrap();
+        assert_eq!(error.to_string(), "auth proxy access ended");
+    }
+    for rejected in [None, Some(PRIMARY_SECRET)] {
+        let error = provider
+            .fetch_secret_slot_with("anthropic#2", Some(1), Some(true), rejected)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "auth proxy access ended");
+    }
+    let child = staged
+        .meter(async {
+            let child = provider.fork();
+            drop(child.complete(&[], &[], "", None).await?);
+            Ok(child)
+        })
+        .await?;
+    server.await?;
+    let error = child.complete(&[], &[], "", None).await.err().unwrap();
+    assert_eq!(error.to_string(), "auth proxy access ended");
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_mobile_blank_chat_skips_an_unrenewable_login_only_with_pool_consent() -> Result<()> {
     use jcode_serverless::{
         auth_proxy::GRANT_HEADER,

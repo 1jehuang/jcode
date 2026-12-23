@@ -614,10 +614,12 @@ impl Submission<'_> {
                 .bytes_stream()
                 .map_err(io::Error::other)
                 .into_async_read();
+            let mut offset = ProgressOffset::default();
             let events = read_turn_events(
                 body,
                 progress,
                 &mut observed,
+                &mut offset,
                 self.sync_missing_route(),
                 can_lookup,
             );
@@ -644,7 +646,7 @@ impl Submission<'_> {
             match result {
                 Ok(end) => end,
                 Err(error) if can_lookup && error.is::<std::io::Error>() => {
-                    return self.lookup_result(client, progress, repair).await;
+                    return self.lookup_result(client, progress, repair, offset).await;
                 }
                 Err(error) => return Err(error),
             }

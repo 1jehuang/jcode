@@ -1104,6 +1104,23 @@ fn failed_writes_and_stall_cancel_never_requeue_a_hosted_attempt() {
 }
 
 #[test]
+fn hosted_interleave_daemon_ack_does_not_prove_gateway_injection() {
+    isolated(async {
+        let mut app = fixture();
+        app.track_pending_soft_interrupt_with_images(3, "review [image 1]".into(), image("3"));
+        assert!(app.acknowledge_pending_soft_interrupt(3));
+        app.soft_interrupt_recovery = Some((7, Instant::now()));
+        assert!(app.finish_soft_interrupt_recovery(7, &[], &[soft_interrupt_client_id(3)]));
+        no_resend(&app);
+        app.input.clear();
+        assert!(app.recall_hosted_draft());
+        assert_eq!(app.input, "review [image 1]");
+        assert_eq!(app.pending_images, image("3"));
+        assert!(!app.has_hosted_draft());
+    });
+}
+
+#[test]
 fn hosted_interleave_requires_positive_cancellation_before_requeue() {
     isolated(async {
         let mut app = fixture();

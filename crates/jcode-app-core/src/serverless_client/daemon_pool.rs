@@ -90,9 +90,10 @@ fn pool_path_for_relay(provider: &str, native_protocols: &[&str]) -> Result<Path
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
     };
-    // A v1 relay ignores SetRoute.retry_failed_input and cannot distinguish
-    // pinned quota failures. Let existing clients drain on their own relay.
-    field(b"jcode-interactive-relay-v2");
+    // Previous relays can report an already forwarded interrupt as locally
+    // cancelled. Keep existing windows attached, but never trust that verdict
+    // when a new client decides whether to send a follow-up automatically.
+    field(b"jcode-interactive-relay-v3");
     field(runtime.as_os_str().as_encoded_bytes());
     field(home.as_os_str().as_encoded_bytes());
     field(provider.as_bytes());
