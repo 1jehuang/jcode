@@ -234,3 +234,18 @@ async fn keeps_server_spawning_phase_while_listener_is_not_live() {
         "server startup banner should stay hidden when client did not request it"
     );
 }
+
+#[test]
+fn picker_relaunch_keeps_the_runtime_mode() {
+    let relaunch = |current: &[&str]| {
+        super::keep_runtime_mode(
+            vec!["--resume".to_string(), "session_x".to_string()],
+            current.iter().map(|arg| arg.to_string()),
+        )
+    };
+    assert_eq!(
+        relaunch(&["jcode", "--no-serverless", "--resume"]),
+        ["--resume", "session_x", "--no-serverless"]
+    );
+    assert_eq!(relaunch(&["jcode", "--resume"]), ["--resume", "session_x"]);
+}

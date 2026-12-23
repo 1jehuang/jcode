@@ -459,6 +459,12 @@ fn spawn_background_update_check(args: &Args) {
                         ));
                         return;
                     }
+                    // Windows has no exec: restarting from this thread would run the
+                    // new copy beside the one still using the terminal.
+                    if cfg!(windows) {
+                        logging::info(&format!("Updated to {version}. Applies on next launch."));
+                        return;
+                    }
                     logging::info(&format!("Updated to {}. Restarting...", version));
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     let args: Vec<String> = std::env::args().skip(1).collect();
