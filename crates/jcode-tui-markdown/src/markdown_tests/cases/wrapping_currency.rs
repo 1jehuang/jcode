@@ -1,4 +1,48 @@
 #[test]
+fn grapheme_selection_keeps_split_cells_in_the_first_style() {
+    let bold = Style::default().bold();
+    let italic = Style::default().italic();
+    for (start, rest) in [
+        ("👩", "\u{200d}💻"),
+        ("👩\u{200d}", "💻"),
+        ("🇯", "🇵"),
+        ("e", "\u{301}"),
+        ("👍", "🏽"),
+    ] {
+        let cell = format!("{start}{rest}");
+        for width in [cell.width(), 80] {
+            let line = Line::from(vec![
+                Span::styled(start, bold),
+                Span::raw(""),
+                Span::styled(format!("{rest}xyz"), italic),
+            ]);
+            let rows = wrap_line(line, width);
+            assert_eq!(rows[0].spans[0], Span::styled(cell.clone(), bold));
+            assert_eq!(
+                rows.iter().map(line_to_string).collect::<String>(),
+                format!("{cell}xyz")
+            );
+            assert!(rows.iter().skip(1).all(|row| row.width() <= width));
+            assert!(
+                rows.iter()
+                    .flat_map(|row| &row.spans)
+                    .skip(1)
+                    .all(|s| s.style == italic)
+            );
+        }
+    }
+    let line = Line::from(vec![
+        Span::raw("👩"),
+        Span::styled("\u{200d}", bold),
+        Span::styled("💻ok", italic),
+    ]);
+    assert_eq!(
+        wrap_line(line, 2),
+        [Line::raw("👩‍💻"), Line::from(Span::styled("ok", italic))]
+    );
+}
+
+#[test]
 fn fitting_row_moves_text_and_merges_styles_like_the_tokenizer() {
     let text = String::from("語🙂");
     let ptr = text.as_ptr();

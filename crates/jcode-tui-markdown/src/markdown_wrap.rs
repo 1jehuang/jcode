@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub fn wrap_line(
-    line: Line<'static>,
+    mut line: Line<'static>,
     width: usize,
     repeated_gutter_prefix: impl Fn(&Line<'static>) -> Option<(Vec<Span<'static>>, usize)>,
 ) -> Vec<Line<'static>> {
@@ -12,6 +12,7 @@ pub fn wrap_line(
         return vec![line];
     }
 
+    join_split_cells(&mut line.spans);
     let alignment = line.alignment;
 
     let repeated_prefix = repeated_gutter_prefix(&line).and_then(|(prefix_spans, prefix_width)| {
@@ -203,7 +204,54 @@ pub fn wrap_line(
     result
 }
 
-// Segmentation is needed only when a single word must break across rows.
+// Ratatui segments each span independently, while selection uses the plain
+// row. If a style change cuts a grapheme, keep its continuation in the
+// style of its first character. Only move split cells, never flatten a line.
+fn join_split_cells(spans: &mut [Span<'static>]) {
+    use std::borrow::Cow;
+    use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+
+    let mut nonempty = spans.iter_mut().filter(|s| !s.content.is_empty());
+    let Some(mut left) = nonempty.next() else {
+        return;
+    };
+    for right in nonempty {
+        let mut moved = 0;
+        for (offset, ch) in right.content.char_indices() {
+            let n = left.content.len();
+            if ch.is_ascii() && left.content.as_bytes()[n - 1].is_ascii() {
+                break;
+            }
+            // Previous boundaries are already whole, so the left span
+            // contains all the context needed at this boundary.
+            let tail = &right.content[offset..];
+            let mut cursor = GraphemeCursor::new(n, n + tail.len(), true);
+            if let Err(GraphemeIncomplete::PreContext(_)) = cursor.is_boundary(tail, n) {
+                cursor.provide_context(&left.content, 0);
+            }
+            if cursor.is_boundary(tail, n) != Ok(false) {
+                break;
+            }
+            left.content.to_mut().push(ch);
+            moved += ch.len_utf8();
+        }
+        if moved == right.content.len() {
+            right.content = Cow::Borrowed("");
+            continue;
+        }
+        if moved > 0 {
+            match &mut right.content {
+                Cow::Borrowed(text) => *text = &text[moved..],
+                Cow::Owned(text) => {
+                    text.drain(..moved);
+                }
+            }
+        }
+        left = right;
+    }
+}
+
+// Segment a word only when it must break across rows.
 fn word_cells(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let (ascii, unicode) = if text.is_ascii() {
         (text, "")
@@ -226,9 +274,9 @@ fn word_cells(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
         }))
 }
 
-// Match the renderer's string width (including joined emoji), but keep
-// controls such as tabs zero-width as in the whitespace tokenizer.
-fn wrap_width(text: &str) -> usize {
+/// Width in rendered columns. Like Ratatui’s styled graphemes, count joined
+/// emoji together and omit control characters without deleting them from source.
+pub fn rendered_text_width(text: &str) -> usize {
     if text.bytes().all(|b| (0x20..0x7f).contains(&b)) {
         return text.len();
     }
@@ -243,7 +291,7 @@ fn fits_with_content(spans: &[Span<'_>], width: usize, prefix: usize) -> bool {
     for span in spans {
         let text = span.content.as_ref();
         let before = columns;
-        columns += wrap_width(text);
+        columns += rendered_text_width(text);
         if columns > width {
             return false;
         }
@@ -251,7 +299,7 @@ fn fits_with_content(spans: &[Span<'_>], width: usize, prefix: usize) -> bool {
         if !has_content && columns > prefix {
             let trimmed = text.trim_end();
             has_content = !trimmed.is_empty()
-                && (trimmed.len() == text.len() || before + wrap_width(trimmed) > prefix);
+                && (trimmed.len() == text.len() || before + rendered_text_width(trimmed) > prefix);
         }
     }
     has_content
@@ -322,7 +370,10 @@ fn tokenize_wrap_words<'a>(spans: &'a [Span<'static>]) -> impl Iterator<Item = W
             end,
             width: 0,
         };
-        run.width = run.pieces().map(|(text, _)| wrap_width(text)).sum();
+        run.width = run
+            .pieces()
+            .map(|(text, _)| rendered_text_width(text))
+            .sum();
         Some(run)
     };
     std::iter::from_fn(move || {

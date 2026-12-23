@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn grapheme_selection_tabs_are_source_not_display_cells() {
+    use ui::display_width::display_col_slice_copy;
+    use ui::selection_highlight::highlight_line_selection;
+
+    let text = "alpha\tBCdefg";
+    let row = Line::raw(text);
+    let painted = highlight_line_selection(&row, 6, 9);
+    let highlighted: String = painted
+        .spans
+        .iter()
+        .filter(|s| s.style.bg.is_some())
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(highlighted, "Cde");
+    assert_eq!(display_col_slice_copy(text, 6, 9), "Cde");
+    assert_eq!(display_col_slice_copy(text, 0, 11), text);
+
+    // A tab before the soft break must not move the next row's source offset.
+    for prepared in [
+        wrap_lines(vec![row.clone()], &[], &[], &[], 7),
+        wrap_lines_with_map(vec![row], Vec::new(), &[], &[], &[], &[], 7, &[], &[], &[]),
+    ] {
+        assert_eq!(prepared.wrapped_lines.len(), 2);
+        let map = prepared.wrapped_line_map[1];
+        assert_eq!((map.start_col, map.end_col), (5, 11));
+        assert_eq!(
+            display_col_slice_copy(text, map.start_col + 1, map.start_col + 4),
+            "Cde"
+        );
+    }
+}
+
+#[test]
 fn grapheme_selection_matches_highlight_and_raw_columns_after_wrapping() {
     use ui::display_width::display_col_slice_copy;
     use ui::selection_highlight::highlight_line_selection;

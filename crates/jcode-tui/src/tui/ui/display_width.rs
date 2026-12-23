@@ -1,9 +1,4 @@
-pub(super) fn line_display_width(text: &str) -> usize {
-    if text.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-        return text.len();
-    }
-    unicode_width::UnicodeWidthStr::width(text)
-}
+pub(super) use jcode_tui_markdown::rendered_text_width as line_display_width;
 
 // Use the same units as the rendered cells. A joined emoji occupies one
 // grapheme, not the sum of the widths of its component code points.
@@ -28,7 +23,7 @@ fn column_offset(text: &str, column: usize, include_partial: bool) -> usize {
     }
     let mut width = 0;
     for (i, grapheme) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(text, true) {
-        width += unicode_width::UnicodeWidthStr::width(grapheme);
+        width += line_display_width(grapheme);
         if width > column {
             return if include_partial {
                 i + grapheme.len()
