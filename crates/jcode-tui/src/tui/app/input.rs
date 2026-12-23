@@ -611,6 +611,20 @@ fn clear_pending_osc_st() {
     PENDING_OSC_ST.with(|cell| cell.set(None));
 }
 
+/// Whether `text` is the stray `\` that terminates an OSC color reply whose
+/// body has already been scrubbed (#2767).
+///
+/// Decided on the text being inserted rather than on the whole draft, so a
+/// draft that already holds text does not hide the terminator. Any other
+/// insertion clears the marker: a backslash typed later is ordinary text.
+fn takes_pending_osc_st_terminator(text: &str) -> bool {
+    if text == "\\" && take_pending_osc_st() {
+        return true;
+    }
+    clear_pending_osc_st();
+    false
+}
+
 fn scrub_osc_color_replies(app: &mut App) {
     let Some((cleaned, cursor)) = strip_osc_color_replies(&app.input, app.cursor_pos) else {
         return;
@@ -628,12 +642,9 @@ fn scrub_osc_color_replies(app: &mut App) {
 /// from matching early and leaving its tail behind. An adjacent `]` or `\` (surviving pieces of the OSC
 /// introducer and string terminator) is removed with it.
 pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(String, usize)> {
-    if input == "\\" && take_pending_osc_st() {
-        return Some((String::new(), 0));
-    }
-    clear_pending_osc_st();
     let bytes = input.as_bytes();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut needs_terminator = false;
     let mut search = 0usize;
     while let Some(found) = input[search..].find(";rgb") {
         let semi = search + found;
@@ -686,6 +697,8 @@ pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(Str
         }
         if bytes.get(pos) == Some(&b'\\') {
             pos += 1;
+        } else {
+            needs_terminator = true;
         }
         ranges.push((start, pos));
         search = pos;
@@ -707,7 +720,14 @@ pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(Str
         last = end;
     }
     cleaned.push_str(&input[last..]);
-    note_pending_osc_st();
+    // Only a reply whose `\` has not arrived yet can be completed by the next
+    // insertion; one that already carried its terminator must not arm the
+    // marker, or the user's next typed backslash would be swallowed.
+    if needs_terminator {
+        note_pending_osc_st();
+    } else {
+        clear_pending_osc_st();
+    }
     Some((cleaned, new_cursor))
 }
 
@@ -724,6 +744,13 @@ fn insert_input_text_with_undo(app: &mut App, text: &str, typed: bool) {
     let sanitized = strip_terminal_control_sequences(text);
     let text: &str = &sanitized;
     if text.is_empty() {
+        return;
+    }
+
+    // The trailing `\` of an ST-terminated OSC color reply can arrive as its
+    // own key insertion after the body was scrubbed (#2767). Check the text
+    // being inserted, not the draft, so existing draft text cannot hide it.
+    if takes_pending_osc_st_terminator(text) {
         return;
     }
 

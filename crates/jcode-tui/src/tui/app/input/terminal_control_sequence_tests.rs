@@ -1,4 +1,9 @@
 use super::strip_terminal_control_sequences;
+use super::{
+    OSC_ST_GRACE, PENDING_OSC_ST, clear_pending_osc_st, note_pending_osc_st,
+    takes_pending_osc_st_terminator,
+};
+use std::time::{Duration, Instant};
 
 /// Remnants of terminal reports must never reach the composer (#540).
 #[test]
@@ -106,19 +111,62 @@ fn strips_st_terminator_from_a_later_insertion() {
 
     // Clear state left by other tests sharing this worker thread.
     assert_eq!(strip_osc_color_replies("", 0), None);
+    clear_pending_osc_st();
 
     let body = "11;rgb:3030/3434/4646";
     assert_eq!(
         strip_osc_color_replies(body, body.len()),
         Some((String::new(), 0))
     );
-    assert_eq!(
-        strip_osc_color_replies("\\", 1),
-        Some((String::new(), 0))
-    );
+    // A lone backslash arriving next is the terminator, not text.
+    assert!(takes_pending_osc_st_terminator("\\"));
 
     // A backslash typed long after the reply is ordinary text again.
-    assert_eq!(strip_osc_color_replies("", 0), None);
+    assert!(!takes_pending_osc_st_terminator("\\"));
+}
+
+/// The terminator is judged on the text being inserted, so a draft that
+/// already holds text still drops it (#2767).
+#[test]
+fn strips_st_terminator_with_text_already_in_the_draft() {
+    use super::strip_osc_color_replies;
+
+    let input = "hi11;rgb:3030/3434/4646";
+    assert_eq!(
+        strip_osc_color_replies(input, input.len()),
+        Some(("hi".to_string(), 2))
+    );
+    assert!(takes_pending_osc_st_terminator("\\"));
+}
+
+/// A reply that already carried its `\` in the same insertion must not arm
+/// the marker, or the user's next typed backslash would disappear (#2767).
+#[test]
+fn reply_that_already_has_its_terminator_does_not_arm_the_marker() {
+    use super::strip_osc_color_replies;
+
+    let pasted = "]11;rgb:30/34/46\\";
+    assert_eq!(
+        strip_osc_color_replies(pasted, pasted.len()),
+        Some((String::new(), 0))
+    );
+    assert!(!takes_pending_osc_st_terminator("\\"));
+}
+
+/// A marker older than the grace window, or cleared by another insertion,
+/// must leave a typed backslash alone (#2767).
+#[test]
+fn pending_st_marker_expires_after_the_grace_window() {
+    PENDING_OSC_ST.with(|cell| {
+        cell.set(Some(
+            Instant::now() - OSC_ST_GRACE - Duration::from_millis(1),
+        ))
+    });
+    assert!(!takes_pending_osc_st_terminator("\\"));
+
+    note_pending_osc_st();
+    assert!(!takes_pending_osc_st_terminator("a"));
+    assert!(!takes_pending_osc_st_terminator("\\"));
 }
 
 /// Non-suspicious text must not be reallocated.
