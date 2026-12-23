@@ -596,6 +596,12 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Can this instance serve an explicit `openrouter:` API-key request?
+    /// Custom gateways may support provider pinning without being OpenRouter.
+    fn is_openrouter_api_key_runtime(&self) -> bool {
+        false
+    }
+
     /// For direct OpenAI-compatible endpoints: the (provider label,
     /// api_method, detail) triple used to build the route entry. `None` for
     /// everything else (including the real OpenRouter aggregator).

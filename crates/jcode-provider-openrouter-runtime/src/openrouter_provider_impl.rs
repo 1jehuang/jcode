@@ -27,6 +27,12 @@ impl Provider for OpenRouterProvider {
         OpenRouterProvider::supports_provider_routing_features(self)
     }
 
+    fn is_openrouter_api_key_runtime(&self) -> bool {
+        self.profile_id.is_none()
+            && self.api_base.trim_end_matches('/') == DEFAULT_API_BASE
+            && (self.auth)().is_ok_and(|auth| auth.label() == DEFAULT_API_KEY_NAME)
+    }
+
     fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
         OpenRouterProvider::direct_openai_compatible_route_parts(self)
     }
