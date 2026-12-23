@@ -1368,7 +1368,6 @@ pub(super) async fn handle_client(
                         &mut client_session_id,
                         &client_connection_id,
                         &agent,
-                        &provider,
                         &registry,
                         &sessions,
                         &shutdown_signals,

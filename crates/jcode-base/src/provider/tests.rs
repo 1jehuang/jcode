@@ -949,6 +949,15 @@ fn test_antigravity_runtime() -> Arc<dyn Provider> {
     Arc::new(StubExternalRuntime::antigravity())
 }
 
+fn test_gemini_runtime() -> Arc<dyn Provider> {
+    Arc::new(StubExternalRuntime::new(
+        "gemini",
+        "Gemini",
+        "https",
+        gemini::AVAILABLE_MODELS,
+    ))
+}
+
 fn test_copilot_runtime() -> Arc<dyn Provider> {
     Arc::new(StubExternalRuntime::copilot())
 }
@@ -1198,6 +1207,48 @@ fn new_session_fork_reloads_changed_config_provider_and_model() {
             assert_eq!(preserved.name(), "Claude");
             assert_eq!(preserved.model(), "claude-fable-5");
         });
+    });
+}
+
+#[test]
+fn fork_isolates_gemini_and_antigravity_runtime_models() {
+    let runtime = enter_test_runtime();
+    runtime.block_on(async {
+        let provider = test_multi_provider_with_cursor();
+        let antigravity = test_antigravity_runtime();
+        let gemini = test_gemini_runtime();
+        *provider
+            .antigravity
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&antigravity));
+        *provider
+            .gemini
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&gemini));
+
+        let original_antigravity_model = antigravity.model();
+        let original_gemini_model = gemini.model();
+        let next_antigravity_model = antigravity::AVAILABLE_MODELS
+            .iter()
+            .copied()
+            .find(|model| *model != original_antigravity_model)
+            .expect("antigravity offers more than one model");
+        let next_gemini_model = gemini::AVAILABLE_MODELS
+            .iter()
+            .copied()
+            .find(|model| *model != original_gemini_model)
+            .expect("gemini offers more than one model");
+
+        let forked = provider.fork();
+        forked
+            .set_model(&format!("antigravity:{next_antigravity_model}"))
+            .expect("set forked antigravity model");
+        forked
+            .set_model(&format!("gemini:{next_gemini_model}"))
+            .expect("set forked gemini model");
+
+        assert_eq!(antigravity.model(), original_antigravity_model);
+        assert_eq!(gemini.model(), original_gemini_model);
     });
 }
 

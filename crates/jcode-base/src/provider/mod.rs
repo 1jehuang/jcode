@@ -2848,16 +2848,8 @@ impl Provider for MultiProvider {
         };
         mark("openai", &mut laps);
         let copilot_api = self.copilot_provider().map(|p| p.fork());
-        let antigravity_provider = self
-            .antigravity
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let gemini_provider = self
-            .gemini
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+        let antigravity_provider = self.antigravity_provider().map(|p| p.fork());
+        let gemini_provider = self.gemini_provider().map(|p| p.fork());
         mark("copy", &mut laps);
         let cursor_provider = if self
             .cursor

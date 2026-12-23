@@ -2,6 +2,39 @@ use super::*;
 use anyhow::{Result, anyhow};
 use std::time::Duration;
 
+struct SessionRouteProvider;
+
+#[async_trait]
+impl Provider for SessionRouteProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        Err(anyhow!(
+            "session route provider complete should not be called in clear tests"
+        ))
+    }
+
+    fn name(&self) -> &str {
+        "session-selected"
+    }
+
+    fn model(&self) -> String {
+        "mock".to_string()
+    }
+
+    fn set_model(&self, _model: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(SessionRouteProvider)
+    }
+}
+
 #[tokio::test]
 async fn handle_clear_session_replaces_runtime_handles_and_updates_shutdown_registration()
 -> Result<()> {
@@ -19,10 +52,11 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     let old_session_id = "session_before_clear";
     let session_env = HashMap::from([("CLEAR_SESSION_SECRET".into(), "test-only".into())]);
     crate::session_env::set_session_env(old_session_id, session_env.clone())?;
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
-    let registry = Registry::new(provider.clone()).await;
+    let connection_provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let session_provider: Arc<dyn Provider> = Arc::new(SessionRouteProvider);
+    let registry = Registry::new(connection_provider).await;
     let agent = Arc::new(Mutex::new(build_test_agent_with_id(
-        provider.clone(),
+        session_provider,
         registry.clone(),
         old_session_id,
         Vec::new(),
@@ -130,7 +164,6 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
             &mut client_session_id,
             "conn_clear",
             &agent,
-            &provider,
             &registry,
             &sessions,
             &shutdown_signals,
@@ -181,7 +214,6 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         &mut client_session_id,
         "conn_clear",
         &agent,
-        &provider,
         &registry,
         &sessions,
         &shutdown_signals,
@@ -201,6 +233,15 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
     .await;
 
     assert_ne!(client_session_id, old_session_id);
+    {
+        let guard = agent.lock().await;
+        assert_eq!(
+            guard.provider_handle().name(),
+            "session-selected",
+            "/clear must fork the attached session's active provider, not the connection placeholder"
+        );
+        assert_eq!(guard.provider_model(), "mock");
+    }
     assert!(
         agent.lock().await.claim_server_turn().is_ok(),
         "fresh runtime gate must release after clear bookkeeping"
