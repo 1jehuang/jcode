@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod observe;
+pub(super) mod phone;
 mod submit;
 pub(super) use submit::{admit, message};
 #[cfg(test)]
@@ -168,6 +169,15 @@ pub(super) fn prepare_attempt(
     }
     ids.drain(..ids.len().saturating_sub(MAX_ATTEMPTS));
     Ok((previous, ids))
+}
+
+fn pending_turn(cp: &TurnCheckpoint) -> Option<&str> {
+    cp.pending_turn_id.as_deref().or_else(|| {
+        cp.continuity
+            .as_ref()
+            .filter(|s| s.outcome == Outcome::Executing)
+            .map(|s| s.turn_id.as_str())
+    })
 }
 
 fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {

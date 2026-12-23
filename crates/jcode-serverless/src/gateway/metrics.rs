@@ -336,6 +336,8 @@ fn sample_host_resources(
 }
 
 pub(super) struct GatewayMetrics {
+    #[cfg(target_os = "linux")]
+    pub(super) phone_peers: continuity::phone::Peers,
     pub(super) hardware: super::hardware::Hardware,
     pub(super) idle: super::idle::Policy,
     pub(super) started_at: Instant,
@@ -367,6 +369,8 @@ impl GatewayMetrics {
         let mut session_usage = super::session_usage::UsageRecords::load(&storage_root);
         session_usage.backfill(&storage_root, &stored);
         Self {
+            #[cfg(target_os = "linux")]
+            phone_peers: Default::default(),
             hardware: Default::default(),
             idle: Default::default(),
             started_at: Instant::now(),
