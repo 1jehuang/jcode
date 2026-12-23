@@ -1,5 +1,5 @@
 {
-  "total": 176,
+  "total": 177,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
@@ -67,7 +67,8 @@
     "src/cli/commands/menubar.rs": 1,
     "src/cli/login/device_login.rs": 6,
     "src/cli/ssh.rs": 1,
-    "src/cli/tui_launch.rs": 1
+    "src/cli/tui_launch.rs": 1,
+    "crates/jcode-serverless/src/gateway/worker.rs": 1
   },
   "version": 1
 }
