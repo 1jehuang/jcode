@@ -143,6 +143,56 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_same_line_attribute_and_mod_opens_a_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "#[cfg(test)] mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_brace_on_the_following_line_opens_a_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod tests\n{\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_mod_inside_a_multiline_block_comment_is_not_a_declaration(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": "/*\nmod unchecked;\n*/\nmod real;\n",
+                "src/real.rs": "",
+            },
+            ["src/lib.rs", "src/real.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_mod_inside_a_multiline_string_is_not_a_declaration(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": 'const TEXT: &str = "\nmod fake;\n";\nmod real;\n',
+                "src/real.rs": "",
+            },
+            ["src/lib.rs", "src/real.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_mod_after_a_closed_impl_block_on_the_same_line_opens_a_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "impl F { fn x() {} } mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
 
 if __name__ == "__main__":
     unittest.main()
