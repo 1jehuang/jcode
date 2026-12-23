@@ -49,6 +49,23 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Follow up during an active native reply
+
+An active continuity snapshot is not a writable inbox. A phone must check
+the same tenant, session, provider, prior revision and active turn again,
+then read `GET /v1/sessions/<session>/turns/<turn>/progress` before sending
+text to that turn's `POST .../interleave`. Mark both with
+`X-Jcode-Continuity-View: mobile`. The grant authenticates the tenant, not
+the view header. Reading needs only a hosted account grant. Writing needs
+the original provider and one user message with a fresh client UUID. Don't
+send an account bearer, a replacement turn ID or client history.
+
+The mobile progress response is uncached and includes only a sequence and
+user injection IDs. Only an `interleaved` event for `display_role: user`
+with that client ID proves delivery. A 202 means queued. If the reply ends
+or the connection disappears first, keep the draft for explicit review.
+Never use `/result`, retry a POST, or open another turn to resolve it.
+
 #### Reducing a hosted request
 
 Tool definitions count toward a provider's input allowance even on the first
@@ -815,6 +832,21 @@ worker's identity, device, workdir and capabilities, and refuses to replace
 a connected worker. A missing route (including a pre-upgrade owner) is not
 proof that a tool failed. Never resubmit a turn to recover its connection.
 
+To let Mobile reach an existing turn across a cutover, install the new
+roll helper **before** the first upgraded gateway. On Linux it rebuilds
+`JCODE_SERVERLESS_PHONE_PEERS` from running, verified private generations
+(PID, process start, loopback port, listener descriptor and socket inode).
+Don't copy old pins or configure client addresses. This route requires a
+loopback gateway with recovery off, shared tenant storage and read access
+to the peer's `/proc/<pid>/{stat,fd,fdinfo}`. Unverified peers are omitted.
+
+Only the exact exclusive session lock holder is eligible. Its identity and
+lock are checked again after connecting and before any grant or input is
+sent. This is a single local hop using the existing tenant grant. Old
+owners can finish without upgrades. The front filters their progress
+responses too. A missing pin, lock or executor leaves the draft on the
+phone. This route never attaches a worker or recovers an abandoned turn.
+
 Failed checks before exposure remove the candidate. After exposure, rollback
 first undrains the old port if necessary, verifies health, disables only the
 new switch and verifies the original route. Both processes stay up for their
@@ -827,6 +859,61 @@ until its connections and turns have finished.
 
 Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
 units and simulated processes, HTTP responses, systemd and firewall rules.
+
+### Verify the turn, not just the listener
+
+Before approving a gateway, run this on the build host with the exact binary
+that will be checksummed and staged:
+
+```sh
+python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode
+```
+
+The isolated CLI, reverse worker and gateway must
+return a real file receipt and a search result from the restored conversation,
+with nonzero active history. A final HTTP 200 alone can hide a broken tool.
+The fixture also checks that attaching an already bound worker does not try to
+switch models. It does not exercise real provider credentials or account limits.
+
+After the public checks, count terminal receipts on **one** generation. Run
+the following on the gateway host with a reviewed copy of the script. Set
+`unit` to the actual gateway service, not the switch, and `since` and `until`
+to UTC timestamps. Repeat for the previous unit separately during drain.
+
+```bash
+set -o pipefail
+journalctl --no-pager -q -u "$unit" --since "$since" --until "$until" -o cat |
+  python3 -I scripts/serverless/turn_outcomes.py
+```
+
+The report emits fixed categories and counts only. Empty or malformed windows
+return nonzero. `--ledger` accepts raw `gateway-turn-log` JSON lines instead.
+Those files mix generations and stop appending at the per-session size cap.
+Never add journal and ledger counts together. A turn that is still running
+has no terminal receipt. Compare like traffic and client versions over a full
+cycle of the affected job, not the first few minutes after a switch.
+
+* Keep explicit cancellations, rejected logins, usage limits and unresolved
+  execution separate. A 409 is not a cause. Do not repeat an uncertain tool,
+  script or inference to test whether it ran. Verify original receipts first.
+* `unknown_tool_worker_promotion` means the **device** moved a command into
+  its background manager. The gateway received a handoff, not an exit. Check
+  that original device for the result. Neither a longer gateway reply deadline
+  nor polling a new gateway task can recover a device-only job. For future
+  long commands request `run_in_background: true` at dispatch so the gateway
+  owns the waiter. A device timeout can still prevent a final receipt.
+* `organization_policy` is an explicit Claude OAuth denial. Repeating token
+  renewal is not a fix. Use an authorized login or contact the administrator.
+* A worker disconnect near a proxy cancellation is a correlation. To attribute
+  it, record the executor generation, delivery phase and disconnect reason on
+  the same operation. Do not log headers, prompts, tool inputs or raw errors.
+* Compare upstream rejections per inference round separately from failed
+  turns. Count accepted repairs by reason on the exact turn and route. Two
+  adjacent requests, even for the same model, need not be a retry pair.
+* Roll out matching native clients to test idle shutdown, worker-side command
+  handling and scheduled review suppression. A new gateway does not upgrade a
+  connected client. The first denied review should remain visible. Verify that
+  manual prompts, a changed login or another task can still run immediately.
 
 ### Protect the proxy and check for a lost route
 

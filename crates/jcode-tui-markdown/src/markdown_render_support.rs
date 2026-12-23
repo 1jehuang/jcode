@@ -378,6 +378,66 @@ pub fn render_table_with_width(rows: &[Vec<String>], max_width: usize) -> Vec<Li
     render_table_aligned(rows, Some(max_width), &[])
 }
 
+/// Return the diagram or its pending placeholder. A completed error (including
+/// unsupported diagram types) leaves the original code block for the caller.
+pub(super) fn mermaid_block_lines(
+    code: &str,
+    max_width: Option<usize>,
+    stream_sequence: Option<u64>,
+) -> Option<Vec<Line<'static>>> {
+    let terminal_width = max_width.and_then(|width| u16::try_from(width).ok());
+    let result = if let Some(sequence) = stream_sequence {
+        mermaid::render_mermaid_deferred_with_stream_scope(code, terminal_width, sequence)
+    } else if deferred_mermaid_render_context_enabled() {
+        mermaid::render_mermaid_deferred_with_registration(
+            code,
+            terminal_width,
+            mermaid_should_register_active(),
+        )
+    } else if mermaid_should_register_active() {
+        Some(mermaid::render_mermaid_sized(code, terminal_width))
+    } else {
+        Some(mermaid::render_mermaid_untracked(code, terminal_width))
+    };
+
+    match result {
+        Some(
+            image @ mermaid::RenderResult::Image {
+                hash,
+                width,
+                height,
+                ..
+            },
+        ) => {
+            if stream_sequence.is_some() {
+                mermaid::set_streaming_preview_diagram(hash, width, height, None);
+            }
+            Some(mermaid::result_to_lines(image, max_width))
+        }
+        Some(mermaid::RenderResult::Error(_)) => None,
+        None => Some(vec![mermaid_sidebar_placeholder(
+            MERMAID_PENDING_PLACEHOLDER_TEXT,
+        )]),
+    }
+}
+
+/// Keep the frame recognized by `extract_copy_targets_from_rendered_lines` for
+/// both highlighted code and lazy off-screen placeholders.
+pub(super) fn push_code_frame(
+    lines: &mut Vec<Line<'static>>,
+    lang: Option<&str>,
+    body: Vec<Line<'static>>,
+) {
+    let dim = Style::default().fg(md_dim_color());
+    lines.push(Line::from(Span::styled(format!("┌─ {} ", lang.unwrap_or("")), dim)).left_aligned());
+    for line in body {
+        let mut spans = vec![Span::styled("│ ", dim)];
+        spans.extend(line.spans);
+        lines.push(Line::from(spans).left_aligned());
+    }
+    lines.push(Line::from(Span::styled("└─", dim)).left_aligned());
+}
+
 /// Highlight a code block with syntax highlighting (cached)
 /// This is the primary entry point for code highlighting - uses a cache
 /// to avoid re-highlighting the same code multiple times during streaming.

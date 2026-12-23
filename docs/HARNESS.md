@@ -363,6 +363,22 @@ live completion and history replay. Both fields are required nonblank strings.
 ready.` Never render partial, failed or unmatched calls. Unsupported clients
 can show a normal tool row.
 
-Treat HTML as untrusted even on replay. Isolate it from app data and native
-bridges in a sandbox with no network access, file access or external navigation.
-Display the title as plain text.
+Treat HTML as untrusted even on replay. Display the title as plain text. Run
+the document in an isolated sandbox with no ambient file, credential or native
+access. `inline_html_v1` only promises a renderer. A client can stay fully
+offline. Neither the tool input nor the receipt selects the network policy.
+
+Live previews on supporting mobile clients can load HTTPS resources, use
+fetch and open secure WebSockets automatically, including on history replay.
+The sandbox has an opaque origin and normal CORS restrictions. Passive
+snapshots stay offline. `window.jcode?.web` reports support, not connectivity.
+Keep core content usable offline. Never embed secrets in HTML or send private
+data to external services without the user's instruction.
+
+Tapped HTTP(S) links and `window.open(url)` go to the system, not a new page
+inside the sandbox. `<input type="file">` lets the user choose a file. If
+`window.jcode` is present, directly handle a user click with **one** of
+`openURL(url)`, `copyToClipboard(text)`, `share(text)` or `sendPrompt(text)`.
+Each takes one nonblank string of at most 4,096 UTF-8 bytes and returns a
+promise indicating acceptance. `sendPrompt` creates a separate editable draft,
+never a sent turn. These actions are not agent tools.

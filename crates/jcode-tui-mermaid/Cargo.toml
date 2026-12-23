@@ -5,21 +5,18 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["mmdr-size-api"]
-renderer = ["dep:mermaid-rs-renderer"]
-# Enables the renderer size API path. The pinned mmdr tag (v0.3.1+) ships the
-# size API, and build.rs enables it by default; set JCODE_MMDR_SIZE_API_DISABLE=1
-# to fall back to the legacy SVG-retarget path.
-mmdr-size-api = ["renderer"]
+default = ["renderer"]
+renderer = ["dep:form-mermaid", "dep:jcode-tui-style"]
 
 [dependencies]
 jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 base64 = "0.22"
 crossterm = { version = "0.29", features = ["event-stream"] }
+form-mermaid = { path = "../../vendor/form-mermaid", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+jcode-tui-style = { path = "../jcode-tui-style", optional = true }
 jcode-tui-workspace = { path = "../jcode-tui-workspace" }
-mermaid-rs-renderer = { git = "https://github.com/1jehuang/mermaid-rs-renderer.git", tag = "v0.3.1", optional = true }
 ratatui = "0.30"
 ratatui-image = { version = "10.0.6", default-features = false, features = ["crossterm"] }
 resvg = "0.46"
@@ -29,6 +26,7 @@ usvg = "0.46"
 
 [dev-dependencies]
 jcode-plan = { path = "../jcode-plan" }
+tempfile = "3"
 
 [lints]
 workspace = true

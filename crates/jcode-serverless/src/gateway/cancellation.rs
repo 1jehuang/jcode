@@ -14,6 +14,9 @@ pub(super) struct LiveProgress {
     lost_receipt: std::sync::OnceLock<()>,
     pub(super) changed: Notify,
     inbox_ready: Notify,
+    // Keep IDs until the executor exits, including the gap between inbox
+    // drain and publication of a user injection receipt. Never store text.
+    phone_inputs: StdMutex<std::collections::HashSet<uuid::Uuid>>,
     /// The submitting relay can only resync its own named login. Never put
     /// this authorization in a serializable progress or recovery snapshot.
     pub(super) renewal_account: std::sync::OnceLock<String>,
@@ -509,14 +512,46 @@ impl TurnCancellations {
         token: &str,
         request: InterleaveRequest,
     ) -> bool {
+        self.enqueue(tenant, session, token, request, None)
+    }
+
+    /// If the phone checked an executor, it cannot enqueue on a replacement
+    /// registered with the same ID during handoff or on a stopped executor.
+    pub(super) fn enqueue(
+        &self,
+        tenant: &str,
+        session: &str,
+        token: &str,
+        request: InterleaveRequest,
+        checked: Option<&Arc<LiveProgress>>,
+    ) -> bool {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let key = crate::isolation::turn_key(tenant, session, token);
-        let Some((_, progress)) = state.active.get(&key) else {
+        let Some((cancelled, progress)) = state.active.get(&key) else {
             return false;
         };
         let mut p = progress.snapshot();
         if p.inbox.len() >= MAX_PENDING_INTERLEAVES {
             return false;
+        }
+        if let Some(checked) = checked {
+            if !Arc::ptr_eq(checked, progress) || *cancelled.borrow() {
+                return false;
+            }
+            let Some(id) = request
+                .client_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            else {
+                return false;
+            };
+            let mut ids = progress
+                .phone_inputs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if ids.len() >= 1024 || !ids.insert(id) {
+                return false;
+            }
         }
         p.inbox.push(request);
         drop(p);

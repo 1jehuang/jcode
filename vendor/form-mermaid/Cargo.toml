@@ -1,0 +1,13 @@
+[package]
+name = "form-mermaid"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../docs/FORM_MERMAID_LICENSE.md"
+description = "Bounded, offline evaluation of Form's Mermaid flowchart filter"
+
+[dependencies]
+roxmltree = "0.21.2"
+
+[lints]
+workspace = true
