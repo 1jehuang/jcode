@@ -76,7 +76,7 @@ pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
         return Some(if lower.contains("api keys are not supported") {
             "A platform API key cannot sign in to ChatGPT. Update Jcode and use /login to select ChatGPT or explicitly choose the separately billed OpenAI API key option."
         } else {
-            "The provider rejected this login and Jcode could not refresh it. Sign in again with /login, or choose another account with /model."
+            jcode_provider_core::recovery::HOSTED_LOGIN_REJECTED
         });
     }
     if worker_binding_conflict(lower) {

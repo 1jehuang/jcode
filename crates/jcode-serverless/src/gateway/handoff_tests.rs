@@ -225,6 +225,42 @@ async fn response_json(request: reqwest::RequestBuilder) -> Value {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn reconnect_across_generations_preserves_the_delivery_channel() {
+    for replacing_stream in [false, true] {
+        let owner = Fixture::new(600).await;
+        let next = Fixture::on_volume(600, owner.root.clone()).await;
+        let elsewhere = Fixture::new(600).await;
+        let turn = uuid::Uuid::new_v4().to_string();
+        let stream = owner
+            .post_turn(&turn, None, &native_request())
+            .header(STREAM_TURN_HEADER, "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        owner.drain().await;
+        assert_eq!(elsewhere.lookup(&turn, "progress").await.status(), 404);
+        let other = uuid::Uuid::new_v4().to_string();
+        assert_eq!(next.lookup(&other, "progress").await.status(), 404);
+        assert_eq!(next.lookup(&other, "result").await.status(), 404);
+        assert_eq!(next.lookup(&turn, "progress").await.status(), 200);
+        if replacing_stream {
+            assert_eq!(next.lookup(&turn, "result").await.status(), 202);
+        }
+        owner.finish_round.notify_one();
+        let done = terminal_body(stream).await;
+        assert_eq!(done["handoff"].is_string(), !replacing_stream);
+        if replacing_stream {
+            assert_eq!(done["response"], "finished here");
+            assert_eq!(next.lookup(&turn, "result").await.status(), 200);
+        }
+        assert_eq!(next.lookup(&turn, "progress").await.status(), 404);
+    }
+}
+
 fn native_request() -> Value {
     json!({"prompt":"continue", "provider":"openai", "context":{
         "feedback_enabled":true, "retry_recoverable_rate_limits":true,

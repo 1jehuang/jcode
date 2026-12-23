@@ -114,6 +114,12 @@ struct RewindUndoSnapshot {
     visible_message_count: usize,
 }
 
+/// Runtime-only. Never retain an error, prompt, task output or credential.
+struct ElapsedReviewDenial {
+    scope: [u8; 32],
+    at: tokio::time::Instant,
+}
+
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
     provider: Arc<dyn Provider>,
@@ -121,6 +127,7 @@ pub struct Agent {
     skills: Arc<SkillRegistry>,
     session: Session,
     auto_poke_guard: crate::todo::AutoPokeGuard,
+    elapsed_review_denial: Option<ElapsedReviewDenial>,
     active_skill: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
@@ -237,6 +244,54 @@ pub struct Agent {
 }
 
 impl Agent {
+    fn elapsed_review_scope(&self, task_id: &str) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let tail = self.session.messages.last()?;
+        if self.provider.name() != "serverless"
+            || task_id.is_empty()
+            || tail.id.is_empty()
+            || tail.role != Role::User
+            || tail.display_role != Some(StoredDisplayRole::System)
+        {
+            return None;
+        }
+        // A later turn, a changed transcript (including rewind), a route selection
+        // or renewed credentials must allow another independent review.
+        let mut hash = Sha256::new();
+        for id in [self.session.id.as_str(), task_id, tail.id.as_str()] {
+            hash.update((id.len() as u64).to_le_bytes());
+            hash.update(id);
+        }
+        hash.update(self.server_turn_observer().snapshot().0.to_le_bytes());
+        hash.update(self.provider_model_selection_generation().to_le_bytes());
+        hash.update(crate::auth::auth_status_generation().to_le_bytes());
+        Some(hash.finalize().into())
+    }
+
+    pub(crate) fn record_elapsed_review_denial(&mut self, task_id: &str, initial_auth: u64) {
+        // Auth can change outside the agent lock. Compare *after* computing
+        // the scope so an intervening login cannot inherit an old rejection.
+        if let Some(scope) = self.elapsed_review_scope(task_id)
+            && crate::auth::auth_status_generation() == initial_auth
+        {
+            self.elapsed_review_denial = Some(ElapsedReviewDenial {
+                scope,
+                at: tokio::time::Instant::now(),
+            });
+        }
+    }
+
+    pub(crate) fn elapsed_review_denied(&self, task_id: &str) -> bool {
+        // Another device may have repaired the hosted login without notifying us.
+        const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+        self.elapsed_review_denial.as_ref().is_some_and(|denial| {
+            denial.at.elapsed() < MAX_AGE
+                && self.pending_alerts.is_empty()
+                && !self.has_soft_interrupts()
+                && self.elapsed_review_scope(task_id) == Some(denial.scope)
+        })
+    }
+
     pub(crate) fn server_turn_observer(&self) -> TurnObserver {
         self.turn_ownership.observer()
     }
@@ -327,6 +382,7 @@ impl Agent {
             skills,
             session,
             auto_poke_guard: Default::default(),
+            elapsed_review_denial: None,
             active_skill: None,
             allowed_tools,
             disabled_tools,

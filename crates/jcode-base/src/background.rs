@@ -745,12 +745,15 @@ impl BackgroundTaskManager {
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
-                Ok(output) => (
-                    BackgroundTaskStatus::Completed,
-                    Some(0),
-                    None,
-                    output.output,
-                ),
+                Ok(output) => {
+                    let result = TaskResult::adopted(&tool_name_owned, &output);
+                    (
+                        result.status.unwrap_or(BackgroundTaskStatus::Failed),
+                        result.exit_code,
+                        result.error,
+                        output.output,
+                    )
+                }
                 Err(error) => {
                     // Keep the marker at the front, even through outer contexts.
                     let reason = match error.downcast_ref::<jcode_tool_types::UnknownToolOutcome>()

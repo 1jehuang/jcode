@@ -125,6 +125,8 @@ pub(super) struct Client {
 
 pub(super) struct Request {
     pub(super) id: u64,
+    // From the submitted call, never inferred from untrusted reply text.
+    pub(super) bash: bool,
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
     client: Arc<Client>,
@@ -270,6 +272,7 @@ impl Client {
     }
     pub(super) fn submit(self: &Arc<Self>, frame: Frame) -> Result<Request> {
         let (id, kind) = frame.request().context("not a worker request")?;
+        let bash = matches!(&frame, Frame::Call { name, .. } if name == "bash");
         let mut pending = self.lock();
         anyhow::ensure!(
             self.alive.load(Ordering::Acquire),
@@ -294,6 +297,7 @@ impl Client {
         );
         Ok(Request {
             activity: None,
+            bash,
             id,
             client: Arc::clone(self),
             closed,

@@ -658,7 +658,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         reply(
             &mut health,
             "application/json",
-            r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#,
+            r#"{"capabilities":["turn_context.v1","turns.cancel.v1","turns.stream.v1"]}"#,
         )
         .await;
         let (mut stream, headers) = next_request(&listener).await;
@@ -670,10 +670,26 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         // silently open (no EOF), as happens on a failed route change.
         drop(worker);
         stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
-        let mut lookup = next_lookup(&listener, session, id).await;
+        // Fast offline failures exhaust every passive probe before the SSE
+        // goes idle. Only the later /result 202 can authorize an upgrade.
+        let turn = format!("/v1/sessions/{session}/turns/{id}");
+        tokio::time::pause();
+        for _ in 0..7 {
+            drop(
+                receipt_get(&listener, &format!("{turn}/progress"), "grant")
+                    .await
+                    .unwrap(),
+            );
+        }
+        let mut lookup = receipt_get(&listener, &format!("{turn}/result"), "grant")
+            .await
+            .unwrap();
+        tokio::time::resume();
         let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
         lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-        let _replacement = accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
+        let mut replacement =
+            accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
+        confirm_worker_alive(&mut replacement).await.unwrap();
         let mut last = next_lookup(&listener, session, id).await;
         let result = json!({"session_id":session,"turn_id":id,"response":"hello!","served_model":"claude-snapshot",
             "session_api_cost":{"nanos":"456","partial":true}});
@@ -689,14 +705,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         let mut models = Vec::new();
         while let Some(event) = stream.next().await {
             match event.unwrap() {
-                StreamEvent::TextDelta(delta) => {
-                    text.push_str(&delta);
-                    if text == "hel" {
-                        tokio::time::pause();
-                        tokio::time::advance(Duration::from_secs(61)).await;
-                        tokio::time::resume();
-                    }
-                }
+                StreamEvent::TextDelta(delta) => text.push_str(&delta),
                 StreamEvent::StatusDetail { detail } => details.push(detail),
                 StreamEvent::ResolvedModel { model } => {
                     assert_eq!(
@@ -749,6 +758,7 @@ enum WorkerEof {
     Rebound,
     Stop,
     End,
+    LateFailure,
 }
 
 #[tokio::test]
@@ -772,6 +782,11 @@ async fn worker_repair_refuses_inactive_unrelated_or_rebound_turns() -> Result<(
 async fn worker_repair_stop_and_end_interrupt_a_stalled_upgrade() -> Result<()> {
     worker_eof(WorkerEof::Stop).await?;
     worker_eof(WorkerEof::End).await
+}
+
+#[tokio::test]
+async fn worker_repair_probe_work_fences_replay_before_sse_catches_up() -> Result<()> {
+    worker_eof(WorkerEof::LateFailure).await
 }
 
 async fn worker_eof(case: WorkerEof) -> Result<()> {
@@ -810,9 +825,10 @@ async fn worker_eof(case: WorkerEof) -> Result<()> {
         let id = header(&headers, TURN_ID_HEADER);
         let mut body = vec![0; header(&headers, "content-length").parse()?];
         stream.read_exact(&mut body).await?;
-        stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await?;
+        // No SSE evidence of work: only the later authenticated probe sees it.
+        stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"seq\":1}\n\n").await?;
         assert!(
-            matches!(events.recv().await, Some(Progress::Delta { frame, .. }) if frame.text == "hel")
+            matches!(events.recv().await, Some(Progress::Delta { frame, .. }) if frame.seq == 1 && !frame.observed_work())
         );
         if case == WorkerEof::Recover {
             tokio::time::pause();
@@ -830,13 +846,17 @@ async fn worker_eof(case: WorkerEof) -> Result<()> {
         // SSE delivery must continue even while the probe cannot finish.
         stream
             .get_mut()
-            .write_all(b"data: {\"type\":\"progress\",\"text\":\"lo\"}\n\n")
+            .write_all(b"data: {\"type\":\"progress\",\"seq\":2}\n\n")
             .await?;
         assert!(
-            matches!(events.recv().await, Some(Progress::Delta { frame, .. }) if frame.text == "lo")
+            matches!(events.recv().await, Some(Progress::Delta { frame, .. }) if frame.seq == 2 && !frame.observed_work())
         );
-        let end = json!({"type":"end", "status":"200 OK", "body":r#"{"response":"hello"}"#});
-        let active = r#"{"seq":2,"text":"never relay this snapshot"}"#;
+        let end = if case == WorkerEof::LateFailure {
+            json!({"type":"end","status":"409 Conflict","body":"turn execution or persistence failed: selected serverless account is not in the uploaded vault"})
+        } else {
+            json!({"type":"end", "status":"200 OK", "body":r#"{"response":"hello"}"#})
+        };
+        let active = r#"{"seq":3,"text":"never relay this snapshot"}"#;
         let mut replacement = None;
         match case {
             WorkerEof::Recover => {
@@ -872,7 +892,7 @@ async fn worker_eof(case: WorkerEof) -> Result<()> {
                 execution.set_session_id(session);
                 reply(&mut probe, "application/json", active).await;
             }
-            WorkerEof::Stop | WorkerEof::End => {
+            WorkerEof::Stop | WorkerEof::End | WorkerEof::LateFailure => {
                 reply(&mut probe, "application/json", active).await;
                 let (mut upgrade, headers) = next_request(&listener).await;
                 assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/worker ")));
@@ -928,6 +948,12 @@ async fn worker_eof(case: WorkerEof) -> Result<()> {
             result.err().unwrap().to_string(),
             jcode_provider_core::recovery::CANCELLED
         );
+    } else if case == WorkerEof::LateFailure {
+        assert_unknown(
+            result
+                .err()
+                .expect("must not treat a late failure as pre-work"),
+        );
     } else {
         assert_eq!(result?.response, "hello");
     }
@@ -973,7 +999,7 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
         })
         .await?;
         ready?;
-        let (progress, _events) = live_relay::progress_channel();
+        let (progress, mut events) = live_relay::progress_channel();
         let native = NativeTurn {
             local_input: None,
             execution: &execution,
@@ -1035,6 +1061,10 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
             // nor trigger an upgrade just because its token has expired.
             let live = b"HTTP/1.1 202 Accepted\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"seq\":1}";
             socket.get_mut().write_all(live).await.unwrap();
+            while !matches!(events.recv().await.unwrap(), Progress::Snapshot(_)) {}
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(3)).await;
+            tokio::time::resume();
             let mut socket = receipt_get(&listener, &path, &fresh).await.unwrap();
             confirm_worker_alive(&mut worker).await.unwrap();
             drop(worker);
@@ -1046,14 +1076,17 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
             let mut replacement =
                 accept_worker_grant(&listener, session, &env, &fresh, Some(&id)).await;
             confirm_worker_alive(&mut replacement).await.unwrap();
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(3)).await;
+            tokio::time::resume();
             let mut socket = receipt_get(&listener, &path, &fresh).await.unwrap();
             let result = json!({"session_id":session,"turn_id":id,"response":"finished once"});
             reply(&mut socket, "application/json", &result.to_string()).await;
         };
-        let ((), result) = tokio::time::timeout(Duration::from_secs(10), async {
+        let ((), result) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(
                 server,
-                submission.lookup_result(&client, None, submission.worker_repair())
+                submission.lookup_result(&client, Some(&progress), submission.worker_repair())
             )
         })
         .await?;

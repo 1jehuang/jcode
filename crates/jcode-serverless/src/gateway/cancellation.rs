@@ -8,6 +8,7 @@ use tokio::sync::{Notify, watch};
 /// permit across startup and coalesces bursts while either is busy.
 #[derive(Default)]
 pub(super) struct LiveProgress {
+    pub(super) worker: std::sync::OnceLock<Arc<worker::Binding>>,
     data: StdMutex<LiveTurnProgress>,
     delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     lost_receipt: std::sync::OnceLock<()>,
