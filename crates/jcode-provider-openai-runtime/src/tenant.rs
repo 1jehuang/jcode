@@ -3,7 +3,7 @@
 //! No constructor or request path here consults saved accounts, environment
 //! credentials, catalog caches, or refresh tokens. The auth proxy owns refresh.
 use super::*;
-use jcode_base::provider::external::TenantNativeProviderSpec;
+use jcode_base::provider::external::{TenantNativeFallbacks, TenantNativeProviderSpec};
 
 pub struct TenantOpenAIProvider {
     spec: TenantNativeProviderSpec,
@@ -11,8 +11,9 @@ pub struct TenantOpenAIProvider {
     client: Client,
     cache_key: StdRwLock<Option<String>>,
     reasoning_effort: StdRwLock<Option<String>>,
-    /// Model actually serving this session after a ChatGPT-plan fallback.
-    model_override: Arc<StdRwLock<Option<String>>>,
+    // A standalone transport still owns its own plan override. Only an
+    // explicit turn binding in spec permits reusing a reasoning repair.
+    fallbacks: Arc<StdRwLock<TenantNativeFallbacks>>,
 }
 
 /// Models tried, in order, when a ChatGPT account's plan rejects the requested
@@ -41,6 +42,7 @@ impl Clone for TenantOpenAIProvider {
     fn clone(&self) -> Self {
         Self {
             spec: self.spec.clone(),
+            fallbacks: Arc::clone(&self.fallbacks),
             endpoint: self.endpoint.clone(),
             client: self.client.clone(),
             cache_key: StdRwLock::new(
@@ -55,7 +57,6 @@ impl Clone for TenantOpenAIProvider {
                     .unwrap_or_else(|p| p.into_inner())
                     .clone(),
             ),
-            model_override: Arc::clone(&self.model_override),
         }
     }
 }
@@ -87,21 +88,28 @@ impl TenantOpenAIProvider {
             "tenant endpoint must use HTTP(S)"
         );
         Ok(Self {
+            fallbacks: spec.fallbacks.clone().unwrap_or_default(),
             spec,
             endpoint,
             client: Client::new(),
             cache_key: StdRwLock::new(None),
             reasoning_effort: StdRwLock::new(None),
-            model_override: Arc::new(StdRwLock::new(None)),
         })
     }
 
     fn current_model(&self) -> String {
-        self.model_override
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .unwrap_or_else(|| self.spec.model.clone())
+        if self.spec.oauth
+            && self.spec.allow_model_fallback
+            && let Some(model) = self
+                .fallbacks
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .plan_model
+            && CHATGPT_PLAN_FALLBACK_MODELS.contains(&model)
+        {
+            return model.to_owned();
+        }
+        self.spec.model.clone()
     }
 
     fn efforts_for_model(model: &str) -> Vec<&'static str> {
@@ -177,7 +185,26 @@ impl TenantOpenAIProvider {
             None,
             None,
         );
-        persistent_reasoning::finish_request(request, messages, &api_tools, wire_effort.as_deref())
+        let (mut request, mut fallback) = persistent_reasoning::finish_request(
+            request,
+            messages,
+            &api_tools,
+            wire_effort.as_deref(),
+        );
+        // Rebuild the repair from this round's history, never reuse a wire
+        // payload, extend the deadline or change the user's preferred effort.
+        if model == self.spec.model
+            && self.spec.fallbacks.is_some()
+            && self
+                .fallbacks
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .persistent_at_max
+            && let Some(repair) = fallback.take()
+        {
+            repair.apply(&mut request);
+        }
+        (request, fallback)
     }
 }
 
@@ -219,11 +246,13 @@ impl Provider for TenantOpenAIProvider {
             expires_at: None,
         }));
         let endpoint = self.endpoint.clone();
+        let fallbacks = self.fallbacks.clone();
         let client = self.client.clone();
         let (tx, rx) = mpsc::channel(100);
         tokio::spawn(async move {
             let mut request = request;
             let mut tried = vec![first_model];
+            let mut plan_model = None;
             let result = loop {
                 let result = openai_stream_runtime::stream_response_explicit(
                     client.clone(),
@@ -232,7 +261,11 @@ impl Provider for TenantOpenAIProvider {
                     &request,
                     "tenant native HTTPS".to_string(),
                     tx.clone(),
-                    Some(&endpoint),
+                    Some(openai_stream_runtime::TenantHttp {
+                        endpoint: &endpoint,
+                        fallbacks: &fallbacks,
+                        plan_model,
+                    }),
                     video.as_ref(),
                     persistent_fallback.take(),
                 )
@@ -241,12 +274,6 @@ impl Provider for TenantOpenAIProvider {
                     break result;
                 };
                 if !matches!(result, Err(OpenAIStreamFailure::TenantPlanRejected(_))) {
-                    if result.is_ok() && tried.len() > 1 && !tx.is_closed() {
-                        *provider
-                            .model_override
-                            .write()
-                            .unwrap_or_else(|p| p.into_inner()) = tried.pop();
-                    }
                     break result;
                 }
                 let Some(next) = CHATGPT_PLAN_FALLBACK_MODELS
@@ -267,6 +294,7 @@ impl Provider for TenantOpenAIProvider {
                     return;
                 }
                 tried.push((*next).to_owned());
+                plan_model = Some(*next);
                 request = provider.request_for(next, messages, tools, system).0;
             };
             if let Err(error) = result {
@@ -315,7 +343,11 @@ impl Provider for TenantOpenAIProvider {
             None
         } else {
             anyhow::ensure!(
-                self.available_efforts().contains(&effort.as_str()),
+                // A remembered plan model must accept the original setting
+                // just as the first round did. effort_for_model translates it.
+                self.available_efforts().contains(&effort.as_str())
+                    || (self.spec.fallbacks.is_some()
+                        && Self::efforts_for_model(&self.spec.model).contains(&effort.as_str())),
                 "unsupported tenant OpenAI reasoning effort"
             );
             Some(effort)
@@ -333,7 +365,10 @@ impl Provider for TenantOpenAIProvider {
         true
     }
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        let mut fork = self.clone();
+        fork.spec.fallbacks = None;
+        fork.fallbacks = Default::default();
+        Arc::new(fork)
     }
 }
 
@@ -350,6 +385,7 @@ mod endpoint_tests {
             let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
                 model: "gpt-future-arbitrary-model".into(),
                 allow_model_fallback: false,
+                fallbacks: Default::default(),
                 access_token: "tenant-secret".into(),
                 oauth,
                 account_id: None,
@@ -374,6 +410,7 @@ mod endpoint_tests {
         let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
             model: "gpt-future-reasoning-model".into(),
             allow_model_fallback: false,
+            fallbacks: Default::default(),
             access_token: "tenant-secret".into(),
             oauth: false,
             account_id: None,
