@@ -1,4 +1,91 @@
 #[test]
+fn fitting_row_moves_text_and_merges_styles_like_the_tokenizer() {
+    let text = String::from("語🙂");
+    let ptr = text.as_ptr();
+    let line = Line::from(vec![
+        Span::styled(text, Style::default().bold()),
+        Span::raw(" word"),
+        Span::styled("", Style::default().italic()),
+        Span::raw(" two "),
+    ])
+    .alignment(Alignment::Right)
+    .style(Style::default().dim());
+    let rows = wrap_line(line, 14);
+    assert_eq!(
+        rows,
+        vec![
+            Line::from(vec![
+                Span::styled("語🙂", Style::default().bold()),
+                Span::raw(" word two "),
+            ])
+            .alignment(Alignment::Right)
+        ]
+    );
+    assert_eq!(rows[0].spans[0].content.as_ptr(), ptr);
+}
+
+#[test]
+fn fitting_row_does_not_retain_a_truncated_previews_capacity() {
+    let mut text = String::with_capacity(1024 * 1024);
+    text.push_str("small");
+    let mut spans = Vec::with_capacity(1024);
+    spans.push(Span::raw(text));
+    let lines = wrap_line(Line::from(spans), 80);
+    assert_eq!(line_to_string(&lines[0]), "small");
+    assert!(lines[0].spans.capacity() < 1024);
+    if let std::borrow::Cow::Owned(text) = &lines[0].spans[0].content {
+        assert!(text.capacity() < 1024);
+    }
+}
+
+#[test]
+fn fitting_rows_still_distinguish_word_content_from_spacing() {
+    assert_eq!(wrap_line(Line::from("    "), 40), vec![Line::from("")]);
+    assert_eq!(wrap_line(Line::from("│   "), 40), vec![Line::from("")]);
+    let gutter = Line::from("│ ");
+    assert_eq!(wrap_line(gutter.clone(), 40), vec![gutter]);
+    let combined = Line::from("👩‍💻");
+    assert_eq!(combined.width(), 2);
+    // The greedy tokenizer charges each scalar separately even if the
+    // terminal can display the whole sequence in two cells.
+    assert_eq!(wrap_line(combined, 2).len(), 2);
+}
+
+#[test]
+fn wrap_preserves_styled_whitespace_across_unicode_span_boundaries() {
+    let bold = Style::default().bold();
+    let italic = Style::default().italic();
+    let line = Line::from(vec![
+        Span::raw("  東"),
+        Span::styled("", italic),
+        Span::styled("京 ", bold),
+        Span::raw("\t"),
+        Span::styled(" fox", italic),
+    ]);
+    assert_eq!(
+        wrap_line(line, 8),
+        vec![
+            Line::from(vec![
+                Span::raw("  東"),
+                Span::styled("京 ", bold),
+                Span::raw("\t"),
+                Span::styled(" ", italic),
+            ]),
+            Line::from(Span::styled("fox", italic)),
+        ]
+    );
+}
+
+#[test]
+fn narrow_first_row_does_not_reserve_for_the_entire_paragraph() {
+    let line = Line::from(vec![Span::raw("word "); 1000]);
+    let rows = wrap_line(line, 25);
+    assert_eq!(rows.len(), 200);
+    assert!(rows[0].spans.capacity() <= 25);
+    assert!(rows.iter().all(|row| row.to_string() == "word ".repeat(5)));
+}
+
+#[test]
 fn test_center_aligned_wrap_balances_lines() {
     let line = Line::from("aa aa aa aa aa aa aa aa aa").alignment(Alignment::Center);
     let wrapped = wrap_line(line, 20);
@@ -72,6 +159,33 @@ fn test_bold_with_dollar_signs() {
     );
     assert!(rendered.contains("$35 minimum"));
     assert!(rendered.contains("$5.99"));
+}
+
+#[test]
+fn unchanged_markdown_borrows_the_original_utf8() {
+    let text = "plain 🦀, **bold** and `fn main()`\n".repeat(4096);
+    for s in [text.as_str(), "$$5$$ and `$1` and \\$30", "\n⠋ Loading\n"] {
+        assert!(matches!(
+            escape_currency_dollars(s),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            preserve_line_oriented_softbreaks(s),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+}
+
+#[test]
+fn currency_escapes_only_unpaired_unescaped_amounts_outside_code() {
+    assert_eq!(
+        escape_currency_dollars(r"界$1 👩‍💻$$2 $$$3 \$4 \\$5 ``a `$6`` $7"),
+        r"界\$1 👩‍💻$$2 $$\$3 \$4 \\\$5 ``a `$6`` \$7"
+    );
+    assert_eq!(
+        preserve_line_oriented_softbreaks("日本語\ntool: a\n✓ b\n🦀\n~~~\ntool: c\n✓ d\n~~~\n"),
+        "日本語\n\ntool: a  \n✓ b\n\n🦀\n~~~\ntool: c\n✓ d\n~~~\n"
+    );
 }
 
 #[test]

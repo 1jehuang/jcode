@@ -49,14 +49,47 @@ pub fn wrap_line(
         .map(|(_, prefix_width)| *prefix_width)
         .unwrap_or(0);
 
-    // Tokenize the entire line into whitespace-delimited words (with their
+    // Use the same per-character widths as the greedy tokenizer, not
+    // Line::width (which may measure an entire emoji sequence as one glyph).
+    if fits_with_content(&line.spans, width, initial_prefix_width) {
+        // As in push_merged_span, skip empty spans and coalesce equal styles,
+        // but move the original text instead of copying it through word tokens.
+        let mut spans = line.spans;
+        spans.retain_mut(|span| {
+            // A truncated preview can own a much larger backing allocation.
+            if let std::borrow::Cow::Owned(text) = &mut span.content
+                && text.capacity() / 2 > text.len().max(64)
+            {
+                text.shrink_to_fit();
+            }
+            !span.content.is_empty()
+        });
+        spans.dedup_by(|next, prev| {
+            if prev.style != next.style {
+                return false;
+            }
+            prev.content.to_mut().push_str(&next.content);
+            true
+        });
+        if spans.capacity() / 2 > spans.len() {
+            spans.shrink_to_fit();
+        }
+        return vec![Line {
+            alignment,
+            spans,
+            ..Line::default()
+        }];
+    }
+
+    // Tokenize the line into whitespace-delimited words (with their
     // trailing spaces) so that words are kept intact even when they span
     // multiple styled spans. Breaking only happens at whitespace, and words
     // wider than the available width are split character-by-character.
     let tokens = tokenize_wrap_words(&line.spans);
 
     let mut result: Vec<Line<'static>> = Vec::new();
-    let mut current_spans: Vec<Span<'static>> = Vec::with_capacity(line.spans.len());
+    // Only the first row uses this capacity, not the entire paragraph.
+    let mut current_spans = Vec::with_capacity(line.spans.len().min(width));
     let mut current_width = 0usize;
     let mut current_has_content = false;
     let mut pending_repeated_prefix = false;
@@ -77,7 +110,7 @@ pub fn wrap_line(
     };
 
     for token in tokens {
-        let token_width = token.word_width + token.space_width;
+        let token_width = token.word.width + token.spaces.width;
 
         // If the whole token (word + trailing spaces) does not fit on the
         // current line and the line already has content, wrap first so the
@@ -92,7 +125,7 @@ pub fn wrap_line(
             );
         }
 
-        if token.word_width > width {
+        if token.word.width > width {
             // Word is too wide to ever fit on one line: split by characters.
             let mut part = String::new();
             let mut part_width = 0usize;
@@ -117,7 +150,11 @@ pub fn wrap_line(
                 }
             };
 
-            for (c, style) in token.word_chars() {
+            for (c, style) in token
+                .word
+                .pieces()
+                .flat_map(|(text, style)| text.chars().map(move |c| (c, style)))
+            {
                 seed_repeated_prefix(
                     &mut current_spans,
                     &mut current_width,
@@ -175,37 +212,21 @@ pub fn wrap_line(
                 &mut part_width,
                 &mut part_style,
             );
-
-            // Append trailing spaces (these may be trimmed at line end later).
-            append_token_spaces(
-                &token,
-                &mut current_spans,
-                &mut current_width,
-                &mut current_has_content,
-                initial_prefix_width,
-            );
         } else {
             seed_repeated_prefix(
                 &mut current_spans,
                 &mut current_width,
                 &mut pending_repeated_prefix,
             );
-            for piece in &token.word {
-                push_merged_span(&mut current_spans, &piece.text, piece.style);
-            }
-            let width_before = current_width;
-            current_width += token.word_width;
-            if width_before + token.word_width > initial_prefix_width {
+            token.word.append_to(&mut current_spans);
+            current_width += token.word.width;
+            if current_width > initial_prefix_width {
                 current_has_content = true;
             }
-            append_token_spaces(
-                &token,
-                &mut current_spans,
-                &mut current_width,
-                &mut current_has_content,
-                initial_prefix_width,
-            );
         }
+        // Trailing spaces contribute width but don't create a content row.
+        token.spaces.append_to(&mut current_spans);
+        current_width += token.spaces.width;
     }
 
     if !current_spans.is_empty() && current_has_content {
@@ -227,109 +248,95 @@ pub fn wrap_line(
     result
 }
 
-#[derive(Clone)]
-struct StyledPiece {
-    text: String,
-    style: Style,
-}
-
-#[derive(Clone)]
-struct WrapToken {
-    word: Vec<StyledPiece>,
-    spaces: Vec<StyledPiece>,
-    word_width: usize,
-    space_width: usize,
-}
-
-impl WrapToken {
-    /// Iterate over the word's characters paired with their style, preserving
-    /// per-piece styling so split words keep their original colors.
-    fn word_chars(&self) -> impl Iterator<Item = (char, Style)> + '_ {
-        self.word
-            .iter()
-            .flat_map(|piece| piece.text.chars().map(move |c| (c, piece.style)))
-    }
-}
-
-/// Tokenize line spans into whitespace-delimited words with their trailing
-/// whitespace, preserving per-character styles. Unlike `tokenize_balanced_wrap`
-/// this never bails out: it handles leading whitespace, runs of whitespace, and
-/// tabs by treating any whitespace as a (non-breaking-within) trailing run on
-/// the preceding word. A leading whitespace run becomes a token with an empty
-/// word so indentation is preserved.
-fn tokenize_wrap_words(spans: &[Span<'static>]) -> Vec<WrapToken> {
-    let mut tokens: Vec<WrapToken> = Vec::new();
-    let mut word: Vec<StyledPiece> = Vec::new();
-    let mut spaces: Vec<StyledPiece> = Vec::new();
-    let mut word_width = 0usize;
-    let mut space_width = 0usize;
-    let mut in_spaces = false;
-    let mut have_token = false;
-
-    for span in spans {
-        let style = span.style;
-        for ch in span.content.chars() {
-            let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if ch.is_whitespace() {
-                in_spaces = true;
-                have_token = true;
-                push_piece_char(&mut spaces, ch, style);
-                space_width += ch_width;
-            } else {
-                if in_spaces {
-                    // A new word begins after whitespace: close the previous token.
-                    tokens.push(WrapToken {
-                        word: std::mem::take(&mut word),
-                        spaces: std::mem::take(&mut spaces),
-                        word_width,
-                        space_width,
-                    });
-                    word_width = 0;
-                    space_width = 0;
-                    in_spaces = false;
-                }
-                have_token = true;
-                push_piece_char(&mut word, ch, style);
-                word_width += ch_width;
-            }
+fn fits_with_content(spans: &[Span<'_>], width: usize, prefix: usize) -> bool {
+    let mut columns = 0;
+    let mut has_content = false;
+    for ch in spans.iter().flat_map(|s| s.content.chars()) {
+        columns += ch.width().unwrap_or(0);
+        if columns > width {
+            return false;
+        }
+        // The slow path does not emit trailing whitespace as its own line.
+        if columns > prefix && !ch.is_whitespace() {
+            has_content = true;
         }
     }
-
-    if have_token {
-        tokens.push(WrapToken {
-            word,
-            spaces,
-            word_width,
-            space_width,
-        });
-    }
-
-    tokens
+    has_content
 }
 
-/// Append a token's trailing whitespace to the current line, accounting for
-/// width and content tracking. Whitespace never counts as "content" so it can
-/// be trimmed cleanly at line ends by downstream rendering.
-fn append_token_spaces(
-    token: &WrapToken,
-    current_spans: &mut Vec<Span<'static>>,
-    current_width: &mut usize,
-    current_has_content: &mut bool,
-    initial_prefix_width: usize,
-) {
-    if token.spaces.is_empty() {
-        return;
+// A word or whitespace run may cross several differently styled spans. Keep
+// a view of that span range, with byte bounds only on its two ends, instead
+// of allocating a Vec and copying strings for every word and separator.
+#[derive(Default)]
+struct StyledRun<'a> {
+    spans: &'a [Span<'static>],
+    start: usize,
+    end: usize,
+    width: usize,
+}
+
+impl StyledRun<'_> {
+    fn pieces(&self) -> impl Iterator<Item = (&str, Style)> {
+        self.spans.iter().enumerate().filter_map(|(i, span)| {
+            let start = if i == 0 { self.start } else { 0 };
+            let end = if i + 1 == self.spans.len() {
+                self.end
+            } else {
+                span.content.len()
+            };
+            let text = &span.content[start..end];
+            (!text.is_empty()).then_some((text, span.style))
+        })
     }
-    for piece in &token.spaces {
-        push_merged_span(current_spans, &piece.text, piece.style);
+
+    fn append_to(&self, out: &mut Vec<Span<'static>>) {
+        for (text, style) in self.pieces() {
+            push_merged_span(out, text, style);
+        }
     }
-    let width_before = *current_width;
-    *current_width += token.space_width;
-    // Spaces only mark content when they extend a line that already had a word
-    // beyond the prefix (mirrors the previous chunk-based behaviour).
-    if *current_has_content && width_before + token.space_width > initial_prefix_width {
-        *current_has_content = true;
-    }
+}
+
+struct WrapToken<'a> {
+    word: StyledRun<'a>,
+    spaces: StyledRun<'a>,
+}
+
+/// Greedy wrapping consumes one token at a time. Only balanced wrapping needs
+/// to collect them for its break search. Indentation is an empty first word
+/// followed by the leading whitespace, including tabs and styled spaces.
+fn tokenize_wrap_words<'a>(spans: &'a [Span<'static>]) -> impl Iterator<Item = WrapToken<'a>> {
+    let mut chars = spans
+        .iter()
+        .enumerate()
+        .flat_map(|(index, span)| {
+            span.content
+                .char_indices()
+                .map(move |(byte, ch)| (index, byte, ch))
+        })
+        .peekable();
+    let mut take_run = move |whitespace| {
+        let &(first, start, _) = chars.peek()?;
+        let mut width = 0;
+        let mut end = None;
+        while let Some((index, byte, ch)) =
+            chars.next_if(|(_, _, ch)| ch.is_whitespace() == whitespace)
+        {
+            width += ch.width().unwrap_or(0);
+            end = Some((index, byte + ch.len_utf8()));
+        }
+        let (last, end) = end?;
+        Some(StyledRun {
+            spans: &spans[first..=last],
+            start,
+            end,
+            width,
+        })
+    };
+    std::iter::from_fn(move || {
+        let word = take_run(false).unwrap_or_default();
+        let spaces = take_run(true).unwrap_or_default();
+        (!word.spans.is_empty() || !spaces.spans.is_empty()).then_some(WrapToken { word, spaces })
+    })
 }
 
 fn wrap_line_balanced(line: &Line<'static>, width: usize) -> Option<Vec<Line<'static>>> {
@@ -354,8 +361,8 @@ fn wrap_line_balanced(line: &Line<'static>, width: usize) -> Option<Vec<Line<'st
         return None;
     }
 
-    let tokens = tokenize_balanced_wrap(line)?;
-    if tokens.len() < 3 || tokens.iter().any(|token| token.word_width > width) {
+    let tokens: Vec<_> = tokenize_wrap_words(&line.spans).collect();
+    if tokens.len() < 3 || tokens.iter().any(|token| token.word.width > width) {
         return None;
     }
 
@@ -378,58 +385,6 @@ fn wrap_line_balanced(line: &Line<'static>, width: usize) -> Option<Vec<Line<'st
     Some(result)
 }
 
-fn tokenize_balanced_wrap(line: &Line<'static>) -> Option<Vec<WrapToken>> {
-    let mut tokens = Vec::new();
-    let mut word = Vec::new();
-    let mut spaces = Vec::new();
-    let mut word_width = 0usize;
-    let mut space_width = 0usize;
-    let mut seen_word_char = false;
-    let mut in_spaces = false;
-
-    for span in &line.spans {
-        let style = span.style;
-        for ch in span.content.chars() {
-            let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if ch.is_whitespace() {
-                if !seen_word_char {
-                    return None;
-                }
-                in_spaces = true;
-                push_piece_char(&mut spaces, ch, style);
-                space_width += ch_width;
-            } else {
-                if in_spaces {
-                    tokens.push(WrapToken {
-                        word: std::mem::take(&mut word),
-                        spaces: std::mem::take(&mut spaces),
-                        word_width,
-                        space_width,
-                    });
-                    word_width = 0;
-                    space_width = 0;
-                    in_spaces = false;
-                }
-                seen_word_char = true;
-                push_piece_char(&mut word, ch, style);
-                word_width += ch_width;
-            }
-        }
-    }
-
-    if !seen_word_char || in_spaces {
-        return None;
-    }
-
-    tokens.push(WrapToken {
-        word,
-        spaces,
-        word_width,
-        space_width,
-    });
-    Some(tokens)
-}
-
 /// Append text, extending the previous span when its style matches. Wrapping
 /// splits text into word and space tokens; emitting one span per token made
 /// wrapped prose and diff rows cost ~56 bytes of span struct per word.
@@ -443,20 +398,7 @@ fn push_merged_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
     spans.push(Span::styled(text.to_string(), style));
 }
 
-fn push_piece_char(pieces: &mut Vec<StyledPiece>, ch: char, style: Style) {
-    if let Some(last) = pieces.last_mut()
-        && last.style == style
-    {
-        last.text.push(ch);
-        return;
-    }
-    pieces.push(StyledPiece {
-        text: ch.to_string(),
-        style,
-    });
-}
-
-fn balanced_wrap_breaks(tokens: &[WrapToken], width: usize) -> Option<(Vec<usize>, usize)> {
+fn balanced_wrap_breaks(tokens: &[WrapToken<'_>], width: usize) -> Option<(Vec<usize>, usize)> {
     let n = tokens.len();
     let mut dp = vec![usize::MAX; n + 1];
     let mut breaks = vec![0usize; n];
@@ -468,11 +410,11 @@ fn balanced_wrap_breaks(tokens: &[WrapToken], width: usize) -> Option<(Vec<usize
         let mut line_width = 0usize;
         for end in start..n {
             if end == start {
-                line_width = tokens[end].word_width;
+                line_width = tokens[end].word.width;
             } else {
                 line_width = line_width
-                    .saturating_add(tokens[end - 1].space_width)
-                    .saturating_add(tokens[end].word_width);
+                    .saturating_add(tokens[end - 1].spaces.width)
+                    .saturating_add(tokens[end].word.width);
             }
 
             if line_width > width {
@@ -508,30 +450,26 @@ fn balanced_wrap_breaks(tokens: &[WrapToken], width: usize) -> Option<(Vec<usize
     }
 }
 
-fn line_width_for_break(tokens: &[WrapToken], start: usize, end: usize) -> usize {
+fn line_width_for_break(tokens: &[WrapToken<'_>], start: usize, end: usize) -> usize {
     if end <= start {
         return usize::MAX;
     }
     let mut width = 0usize;
     for idx in start..end {
         if idx > start {
-            width = width.saturating_add(tokens[idx - 1].space_width);
+            width = width.saturating_add(tokens[idx - 1].spaces.width);
         }
-        width = width.saturating_add(tokens[idx].word_width);
+        width = width.saturating_add(tokens[idx].word.width);
     }
     width
 }
 
-fn build_balanced_line_spans(tokens: &[WrapToken]) -> Vec<Span<'static>> {
+fn build_balanced_line_spans(tokens: &[WrapToken<'_>]) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (idx, token) in tokens.iter().enumerate() {
-        for piece in &token.word {
-            push_merged_span(&mut spans, &piece.text, piece.style);
-        }
+        token.word.append_to(&mut spans);
         if idx + 1 < tokens.len() {
-            for piece in &token.spaces {
-                push_merged_span(&mut spans, &piece.text, piece.style);
-            }
+            token.spaces.append_to(&mut spans);
         }
     }
     spans
