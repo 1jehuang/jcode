@@ -372,10 +372,14 @@ opt-level = 3
 # ~570 KiB, and the next subcommand's prologue hits the guard page just past
 # 2 MiB. Test threads inherit that 2 MiB default, so parser tests aborted
 # with "stack overflow" and an earlier workaround raised RUST_MIN_STACK for
-# every thread of every build. Optimizing just this crate in test builds (the
-# same treatment jcode-tui-anim and jcode-fuzzy get above) lets LLVM merge
-# those slots and the whole command tree fits in the default stack, with no
-# effect on release binaries or any other crate.
+# every thread of every build. Optimizing just this crate in both profiles
+# that can run tests (the same treatment jcode-tui-anim and jcode-fuzzy get
+# above) lets LLVM merge those slots and the whole command tree fits in the
+# default stack. The selfdev entry also costs some root-crate iteration
+# speed, the same trade those two make; release builds stay untouched.
+
+[profile.selfdev.package."jcode"]
+opt-level = 1
 
 [profile.test.package."jcode"]
 opt-level = 1
