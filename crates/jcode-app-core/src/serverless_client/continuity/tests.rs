@@ -511,7 +511,12 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
         tokio::try_join!(serve, recovery.confirm_pending(None, Some(stopped())))
     })
     .await??;
-    assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Failed));
+    assert!(
+        recovery
+            .apply(&mut session, check.context("expected failure")?)?
+            .warning
+            == Some(Warning::Failed)
+    );
     drop(recovery);
     assert_eq!(session.messages.len(), 3);
     assert!(admit(&session, "serverless")?.is_some());

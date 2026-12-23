@@ -63,14 +63,14 @@ pub fn select(provider: &str) -> Result<()> {
 // the same account, a quota update, a different --model nor a different cwd
 // changes the identity. Slot order matters for implicit OAuth selection.
 fn pool_path(provider: &str) -> Result<PathBuf> {
-    // Older desktop relays ignore Message.reconcile_turn. Leave their existing
-    // windows alone, but never send a witnessed follow-up to one of them.
+    // The first reconcile-turn relay competes with its own reopen observer.
+    // Let its existing windows drain without routing new clients to it.
     // This identifies the local relay, not the gateway's live capabilities.
     pool_path_for_relay(
         provider,
         &[
             jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
-            "desktop.reconcile-turn.v1",
+            "desktop.reconcile-turn.v2",
         ],
     )
 }
@@ -364,6 +364,7 @@ mod tests {
                     &[continuity],
                     &[continuity, "desktop.stop-check.v1"],
                     &[continuity, "desktop.stop-check.v2"],
+                    &[continuity, "desktop.reconcile-turn.v1"],
                 ] {
                     let old = pool_path_for_relay("auto", protocols)?;
                     assert_eq!(old == fresh, provider == "worker");

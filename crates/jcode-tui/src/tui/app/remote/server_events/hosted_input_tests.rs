@@ -1,7 +1,7 @@
 //! A successful daemon write may outlive the TUI, even when it came from the
 //! queue or was an interleave. No new Message is needed to restore the result.
 use super::*;
-use crate::serverless_client::{UNKNOWN_TOOL_OUTCOME, UNVERIFIED};
+use crate::serverless_client::{HOSTED_BUSY, UNKNOWN_TOOL_OUTCOME, UNVERIFIED};
 use crate::tui::app::{PendingRemoteMessage, remote};
 use crate::tui::backend::soft_interrupt_client_id;
 
@@ -54,6 +54,74 @@ fn unknown_error(id: u64, message: &str) -> ServerEvent {
         message: message.into(),
         retry_after_secs: Some(0),
     }
+}
+
+#[test]
+fn only_exact_hosted_admission_collisions_say_not_sent_and_keep_the_draft() {
+    const OLD_BUSY: &str =
+        "hosted turn outcome unknown: session already has an active turn in another window";
+    isolated(async {
+        for (message, busy, overlapping) in [
+            (OLD_BUSY.to_owned(), true, false),
+            (format!("Stream error: {HOSTED_BUSY}"), true, false),
+            (HOSTED_BUSY.to_owned(), true, true),
+            (format!("{OLD_BUSY}: transport failed"), false, false),
+            (format!("lost response: {HOSTED_BUSY}"), false, false),
+        ] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            handle_server_event(&mut app, history(), &mut remote);
+            app.replace_display_messages(vec![
+                DisplayMessage::error(message.clone()),
+                DisplayMessage::user(message.clone()),
+            ]);
+            assert_eq!(
+                app.display_messages()[0].content.starts_with("Not sent."),
+                busy
+            );
+            assert_eq!(app.display_messages()[1].content, message);
+            assert!(!app.has_hosted_draft());
+            app.current_message_id = Some(7);
+            app.is_processing = true;
+            app.rate_limit_pending_message = Some(pending(true, false));
+            app.pending_images = image("newer");
+            if overlapping {
+                handle_server_event(
+                    &mut app,
+                    ServerEvent::TurnStarted {
+                        identity: crate::protocol::TurnIdentity {
+                            runtime_generation: "another".into(),
+                            turn_id: 9,
+                        },
+                    },
+                    &mut remote,
+                );
+            }
+            let before = app.display_messages().len();
+            handle_server_event(&mut app, unknown_error(7, &message), &mut remote);
+            let notices = &app.display_messages()[before..];
+            let has = |text: &str| notices.iter().any(|row| row.content.contains(text));
+            assert_eq!(has("Not sent."), busy, "{message}");
+            assert_eq!(has("The action may still"), !busy, "{message}");
+            if busy {
+                assert!(has("still running or being checked"));
+                assert!(!has("outcome unknown") && !has("another window"));
+                assert_eq!(notices.len(), 2);
+            }
+            assert!(has("Ctrl+S") && !has("hidden delivery token"));
+            assert_eq!(app.is_processing, overlapping);
+            assert!(app.local_resume.is_none());
+            no_resend(&app);
+            assert_eq!(app.input, "unsubmitted draft");
+            assert_eq!(app.pending_images, image("newer"));
+            app.input.clear();
+            app.pending_images.clear();
+            assert!(app.recall_hosted_draft());
+            assert_eq!(app.input, "earlier [image 1]");
+            assert_eq!(app.pending_images, image("earlier"));
+            assert!(!app.has_hosted_draft());
+        }
+    });
 }
 
 #[test]

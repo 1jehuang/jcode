@@ -18,6 +18,10 @@ mod reopen;
 pub(crate) mod tests;
 pub(crate) use reopen::{Check, Outcome, Recovery, StoppedSubmission, Warning};
 
+/// Sharing the *reader*, not a second file descriptor, serializes the
+/// periodic observer with a fresh witnessed check. Empty once settled.
+pub(crate) type RecoverySlot = tokio::sync::Mutex<Option<Recovery>>;
+
 pub const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
 pub const UNKNOWN_TOOL_OUTCOME: &str = "hosted turn outcome unknown: tool outcome unknown: The hosted turn stopped without a tool result. Check its effects in the original workspace before continuing.";
 const REVISION: &str = "X-Jcode-Continuity-Revision";
