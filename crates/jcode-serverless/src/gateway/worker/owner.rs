@@ -188,6 +188,57 @@ async fn receive(mut peer: UnixStream) -> io::Result<(TcpStream, Request)> {
     Ok((TcpStream::from_std(socket)?, request))
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn queued_read_cannot_claim_or_reject_the_next_leg() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let root = tempfile::tempdir()?;
+    let ctx = TenantContext::remote(
+        crate::TenantId::remote("tenant")?,
+        root.path(),
+        "unused",
+        crate::SecretString::new("test"),
+    )?;
+    let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
+        "unused".into(),
+        root.path().to_owned(),
+    )));
+    let registry = metrics.lock().unwrap().cancellations.clone();
+    let turn = uuid::Uuid::new_v4().to_string();
+    let prior = registry.register("tenant", "session", &turn)?;
+    let target = Target {
+        ctx,
+        session: "session".into(),
+        turn: turn.clone(),
+        active: Arc::downgrade(&prior.progress),
+        metrics,
+    };
+    // Dispatch can be scheduled after the lease has already moved on.
+    drop(prior);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    for replacement in [false, true] {
+        let next = replacement.then(|| registry.register("tenant", "session", &turn).unwrap());
+        for request in [
+            Request::Result {
+                serving_model: true,
+                after: Some((0, 3)),
+            },
+            Request::Progress { probe: true },
+        ] {
+            let mut client = TcpStream::connect(listener.local_addr()?).await?;
+            let (stream, _) = listener.accept().await?;
+            target.dispatch(stream, request).await?;
+            let mut response = String::new();
+            client.read_to_string(&mut response).await?;
+            assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+        }
+        if let Some(next) = next {
+            assert!(!next.progress.snapshot().delivery_lost);
+        }
+    }
+    Ok(())
+}
+
 struct Target {
     ctx: TenantContext,
     session: String,
@@ -208,28 +259,30 @@ impl Target {
         let Some(current) =
             live(metrics, ctx, session, turn).filter(|p| Weak::ptr_eq(&Arc::downgrade(p), active))
         else {
-            return rejected(stream).await;
+            // A read may have queued just as the owner committed. Only the
+            // front has the full terminal opt-ins. Let it retry the GET, not
+            // the turn, rather than returning a permanent worker rejection.
+            return match request {
+                Request::Progress { .. } | Request::Result { .. } => {
+                    respond(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        "text/plain",
+                        b"turn owner changed",
+                    )
+                    .await
+                }
+                Request::Worker(_) => rejected(stream).await,
+            };
         };
         match request {
-            Request::Progress { probe } => {
-                cancellation::handle_progress(
-                    &mut stream,
-                    ctx,
-                    "GET",
-                    session,
-                    turn,
-                    probe,
-                    metrics,
-                )
-                .await
-            }
+            Request::Progress { probe } => current.respond_progress(&mut stream, probe).await,
             Request::Result {
                 serving_model,
                 after,
             } => {
                 let receipts = response_usage::ReceiptHeaders::forwarded(serving_model, after);
-                turns::handle_result(&mut stream, ctx, "GET", session, turn, receipts, metrics)
-                    .await
+                turns::respond_pending(&mut stream, &current, &receipts).await
             }
             Request::Worker(origin) => {
                 reconnect(stream, turn, current, origin, metrics.clone()).await
