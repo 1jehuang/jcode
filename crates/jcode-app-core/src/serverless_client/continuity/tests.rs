@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 
 pub(crate) const SID: &str = "session_desktop_reopen";
 const TENANT: &str = "desktop-fixture";
-const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";
+pub(crate) const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";
 pub(crate) const FIRST: &str = "00000000-1111-4222-8333-444444444440";
 pub(crate) const SECOND: &str = "00000000-1111-4222-8333-444444444441";
 const THIRD: &str = "00000000-1111-4222-8333-444444444442";
@@ -61,13 +61,18 @@ impl Fixture {
         Recovery::open(session, "serverless")?.context("expected a witnessed session")
     }
 
-    pub(crate) async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
+    pub(crate) async fn request(&self) -> Result<(BufReader<tokio::net::TcpStream>, String)> {
         let (socket, _) = self.listener.accept().await?;
         let mut reader = BufReader::new(socket);
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
             ensure!(reader.read_line(&mut headers).await? > 0);
         }
+        Ok((reader, headers))
+    }
+
+    pub(crate) async fn respond(&self, suffix: &str, status: &str, bytes: &str) -> Result<()> {
+        let (mut reader, headers) = self.request().await?;
         assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}{suffix} HTTP/1.1\r\n")));
         assert!(
             headers
@@ -664,7 +669,7 @@ async fn ownership_change_or_a_newer_journal_during_get_revokes_the_write() -> R
     Ok(())
 }
 
-fn add_tool_round(session: &mut Session, id: &str) {
+pub(crate) fn add_tool_round(session: &mut Session, id: &str) {
     let call = ToolCall {
         id: id.into(),
         name: "read".into(),

@@ -2,43 +2,18 @@
 use super::*;
 use crate::mobile_sync::{self, MobileSyncState};
 use crate::serverless_client::{
-    continuity::tests::{FIRST, Fixture as Gateway, SECOND, SID, blocked, snapshot},
+    ServerlessGatewayProvider as Hosted,
+    continuity::tests::{
+        FIRST, Fixture as Gateway, GRANT, SECOND, SID, add_tool_round, blocked, snapshot,
+    },
     unknown_turn_code, verified_history_refresh,
 };
 use crate::session::{Session, StoredDisplayRole};
+use jcode_serverless::auth_proxy::GRANT_HEADER;
+use jcode_serverless::gateway::{CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1, TURN_ID_HEADER};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FRESH: &str = "new message from phone";
-
-#[derive(Clone, Default)]
-struct Hosted(Arc<StdMutex<Vec<Message>>>);
-
-#[async_trait]
-impl Provider for Hosted {
-    fn name(&self) -> &str {
-        "serverless"
-    }
-
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
-    }
-
-    async fn complete(
-        &self,
-        messages: &[Message],
-        _: &[ToolDefinition],
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<EventStream> {
-        self.0
-            .lock()
-            .unwrap()
-            .push(messages.last().unwrap().clone());
-        Ok(Box::pin(tokio_stream::iter([
-            Ok(StreamEvent::TextDelta("done".into())),
-            Ok(StreamEvent::MessageEnd { stop_reason: None }),
-        ])))
-    }
-}
 
 async fn setup() -> Result<(Gateway, Fixture<Hosted>)> {
     let gateway = Gateway::new().await?;
@@ -47,17 +22,62 @@ async fn setup() -> Result<(Gateway, Fixture<Hosted>)> {
         ..Default::default()
     })?;
     let mut session = gateway.pending()?;
+    add_tool_round(&mut session, "earlier");
     session.add_message_with_display_role(
         Role::User,
         Message::user("machine notification").content,
         Some(StoredDisplayRole::BackgroundTask),
     );
+    add_tool_round(&mut session, "later");
     session.save()?;
-    let provider = Arc::new(Hosted::default());
-    let registry = Registry::new(provider.clone()).await;
-    let agent = Agent::new_with_session(provider.clone(), registry, session, None);
+    let provider = Arc::new(Hosted::from_env()?);
+    let agent = Agent::new_with_session(provider.clone(), Registry::empty(), session, None);
     let f = fixture_for_agent(provider, Arc::new(Mutex::new(agent))).await;
     Ok((gateway, f))
+}
+
+async fn no_request(gateway: &Gateway) {
+    assert!(
+        timeout(Duration::from_millis(50), gateway.request())
+            .await
+            .is_err()
+    );
+}
+
+// Drive the normal worker, preflight and POST. Only this one fresh turn gets
+// a response. An inference stub cannot produce the required hosted reply ID.
+async fn fresh_turn(gateway: &Gateway) -> Result<String> {
+    let (mut worker, request) = gateway.request().await?;
+    assert!(request.starts_with(&format!("POST /v1/sessions/{SID}/worker ")));
+    worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await?;
+    let (mut health, request) = gateway.request().await?;
+    assert!(request.starts_with("GET /health "));
+    let caps = serde_json::json!({"capabilities":[
+        "turn_context.v1", "turns.cancel.v1", "exact_route.v1", "turn_controls.v1",
+        CAP_NATIVE_CONTINUITY_V1, CAP_TURN_STREAM_V1,
+    ]})
+    .to_string();
+    health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{caps}", caps.len()).as_bytes()).await?;
+    let (mut socket, headers) = gateway.request().await?;
+    assert!(headers.starts_with(&format!("POST /v1/sessions/{SID}/turn ")));
+    let header = |name: &str| {
+        headers
+            .lines()
+            .filter_map(|s| s.split_once(": "))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .unwrap()
+            .1
+    };
+    assert_eq!(header(GRANT_HEADER), GRANT);
+    let id = header(TURN_ID_HEADER);
+    assert_ne!(id, FIRST);
+    let mut body = vec![0; header("content-length").parse()?];
+    socket.read_exact(&mut body).await?;
+    let turn: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(turn["prompt"], FRESH);
+    let reply = r#"{"response":"phone answer"}"#;
+    socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await?;
+    Ok(id.to_owned())
 }
 
 async fn deliver(
@@ -136,7 +156,7 @@ async fn lost_tool_receipt_prompts_local_review_without_exporting_the_challenge(
             .unwrap()
             .is_empty()
     );
-    assert!(f.provider.0.lock().unwrap().is_empty());
+    no_request(&gateway).await;
     Ok(())
 }
 
@@ -148,7 +168,7 @@ async fn late_reply_is_restored_once_and_phone_input_is_held_for_review() -> Res
         .unwrap_err();
     assert!(error.to_string().contains("reply"), "{error}");
     refresh(&mut f.events);
-    assert!(f.provider.0.lock().unwrap().is_empty());
+    no_request(&gateway).await;
     let saved = format!("{:?}", Session::load(SID)?.messages);
     assert_eq!(saved.matches("same reply").count(), 1);
     assert!(!saved.contains(FRESH));
@@ -171,10 +191,11 @@ async fn only_a_confirmed_failure_of_the_pending_turn_allows_fresh_phone_input()
         assert!(error.to_string().contains("Not sent"), "{error}");
         assert!(f.agent.lock().await.claim_server_turn().is_err());
         assert!(unknown_turn_code(SID).is_none());
-        assert!(f.provider.0.lock().unwrap().is_empty());
+        no_request(&gateway).await;
         assert!(!transcript(&f.agent).await.contains(FRESH));
     }
     deliver(&gateway, &f, blocked("failed", Some(FIRST))).await?;
+    let id = timeout(Duration::from_secs(5), fresh_turn(&gateway)).await??;
     let events = until_done(&mut f.events).await;
     assert_eq!(
         events
@@ -184,11 +205,11 @@ async fn only_a_confirmed_failure_of_the_pending_turn_allows_fresh_phone_input()
         1
     );
     assert_eq!(transcript(&f.agent).await.matches(FRESH).count(), 1);
-    let calls = f.provider.0.lock().unwrap();
-    assert_eq!(calls.len(), 1);
+    let saved = Session::load(SID)?;
     assert_eq!(
-        calls[0].content.as_slice(),
-        Message::user(FRESH).content.as_slice()
+        saved.messages.last().unwrap().id,
+        format!("message_hosted_{id}_reply")
     );
+    no_request(&gateway).await;
     Ok(())
 }
