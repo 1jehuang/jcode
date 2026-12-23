@@ -80,7 +80,7 @@ const BASH_WIRE_BUDGET: std::time::Duration = transport::WRITE_LIMIT.saturating_
 /// The clock starts before the outbound write, not when the shell starts.
 /// Allow both writes plus some scheduling/settlement time. Retirement uses
 /// the same maximum so it cannot truncate an accepted command's receipt.
-const TOOL_REPLY_TIMEOUT: std::time::Duration =
+pub(crate) const TOOL_REPLY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS)
         .saturating_add(BASH_WIRE_BUDGET)
         .saturating_add(std::time::Duration::from_secs(15));

@@ -658,7 +658,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         reply(
             &mut health,
             "application/json",
-            r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#,
+            r#"{"capabilities":["turn_context.v1","turns.cancel.v1","turns.stream.v1"]}"#,
         )
         .await;
         let (mut stream, headers) = next_request(&listener).await;
@@ -670,10 +670,26 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         // silently open (no EOF), as happens on a failed route change.
         drop(worker);
         stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
-        let mut lookup = next_lookup(&listener, session, id).await;
+        // Fast offline failures exhaust every passive probe before the SSE
+        // goes idle. Only the later /result 202 can authorize an upgrade.
+        let turn = format!("/v1/sessions/{session}/turns/{id}");
+        tokio::time::pause();
+        for _ in 0..7 {
+            drop(
+                receipt_get(&listener, &format!("{turn}/progress"), "grant")
+                    .await
+                    .unwrap(),
+            );
+        }
+        let mut lookup = receipt_get(&listener, &format!("{turn}/result"), "grant")
+            .await
+            .unwrap();
+        tokio::time::resume();
         let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
         lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-        let _replacement = accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
+        let mut replacement =
+            accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
+        confirm_worker_alive(&mut replacement).await.unwrap();
         let mut last = next_lookup(&listener, session, id).await;
         let result = json!({"session_id":session,"turn_id":id,"response":"hello!","served_model":"claude-snapshot",
             "session_api_cost":{"nanos":"456","partial":true}});
@@ -689,14 +705,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         let mut models = Vec::new();
         while let Some(event) = stream.next().await {
             match event.unwrap() {
-                StreamEvent::TextDelta(delta) => {
-                    text.push_str(&delta);
-                    if text == "hel" {
-                        tokio::time::pause();
-                        tokio::time::advance(Duration::from_secs(61)).await;
-                        tokio::time::resume();
-                    }
-                }
+                StreamEvent::TextDelta(delta) => text.push_str(&delta),
                 StreamEvent::StatusDetail { detail } => details.push(detail),
                 StreamEvent::ResolvedModel { model } => {
                     assert_eq!(
