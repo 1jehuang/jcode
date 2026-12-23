@@ -399,7 +399,12 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         }
     }
 
-    if dispatch_due_remote_retry(app, remote).await {
+    // The timer can independently drain these queues. A future retry on its
+    // own must not cause a receipt read on every frame before its deadline.
+    if dispatch_due_remote_retry(app, remote).await
+        || ((!app.queued_commands.is_empty() || app.has_queued_followups())
+            && server_events::hold_for_hosted_receipt(app, remote))
+    {
         return true;
     }
 
@@ -471,6 +476,13 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         .await
         .is_err()
         {
+            // As in the event-driven drain, a failed hosted write does not
+            // establish that nothing reached the daemon.
+            if app.hosted_input_guard() {
+                app.hold_hosted_input(combined, images);
+                app.cloud_recovery_auto_pending = false;
+                return true;
+            }
             // The send never reached the server (e.g. the socket died under a
             // reload handoff). Dropping the dequeued messages here would lose
             // them permanently (issue #391); put them back so the queue
@@ -515,6 +527,11 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         .await
         .is_err()
         {
+            if app.hosted_input_guard() {
+                app.cloud_recovery_auto_pending = false;
+                app.set_status_notice("Continuation delivery unconfirmed. Not retrying.");
+                return true;
+            }
             crate::logging::error(
                 "Failed to send hidden continuation reminder; restoring it to the queue",
             );
@@ -566,6 +583,9 @@ pub(super) async fn dispatch_due_remote_retry(
             app.recovery_log_fields(reason),
         );
         return false;
+    }
+    if server_events::hold_for_hosted_receipt(app, remote) {
+        return true;
     }
     let Some(pending) = app.rate_limit_pending_message.as_ref() else {
         app.log_recovery_event(
@@ -1896,6 +1916,12 @@ fn queue_message_for_reconnect(app: &mut App) {
     }
 
     let prepared = input::take_prepared_input(app);
+    // The watcher may finish before History arrives. Once a receipt was
+    // known to be unresolved, never promote this offline Enter to a send.
+    if let Some(notice) = app.hosted_input_block() {
+        app.hold_deferred_hosted_input(prepared, notice);
+        return;
+    }
     input::stage_queued_input(app, prepared);
     if crate::tui::is_ssh_remote() {
         crate::tui::request_immediate_ssh_reconnect();
@@ -1918,7 +1944,19 @@ pub(super) fn handle_disconnected_key(
     handle_disconnected_key_internal(app, code, modifiers, None)
 }
 
+// A receipt can resolve between Ctrl+S and a repeated Enter. Review must
+// require a new key press even after the local witness is gone.
+fn ignore_hosted_enter_repeat(app: &App, event: &KeyEvent) -> bool {
+    event.kind == KeyEventKind::Repeat
+        && (event.code == KeyCode::Enter || input::is_alternate_enter(event.code, event.modifiers))
+        && app.hosted_input_guard()
+        && !crate::tui::is_ssh_remote()
+}
+
 pub(super) fn handle_disconnected_key_event(app: &mut App, event: KeyEvent) -> Result<()> {
+    if ignore_hosted_enter_repeat(app, &event) {
+        return Ok(());
+    }
     handle_disconnected_key_internal(
         app,
         event.code,

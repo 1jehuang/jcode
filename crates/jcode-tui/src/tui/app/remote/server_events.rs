@@ -81,6 +81,25 @@ pub(super) fn hosted_viewer(app: &App, remote: &impl RemoteEventState, session: 
         && !app.pending_turn
 }
 
+// An idle History only describes the daemon's stream. A receipt watcher can
+// still own the previous request. Guard both automatic drains before either
+// can echo a local prompt, and never disturb a real, currently running turn.
+pub(super) fn hold_for_hosted_receipt(app: &mut App, remote: &impl RemoteEventState) -> bool {
+    if !app.has_automatic_input()
+        || !remote
+            .connected_session_id()
+            .is_some_and(|id| hosted_viewer(app, remote, id))
+    {
+        return false;
+    }
+    let Some(notice) = app.hosted_input_block() else {
+        return false;
+    };
+    app.push_display_message(DisplayMessage::system(notice));
+    app.hold_hosted_followups();
+    true
+}
+
 pub(super) fn take_hosted_refresh(app: &mut App, remote: &RemoteConnection) -> bool {
     let Some((session, witness)) = app.idle_hibernation.hosted_refresh.take() else {
         return false;
@@ -120,8 +139,7 @@ fn hold_unknown_hosted_send(
     {
         return false;
     }
-    app.expire_local_resume_offer();
-    app.hold_hosted_sends(app.rate_limit_pending_message.is_some());
+    app.hold_hosted_followups();
     true
 }
 
@@ -1837,6 +1855,18 @@ fn handle_server_event_inner(
 
             if session_changed {
                 if !preserve_startup_send {
+                    // A cold resume without a provider hint could not classify
+                    // the saved retry earlier. The initial bind must not drop
+                    // its text and attachments when clearing the deadline.
+                    if hosted
+                        && prev_session_id.is_none()
+                        && app.resume_session_id.as_deref() == Some(session_id.as_str())
+                        && app.rate_limit_pending_message.is_some()
+                        && !crate::tui::is_ssh_remote()
+                        && !app.is_replay
+                    {
+                        app.hold_hosted_sends(true);
+                    }
                     app.rate_limit_pending_message = None;
                 }
                 app.rate_limit_reset = None;
@@ -2223,7 +2253,11 @@ fn handle_server_event_inner(
                     }
                 }
 
-                if history_matches_pending_startup_prompt(app) {
+                // Equal text alone cannot prove a newly staged prompt was
+                // already sent while the previous turn still needs review.
+                if !hold_for_hosted_receipt(app, remote)
+                    && history_matches_pending_startup_prompt(app)
+                {
                     crate::logging::info(
                         "Reload-restored startup prompt already present in server history; skipping client resubmit",
                     );
