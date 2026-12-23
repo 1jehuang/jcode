@@ -33,6 +33,7 @@ mod goal;
 pub mod inflight;
 mod jcode_docs;
 pub(crate) mod load_tools;
+mod lsp;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
 pub(crate) mod inline_html;
@@ -533,6 +534,7 @@ impl Registry {
                 "jcode_docs",
                 jcode_docs::JcodeDocsTool::new,
             );
+            Self::insert_tool_timed(&mut m, &mut timings, "lsp", lsp::LspTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
             Self::insert_tool_timed(
@@ -998,6 +1000,7 @@ impl Registry {
             output.output.push_str(context);
         }
         Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output).await;
+        Self::apply_lsp_edit_feedback(resolved_name, &input, &ctx, &mut output).await;
 
         // Context overflow guard: check if this output would push us over the limit
         // Opt in with the flag, or by repeating a call that was just withheld.
@@ -1491,6 +1494,45 @@ impl Registry {
 #[cfg(test)]
 #[path = "registry_mcp_allow_list_tests.rs"]
 mod mcp_allow_list_tests;
+
+
+impl Registry {
+    /// Append fresh language-server diagnostics for files changed by an edit
+    /// tool so the model sees type errors without running a build. Skips in
+    /// unit tests and when the feature is disabled.
+    async fn apply_lsp_edit_feedback(
+        name: &str,
+        input: &Value,
+        ctx: &ToolContext,
+        output: &mut ToolOutput,
+    ) {
+        if !matches!(name, "write" | "edit" | "apply_patch") {
+            return;
+        }
+        if cfg!(test) {
+            return;
+        }
+        let paths: Vec<std::path::PathBuf> = Self::touched_paths(input, ctx)
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let feedback = crate::lsp::edit_diagnostics_feedback(&paths).await;
+        if feedback.is_empty() {
+            return;
+        }
+        if !output.output.is_empty() && !output.output.ends_with('\n') {
+            output.output.push('\n');
+        }
+        if !output.output.is_empty() {
+            output.output.push('\n');
+        }
+        output.output.push_str(&feedback);
+        output.output.push('\n');
+    }
+}
 
 #[cfg(test)]
 mod tests;
