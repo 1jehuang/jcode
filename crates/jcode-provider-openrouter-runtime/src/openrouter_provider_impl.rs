@@ -3,6 +3,38 @@ use super::openrouter_sse_stream::run_stream_with_retries;
 use super::*;
 use jcode_base::provider::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 
+/// Per-model context windows an instance knows before any network call.
+///
+/// Explicit `context_window` config outranks live `/models` data, while the
+/// profile's built-in defaults apply only after it. Keeping the two apart stops
+/// a default from overriding what the serving endpoint reports (#2115).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ContextLimits {
+    pub(crate) configured: HashMap<String, usize>,
+    pub(crate) defaults: HashMap<String, usize>,
+}
+
+impl From<HashMap<String, usize>> for ContextLimits {
+    fn from(defaults: HashMap<String, usize>) -> Self {
+        Self {
+            configured: HashMap::new(),
+            defaults,
+        }
+    }
+}
+
+/// Limits from a named provider's `models[].context_window` config.
+pub(crate) fn configured_limits(configured: HashMap<String, usize>) -> ContextLimits {
+    ContextLimits {
+        configured,
+        defaults: HashMap::new(),
+    }
+}
+
+#[cfg(test)]
+#[path = "context_window_tests.rs"]
+mod context_window_tests;
+
 fn canonical_input_parts(request: &Value) -> (&[Value], Option<&Value>, Option<&Value>, usize) {
     let items = request
         .get("messages")
@@ -787,6 +819,24 @@ impl Provider for OpenRouterProvider {
             .split_once('@')
             .map(|(b, _)| b)
             .filter(|b| !b.is_empty());
+        let normalized_model_id = model_id.trim().to_ascii_lowercase();
+        // Precedence: explicit per-model context_window config > live /models
+        // metadata (memory, then disk) > built-in family/name tables > default.
+        // Keep configured values separate from static profile defaults: those
+        // defaults must not override evidence from the serving endpoint.
+        if let Some(limit) = self.context_limits.configured.get(&normalized_model_id) {
+            return *limit;
+        }
+        let qualified_model_id = self
+            .profile_id
+            .as_ref()
+            .map(|profile| format!("{profile}:{normalized_model_id}"));
+        if let Some(limit) = qualified_model_id
+            .as_deref()
+            .and_then(jcode_base::provider::models::configured_context_limit_for_model)
+        {
+            return limit;
+        }
         // Try cached model data from OpenRouter API
         let cache = self.models_cache.try_read();
         if let Ok(cache) = cache
@@ -809,16 +859,17 @@ impl Provider for OpenRouterProvider {
         {
             return ctx as usize;
         }
-        let normalized_model_id = model_id.trim().to_ascii_lowercase();
-        if let Some(limit) = self.static_context_limits.get(&normalized_model_id) {
-            return *limit;
-        }
-        // Config loading seeds explicit per-model context windows here. They
-        // must outrank built-in profile family guesses. See #1087.
-        if let Some(limit) =
-            jcode_base::provider::cached_context_limit_for_model(&normalized_model_id)
+        // Config/catalog data published by another runtime must also beat the
+        // profile's built-in family guesses. See #1087 and #2115.
+        if let Some(limit) = qualified_model_id
+            .as_deref()
+            .and_then(jcode_base::provider::cached_context_limit_for_model)
+            .or_else(|| jcode_base::provider::cached_context_limit_for_model(&normalized_model_id))
         {
             return limit;
+        }
+        if let Some(limit) = self.context_limits.defaults.get(&normalized_model_id) {
+            return *limit;
         }
         // Ollama caps the served window server-side (OLLAMA_CONTEXT_LENGTH,
         // default 4096) and silently truncates anything longer, so a model's
@@ -867,7 +918,7 @@ impl Provider for OpenRouterProvider {
             max_tokens: self.max_tokens,
             extra_body: self.extra_body.clone(),
             static_models: self.static_models.clone(),
-            static_context_limits: self.static_context_limits.clone(),
+            context_limits: self.context_limits.clone(),
             static_image_input_support: self.static_image_input_support.clone(),
             send_openrouter_headers: self.send_openrouter_headers,
             // A fork is a new conversation (new session or subagent), so it

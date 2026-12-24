@@ -255,15 +255,17 @@ pub fn format_account_model_availability_detail(
 mod model_catalog_state;
 pub(crate) use model_catalog_state::normalize_model_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
+#[cfg(test)]
+pub(crate) use model_catalog_state::{CONFIG_SEED_TEST_LOCK, seed_context_limits_from_config};
 pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
     cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,
     cached_openai_model_ids_for_scope, cached_openai_reasoning_efforts,
     cached_openai_reasoning_efforts_for_scope, cached_openai_service_tiers_for_scope,
     clear_model_unavailable_for_account, clear_model_unavailable_for_scope,
-    openai_catalog_scope_for_credential, persist_anthropic_model_catalog,
-    persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
-    persist_openai_model_catalog_for_scope, populate_account_models,
+    configured_context_limit_for_model, openai_catalog_scope_for_credential,
+    persist_anthropic_model_catalog, persist_anthropic_model_catalog_for_scope,
+    persist_openai_model_catalog, persist_openai_model_catalog_for_scope, populate_account_models,
     populate_account_models_for_scope, populate_anthropic_models,
     populate_anthropic_models_for_scope, populate_context_limits,
     populate_context_limits_from_config, populate_context_limits_from_config_value,
@@ -272,9 +274,10 @@ pub use model_catalog_state::{
     refresh_openai_model_catalog_in_background_for_scope,
 };
 use model_catalog_state::{
-    anthropic_static_model_ids, configured_openai_api_key_catalog_scope,
-    current_anthropic_catalog_scope, current_openai_account_scope,
-    current_provider_runtime_scope_key, openai_static_model_ids, provider_runtime_scope_key,
+    anthropic_static_model_ids, cached_provider_context_limit,
+    configured_openai_api_key_catalog_scope, current_anthropic_catalog_scope,
+    current_openai_account_scope, current_provider_runtime_scope_key, openai_static_model_ids,
+    provider_runtime_scope_key,
 };
 #[cfg(test)]
 use model_catalog_state::{
@@ -613,11 +616,9 @@ pub fn context_limit_for_model_with_provider(
     model: &str,
     provider_hint: Option<&str>,
 ) -> Option<usize> {
-    context_limit_for_model_with_provider_and_cache(
-        model,
-        provider_hint,
-        cached_context_limit_for_model,
-    )
+    context_limit_for_model_with_provider_and_cache(model, provider_hint, |model| {
+        cached_provider_context_limit(model, provider_hint)
+    })
 }
 
 pub fn resolve_model_capabilities(model: &str, provider_hint: Option<&str>) -> ModelCapabilities {
