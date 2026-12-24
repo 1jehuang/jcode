@@ -18,7 +18,9 @@
 //! of O(log n).
 
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -35,6 +37,7 @@ const MAGIC: &[u8; 4] = b"JSIX";
 /// which is the standard refresh path for this index.
 const VERSION: u32 = 2;
 const INDEX_THREADS: usize = 8;
+const INDEX_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Bloom sizing: bits per distinct token. 8 bits/token with [`BLOOM_HASHES`]
 /// probes gives a ~2-3% per-term false-positive rate, which is negligible for
@@ -99,11 +102,12 @@ struct TokenBloom {
 
 impl TokenBloom {
     /// Build a filter from deduplicated token hashes.
-    fn from_hashes(hashes: &[u32]) -> Self {
-        if hashes.is_empty() {
+    fn from_hashes<'a>(hashes: impl ExactSizeIterator<Item = &'a u32>) -> Self {
+        let count = hashes.len();
+        if count == 0 {
             return Self::default();
         }
-        let min_bits = hashes.len().saturating_mul(BLOOM_BITS_PER_TOKEN).max(64);
+        let min_bits = count.saturating_mul(BLOOM_BITS_PER_TOKEN).max(64);
         let words = (min_bits / 64).next_power_of_two();
         let mut bits = vec![0u64; words];
         let mask = (words as u64 * 64) - 1;
@@ -114,7 +118,7 @@ impl TokenBloom {
             }
         }
         Self {
-            token_count: hashes.len() as u32,
+            token_count: count as u32,
             bits: bits.into(),
         }
     }
@@ -168,23 +172,166 @@ pub fn hash_token(token: &str) -> u32 {
 #[path = "session_search_index_normalization_tests.rs"]
 mod normalization_tests;
 
-/// Tokenize searchable text into sorted unique hashes. Returns `(hashes,
-/// overflowed)`.
-pub fn hash_tokens_for_text(text: &str) -> (Vec<u32>, bool) {
-    let tokens =
-        jcode_session_types::tokenize_prelowercased_session_search_text(&text.to_lowercase());
-    let mut hashes: Vec<u32> = tokens
-        .iter()
-        .filter(|token| token.len() <= MAX_INDEX_TOKEN_LEN)
-        .map(|token| hash_token(token))
-        .collect();
-    hashes.sort_unstable();
-    hashes.dedup();
-    let overflow = hashes.len() > MAX_TOKENS_PER_FILE;
-    if overflow {
-        hashes.truncate(MAX_TOKENS_PER_FILE);
+/// One reusable read window per worker. Only distinct, indexable u32 hashes
+/// survive across windows, never the input strings or a list of occurrences.
+pub(super) struct IndexTokens {
+    buf: Vec<u8>,
+    partial: String,
+    hashes: HashSet<u32>,
+}
+
+impl IndexTokens {
+    fn new() -> Self {
+        Self {
+            buf: vec![0; INDEX_CHUNK_BYTES],
+            partial: String::with_capacity(MAX_INDEX_TOKEN_LEN + 4),
+            hashes: HashSet::new(),
+        }
     }
-    (hashes, overflow)
+
+    /// Each input was separated by a space or newline in the old combined
+    /// text. End each token and its Unicode case context at those same points.
+    pub(super) fn index_file(
+        &mut self,
+        path: &Path,
+        journal: Option<&Path>,
+        metadata: &[&str],
+    ) -> Option<()> {
+        for field in metadata {
+            self.read(field.as_bytes())?;
+        }
+        self.read(File::open(path).ok()?)?;
+        if let Some(path) = journal {
+            match File::open(path) {
+                Ok(file) => self.read(file)?,
+                Err(err) if err.kind() == ErrorKind::NotFound => (),
+                Err(_) => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn read(&mut self, mut input: impl Read) -> Option<()> {
+        let mut filled = 0;
+        let mut open_left = false;
+        self.partial.clear();
+        loop {
+            while filled < self.buf.len() {
+                match input.read(&mut self.buf[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
+                }
+            }
+            let eof = filled < self.buf.len();
+            let valid = match std::str::from_utf8_mut(&mut self.buf[..filled]) {
+                Ok(text) => text,
+                // Leave a split UTF-8 scalar in the window for the next read.
+                Err(err) if !eof && err.error_len().is_none() => {
+                    std::str::from_utf8_mut(&mut self.buf[..err.valid_up_to()]).ok()?
+                }
+                Err(_) => return None,
+            };
+            let (end, open_right) = if eof {
+                (valid.len(), false)
+            } else {
+                window_end(valid)
+            };
+            let text = &mut valid[..end];
+            if text.is_ascii() {
+                text.make_ascii_lowercase();
+                Self::hash_chunk(&mut self.hashes, text, &mut self.partial)?;
+            } else {
+                // Only capital sigma lowercases contextually. On a forced cut
+                // through an exceptionally long run without a context break,
+                // fail open rather than guessing which sigma a query will use.
+                if (open_left
+                    && text
+                        .split_once('Σ')
+                        .is_some_and(|(left, _)| !left.contains(case_anchor)))
+                    || (open_right
+                        && text
+                            .rsplit_once('Σ')
+                            .is_some_and(|(_, right)| !right.contains(case_anchor)))
+                {
+                    return None;
+                }
+                Self::hash_chunk(&mut self.hashes, &text.to_lowercase(), &mut self.partial)?;
+            }
+            if eof {
+                return add_token(&mut self.hashes, &self.partial);
+            }
+            self.buf.copy_within(end..filled, 0);
+            filled -= end;
+            open_left = open_right;
+        }
+    }
+
+    fn hash_chunk(hashes: &mut HashSet<u32>, text: &str, partial: &mut String) -> Option<()> {
+        let mut words = text.split(|c: char| !c.is_alphanumeric());
+        let tail = words.next_back().unwrap_or_default();
+        if let Some(first) = words.next() {
+            append_fragment(partial, first);
+            add_token(hashes, partial)?;
+            partial.clear();
+            for word in words {
+                add_token(hashes, word)?;
+            }
+        }
+        append_fragment(partial, tail);
+        Some(())
+    }
+}
+
+fn append_fragment(partial: &mut String, fragment: &str) {
+    // One extra scalar is enough to flag an overlong token, even for a
+    // multi-megabyte base64 run crossing many windows.
+    if partial.len() <= MAX_INDEX_TOKEN_LEN {
+        let end = fragment.ceil_char_boundary(MAX_INDEX_TOKEN_LEN + 1 - partial.len());
+        partial.push_str(&fragment[..end]);
+    }
+}
+
+fn add_token(hashes: &mut HashSet<u32>, token: &str) -> Option<()> {
+    if token.len() <= MAX_INDEX_TOKEN_LEN
+        && (token.chars().nth(1).is_some()
+            || token.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        && !jcode_session_types::is_session_search_stop_word(token)
+    {
+        hashes.insert(hash_token(token));
+        if hashes.len() > MAX_TOKENS_PER_FILE {
+            return None;
+        }
+    }
+    Some(())
+}
+
+// Whitespace and JSON delimiters end case context. Two adjacent ASCII
+// alphanumerics also make a safe cut: neither can be case-ignorable, so each
+// half has the context it needs. The token itself can span such a cut.
+fn case_anchor(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || c.is_whitespace()
+        || matches!(c, '"' | ',' | '[' | ']' | '{' | '}' | '\\')
+}
+
+fn window_end(text: &str) -> (usize, bool) {
+    let mut right_anchor = false;
+    for (i, c) in text.char_indices().rev() {
+        if i < text.len() / 2 {
+            break;
+        }
+        if case_anchor(c) {
+            if !c.is_ascii_alphanumeric() || right_anchor {
+                return (i + c.len_utf8(), false);
+            }
+            right_anchor = true;
+        } else {
+            right_anchor = false;
+        }
+    }
+    (text.len(), true)
 }
 
 impl TokenHashIndex {
@@ -363,14 +510,13 @@ impl<'a> Cursor<'a> {
 }
 
 /// Load, incrementally update, and persist the index at `index_path` so it
-/// exactly covers `specs` (in order). `read_text` returns the searchable text
-/// for one spec slot (content plus any metadata like the path); it must be
-/// callable from multiple threads. Returning `None` marks the entry overflow
-/// (always-candidate) so unreadable files are never silently dropped.
-pub fn build_or_update(
+/// exactly covers `specs` (in order). `index_slot` streams the searchable text
+/// for one slot. Returning `None` leaves the entry overflow (always-candidate)
+/// so a partially read file can never exclude a search result.
+pub(super) fn build_or_update(
     index_path: &Path,
     specs: &[IndexFileSpec],
-    read_text: &(dyn Fn(usize) -> Option<String> + Sync),
+    index_slot: &(dyn Fn(usize, &mut IndexTokens) -> Option<()> + Sync),
 ) -> Result<Arc<TokenHashIndex>> {
     let cache = INDEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
@@ -386,42 +532,33 @@ pub fn build_or_update(
         previous_by_key.insert(entry.key.as_str(), entry);
     }
 
-    // Decide which slots can reuse existing token sets.
-    let mut reused: Vec<Option<IndexEntry>> = Vec::with_capacity(specs.len());
+    // Fill stale entries in place. A failed worker must not shift the mapping
+    // from slot numbers to files or leave a partial filter behind.
+    let mut entries: Vec<_> = specs
+        .iter()
+        .map(|spec| IndexEntry {
+            key: spec.key.clone(),
+            mtime_ms: spec.mtime_ms,
+            size: spec.size,
+            overflow: true,
+            tokens: TokenBloom::default(),
+        })
+        .collect();
     let mut stale_slots = Vec::new();
-    for (slot, spec) in specs.iter().enumerate() {
-        match previous_by_key.get(spec.key.as_str()) {
-            Some(entry) if entry.mtime_ms == spec.mtime_ms && entry.size == spec.size => {
-                reused.push(Some((*entry).clone()));
+    for (slot, entry) in entries.iter_mut().enumerate() {
+        match previous_by_key.get(entry.key.as_str()) {
+            Some(old) if old.mtime_ms == entry.mtime_ms && old.size == entry.size => {
+                entry.overflow = old.overflow;
+                entry.tokens = old.tokens.clone();
             }
-            _ => {
-                reused.push(None);
-                stale_slots.push(slot);
-            }
+            _ => stale_slots.push((slot, entry)),
         }
     }
 
-    let rebuilt = tokenize_slots_parallel(specs, &stale_slots, read_text);
-    let mut entries = Vec::with_capacity(specs.len());
-    let mut rebuilt_iter = rebuilt.into_iter();
-    for reusable in reused {
-        match reusable {
-            Some(entry) => entries.push(entry),
-            // One rebuilt entry exists per stale slot by construction; if the
-            // invariant ever breaks, skip the slot instead of panicking inside
-            // the search path (the file is simply re-tokenized next rebuild).
-            None => {
-                if let Some(entry) = rebuilt_iter.next() {
-                    entries.push(entry);
-                }
-            }
-        }
-    }
-
+    let changed = !stale_slots.is_empty() || previous.entries.len() != specs.len();
+    tokenize_slots_parallel(&mut stale_slots, index_slot);
     let index = TokenHashIndex { entries };
-    if (!stale_slots.is_empty() || previous.entries.len() != specs.len())
-        && let Err(err) = index.save(index_path)
-    {
+    if changed && let Err(err) = index.save(index_path) {
         crate::logging::warn(&format!(
             "session_search index save failed for {}: {err}",
             index_path.display()
@@ -435,49 +572,37 @@ pub fn build_or_update(
 }
 
 fn tokenize_slots_parallel(
-    specs: &[IndexFileSpec],
-    stale_slots: &[usize],
-    read_text: &(dyn Fn(usize) -> Option<String> + Sync),
-) -> Vec<IndexEntry> {
+    stale_slots: &mut [(usize, &mut IndexEntry)],
+    index_slot: &(dyn Fn(usize, &mut IndexTokens) -> Option<()> + Sync),
+) {
     if stale_slots.is_empty() {
-        return Vec::new();
+        return;
     }
     let thread_count = INDEX_THREADS.min(stale_slots.len());
     let chunk_size = stale_slots.len().div_ceil(thread_count);
 
-    let chunks: Vec<Vec<IndexEntry>> = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let mut handles = Vec::new();
-        for chunk in stale_slots.chunks(chunk_size) {
+        for chunk in stale_slots.chunks_mut(chunk_size) {
             handles.push(scope.spawn(move || {
-                chunk
-                    .iter()
-                    .map(|&slot| {
-                        let spec = &specs[slot];
-                        let (tokens, overflow) = match read_text(slot) {
-                            Some(text) => hash_tokens_for_text(&text),
-                            // Unreadable now: keep it as always-candidate so
-                            // downstream verification decides.
-                            None => (Vec::new(), true),
-                        };
-                        IndexEntry {
-                            key: spec.key.clone(),
-                            mtime_ms: spec.mtime_ms,
-                            size: spec.size,
-                            overflow,
-                            tokens: TokenBloom::from_hashes(&tokens),
-                        }
-                    })
-                    .collect()
+                let mut tokens = IndexTokens::new();
+                for (slot, entry) in chunk {
+                    tokens.hashes.clear();
+                    if index_slot(*slot, &mut tokens).is_some() {
+                        entry.tokens = TokenBloom::from_hashes(tokens.hashes.iter());
+                        entry.overflow = false;
+                    }
+                }
             }));
         }
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap_or_default())
-            .collect()
+        for handle in handles {
+            if handle.join().is_err() {
+                crate::logging::warn(
+                    "session_search index worker panicked; keeping unfinished files as candidates",
+                );
+            }
+        }
     });
-
-    // Rebuild order must match stale_slots order: chunks preserve it.
-    chunks.into_iter().flatten().collect()
 }
 
 /// Stat helper returning `(mtime_ms, size)`, or zeros when unavailable.
@@ -518,8 +643,10 @@ mod tests {
             .collect();
         let temp = tempfile::TempDir::new().expect("temp dir");
         let index_path = temp.path().join("index.bin");
-        let index = build_or_update(&index_path, &specs, &|slot| Some(texts[slot].to_string()))
-            .expect("build index");
+        let index = build_or_update(&index_path, &specs, &|slot, tokens| {
+            tokens.read(texts[slot].as_bytes())
+        })
+        .expect("build index");
 
         let terms = vec!["alpha".to_string(), "beta".to_string()];
         assert_eq!(index.candidate_slots(&terms, 2), vec![0]);
@@ -538,9 +665,9 @@ mod tests {
         let specs = vec![spec("a", 1, 10), spec("b", 1, 10)];
         let texts = std::sync::Mutex::new(vec!["needle one", "other two"]);
         let reads = std::sync::atomic::AtomicUsize::new(0);
-        let read = |slot: usize| {
+        let read = |slot: usize, tokens: &mut IndexTokens| {
             reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Some(texts.lock().unwrap()[slot].to_string())
+            tokens.read(texts.lock().unwrap()[slot].as_bytes())
         };
 
         let index = build_or_update(&index_path, &specs, &read).expect("build");
@@ -572,8 +699,78 @@ mod tests {
         let temp = tempfile::TempDir::new().expect("temp dir");
         let index_path = temp.path().join("index.bin");
         let specs = vec![spec("gone", 5, 5)];
-        let index = build_or_update(&index_path, &specs, &|_| None).expect("build");
+        let index = build_or_update(&index_path, &specs, &|_, _| None).expect("build");
         assert_eq!(index.candidate_slots(&["anything".to_string()], 1), vec![0]);
+    }
+
+    #[test]
+    fn snapshot_and_journal_are_separate_streams_and_corruption_discards_partial_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("index.bin");
+        let snapshot = temp.path().join("snapshot.json");
+        let journal = temp.path().join("journal.jsonl");
+        std::fs::write(
+            &snapshot,
+            format!("{} snapshotword", "A".repeat(INDEX_CHUNK_BYTES * 3)),
+        )
+        .unwrap();
+        let build = |mtime| {
+            let specs = [spec("file", mtime, 42)];
+            build_or_update(&path, &specs, &|_, tokens| {
+                tokens.index_file(&snapshot, Some(&journal), &["metadataword", "ΟΣ"])
+            })
+            .unwrap()
+        };
+
+        let without_journal = build(1);
+        assert!(!without_journal.entries[0].overflow);
+        assert_eq!(without_journal.entries[0].tokens.token_count, 3);
+        std::fs::write(&journal, "journalword").unwrap();
+        let index = build(2);
+        assert!(!index.entries[0].overflow);
+        assert_eq!(index.entries[0].tokens.token_count, 4);
+        for word in ["metadataword", "ος", "snapshotword", "journalword"] {
+            assert!(index.entries[0].tokens.contains(hash_token(word)));
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes
+                .windows(b"snapshotword".len())
+                .any(|w| w == b"snapshotword")
+        );
+
+        std::fs::write(&journal, b"journalword \xff").unwrap();
+        let corrupt = build(3);
+        assert!(corrupt.entries[0].overflow);
+        assert!(corrupt.entries[0].tokens.bits.is_empty());
+        let loaded = TokenHashIndex::load(&path).unwrap();
+        assert_eq!(loaded.candidate_slots(&["unseen".to_owned()], 1), [0]);
+    }
+
+    #[test]
+    fn failed_slots_do_not_leak_tokens_or_shift_the_next_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("index.bin");
+        let specs: Vec<_> = (0..INDEX_THREADS * 2)
+            .map(|i| spec(&format!("key{i}"), 1, 2))
+            .collect();
+        let index = build_or_update(&path, &specs, &|slot, tokens| {
+            tokens.read(format!("word{slot}").as_bytes())?;
+            (slot % 2 == 1).then_some(())
+        })
+        .unwrap();
+        assert!(index.matches_specs(&specs));
+        for (slot, entry) in index.entries.iter().enumerate() {
+            if slot % 2 == 0 {
+                assert!(entry.overflow);
+            } else {
+                assert!(!entry.overflow);
+                assert_eq!(entry.tokens.token_count, 1);
+                assert!(entry.tokens.contains(hash_token(&format!("word{slot}"))));
+            }
+        }
+        let cached = build_or_update(&path, &specs, &|_, _| panic!("unexpected reread")).unwrap();
+        assert!(Arc::ptr_eq(&index, &cached));
     }
 
     /// Bloom filters must never produce false negatives: every inserted token
@@ -584,7 +781,7 @@ mod tests {
             let hashes: Vec<u32> = (0..count as u32)
                 .map(|i| hash_token(&format!("token-{i}")))
                 .collect();
-            let bloom = TokenBloom::from_hashes(&hashes);
+            let bloom = TokenBloom::from_hashes(hashes.iter());
             for hash in &hashes {
                 assert!(bloom.contains(*hash), "false negative at set size {count}");
             }
@@ -598,7 +795,7 @@ mod tests {
         let hashes: Vec<u32> = (0..10_000u32)
             .map(|i| hash_token(&format!("present-{i}")))
             .collect();
-        let bloom = TokenBloom::from_hashes(&hashes);
+        let bloom = TokenBloom::from_hashes(hashes.iter());
         let mut false_positives = 0usize;
         const PROBES: usize = 20_000;
         for i in 0..PROBES {
@@ -622,7 +819,7 @@ mod tests {
         let hashes: Vec<u32> = (0..token_count as u32)
             .map(|i| hash_token(&format!("tok-{i}")))
             .collect();
-        let bloom = TokenBloom::from_hashes(&hashes);
+        let bloom = TokenBloom::from_hashes(hashes.iter());
         let bloom_bytes = bloom.bits.len() * 8;
         let exact_bytes = hashes.len() * 4;
         assert!(
@@ -641,8 +838,8 @@ mod tests {
             .map(|(i, text)| spec(&format!("f{i}"), 1, text.len() as u64))
             .collect();
         let temp = tempfile::TempDir::new().expect("temp dir");
-        let index = build_or_update(&temp.path().join("index.bin"), &specs, &|slot| {
-            Some(texts[slot].to_string())
+        let index = build_or_update(&temp.path().join("index.bin"), &specs, &|slot, tokens| {
+            tokens.read(texts[slot].as_bytes())
         })
         .expect("build");
         let bytes = index.approx_resident_bytes();

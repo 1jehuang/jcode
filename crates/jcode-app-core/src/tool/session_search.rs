@@ -767,16 +767,13 @@ fn jcode_index_candidates(
         })
         .collect();
 
-    let index = session_search_index::build_or_update(&index_path, &specs, &|slot| {
+    let index = session_search_index::build_or_update(&index_path, &specs, &|slot, tokens| {
         let file = &files[slot];
-        let mut read_errors = 0;
-        read_candidate_raw(file, &mut read_errors).map(|raw| {
-            let mut text = String::with_capacity(file.session_id_hint.len() + 1 + raw.len());
-            text.push_str(&file.session_id_hint);
-            text.push(' ');
-            text.push_str(&String::from_utf8_lossy(&raw));
-            text
-        })
+        tokens.index_file(
+            &file.snapshot_path,
+            Some(&file.journal_path),
+            &[&file.session_id_hint],
+        )
     })?;
 
     Ok(index
@@ -1032,16 +1029,8 @@ fn external_index_candidate_paths(
                     }
                 })
                 .collect();
-            session_search_index::build_or_update(&index_path, &specs, &|slot| {
-                let path = &paths[slot];
-                std::fs::read(path).ok().map(|raw| {
-                    let path_text = path.to_string_lossy();
-                    let mut text = String::with_capacity(path_text.len() + 1 + raw.len());
-                    text.push_str(&path_text);
-                    text.push(' ');
-                    text.push_str(&String::from_utf8_lossy(&raw));
-                    text
-                })
+            session_search_index::build_or_update(&index_path, &specs, &|slot, tokens| {
+                tokens.index_file(&paths[slot], None, &[&specs[slot].key])
             })
         });
 
@@ -1136,26 +1125,19 @@ fn claude_index_candidates(
                     }
                 })
                 .collect();
-            session_search_index::build_or_update(&index_path, &specs, &|slot| {
+            session_search_index::build_or_update(&index_path, &specs, &|slot, tokens| {
                 let session = &sessions[slot];
-                let raw = std::fs::read(&session.full_path).unwrap_or_default();
-                let mut text = String::with_capacity(raw.len() + 256);
-                text.push_str(&session.full_path);
-                text.push(' ');
-                text.push_str(&session.session_id);
-                text.push(' ');
-                text.push_str(&session.first_prompt);
-                if let Some(summary) = &session.summary {
-                    text.push(' ');
-                    text.push_str(summary);
-                }
-                if let Some(project) = &session.project_path {
-                    text.push(' ');
-                    text.push_str(project);
-                }
-                text.push(' ');
-                text.push_str(&String::from_utf8_lossy(&raw));
-                Some(text)
+                tokens.index_file(
+                    Path::new(&session.full_path),
+                    None,
+                    &[
+                        &session.full_path,
+                        &session.session_id,
+                        &session.first_prompt,
+                        session.summary.as_deref().unwrap_or_default(),
+                        session.project_path.as_deref().unwrap_or_default(),
+                    ],
+                )
             })
         });
 
