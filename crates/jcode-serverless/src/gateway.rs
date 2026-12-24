@@ -95,6 +95,15 @@ pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// Minimum sustained upload rate a body must keep. A fixed 15 s deadline
+/// rejected multi-MiB conversation bodies from phones on slow uplinks.
+const MIN_BODY_BYTES_PER_SEC: u64 = 64 * 1024;
+
+/// Body deadline scaled to its declared size: 15 s plus time at 64 KiB/s.
+/// Bounded by MAX_BODY_BYTES (about 8.5 minutes at the 32 MiB limit).
+fn body_read_timeout(content_length: usize) -> Duration {
+    REQUEST_READ_TIMEOUT + Duration::from_secs(content_length as u64 / MIN_BODY_BYTES_PER_SEC)
+}
 const MAX_TURNS_PER_MINUTE: usize = 60;
 
 /// Saved transcripts are only written when a turn completes. Merge the turn
@@ -778,8 +787,11 @@ async fn handle_request(
     }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
-        let Ok(Ok(_)) =
-            tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read_exact(&mut body)).await
+        let Ok(Ok(_)) = tokio::time::timeout(
+            body_read_timeout(content_length),
+            reader.read_exact(&mut body),
+        )
+        .await
         else {
             drop(reader);
             return respond(
