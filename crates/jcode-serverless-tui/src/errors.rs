@@ -11,25 +11,27 @@ pub(crate) use attribution::Attribution;
 pub(super) use panel::{Editor, render};
 pub(super) const TAB: usize = 7;
 
+fn occurrence(
+    rows: &[SessionUsageSnapshot],
+    index: usize,
+) -> Option<(&SessionUsageSnapshot, &SessionErrorSnapshot)> {
+    let row = rows.get(index)?;
+    Some((row, row.last_error.as_ref()?))
+}
+
 /// False when the selected occurrence disappeared. Do not implicitly arm
 /// the unrelated replacement for a replay or operator edit.
 pub(super) fn follow(before: &Snapshot, after: &Snapshot, cursor: &mut usize) -> bool {
     let Some(&i) = before.errors.get(*cursor) else {
         return true;
     };
-    let id = &before.session_usage[i]
-        .last_error
-        .as_ref()
-        .unwrap()
-        .occurrence_id;
+    let Some((_, error)) = occurrence(&before.session_usage, i) else {
+        return false;
+    };
+    let id = &error.occurrence_id;
     if !id.is_empty()
         && let Some(index) = after.errors.iter().position(|&j| {
-            after.session_usage[j]
-                .last_error
-                .as_ref()
-                .unwrap()
-                .occurrence_id
-                == *id
+            occurrence(&after.session_usage, j).is_some_and(|(_, e)| e.occurrence_id == *id)
         })
     {
         *cursor = index;
@@ -146,9 +148,10 @@ pub(super) fn requested(args: &[String]) -> bool {
 }
 
 fn utc(at: u64) -> String {
-    i64::try_from(at)
-        .ok()
-        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+    let Ok(seconds) = i64::try_from(at) else {
+        return "-".into();
+    };
+    chrono::DateTime::from_timestamp(seconds, 0)
         .map_or_else(|| "-".into(), |t| t.format("%F %T").to_string())
 }
 
@@ -160,38 +163,40 @@ pub(super) fn newest(snap: &GatewayStatusSnapshot) -> Vec<usize> {
         .filter_map(|(i, row)| row.last_error.as_ref().map(|_| i))
         .collect();
     errors.sort_by_key(|&i| {
-        std::cmp::Reverse(snap.session_usage[i].last_error.as_ref().unwrap().at_unix_s)
+        std::cmp::Reverse(
+            snap.session_usage[i]
+                .last_error
+                .as_ref()
+                .map(|e| e.at_unix_s),
+        )
     });
     errors
 }
 
 fn report(snap: &GatewayStatusSnapshot, open_only: bool) -> String {
-    use std::fmt::Write;
     let mut out = String::from("LAST ERROR (UTC)     OCCURRENCE   STATUS     REASON / FIX\n");
     for i in newest(snap) {
-        let e = snap.session_usage[i].last_error.as_ref().unwrap();
+        let Some((_, e)) = occurrence(&snap.session_usage, i) else {
+            continue;
+        };
         let state = State::of(e);
         if open_only && matches!(state, State::Resolved | State::Cancelled) {
             continue;
         }
-        let fix = e
-            .resolution
-            .as_ref()
-            .map(|r| format!(" · {} UTC: {}", utc(r.at_unix_s), r.fix))
-            .unwrap_or_default();
-        let text = format!("{}{fix}", e.message);
+        let mut text = e.message.clone();
+        if let Some(r) = &e.resolution {
+            text.push_str(&format!(" · {} UTC: {}", utc(r.at_unix_s), r.fix));
+        }
         let clean: String = jcode_provider_metadata::redact_key_tokens(&text)
             .chars()
             .filter(|c| !c.is_control())
             .collect();
-        writeln!(
-            out,
-            "{} {:12} {:10} {clean}",
+        out.push_str(&format!(
+            "{} {:12} {:10} {clean}\n",
             utc(e.at_unix_s),
             short_id(e),
             state.label()
-        )
-        .unwrap();
+        ));
     }
     out
 }
@@ -294,7 +299,14 @@ pub(super) fn run(args: &[String], gateway: &str, token: Option<&str>, demo: boo
         return Ok(());
     };
     let (row, e) = select(&snap, id)?;
-    let saved = save(&url, token.context("admin token required")?, row, e, fix)?;
+    let saved = save(
+        &url,
+        token.context("admin token required")?,
+        &row.tenant_id,
+        &row.session_id,
+        e,
+        fix,
+    )?;
     println!("{saved}");
     Ok(())
 }
@@ -302,7 +314,8 @@ pub(super) fn run(args: &[String], gateway: &str, token: Option<&str>, demo: boo
 fn save(
     url: &str,
     token: &str,
-    row: &SessionUsageSnapshot,
+    tenant_id: &str,
+    session_id: &str,
     e: &SessionErrorSnapshot,
     fix: Option<&str>,
 ) -> Result<String> {
@@ -322,7 +335,7 @@ fn save(
         }
         None => json!({"reopen": e.resolution.as_ref().context("not resolved")?}),
     };
-    let update = json!({"tenant_id":row.tenant_id,"session_id":row.session_id,"occurrence_id":e.occurrence_id,"action":action});
+    let update = json!({"tenant_id":tenant_id,"session_id":session_id,"occurrence_id":e.occurrence_id,"action":action});
     admin::update_resolution(url, token, &update)?;
     let after = admin::fetch_status(url, Some(token), &mut Vec::new())
         .context("update acknowledged, verify with --errors")?;

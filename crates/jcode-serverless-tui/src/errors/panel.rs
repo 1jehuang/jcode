@@ -9,13 +9,9 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
     let height = area.height as usize;
     let now = now_unix_s();
     let indices = &snap.errors;
-    let row = |i: usize| {
-        let usage = &snap.session_usage[i];
-        (usage, usage.last_error.as_ref().unwrap())
-    };
+    let row = |i: usize| occurrence(&snap.session_usage, i);
     let (mut open, mut fixed, mut stopped, mut unknown) = (0, 0, 0, 0);
-    for &i in indices {
-        let (_, error) = row(i);
+    for (_, error) in indices.iter().copied().filter_map(row) {
         if now.saturating_sub(error.at_unix_s) >= 86400 {
             break;
         }
@@ -46,7 +42,7 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
         let start = (selected + 1).saturating_sub(body);
         let email_width = (w / 4).min(34);
         for (idx, &i) in indices.iter().enumerate().skip(start).take(body) {
-            let (usage, e) = row(i);
+            let Some((usage, e)) = row(i) else { continue };
             let (label, color) = badge(e);
             let status = if w >= 48 {
                 format!("{label:<15} ")
@@ -69,8 +65,10 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
             }
             lines.push(line);
         }
-        if reserve > 0 {
-            lines.push(detail(row(indices[selected]).1, now, w));
+        if reserve > 0
+            && let Some((_, e)) = row(indices[selected])
+        {
+            lines.push(detail(e, now, w));
         }
     }
     frame.render_widget(Paragraph::new(lines), area);
@@ -80,8 +78,9 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
 /// alone never performs a write. Only Ctrl+S saves a nonempty note or the
 /// literal confirmation to reopen an already resolved error.
 pub(crate) struct Editor {
-    snap: Arc<Snapshot>,
-    index: usize,
+    tenant_id: String,
+    session_id: String,
+    error: SessionErrorSnapshot,
     url: String,
     input: String,
 }
@@ -90,9 +89,10 @@ impl Editor {
     pub(crate) fn start(state: &DashboardState, cursor: usize) -> Result<Self> {
         ensure!(!state.demo, "Demo is read-only");
         ensure!(state.last_error.is_none(), "Refresh stale status first");
-        let snap = state.snapshot.clone().context("Waiting for status")?;
+        let snap = state.snapshot.as_ref().context("Waiting for status")?;
         let index = *snap.errors.get(cursor).context("No selected error")?;
-        let e = snap.session_usage[index].last_error.as_ref().unwrap();
+        let (usage, e) =
+            occurrence(&snap.session_usage, index).context("Selected error no longer available")?;
         ensure!(
             !e.occurrence_id.is_empty(),
             "Resolution tracking unavailable"
@@ -102,37 +102,33 @@ impl Editor {
             "Explicit stop, not an open error"
         );
         Ok(Self {
-            snap,
-            index,
+            tenant_id: usage.tenant_id.clone(),
+            session_id: usage.session_id.clone(),
+            error: e.clone(),
             url: endpoint(&state.gateway_url)?,
             input: String::new(),
         })
     }
 
-    fn error(&self) -> &SessionErrorSnapshot {
-        self.snap.session_usage[self.index]
-            .last_error
-            .as_ref()
-            .unwrap()
-    }
-
     pub(crate) fn prompt(&self, width: usize) -> String {
         let label = if self.input.len() > 160 {
             "Over 160 bytes"
-        } else if self.error().resolution.is_some() {
+        } else if self.error.resolution.is_some() {
             "Type reopen"
         } else {
             "Verified fix"
         };
         let prefix = if width >= 52 {
-            format!("{label} {}: ", short_id(self.error()))
+            format!("{label} {}: ", short_id(&self.error))
         } else {
             format!("{label}: ")
         };
         let mut text = self.input.as_str();
         let space = width.saturating_sub(prefix.width() + 1);
-        while text.width() > space {
-            text = &text[text.chars().next().unwrap().len_utf8()..];
+        while text.width() > space
+            && let Some(first) = text.chars().next()
+        {
+            text = &text[first.len_utf8()..];
         }
         clip_str(&format!("{prefix}{text}▏"), width)
     }
@@ -161,7 +157,7 @@ impl Editor {
                 self.input.pop();
             }
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return if self.error().resolution.is_some() {
+                return if self.error.resolution.is_some() {
                     self.input == "reopen"
                 } else {
                     self.input.len() <= 160 && !self.input.trim().is_empty()
@@ -183,14 +179,8 @@ impl Editor {
 
     pub(crate) fn save(self, token: &str) -> Result<String> {
         ensure!(!token.is_empty(), "Admin token required");
-        let e = self.error();
+        let e = &self.error;
         let fix = e.resolution.is_none().then_some(self.input.as_str());
-        save(
-            &self.url,
-            token,
-            &self.snap.session_usage[self.index],
-            e,
-            fix,
-        )
+        save(&self.url, token, &self.tenant_id, &self.session_id, e, fix)
     }
 }
