@@ -151,8 +151,7 @@ impl MultiProvider {
             ));
         }
 
-        // Bedrock's built-in default is a 2024 model; once its catalog (live
-        // or cached) is known, land on the newest usable Claude flagship.
+        // A verified regional catalog can supersede Bedrock's offline default.
         if let Some(bedrock) = self.bedrock_provider() {
             promote_bedrock_placeholder_default(&bedrock);
         }

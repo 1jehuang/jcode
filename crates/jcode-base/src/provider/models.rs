@@ -641,7 +641,12 @@ pub(super) fn is_agent_model_for_failover(model: &str, provider: &str) -> bool {
         return false;
     }
     if provider == "bedrock" {
-        return super::bedrock::BedrockProvider::model_supports_tools(model);
+        use super::bedrock::BedrockProvider;
+        return BedrockProvider::model_supports_tools(model)
+            && BedrockProvider::is_default_model_eligible(
+                model,
+                BedrockProvider::configured_region().as_deref(),
+            );
     }
     let base = jcode_provider_core::model_id::slash_base(&normalized);
     // These GPT specializations do not implement the normal agent tool API.

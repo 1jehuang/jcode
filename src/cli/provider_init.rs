@@ -1194,8 +1194,8 @@ pub fn apply_login_provider_profile_env(provider: LoginProviderDescriptor) {
     }
 }
 
-fn resolved_profile_default_model(profile: OpenAiCompatibleProfile) -> Option<String> {
-    resolve_openai_compatible_profile(profile).default_model
+fn resolved_profile_model_pin(profile: OpenAiCompatibleProfile) -> Option<String> {
+    crate::provider_catalog::profile_model_pin(&resolve_openai_compatible_profile(profile))
 }
 
 pub async fn login_and_bootstrap_provider(
@@ -1216,8 +1216,13 @@ pub async fn login_and_bootstrap_provider(
             Arc::new(provider::MultiProvider::new())
         }
         LoginProviderTarget::Jcode => Arc::new(provider::jcode::JcodeProvider::new()),
-        LoginProviderTarget::Claude | LoginProviderTarget::ClaudeApiKey => {
+        LoginProviderTarget::Claude => {
             disable_subscription_runtime_mode();
+            Arc::new(provider::MultiProvider::new())
+        }
+        LoginProviderTarget::ClaudeApiKey => {
+            disable_subscription_runtime_mode();
+            select_initial_model_provider("claude-api");
             Arc::new(provider::MultiProvider::new())
         }
         LoginProviderTarget::OpenAi => {
@@ -1233,7 +1238,7 @@ pub async fn login_and_bootstrap_provider(
         }
         LoginProviderTarget::OpenAiApiKey => {
             disable_subscription_runtime_mode();
-            select_initial_model_provider("openai");
+            select_initial_model_provider("openai-api");
             Arc::new(provider::MultiProvider::with_preference(true))
         }
         LoginProviderTarget::OpenRouter => {
@@ -1257,15 +1262,12 @@ pub async fn login_and_bootstrap_provider(
         LoginProviderTarget::OpenAiCompatible(profile) => {
             disable_subscription_runtime_mode();
             apply_openai_compatible_profile_env(Some(profile));
-            let multi = provider::MultiProvider::new();
-            let resolved = resolve_openai_compatible_profile(profile);
+            // Activate the endpoint before constructing the router. Replaying a
+            // generated suggestion through set_model would turn it into a pin.
             crate::provider::activation::apply_openai_compatible_runtime(
-                resolved.default_model.clone(),
+                resolved_profile_model_pin(profile),
             )?;
-            if let Some(model) = resolved.default_model.as_deref() {
-                let _ = multi.set_model(model);
-            }
-            Arc::new(multi)
+            Arc::new(provider::MultiProvider::new())
         }
         LoginProviderTarget::Cursor => {
             disable_subscription_runtime_mode();
@@ -1477,7 +1479,7 @@ async fn init_provider_with_model_policy(
             disable_subscription_runtime_mode();
             ensure_external_api_key_auth_allowed_for_explicit_choice("ANTHROPIC_API_KEY")?;
             init_notice("Using Anthropic API key as the initial provider (use /model to switch)");
-            select_initial_model_provider("claude");
+            select_initial_model_provider("claude-api");
             Arc::new(provider::MultiProvider::with_preference_fast(false))
         }
         ProviderChoice::Openai => {
@@ -1491,7 +1493,7 @@ async fn init_provider_with_model_policy(
             disable_subscription_runtime_mode();
             ensure_external_api_key_auth_allowed_for_explicit_choice("OPENAI_API_KEY")?;
             init_notice("Using OpenAI API key as the initial provider (use /model to switch)");
-            select_initial_model_provider("openai");
+            select_initial_model_provider("openai-api");
             Arc::new(provider::MultiProvider::with_preference_fast(true))
         }
         ProviderChoice::Cursor => {
@@ -1798,7 +1800,7 @@ async fn init_provider_with_model_policy(
         && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
         && model.is_none()
         && let Some(profile) = profile_for_choice(choice)
-        && let Some(default_model) = resolved_profile_default_model(profile)
+        && let Some(default_model) = resolved_profile_model_pin(profile)
         && provider.set_model(&default_model).is_ok()
     {
         let resolved = resolve_openai_compatible_profile(profile);

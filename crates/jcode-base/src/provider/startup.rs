@@ -6,7 +6,15 @@ struct FreshRouteMemo {
     key: (String, u64, u64, crate::auth::account_pool::AccountPool),
     usage_generation: u64,
     at: std::time::Instant,
-    spec: Option<String>,
+    binding: Option<FreshPoolRoute>,
+}
+
+/// The pool always chooses a login, but only sometimes chooses the model.
+/// Keep that distinction on a memo hit, even for identical model IDs.
+#[derive(Clone)]
+struct FreshPoolRoute {
+    selection: RouteSelection,
+    automatic: bool,
 }
 
 impl MultiProvider {
@@ -488,9 +496,9 @@ impl MultiProvider {
                         && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL
                 })
         };
-        let apply = |memo: FreshRouteMemo| match memo.spec {
+        let apply = |memo: FreshRouteMemo| match memo.binding {
             None => true,
-            Some(spec) => self.apply_fresh_pool_model(&spec).is_ok(),
+            Some(binding) => self.apply_fresh_pool_model(&binding).is_ok(),
         };
         if let Some(memo) = cached()
             && apply(memo)
@@ -508,38 +516,36 @@ impl MultiProvider {
         // Sample before computing: a racing quota change must invalidate this
         // decision, not stamp an old choice with the new generation.
         let usage_generation = crate::usage::routing_usage_generation();
-        let spec = self.compute_fresh_session_pool_route(key.3.clone());
+        let binding = self.compute_fresh_session_pool_route(key.3.clone());
         if let Ok(mut memo) = FRESH_ROUTE_MEMO.lock() {
             *memo = Some(FreshRouteMemo {
                 key,
                 usage_generation,
                 at: std::time::Instant::now(),
-                spec,
+                binding,
             });
         }
     }
 
-    fn apply_fresh_pool_model(&self, spec: &str) -> Result<()> {
-        if let Some(id) = spec.strip_prefix("copilot:") {
-            // The pool binds a login, not a model pin. Tier detection may
-            // still be in flight when a fresh worker sees offline routes.
-            let route = build_copilot_route(id, true, "");
-            return self.set_onboarding_route(&RouteSelection::from_model_route(&route));
+    fn apply_fresh_pool_model(&self, binding: &FreshPoolRoute) -> Result<()> {
+        if binding.automatic {
+            self.set_onboarding_route(&binding.selection)
+        } else {
+            self.set_route_selection(&binding.selection)
         }
-        self.set_model(spec)
     }
 
-    /// Bind the first ready pool route and return its spec (None if nothing bound).
+    /// Bind the first ready pool route and return it for identical forks.
     fn compute_fresh_session_pool_route(
         &self,
         pool: crate::auth::account_pool::AccountPool,
-    ) -> Option<String> {
+    ) -> Option<FreshPoolRoute> {
         let routes: Vec<_> = self
             .model_routes()
             .into_iter()
             .filter_map(|route| {
-                let spec = jcode_provider_core::RouteSelection::from_model_route(&route)
-                    .routed_model_spec();
+                let selection = RouteSelection::from_model_route(&route);
+                let spec = selection.routed_model_spec();
                 let approved = route.available && Self::is_failover_route_pool_approved(&spec);
                 let (method, _) = spec.split_once(':')?;
                 let mut exhausted = false;
@@ -578,11 +584,11 @@ impl MultiProvider {
                 if !approved && !exhausted {
                     return None;
                 }
-                Some((key, route.model, spec, approved && !exhausted))
+                Some((key, selection, approved && !exhausted))
             })
             .collect();
         let mut keys = Vec::new();
-        for (key, _, _, _) in &routes {
+        for (key, _, _) in &routes {
             if !keys.iter().any(|(existing, _)| existing == key) {
                 keys.push((key.clone(), true));
             }
@@ -611,27 +617,45 @@ impl MultiProvider {
                 }
                 let mut candidates: Vec<_> = routes
                     .iter()
-                    .filter(|route| route.0 == key && route.3 == ready)
+                    .filter(|route| route.0 == key && route.2 == ready)
                     .collect();
                 let candidate_models: Vec<&str> = candidates
                     .iter()
-                    .map(|(_, model, _, _)| model.as_str())
+                    .map(|(_, selection, _)| selection.model.as_str())
                     .collect();
                 let provider_key = key.split(':').next().unwrap_or(key);
+                // An environment model applies within its own login only. It
+                // must neither change pool priority nor become an auto pick.
+                let env_model = match provider_key {
+                    "claude" | "anthropic-api" => jcode_env::var("JCODE_ANTHROPIC_MODEL").ok(),
+                    "openai" | "openai-api" => jcode_env::var("JCODE_OPENAI_MODEL").ok(),
+                    "bedrock" => jcode_env::var("JCODE_BEDROCK_MODEL").ok(),
+                    "cursor" => jcode_env::var("JCODE_CURSOR_MODEL").ok(),
+                    "copilot" => jcode_env::var("JCODE_COPILOT_MODEL").ok(),
+                    _ => None,
+                };
+                let pin = configured_model
+                    .filter(|m| candidate_models.contains(m))
+                    .or_else(|| env_model.as_deref().map(str::trim));
                 let provider_preferred = crate::auth::lifecycle::preferred_model_for_provider(
                     provider_key,
                     &candidate_models,
                 );
-                candidates.sort_by_key(|(_, model, _, _)| {
+                candidates.sort_by_key(|(_, selection, _)| {
+                    let model = selection.model.as_str();
                     (
-                        configured_model != Some(model.as_str()),
-                        provider_preferred.as_deref() != Some(model.as_str()),
+                        pin != Some(model),
+                        provider_preferred.as_deref() != Some(model),
                         jcode_provider_core::model_generation_rank(model),
                     )
                 });
-                for (_, _, spec, _) in candidates {
-                    if self.apply_fresh_pool_model(spec).is_ok() {
-                        return Some(spec.clone());
+                for (_, selection, _) in candidates {
+                    let binding = FreshPoolRoute {
+                        automatic: pin != Some(selection.model.as_str()),
+                        selection: selection.clone(),
+                    };
+                    if self.apply_fresh_pool_model(&binding).is_ok() {
+                        return Some(binding);
                     }
                 }
             }

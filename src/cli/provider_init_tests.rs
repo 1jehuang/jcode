@@ -100,6 +100,10 @@ async fn explicit_anthropic_api_choice_pins_api_key_over_available_oauth() {
     let keys = [
         "JCODE_HOME",
         "ANTHROPIC_API_KEY",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_ANTHROPIC_API_BASE",
+        "ANTHROPIC_BASE_URL",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_ACTIVE_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
@@ -111,11 +115,7 @@ async fn explicit_anthropic_api_choice_pins_api_key_over_available_oauth() {
 
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-api-test");
-    for key in [
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-    ] {
+    for key in keys.iter().skip(2) {
         crate::env::remove_var(key);
     }
     std::fs::write(
@@ -136,6 +136,35 @@ async fn explicit_anthropic_api_choice_pins_api_key_over_available_oauth() {
     crate::config::invalidate_config_cache();
     crate::auth::AuthStatus::invalidate_cache();
 
+    // Both routes are valid. Only the actual serving key can determine the
+    // default, even before the first inference resolves a bearer token.
+    let api = provider::anthropic_catalog_scope_for_route(false);
+    let oauth = provider::anthropic_catalog_scope_for_route(true);
+    provider::populate_anthropic_models_for_scope(&oauth, vec!["claude-opus-88-1".into()]);
+    provider::populate_anthropic_models_for_scope(&api, vec!["claude-opus-77-1".into()]);
+    let automatic = init_provider_for_validation(&ProviderChoice::AnthropicApi, None)
+        .await
+        .unwrap();
+    assert_eq!(automatic.model(), "claude-opus-77-1");
+    assert!(automatic.catalog_default_pending());
+    let pinned = automatic.fork();
+    assert!(pinned.catalog_default_pending());
+    pinned.set_model("claude-api:claude-opus-77-1").unwrap();
+    assert!(!pinned.catalog_default_pending());
+    provider::populate_anthropic_models_for_scope(
+        &api,
+        vec![
+            "claude-opus-77-1".into(),
+            "claude-opus-77-10".into(),
+            "claude-haiku-4-5".into(),
+        ],
+    );
+    assert_eq!(
+        automatic.fork_for_new_session().model(),
+        "claude-opus-77-10"
+    );
+    assert_eq!(pinned.fork_for_new_session().model(), "claude-opus-77-1");
+
     let provider =
         init_provider_for_validation(&ProviderChoice::AnthropicApi, Some("claude-haiku-4-5"))
             .await
@@ -143,11 +172,13 @@ async fn explicit_anthropic_api_choice_pins_api_key_over_available_oauth() {
 
     assert_eq!(provider.active_auth_method_label(), Some("API key"));
     assert_eq!(provider.model(), "claude-haiku-4-5");
+    assert!(!provider.catalog_default_pending());
     assert_eq!(
         jcode_env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
         Some("claude-api")
     );
 
+    provider::models::reset_model_catalog_services_for_tests();
     for (key, value) in saved {
         if let Some(value) = value {
             crate::env::set_var(key, value);
@@ -171,6 +202,8 @@ async fn explicit_openai_api_choice_overrides_configured_compatible_default() {
     let keys = [
         "JCODE_HOME",
         "OPENAI_API_KEY",
+        "JCODE_OPENAI_MODEL",
+        "JCODE_OPENROUTER_TRANSPORT_STATE",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
         "JCODE_PROVIDER_PROFILE_NAME",
         "JCODE_NAMED_PROVIDER_PROFILE",
@@ -204,8 +237,34 @@ requires_api_key = false
 "#,
     )
     .expect("write competing configured provider default");
+    let account = crate::auth::codex::upsert_account_from_tokens(
+        "test-login",
+        "oauth-cli-token",
+        "oauth-cli-refresh",
+        None,
+        Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+    )
+    .unwrap();
     crate::config::invalidate_config_cache();
     crate::auth::AuthStatus::invalidate_cache();
+
+    let api = provider::openai_catalog_scope_for_credential(false, "sk-openai-api-test");
+    provider::populate_account_models_for_scope(&account, vec!["gpt-88-solar".into()]);
+    provider::populate_account_models_for_scope(
+        &api,
+        vec!["gpt-75-solar".into(), "gpt-5.6-luna".into()],
+    );
+    let automatic = init_provider_for_validation(&ProviderChoice::OpenaiApi, None)
+        .await
+        .unwrap();
+    assert_eq!(automatic.model(), "gpt-75-solar");
+    assert!(automatic.catalog_default_pending());
+    assert!(automatic.fork().catalog_default_pending());
+    provider::populate_account_models_for_scope(
+        &api,
+        vec!["gpt-76-solar".into(), "gpt-5.6-luna".into()],
+    );
+    assert_eq!(automatic.fork_for_new_session().model(), "gpt-76-solar");
 
     let provider = init_provider_for_validation(&ProviderChoice::OpenaiApi, Some("gpt-5.6-luna"))
         .await
@@ -213,11 +272,14 @@ requires_api_key = false
 
     assert_eq!(provider.active_auth_method_label(), Some("API key"));
     assert_eq!(provider.model(), "gpt-5.6-luna");
+    assert!(!provider.catalog_default_pending());
+    assert_eq!(provider.fork_for_new_session().model(), "gpt-5.6-luna");
     assert_eq!(
         jcode_env::var("JCODE_RUNTIME_PROVIDER").ok().as_deref(),
         Some("openai-api")
     );
 
+    provider::models::reset_model_catalog_services_for_tests();
     for (key, value) in saved {
         if let Some(value) = value {
             crate::env::set_var(key, value);
@@ -619,7 +681,7 @@ fn auth_integration_registry_matches_cli_choice_runtime_wiring() {
 }
 
 #[test]
-fn resolved_profile_default_model_uses_openai_compatible_override() {
+fn resolved_profile_model_pin_only_replays_configured_defaults() {
     let _guard = lock_env();
     let _env_guard = crate::storage::lock_test_env();
     let saved: Vec<(String, Option<String>)> = [
@@ -636,8 +698,12 @@ fn resolved_profile_default_model_uses_openai_compatible_override() {
     crate::env::set_var("JCODE_OPENAI_COMPAT_DEFAULT_MODEL", "llama3.2");
 
     assert_eq!(
-        resolved_profile_default_model(provider_catalog::OPENAI_COMPAT_PROFILE).as_deref(),
+        resolved_profile_model_pin(provider_catalog::OPENAI_COMPAT_PROFILE).as_deref(),
         Some("llama3.2")
+    );
+    assert_eq!(
+        resolved_profile_model_pin(provider_catalog::ZAI_PROFILE),
+        None
     );
 
     for (key, value) in saved {
