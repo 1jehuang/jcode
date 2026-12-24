@@ -116,6 +116,47 @@ fn rejection_hint(lower: &str) -> Option<&'static str> {
     None
 }
 
+/// Keep only safe rate-limit diagnostics from a 429 response. Header values
+/// are rendered in a stable order so error logs are reproducible and the TUI
+/// retry parser can find `retry-after` without scanning unrelated headers.
+fn rate_limit_error_headers(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let mut selected = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for (name, value) in headers {
+        let name = name.as_str().to_ascii_lowercase();
+        if name != "retry-after"
+            && name != "x-request-id"
+            && name != "cf-ray"
+            && !name.starts_with("x-ratelimit-")
+        {
+            continue;
+        }
+        selected
+            .entry(name)
+            .or_default()
+            .push(String::from_utf8_lossy(value.as_bytes()).into_owned());
+    }
+    if let Some(seconds) = jcode_provider_core::retry_after::retry_after_display_seconds(headers)
+        && let Some(values) = selected.get_mut("retry-after")
+    {
+        for value in values {
+            let trimmed = value.trim();
+            if !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+                // HTTP-date Retry-After values would otherwise let the TUI
+                // numeric parser read the day-of-month as a delay. Keep the
+                // uncapped wait rounded up so the TUI does not retry early.
+                *value = format!("{seconds}s (raw: {trimmed})");
+            }
+        }
+    }
+    (!selected.is_empty()).then(|| {
+        selected
+            .into_iter()
+            .map(|(name, values)| format!("{name}: {}", values.join(", ")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
 /// Hint for a request the server answered with an error status. The network
 /// is working (a response came back), so connectivity advice would mislead:
 /// point at the key, the account balance, or the model instead.
@@ -591,6 +632,9 @@ async fn stream_response(
             .headers()
             .contains_key(reqwest::header::RETRY_AFTER);
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
+        let rate_limit_headers = (status == reqwest::StatusCode::TOO_MANY_REQUESTS)
+            .then(|| rate_limit_error_headers(response.headers()))
+            .flatten();
         let Some(body) = while_consumer_open(
             &tx,
             jcode_base::util::http_error_body(response, "HTTP error"),
@@ -620,9 +664,13 @@ async fn stream_response(
         } else {
             http_status_hint(status.as_u16(), &api_base, &model, &body)
         };
+        let headers_line = rate_limit_headers
+            .as_deref()
+            .map(|headers| format!("  headers: {headers}\n"))
+            .unwrap_or_default();
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!(
-                "{request_kind} request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n  response: {}\n{}",
+                "{request_kind} request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n{headers_line}  response: {}\n{}",
                 url,
                 model,
                 auth.label(),

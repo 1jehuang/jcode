@@ -15,6 +15,50 @@ fn truncated_stream_payload_context(data: &str) -> String {
     jcode_core::util::truncate_str(&data.trim().replace('\n', "\\n"), 240).to_string()
 }
 
+fn rate_limit_payload_code(value: &Value) -> bool {
+    value
+        .get("code")
+        .or_else(|| value.get("status"))
+        .is_some_and(|code| {
+            code.as_u64() == Some(429)
+                || code.as_str().is_some_and(|code| {
+                    let code = code.trim().to_ascii_lowercase();
+                    code == "429" || code == "rate_limit" || code == "rate_limit_exceeded"
+                })
+        })
+}
+
+fn is_rate_limit_payload(parsed: &Value, error: &Value, message: &str) -> bool {
+    let kind_is_rate_limit = |value: &Value| {
+        value
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.to_ascii_lowercase().contains("rate_limit"))
+    };
+    rate_limit_payload_code(error)
+        || rate_limit_payload_code(parsed)
+        || kind_is_rate_limit(error)
+        || kind_is_rate_limit(parsed)
+        || {
+            let lower = message.to_ascii_lowercase();
+            lower.contains("rate limit")
+                || lower.contains("rate_limit")
+                || lower.contains("too many requests")
+                || lower.contains("429")
+        }
+}
+
+fn retry_after_seconds_from_payload(value: &Value) -> Option<u64> {
+    match value {
+        Value::Object(map) => map
+            .get("retry_after_seconds")
+            .and_then(Value::as_u64)
+            .or_else(|| map.values().find_map(retry_after_seconds_from_payload)),
+        Value::Array(items) => items.iter().find_map(retry_after_seconds_from_payload),
+        _ => None,
+    }
+}
+
 /// Pop the next complete SSE event off the front of `buffer`.
 ///
 /// Accepts both `\n\n` and `\r\n\r\n` event delimiters. Only handling `\n\n`
@@ -408,15 +452,24 @@ impl OpenRouterStream {
 
             // Check for error
             if let Some(error) = parsed.get("error").filter(|value| !value.is_null()) {
-                let message = jcode_tool_types::recovery::error_envelope_stop(&parsed)
+                let raw_message = jcode_tool_types::recovery::error_envelope_stop(&parsed)
                     .map(|stop| stop.marker())
                     .or_else(|| error["message"].as_str())
                     .or_else(|| error.as_str())
                     .unwrap_or("OpenRouter error")
                     .to_owned();
+                let rate_limited = is_rate_limit_payload(&parsed, error, &raw_message);
+                let message = if rate_limited {
+                    format!("{raw_message}\n  payload: {parsed}")
+                } else {
+                    raw_message
+                };
+                let retry_after_secs = rate_limited
+                    .then(|| retry_after_seconds_from_payload(&parsed))
+                    .flatten();
                 return Some(StreamEvent::Error {
                     message,
-                    retry_after_secs: None,
+                    retry_after_secs,
                 });
             }
 
