@@ -17,6 +17,25 @@ struct FreshPoolRoute {
     automatic: bool,
 }
 
+fn pool_model_override(provider: &str) -> Option<String> {
+    let key = match provider {
+        "claude" | "anthropic-api" => "JCODE_ANTHROPIC_MODEL",
+        "openai" | "openai-api" => "JCODE_OPENAI_MODEL",
+        "bedrock" => "JCODE_BEDROCK_MODEL",
+        "cursor" => "JCODE_CURSOR_MODEL",
+        "copilot" => "JCODE_COPILOT_MODEL",
+        _ => return None,
+    };
+    match jcode_env::var(key) {
+        Ok(model) => Some(model),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::debug(&format!("Ignoring non-UTF-8 model override in {key}"));
+            None
+        }
+    }
+}
+
 impl MultiProvider {
     pub(super) fn spawn_post_auth_model_refresh(
         &self,
@@ -493,15 +512,16 @@ impl MultiProvider {
             crate::auth::account_pool::AccountPool::load(),
         );
         let cached = || {
-            FRESH_ROUTE_MEMO
-                .lock()
-                .ok()
-                .and_then(|memo| memo.clone())
-                .filter(|memo| {
-                    memo.key == key
-                        && memo.usage_generation == crate::usage::routing_usage_generation()
-                        && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL
-                })
+            let memo = match FRESH_ROUTE_MEMO.lock() {
+                Ok(memo) => memo.clone(),
+                // Recompute from live credentials rather than trusting a poisoned memo.
+                Err(_) => return None,
+            };
+            memo.filter(|memo| {
+                memo.key == key
+                    && memo.usage_generation == crate::usage::routing_usage_generation()
+                    && memo.at.elapsed() < FRESH_ROUTE_MEMO_TTL
+            })
         };
         let apply = |memo: FreshRouteMemo| match memo.binding {
             None => true,
@@ -633,14 +653,7 @@ impl MultiProvider {
                 let provider_key = key.split(':').next().unwrap_or(key);
                 // An environment model applies within its own login only. It
                 // must neither change pool priority nor become an auto pick.
-                let env_model = match provider_key {
-                    "claude" | "anthropic-api" => jcode_env::var("JCODE_ANTHROPIC_MODEL").ok(),
-                    "openai" | "openai-api" => jcode_env::var("JCODE_OPENAI_MODEL").ok(),
-                    "bedrock" => jcode_env::var("JCODE_BEDROCK_MODEL").ok(),
-                    "cursor" => jcode_env::var("JCODE_CURSOR_MODEL").ok(),
-                    "copilot" => jcode_env::var("JCODE_COPILOT_MODEL").ok(),
-                    _ => None,
-                };
+                let env_model = pool_model_override(provider_key);
                 let pin = configured_model
                     .filter(|m| candidate_models.contains(m))
                     .or_else(|| env_model.as_deref().map(str::trim));
