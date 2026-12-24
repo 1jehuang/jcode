@@ -53,7 +53,9 @@ pub(super) fn fetch_status(
     admin_token: Option<&str>,
     body: &mut Vec<u8>,
 ) -> Result<super::GatewayStatusSnapshot> {
-    read_into(gateway_url, admin_token, "/v1/admin/status", 2, body)?;
+    // Fleet status is several MiB. Allow a slow transfer on the background
+    // poller and during operator preflight/readback, without retrying a POST.
+    read_into(gateway_url, admin_token, "/v1/admin/status", 8, body)?;
     decode_status(body)
 }
 
@@ -77,16 +79,18 @@ pub(super) fn update_resolution(base: &str, token: &str, update: &serde_json::Va
         .config()
         .timeout_global(Some(Duration::from_secs(5)))
         .build()
-        .send(serde_json::to_vec(update)?)?;
+        .send(serde_json::to_vec(update)?)
+        .context("save unconfirmed, check --errors before retrying")?;
     match response.status() {
         StatusCode::OK => {
             let reply = response
                 .body_mut()
                 .with_config()
                 .limit(1024)
-                .read_to_vec()?;
+                .read_to_vec()
+                .context("save unconfirmed, check --errors before retrying")?;
             anyhow::ensure!(
-                serde_json::from_slice::<serde_json::Value>(&reply)?["ok"] == true,
+                serde_json::from_slice::<serde_json::Value>(&reply).is_ok_and(|v| v["ok"] == true),
                 "update not confirmed, check --errors"
             );
             Ok(())
