@@ -170,10 +170,29 @@ fn is_terminal(status: &BackgroundTaskStatus) -> bool {
     !matches!(status, BackgroundTaskStatus::Running)
 }
 
-fn is_success(status: &BackgroundTaskStatus, exit_code: Option<i32>) -> Option<bool> {
-    match status {
+// Legacy Bash workers return the command output without a structured exit.
+// The task is finished, not missing, but its text cannot prove success.
+fn unreported_bash_exit(task: &background::TaskStatusFile) -> bool {
+    task.tool_name == "bash"
+        && task.status == BackgroundTaskStatus::Completed
+        && task.exit_code.is_none()
+}
+
+fn display_status(task: &background::TaskStatusFile) -> &'static str {
+    if unreported_bash_exit(task) {
+        "completed (exit code not reported)"
+    } else {
+        status_label(&task.status)
+    }
+}
+
+fn is_success(task: &background::TaskStatusFile) -> Option<bool> {
+    if task.outcome_unknown() || unreported_bash_exit(task) {
+        return None;
+    }
+    match task.status {
         BackgroundTaskStatus::Running => None,
-        BackgroundTaskStatus::Completed => Some(exit_code.unwrap_or(0) == 0),
+        BackgroundTaskStatus::Completed => Some(task.exit_code.is_none_or(|code| code == 0)),
         BackgroundTaskStatus::Superseded => Some(true),
         BackgroundTaskStatus::Failed => Some(false),
     }
@@ -237,7 +256,7 @@ fn task_metadata(
         "status": status_label(&task.status),
         "is_terminal": is_terminal(&task.status),
         "outcome_unknown": task.outcome_unknown(),
-        "is_success": if task.outcome_unknown() { None } else { is_success(&task.status, task.exit_code) },
+        "is_success": is_success(task),
         "exit_code": task.exit_code,
         "error": task.error,
         "session_id": task.session_id,
@@ -269,7 +288,7 @@ fn format_task_details(task: &background::TaskStatusFile) -> String {
             task.display_name.as_deref()
         ),
         task.tool_name,
-        status_label(&task.status),
+        display_status(task),
         task.session_id,
         task.started_at,
     );
@@ -519,6 +538,8 @@ impl BgTool {
                         task.tool_name,
                         if task.outcome_unknown() {
                             "unknown"
+                        } else if unreported_bash_exit(task) {
+                            "completed*"
                         } else {
                             status_label(&task.status)
                         },
@@ -528,6 +549,9 @@ impl BgTool {
                     ));
                 }
 
+                if tasks.iter().any(unreported_bash_exit) {
+                    output.push_str("\n* Bash exit code not reported. Check the output before assuming success.\n");
+                }
                 if tasks.iter().any(|task| task.outcome_unknown()) {
                     output.push_str("\nUnknown: no receipt. Check the workspace and logs before taking further action. Do not rerun these tasks.\n");
                 }
@@ -613,11 +637,8 @@ impl BgTool {
                 } else if let Some(ref info) = status
                     && info.status != crate::bus::BackgroundTaskStatus::Running
                 {
-                    let mut header = format!(
-                        "[task {} · status: {}",
-                        task_id,
-                        format!("{:?}", info.status).to_lowercase()
-                    );
+                    let mut header =
+                        format!("[task {} · status: {}", task_id, display_status(info));
                     if let Some(code) = info.exit_code {
                         header.push_str(&format!(" · exit: {}", code));
                     }
@@ -708,7 +729,7 @@ impl BgTool {
                         Ok(ToolOutput::new(format!(
                             "Updated background task delivery for {}.\nStatus: {}\nNotify: {}\nWake: {}{}",
                             task_id,
-                            status_label(&task.status),
+                            display_status(&task),
                             task.notify,
                             task.wake,
                             stall_line
@@ -780,7 +801,7 @@ impl BgTool {
                                 &task.tool_name,
                                 task.display_name.as_deref()
                             ),
-                            status_label(&task.status)
+                            display_status(task)
                         ));
                     }
                     return Ok(ToolOutput::new(output).with_title("bg wait multiple").with_metadata(json!({
