@@ -55,6 +55,7 @@ fn bash_call(session: &str, id: u64) -> Frame {
     Frame::Call {
         id,
         name: "bash".into(),
+        bash_terminal_v1: None,
         input: serde_json::json!({"command":"not executed", "timeout":600000}),
         session_id: session.into(),
         message_id: "m".into(),
@@ -323,6 +324,7 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
             .submit(Frame::Call {
                 id,
                 name: "write".into(),
+                bash_terminal_v1: None,
                 input: Value::Null,
                 session_id: session.into(),
                 message_id: "m".into(),
@@ -392,6 +394,7 @@ async fn completed_worker_request_id_cannot_be_reused_for_another_write() {
     let write = |content: &str| Frame::Call {
         id: 7,
         name: "write".into(),
+        bash_terminal_v1: None,
         input: serde_json::json!({"file_path":"marker","content":content}),
         session_id: "duplicate-wire".into(),
         message_id: "m".into(),

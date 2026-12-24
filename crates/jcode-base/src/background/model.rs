@@ -283,6 +283,12 @@ impl TaskResult {
                 "Bash handed off the command without a final receipt. Check the original task before continuing.",
             ).to_string());
         }
+        if metadata.is_some_and(|m| m["timed_out"] == true) {
+            return Self::failed(
+                None,
+                "Bash reached its execution time limit. Check for partial effects before continuing.",
+            );
+        }
         let Some(status) = metadata.and_then(|m| m.get("exit_code")) else {
             // Legacy workers supplied no numeric exit. Do not invent one.
             return Self::completed(None);

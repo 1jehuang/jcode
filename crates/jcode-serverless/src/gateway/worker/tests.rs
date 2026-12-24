@@ -36,6 +36,28 @@ async fn attach(
     (status, reader)
 }
 
+#[test]
+fn legacy_binding_stays_recoverable_but_cannot_add_terminal_support() {
+    let mut offer = Offer {
+        provider: "worker".into(),
+        workdir: None,
+        name: None,
+        client: None,
+        idle_close: true,
+        capabilities: WorkerCapabilities {
+            probe: true,
+            bash_terminal: false,
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&offer).unwrap(),
+        r#"{"provider":"worker","workdir":null,"name":null,"client":null,"idle_close":true,"probe":true}"#
+    );
+    let original = offer.fingerprint();
+    offer.capabilities.bash_terminal = true;
+    assert_ne!(offer.fingerprint(), original);
+}
+
 async fn round(via_successor: bool) {
     let volume = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("fixture key"));
@@ -59,13 +81,13 @@ async fn round(via_successor: bool) {
             signer.clone(),
             GatewayHandlers {
                 worker_attach: Some(Arc::new(
-                    move |ctx, session, mut socket, dir, name, id, probe| {
+                    move |ctx, session, mut socket, dir, name, id, caps| {
                         assert_eq!(ctx.tenant_id().as_key(), "customer");
                         assert_eq!(session, "reconnect");
                         assert_eq!(dir.as_deref(), Some("/original"));
                         assert_eq!(name.as_deref(), Some("device"));
                         assert_eq!(id.as_deref(), Some(ENV));
-                        assert!(probe);
+                        assert!(caps.probe && !caps.bash_terminal);
                         count.fetch_add(1, Ordering::SeqCst);
                         let closed = closed.clone();
                         Box::pin(async move {

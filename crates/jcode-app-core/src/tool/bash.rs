@@ -27,6 +27,8 @@ use tokio::process::Command as TokioCommand;
 const MAX_OUTPUT_LEN: usize = 30000;
 const DEFAULT_TIMEOUT_MS: u64 = 120000;
 pub(super) const MAX_FOREGROUND_TIMEOUT_MS: u64 = 600_000;
+/// Worker-enforced maximum for a negotiated, gateway-owned Bash call.
+pub(crate) const MAX_TERMINAL_TIMEOUT_MS: u64 = 3_600_000;
 const PROGRESS_MARKER_PREFIX: &str = "JCODE_PROGRESS ";
 const CHECKPOINT_MARKER_PREFIX: &str = "JCODE_CHECKPOINT ";
 const BASH_TOOL_DESCRIPTION: &str =
@@ -824,6 +826,13 @@ pub struct BashTool;
 // caller-supplied session ID or a process-wide worker switch.
 tokio::task_local! { pub(super) static SHARED_DEVICE_CALL: (); }
 
+// The reverse worker supplies both the budget and the admission-time deadline.
+// Neither a model argument nor local worker mode can enable this path.
+tokio::task_local! { pub(super) static TERMINAL_CALL: (u64, tokio::time::Instant); }
+#[cfg(unix)]
+#[path = "bash_terminal.rs"]
+mod terminal;
+
 impl BashTool {
     pub fn new() -> Self {
         Self
@@ -967,7 +976,12 @@ impl BashTool {
         let _ = super::codemode::bash_start_deadline(timeout_duration)?;
         let shared = SHARED_DEVICE_CALL.try_with(|_| ()).is_ok();
         #[cfg(unix)]
-        if !shared && self.supports_reload_persistence(ctx) {
+        let terminal = TERMINAL_CALL
+            .try_with(|budget| *budget)
+            .ok()
+            .filter(|_| !shared);
+        #[cfg(unix)]
+        if !shared && terminal.is_none() && self.supports_reload_persistence(ctx) {
             return self
                 .execute_reload_persistable_foreground(params, ctx, timeout_ms)
                 .await;
@@ -984,6 +998,11 @@ impl BashTool {
 
         if let Some(ref dir) = ctx.working_dir {
             command.current_dir(dir);
+        }
+        #[cfg(unix)]
+        if let Some((ms, deadline)) = terminal {
+            let title = params.intent.as_deref().unwrap_or(&params.command);
+            return terminal::run(command, title, ms, deadline).await;
         }
         let mut child = command.spawn()?;
 

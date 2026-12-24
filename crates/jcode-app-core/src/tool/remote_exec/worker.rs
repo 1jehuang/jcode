@@ -2,6 +2,7 @@
 //! probes inside the execution environment.
 
 use super::*;
+use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 #[path = "worker/share.rs"]
@@ -107,7 +108,7 @@ async fn execute_backgroundable(
                 name,
                 info.task_id,
                 crate::tool::BACKGROUND_WAIT_GUIDANCE
-            )));
+            )).with_metadata(serde_json::json!({"background": true, "task_id": info.task_id})));
         }
     };
     drop(running);
@@ -159,9 +160,11 @@ where
     if let Some((_, accepted)) = lifecycle.recovery {
         accepted.await.context("worker recovery cancelled")?;
     }
-    let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
+    let mut running: HashMap<u64, (tokio::task::AbortHandle, Option<Instant>)> = HashMap::new();
     let mut reader = BufReader::new(reader);
     let mut draining = false;
+    let mut terminal_flush: Option<Instant> = None;
+    let mut expired_callbacks = HashMap::new();
     let mut deadline = std::pin::pin!(tokio::time::sleep(TOOL_REPLY_TIMEOUT));
     let flush_by = 'serve: loop {
         // Pin across task completions. Recreating a partially read frame here
@@ -169,21 +172,45 @@ where
         let mut next = std::pin::pin!(transport::read_frame(&mut reader));
         let frame = loop {
             if draining && tasks.is_empty() {
-                break 'serve deadline.deadline();
+                let limit = deadline.deadline();
+                break 'serve terminal_flush.unwrap_or(limit).max(limit);
             }
             tokio::select! {
                 biased;
                 _ = lifecycle.retire.cancelled(), if !draining => {
                     draining = true;
-                    deadline.as_mut().reset(tokio::time::Instant::now() + TOOL_REPLY_TIMEOUT);
+                    deadline.as_mut().reset(Instant::now() + TOOL_REPLY_TIMEOUT);
                 }
-                _ = &mut deadline, if draining => anyhow::bail!("execution worker drain timed out"),
+                _ = &mut deadline, if draining => {
+                    // Recheck at the cutoff, not on rotation. A Bash that has
+                    // since settled or been cancelled grants no extra time.
+                    let Some(until) = running.values()
+                        .filter(|(task, _)| !task.is_finished())
+                        .filter_map(|(_, limit)| *limit)
+                        .max().filter(|limit| *limit > Instant::now()) else {
+                        anyhow::bail!("execution worker drain timed out");
+                    };
+                    // Close callback waiters through their normal InferEnd
+                    // error path. Nothing else inherits the Bash extension.
+                    expired_callbacks = callbacks.expire();
+                    for (id, (task, terminal)) in &running {
+                        if terminal.is_none() && !expired_callbacks.contains_key(id) {
+                            task.abort();
+                        }
+                    }
+                    deadline.as_mut().reset(until);
+                }
                 result = &mut write_task => {
                     result.context("execution worker writer task failed")??;
                     anyhow::bail!("execution worker writer disconnected");
                 }
                 Some(result) = tasks.join_next(), if !tasks.is_empty() => match result {
-                    Ok(id) => { running.remove(&id); }
+                    Ok(id) => {
+                        if let Some((_, Some(limit))) = running.remove(&id) && draining {
+                            // A joined task has queued its receipt, not written it.
+                            terminal_flush = Some(limit.min(Instant::now() + transport::WRITE_LIMIT));
+                        }
+                    }
                     Err(err) if err.is_cancelled() => {}
                     Err(err) => return Err(err).context("execution worker request task failed"),
                 },
@@ -233,6 +260,7 @@ where
                 message_id,
                 tool_call_id,
                 working_dir,
+                bash_terminal_v1,
             } => {
                 let session_bound = working_dir.is_none()
                     && binding
@@ -255,10 +283,22 @@ where
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
                 let shared = device.is_some();
+                let terminal = bash_terminal_v1
+                    .filter(|ms| {
+                        cfg!(unix)
+                            && binding.is_some()
+                            && !shared
+                            && name == "bash"
+                            && input.get("run_in_background").and_then(Value::as_bool) != Some(true)
+                            && (1..=crate::tool::bash::MAX_TERMINAL_TIMEOUT_MS).contains(ms)
+                    })
+                    .map(|ms| (ms, Instant::now() + Duration::from_millis(ms)));
                 let results = results.clone();
                 let registry = registry.clone();
                 let task = tasks.spawn(async move {
-                    let outcome = if name == video::METHOD {
+                    let outcome = if bash_terminal_v1.is_some() && terminal.is_none() {
+                        Err(anyhow::anyhow!("Invalid terminal Bash request; tool not started"))
+                    } else if name == video::METHOD {
                         video::sample_on_worker(session_bound, input).await
                     } else if name == speech::METHOD && session_bound {
                         crate::tool::sdk::execute_jarvis_speech(&session_id, input).await
@@ -277,6 +317,17 @@ where
                             crate::tool::bash::SHARED_DEVICE_CALL
                                 .scope((), registry.execute_local(&name, input, ctx))
                                 .await
+                        } else if let Some((ms, deadline)) = terminal {
+                            // Only the gateway can adopt this call. Bound even
+                            // pre-launch waits, allowing time to reap on expiry.
+                            let work = crate::tool::bash::TERMINAL_CALL
+                                .scope((ms, deadline), registry.execute_local(&name, input, ctx));
+                            match tokio::time::timeout_at(deadline + Duration::from_secs(10), work).await {
+                                Ok(result) => result,
+                                Err(_) => Ok(ToolOutput::new(
+                                    "Bash outcome unconfirmed. Check for partial effects and do not replay."
+                                ).with_metadata(serde_json::json!({"bash_outcome_unknown": true, "exit_code": null}))),
+                            }
                         } else {
                             execute_backgroundable(&registry, name.clone(), input, ctx).await
                         };
@@ -322,7 +373,10 @@ where
                     }
                     id
                 });
-                running.insert(id, task);
+                let drain_by = terminal.map(|(_, deadline)| {
+                    deadline + transport::WRITE_LIMIT + Duration::from_secs(15)
+                });
+                running.insert(id, (task, drain_by));
             }
             Frame::Infer {
                 id,
@@ -383,10 +437,10 @@ where
                     }
                     id
                 });
-                running.insert(id, task);
+                running.insert(id, (task, None));
             }
             Frame::Cancel { id } => {
-                if let Some(task) = running.remove(&id) {
+                if let Some((task, _)) = running.remove(&id) {
                     task.abort();
                 }
             }
@@ -423,7 +477,7 @@ where
                     }
                     id
                 });
-                running.insert(id, task);
+                running.insert(id, (task, None));
             }
             Frame::RunHook {
                 id,
@@ -445,7 +499,7 @@ where
                     }
                     id
                 });
-                running.insert(id, task);
+                running.insert(id, (task, None));
             }
             Frame::InferReceipt {
                 id,
@@ -453,7 +507,13 @@ where
                 content,
                 is_error,
             } => {
-                callbacks.deliver(id, request_id, content, is_error)?;
+                // A receipt can cross the drain timeout on the wire. Consume
+                // only that exact outstanding ID pair, and only once.
+                if let Some(expected) = expired_callbacks.remove(&id) {
+                    anyhow::ensure!(expected == request_id, "mismatched native tool receipt");
+                } else {
+                    callbacks.deliver(id, request_id, content, is_error)?;
+                }
             }
             _ => anyhow::bail!("unexpected reply on worker request channel"),
         }
@@ -529,10 +589,10 @@ pub(super) async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEn
 // The caller keeps the leader unreaped until output is drained, so its PID
 // cannot be recycled while this guard can still signal the group.
 #[cfg(unix)]
-struct HookGroup(Option<tokio::process::Child>);
+pub(in crate::tool) struct RequestGroup(pub(in crate::tool) Option<tokio::process::Child>);
 
 #[cfg(unix)]
-impl Drop for HookGroup {
+impl Drop for RequestGroup {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take()
             && let Some(id) = child.id()
@@ -540,13 +600,14 @@ impl Drop for HookGroup {
             if let Err(error) = jcode_sys::kill_group(id as i32, libc::SIGKILL)
                 && error.raw_os_error() != Some(libc::ESRCH)
             {
-                crate::logging::warn("Could not terminate remote hook process group");
+                crate::logging::warn("Could not terminate remote process group");
+                let _ = child.start_kill();
             }
             // Aborting the request drops its future. Keep an explicit waiter:
             // Tokio orphan cleanup need not run while a peer hook stays live.
             tokio::spawn(async move {
                 if child.wait().await.is_err() {
-                    crate::logging::warn("Could not reap remote hook process");
+                    crate::logging::warn("Could not reap remote process");
                 }
             });
         }
@@ -580,7 +641,7 @@ pub(super) async fn execute_worker_hook(
         };
     };
     #[cfg(unix)]
-    let mut group = HookGroup(Some(child));
+    let mut group = RequestGroup(Some(child));
     #[cfg(not(unix))]
     let mut child = child;
     let timeout =
@@ -797,8 +858,14 @@ where
     } else {
         String::new()
     };
+    // Only offer group cancellation on platforms where we can enforce it.
+    let terminal = if cfg!(unix) {
+        format!(",{}", jcode_serverless::gateway::CAP_BASH_TERMINAL_V1)
+    } else {
+        String::new()
+    };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}{idle}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
@@ -908,6 +975,10 @@ pub(super) fn worker_env_name() -> Option<String> {
 pub async fn run_worker_stdio() -> Result<()> {
     run_worker(tokio::io::stdin(), tokio::io::stdout()).await
 }
+
+#[cfg(all(test, unix))]
+#[path = "worker/terminal_tests.rs"]
+mod terminal_tests;
 
 #[cfg(test)]
 mod tests {

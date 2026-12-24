@@ -29,6 +29,8 @@ pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
 pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
 pub const CAP_IDLE_CLOSE_V1: &str = "worker.idle_close.v1";
 pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
+/// A worker can retain one bounded Bash RPC through its terminal receipt.
+pub const CAP_BASH_TERMINAL_V1: &str = "bash.terminal.v1";
 pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
 pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
 pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
@@ -60,6 +62,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_EXACT_ROUTE_V1,
     CAP_TURN_CANCEL_V1,
     CAP_EXEC_WORKER_V1,
+    CAP_BASH_TERMINAL_V1,
     CAP_OUTPUT_CHUNK_V1,
     CAP_PROBE_ENV_V1,
     CAP_RUN_HOOK_V1,
