@@ -23,9 +23,8 @@ class ExtractionTests(unittest.TestCase):
         for name in ('ranked_flagship_for_provider', 'parse_frontier_version_for_family',
                      'newest_frontier_release', 'version_cmp'):
             self.assertIn(check.function(policy, name).rstrip(), source)
-        helper = check.ROOT / 'crates/jcode-base/src/auth/model_routing_policy.rs'
-        if helper.exists():
-            self.assertIn(helper.read_text(), source)
+        helper = check.ROOT / 'crates/jcode-provider-core/src/model_routing_policy.rs'
+        self.assertIn(helper.read_text(), source)
 
     def test_negative_control_changes_only_the_parser(self):
         source = check.assemble()
@@ -37,7 +36,7 @@ class ExtractionTests(unittest.TestCase):
 
 
 class FailureContractTests(unittest.TestCase):
-    production = 'PASS: 156663 ordered catalog/tier checks against production ranking\n'
+    production = 'PASS: 156697 ordered catalog/tier checks against production ranking\n'
     legacy = ("thread 'exhaustive_production_policy' panicked at src/main.rs:1:1:\n"
               'NAMED_PROFILE_REGRESSION\ntest result: FAILED.\n')
 

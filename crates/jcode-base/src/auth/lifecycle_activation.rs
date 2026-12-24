@@ -203,10 +203,10 @@ pub(super) fn apply_auth_provider_runtime(provider_id: Option<&str>) -> Option<S
                 return None;
             };
             crate::provider_catalog::force_apply_openai_compatible_profile_env(Some(profile));
-            let default_model =
-                crate::provider_catalog::resolve_openai_compatible_profile(profile).default_model;
+            let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
+            let model_hint = crate::provider_catalog::profile_model_pin(&resolved);
             if let Err(error) =
-                crate::provider::activation::apply_openai_compatible_runtime(default_model.clone())
+                crate::provider::activation::apply_openai_compatible_runtime(model_hint)
             {
                 let message = error.to_string();
                 crate::logging::auth_event(
@@ -216,7 +216,7 @@ pub(super) fn apply_auth_provider_runtime(provider_id: Option<&str>) -> Option<S
                 );
                 None
             } else {
-                default_model
+                resolved.default_model
             }
         }
         Some(provider_id) => {

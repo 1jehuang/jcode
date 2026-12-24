@@ -10,6 +10,7 @@ pub mod fallback_pick;
 pub mod fingerprint;
 pub mod model_id;
 pub mod model_names;
+pub mod model_routing_policy;
 pub mod models;
 pub mod openai_schema;
 pub mod pricing;

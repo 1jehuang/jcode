@@ -10,8 +10,12 @@ fn verify_catalog(provider: &str, pool: &[Candidate], catalog: &[usize]) {
     if let Some(expected) = expected {
         let selected = ranked_flagship_for_provider(provider, &models)
             .unwrap_or_else(|| panic!("no selection for {provider}: {models:?}"));
-        assert!(catalog.iter().any(|i| pool[*i].id == selected && pool[*i].release == Some(expected)),
-            "outdated or ineligible winner {selected} for {provider}: {models:?}, expected release {expected}");
+        assert!(
+            catalog
+                .iter()
+                .any(|i| pool[*i].id == selected && pool[*i].release == Some(expected)),
+            "outdated or ineligible winner {selected} for {provider}: {models:?}, expected release {expected}"
+        );
     }
 }
 fn main() {
@@ -23,6 +27,40 @@ fn main() {
         "NAMED_PROFILE_REGRESSION"
     );
     let mut checked: u64 = 0;
+    // A newly bundled release is still newer than the previous default.
+    // Testing only unlisted future IDs missed this failure in production.
+    for (provider, old, new) in [
+        ("claude", "claude-opus-5-5", "claude-opus-5-6"),
+        ("claude-api", "claude-opus-5-5", "claude-opus-5-6"),
+        (
+            "openrouter",
+            "anthropic/claude-opus-5.5",
+            "anthropic/claude-opus-5.6",
+        ),
+        ("copilot", "claude-opus-5.5", "claude-opus-5.6"),
+        ("openai", "gpt-6.1-sol", "gpt-6.3-astra"),
+        ("openai-api", "gpt-6.1-sol", "gpt-6.3-astra"),
+        ("openai", "gpt-6.1-sol", "gpt-6.2-futureprofile-2026-12-21"),
+        ("openai", "gpt-5.6-pro", "gpt-5.5"),
+        ("openai-api", "gpt-5.3-codex", "gpt-5.2"),
+        ("claude", "claude-fable-5", "claude-opus-5-4"),
+        ("cursor", "composer-2.5", "composer-2.10"),
+        ("grok-build", "grok-4.6", "grok-4.10"),
+        ("grok-build", "grok-build:grok-4.6", "grok-build:grok-4.10"),
+        ("xai", "grok-code-fast-1", "grok-4.10"),
+        ("gemini", "gemini-3.1-pro", "gemini-3.10-pro-preview"),
+        ("gemini-api", "gemini-42-flash", "gemini-3.10-pro-preview"),
+        ("antigravity", "gemini-4-neon-high", "gemini-5-neon-low"),
+    ] {
+        for models in [[old, new], [new, old]] {
+            assert_eq!(
+                ranked_flagship_for_provider(provider, &models).as_deref(),
+                Some(new),
+                "BUNDLED_RELEASE_REGRESSION {provider}: {models:?}"
+            );
+            checked += 1;
+        }
+    }
     for (providers, prefix, suffixes) in [
         (
             &[
@@ -50,6 +88,8 @@ fn main() {
                     let id = match wrap {
                         0 => bare,
                         1 => format!("vendor/{bare}"),
+                        // Copilot rejects [1m] regardless of model quality.
+                        _ if prefix == "gpt" => format!(" {} ", bare.to_ascii_uppercase()),
                         _ => format!(" {}[1m] ", bare.to_ascii_uppercase()),
                     };
                     pool.push(Candidate {

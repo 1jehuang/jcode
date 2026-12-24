@@ -1,5 +1,119 @@
 use super::*;
 
+#[test]
+fn bundled_defaults_match_the_highest_eligible_release() {
+    for (provider, ids, default) in [
+        (
+            "claude",
+            crate::provider::ALL_CLAUDE_MODELS,
+            jcode_provider_core::DEFAULT_CLAUDE_MODEL,
+        ),
+        (
+            "openai",
+            crate::provider::ALL_OPENAI_MODELS,
+            jcode_provider_core::DEFAULT_OPENAI_MODEL,
+        ),
+    ] {
+        for reverse in [false, true] {
+            let mut models = ids.to_vec();
+            if reverse {
+                models.reverse();
+            }
+            assert_eq!(
+                ranked_flagship_for_provider(provider, &models).as_deref(),
+                Some(default)
+            );
+            assert_eq!(models.iter().filter(|id| **id == default).count(), 1);
+        }
+    }
+    assert_eq!(
+        normalize_model_for_preference(jcode_provider_core::models::DEFAULT_OPENROUTER_MODEL),
+        jcode_provider_core::DEFAULT_CLAUDE_MODEL
+    );
+}
+
+#[test]
+fn newest_opus_wins_onboarding_and_login_but_not_over_an_explicit_choice() {
+    for (provider, method) in [
+        ("claude", "claude-oauth@personal"),
+        ("claude-api", "anthropic-api-key"),
+    ] {
+        let activation = activation_for_provider_id(provider);
+        let mut routes = [
+            route("claude-opus-5-5", "Anthropic", method, true),
+            route("claude-opus-5-6", "Anthropic", method, true),
+            route("claude-opus-70-10", "Anthropic", method, true),
+            route("claude-opus-70-2", "Anthropic", method, true),
+            route("claude-opus-71-1", "Anthropic", method, false),
+            route("claude-sonnet-72", "Anthropic", method, true),
+        ];
+        for expected in ["claude-opus-70-10", "claude-opus-5-6"] {
+            let best = globally_preferred_default_route(&routes).unwrap();
+            assert_eq!(best.model, expected);
+            assert_eq!(best.api_method, method);
+            assert_eq!(
+                provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                provider_model_to_select_after_auth_with_configured_default(
+                    &activation,
+                    Some("claude-opus-5-5"),
+                    None,
+                    &routes
+                )
+                .as_deref(),
+                Some("claude-opus-5-5")
+            );
+            assert_eq!(
+                provider_model_to_select_after_auth(&activation, Some("claude-opus-5-5"), &routes),
+                None
+            );
+            routes[2].available = false;
+            routes[3].available = false;
+        }
+    }
+}
+
+#[test]
+fn account_switch_ranks_only_available_models_for_the_target_login() {
+    let mut routes = [
+        route("claude-opus-80", "Anthropic", "claude-oauth@other", true),
+        route("claude-opus-90", "Anthropic", "anthropic-api-key", true),
+        route("claude-opus-5-5", "Anthropic", "claude-oauth@work", true),
+        route("claude-opus-70", "Anthropic", "claude-oauth@work", true),
+    ];
+    let pick = |routes: &[ModelRoute], configured| {
+        default_model_for_saved_account("claude", "work", configured, routes)
+    };
+    assert_eq!(
+        pick(&routes, Some("gpt-6.3-astra")).as_deref(),
+        Some("claude-opus-70")
+    );
+    assert_eq!(
+        pick(&routes, Some("claude-opus-5-5")).as_deref(),
+        Some("claude-opus-5-5")
+    );
+    routes[3].available = false;
+    assert_eq!(pick(&routes, None).as_deref(), Some("claude-opus-5-5"));
+    routes[2].available = false;
+    assert!(pick(&routes, None).is_none());
+    let legacy = route("claude-opus-81", "Anthropic", "claude-oauth", true);
+    assert_eq!(
+        pick(std::slice::from_ref(&legacy), None).as_deref(),
+        Some("claude-opus-81")
+    );
+    let mixed = [legacy, routes[0].clone()];
+    assert_eq!(
+        pick(&mixed, Some("claude-oauth@other:claude-opus-80")).as_deref(),
+        Some(jcode_provider_core::DEFAULT_CLAUDE_MODEL)
+    );
+    assert_eq!(
+        pick(&mixed, Some("claude-oauth@work:claude-opus-5-5")).as_deref(),
+        Some("claude-opus-5-5")
+    );
+}
+
 /// Parse a model id into a [`FrontierModel`] if it is a clean flagship id for one
 /// of `families`. Returns `None` for non-matching families, ids with a
 /// non-flagship tier word, or ids without a parseable version.
@@ -272,6 +386,11 @@ fn post_auth_model_selection_prefers_newest_live_release_for_unranked_provider()
                 created: Some(1_800_000_000),
                 ..Default::default()
             },
+            jcode_provider_openrouter::ModelInfo {
+                id: "future-large".to_string(),
+                created: Some(1_900_000_000),
+                ..Default::default()
+            },
         ],
         Some("https://api.cerebras.ai/v1"),
     );
@@ -279,11 +398,17 @@ fn post_auth_model_selection_prefers_newest_live_release_for_unranked_provider()
     let activation = AuthActivationResult {
         provider_id: Some("cerebras".to_string()),
         provider_label: Some("Cerebras".to_string()),
-        activated_model: None,
+        activated_model: Some("llama3.1-8b".into()),
         expected_runtime: Some("openai-compatible".to_string()),
         expected_catalog_namespace: Some("cerebras".to_string()),
     };
-    let routes = vec![
+    let mut routes = vec![
+        route(
+            "future-large",
+            "Cerebras",
+            "openai-compatible:cerebras",
+            false,
+        ),
         route(
             "llama3.1-8b",
             "Cerebras",
@@ -301,7 +426,21 @@ fn post_auth_model_selection_prefers_newest_live_release_for_unranked_provider()
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
         Some("qwen-3-235b-a22b-instruct-2507"),
-        "unranked providers should prefer the newest live release when the catalog includes release timestamps"
+        "the newest unavailable release must not hide a better eligible release"
+    );
+    assert_eq!(
+        preferred_model_for_provider("cerebras", &[&routes[1].model, &routes[2].model]).as_deref(),
+        Some("qwen-3-235b-a22b-instruct-2507")
+    );
+    assert_eq!(
+        globally_preferred_default_route(&routes).unwrap().model,
+        routes[2].model
+    );
+    routes[0].available = true;
+    assert_eq!(
+        provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
+        Some("future-large"),
+        "a change in eligible routes must not reuse the filtered memo entry"
     );
 }
 
@@ -597,9 +736,11 @@ const RANKED_PROVIDER_IDS: &[&str] = &[
     "cursor",
     "openrouter",
     "grok-build",
+    "xai",
     "bedrock",
     "azure-openai",
     "gemini",
+    "gemini-api",
     "antigravity",
 ];
 
@@ -767,6 +908,29 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
             &["grok-code-fast-1", "grok-4.5", "grok-4.6"],
             "grok-4.6",
         ),
+        (
+            "xai",
+            "openai-compatible:xai",
+            "xAI",
+            &[
+                "grok-code-fast-1",
+                "grok-40.9",
+                "grok-40.10",
+                "grok-41-fast",
+            ],
+            "grok-40.10",
+        ),
+        (
+            "gemini-api",
+            "openai-compatible:gemini-api",
+            "Gemini API",
+            &[
+                "gemini-2.5-flash",
+                "gemini-41-flash",
+                "gemini-40.10-pro-preview",
+            ],
+            "gemini-40.10-pro-preview",
+        ),
     ];
 
     // Guard: the hand-written cases must cover every ranked provider, or the
@@ -783,11 +947,19 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
     );
 
     for (provider_id, api_method, provider_display, models, expected) in cases {
-        let activation = activation_for_provider_id(provider_id);
+        let mut activation = activation_for_provider_id(provider_id);
+        if api_method.starts_with("openai-compatible:") {
+            activation.activated_model = Some(models[0].to_string());
+        }
         let routes: Vec<ModelRoute> = models
             .iter()
             .map(|model| route(model, provider_display, api_method, true))
             .collect();
+        assert_eq!(
+            globally_preferred_default_route(&routes).unwrap().model,
+            *expected,
+            "{provider_id} onboarding must use the same eligible catalog as login"
+        );
         assert_eq!(
             provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
             Some(*expected),
@@ -911,7 +1083,62 @@ fn antigravity_defaults_to_gemini_4_neon_low_over_gemini_3_and_other_neon_effort
 }
 
 #[test]
+fn geographic_bedrock_profile_is_required_for_automatic_choices_only() {
+    let _guard = EnvGuard::new(&["JCODE_BEDROCK_REGION"]);
+    let activation = activation_for_provider_id("bedrock");
+    let routes = [
+        route(
+            "global.anthropic.claude-opus-99",
+            "AWS Bedrock",
+            "bedrock",
+            true,
+        ),
+        route(
+            "eu.anthropic.claude-opus-5-5",
+            "AWS Bedrock",
+            "bedrock",
+            true,
+        ),
+        route(
+            "us.anthropic.claude-opus-5-6",
+            "AWS Bedrock",
+            "bedrock",
+            true,
+        ),
+    ];
+    for (region, index) in [("eu-central-1", 1), ("us-east-1", 2)] {
+        crate::env::set_var("JCODE_BEDROCK_REGION", region);
+        assert_eq!(
+            globally_preferred_default_route(&routes).unwrap().model,
+            routes[index].model
+        );
+        assert_eq!(
+            provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
+            Some(routes[index].model.as_str())
+        );
+        assert_eq!(
+            provider_model_to_select_after_auth_with_configured_default(
+                &activation,
+                Some(&routes[0].model),
+                None,
+                &routes
+            )
+            .as_deref(),
+            Some(routes[0].model.as_str())
+        );
+    }
+}
+
+#[test]
 fn preferred_model_for_provider_auto_promotes_unlisted_releases() {
+    assert_eq!(
+        preferred_model_for_provider(
+            "cursor",
+            &["composer-2.5", "composer-2.10", "composer-3-fast", "gpt-99"]
+        )
+        .as_deref(),
+        Some("composer-2.10")
+    );
     assert_eq!(
         preferred_model_for_provider(
             "openrouter",

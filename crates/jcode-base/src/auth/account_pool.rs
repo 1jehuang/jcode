@@ -151,7 +151,7 @@ pub fn default_route_for_key(key: &str) -> Option<&'static str> {
 /// Keep a configured model when it belongs to the same vendor as `route`,
 /// re-prefixed for the new route. A model from another vendor cannot run on
 /// the new route, so it is cleared and the provider's own default applies.
-fn model_for_route(model: Option<&str>, route: &str) -> Option<String> {
+pub(super) fn model_for_route(model: Option<&str>, route: &str) -> Option<String> {
     let model = model?.trim();
     let target = jcode_provider_core::AuthRoute::parse(route)?.active_provider();
     let (provider, bare) =

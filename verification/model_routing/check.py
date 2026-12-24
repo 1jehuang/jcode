@@ -16,7 +16,7 @@ POLICY = ROOT / 'crates/jcode-base/src/auth/lifecycle.rs'
 
 def function(source, name):
     """Extract one top-level item, retaining its body byte-for-byte."""
-    match = re.search(r'^(?:pub )?fn ' + re.escape(name) + r'\(', source, re.M)
+    match = re.search(r'^(?:pub(?:\(crate\))? )?fn ' + re.escape(name) + r'\(', source, re.M)
     if not match:
         raise ValueError(f'missing production function: {name}')
     start = match.start()
@@ -31,6 +31,11 @@ def function(source, name):
 def assemble(legacy=False):
     policy = POLICY.read_text()
     models = (ROOT / 'crates/jcode-provider-core/src/models.rs').read_text()
+    copilot = (ROOT / 'crates/jcode-base/src/provider/copilot.rs').read_text()
+    cursor = (ROOT / 'crates/jcode-base/src/provider/cursor.rs').read_text()
+    cursor_default = re.search(r'pub const DEFAULT_MODEL:[^;]+;', cursor)[0]
+    retired = (ROOT / 'crates/jcode-provider-copilot/src/lib.rs').read_text()
+    builders = (ROOT / 'crates/jcode-base/src/provider/route_builders.rs').read_text()
     constants = '\n'.join(re.search(r'pub const ' + name + r':[^;]+;', models)[0]
                           for name in ('DEFAULT_CLAUDE_MODEL', 'DEFAULT_OPENAI_MODEL', 'CHATGPT_WEB_MODEL'))
     arrays = constants + '\n' + '\n'.join(re.search(r'pub const ' + name + r':.*?^];', models, re.M | re.S)[0]
@@ -38,10 +43,23 @@ def assemble(legacy=False):
     # The production normalization module has no external dependencies.
     model_id = ROOT / 'crates/jcode-provider-core/src/model_id.rs'
     source = f'''#![allow(dead_code)]
-mod jcode_provider_core {{ pub mod model_id {{
+mod jcode_provider_core {{
+{function(models, 'is_model_picker_placeholder')}
+{function(models, 'is_listable_model_name')}
+pub mod model_id {{
 {model_id.read_text()}
 }} }}
-mod provider {{ {arrays} }}
+use jcode_provider_core::model_id;
+use model_routing_policy::normalize_model_for_preference;
+{function(builders, 'model_name_is_likely_non_chat')}
+{function(builders, 'is_listable_model_name')}
+mod copilot {{
+{function(retired, 'is_retired_model')}
+{function(copilot, 'is_selectable_model_id')}
+{function(copilot, 'selectable_route')}
+}}
+use copilot::selectable_route;
+mod provider {{ {arrays} pub mod cursor {{ {cursor_default} }} }}
 #[derive(Default)] struct AuthActivationResult {{ provider_id: Option<String> }}
 struct ModelRoute {{ model: String, provider: String, api_method: String,
  available: bool, detail: String, usage: Option<()>, cheapness: Option<()> }}
@@ -49,9 +67,8 @@ struct ModelRoute {{ model: String, provider: String, api_method: String,
 fn normalized_auth_provider_id(id: Option<&str>) -> Option<&str> {{ id }}
 '''
     source += function(policy, 'ranked_flagship_for_provider')
-    helper = ROOT / 'crates/jcode-base/src/auth/model_routing_policy.rs'
-    if 'model_routing_policy::' in policy:
-        source += '\nmod model_routing_policy {\n' + helper.read_text() + '\n}\n'
+    helper = ROOT / 'crates/jcode-provider-core/src/model_routing_policy.rs'
+    source += '\nmod model_routing_policy {\n' + helper.read_text() + '\n}\n'
     start = policy.index('const ALL_BEDROCK_MODELS:')
     end = policy.index('\nfn route_matches_activation(')
     source += policy[start:end]
