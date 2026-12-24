@@ -20,7 +20,7 @@ const LAST_VIEW: Duration = Duration::from_secs(4);
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Enable the user's Ctrl+Shift+Y extension menu shortcut (not fill).
+    /// Enable the user's Ctrl+Shift+U extension menu on focused HTTPS pages (not fill).
     #[arg(long)]
     pub vault_menu: bool,
     /// Enable Ctrl+Shift+7 setup on about:addons and last-card fill on this exact HTTPS hostname. Repeat for multiple sites.
@@ -99,18 +99,25 @@ impl Target {
             Site::Addons(_) => None,
         }
     }
-    fn shortcut(&self, options: &Options) -> Shortcut {
-        let Some(doc) = self.document.as_ref() else {
-            return Shortcut::Off;
+    fn shortcuts(&self, options: &Options, sole_browser: bool) -> (bool, Shortcut) {
+        // Never send the menu chord into the shortcut editor. That would
+        // bind a command to a key that does not require a fresh approval.
+        let Some(doc) = self.document.as_ref().filter(|_| sole_browser) else {
+            return (false, Shortcut::Off);
         };
         match &doc.site {
-            Site::Https(host) if doc.focused && options.last_card_on.contains(host) => {
-                Shortcut::Card
+            Site::Https(host) if doc.focused => {
+                let card = if options.last_card_on.contains(host) {
+                    Shortcut::Card
+                } else {
+                    Shortcut::Off
+                };
+                (options.vault_menu, card)
             }
             Site::Addons(Some(_)) if !doc.focused && !options.last_card_on.is_empty() => {
-                Shortcut::AssignCard
+                (false, Shortcut::AssignCard)
             }
-            _ => Shortcut::Off,
+            _ => (false, Shortcut::Off),
         }
     }
 }
@@ -119,6 +126,8 @@ struct View {
     seq: u32,
     target: Target,
     stable: bool,
+    vault: bool,
+    shortcut: Shortcut,
     pixels: [u8; 32],
     sent: Instant,
 }
@@ -136,18 +145,17 @@ impl View {
             Input::Card | Input::AssignCard => {
                 let phone = session.phone;
                 let seq = self.seq;
-                let proof = match (
-                    cmd,
-                    self.target.shortcut(session.options),
-                    self.target.host(),
-                ) {
+                let proof = match (cmd, self.shortcut, self.target.host()) {
                     (Input::Card, Shortcut::Card, Some(host)) => Purpose::Card { phone, seq, host },
                     (Input::AssignCard, Shortcut::AssignCard, None) => {
                         Purpose::AssignCard { phone, seq }
                     }
                     _ => return Ok(Status::Unavailable),
                 };
-                if !browser.display.matches(self.target.window, self.pixels)? {
+                if !browser
+                    .display
+                    .shortcut_matches(self.target.window, self.pixels)?
+                {
                     return Ok(Status::Stale);
                 }
                 // A biometric interrupt may suspend the UI, not extend the
@@ -158,7 +166,7 @@ impl View {
                     return Ok(Status::Stale);
                 }
             }
-            Input::Vault if !session.options.vault_menu => return Ok(Status::Unavailable),
+            Input::Vault if !self.vault => return Ok(Status::Unavailable),
             _ => {}
         }
         ensure!(Instant::now() < end, "expired");
@@ -181,7 +189,6 @@ struct Session<'a> {
     conn: &'a mut Channel,
     browser: &'a Browser,
     phone: &'a [u8],
-    options: &'a Options,
 }
 fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
     let start = Instant::now();
@@ -200,7 +207,6 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
         conn,
         browser: &browser,
         phone,
-        options,
     };
     let mut seq = 1;
     let mut status = Status::Ready;
@@ -225,19 +231,16 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
             {
                 status = Status::Stale;
             }
-            let response = wire::frame(
-                seq,
-                status,
-                options.vault_menu,
-                target.shortcut(options),
-                target.host(),
-                &snapshot.jpeg,
-            )?;
+            let (vault, shortcut) = target.shortcuts(options, snapshot.sole_browser);
+            let response =
+                wire::frame(seq, status, vault, shortcut, target.host(), &snapshot.jpeg)?;
             session.conn.send(&response, end)?;
             View {
                 seq,
                 target,
                 stable,
+                vault,
+                shortcut,
                 pixels: snapshot.pixels,
                 sent: Instant::now(),
             }
@@ -248,7 +251,11 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
             Request::Open(_) => anyhow::bail!("already started"),
             Request::Frame => {
                 poll_target = Some(previous.target);
-                Status::Ready
+                if previous.stable {
+                    Status::Ready
+                } else {
+                    Status::Stale
+                }
             }
             Request::OnFrame(n, _) if n != seq => Status::Stale,
             Request::OnFrame(_, cmd) => {

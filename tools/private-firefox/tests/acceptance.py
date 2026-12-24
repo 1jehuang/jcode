@@ -446,18 +446,20 @@ def test_setup(key, pin):
     with connect(pin) as conn:
         phone = Phone(conn, key)
         phone.frame()
-        phone.stable("", flags=1)
+        phone.stable("", flags=0)
         assert browser_running()
         phone.frame(b"B", status=2)
+        phone.frame(b"V", status=2)
         # Opening the manager is insufficient: no shortcut entry has focus.
         phone.frame(b"K", b"\x06")
         phone.stable("")
         phone.frame(b"I", b"about:addons")
         phone.stable("")
         phone.frame(b"K", b"\x02")
-        phone.stable("", flags=1)
+        phone.stable("", flags=0)
         phone.frame(b"C", status=2)
         phone.frame(b"B", status=2)
+        phone.frame(b"V", status=2)
         assert not Page.events
         # No X packet: dropping the transport itself must terminate Firefox.
     wait_browser_closed()
@@ -526,7 +528,9 @@ def test_session(key, pin):
             if image.getpixel((220, y))[1] > 210 and image.getpixel((220, y))[0] < 45
         )
         phone.frame(b"T", struct.pack(">HH", 220, hit + 12))
-        phone.stable("pay.example")
+        phone.stable("pay.example", flags=0)
+        phone.frame(b"V", status=2)
+        phone.frame(b"C", status=2)
         phone.frame(b"K", b"\x07")
         phone.stable("pay.example")
         phone.frame(b"I", b"demo-input")
@@ -551,7 +555,8 @@ def test_session(key, pin):
         # bad.example is allowlisted but not present on the fixture cert.
         phone.frame(b"N", b"bad.example")
         phone.stable("")
-        assert phone.flags == 1
+        assert phone.flags == 0
+        phone.frame(b"V", status=2)
         phone.frame(b"C", status=2)
         phone.frame(b"B", status=2)
         send(conn, b"X")

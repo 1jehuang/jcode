@@ -149,6 +149,7 @@ pub fn frame(
 ) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(
         host.is_none_or(valid_host)
+            && (!vault || host.is_some())
             && match shortcut {
                 Shortcut::Card => host.is_some(),
                 Shortcut::AssignCard => host.is_none(),
@@ -285,8 +286,11 @@ mod tests {
             request(b"B\0\0\0\x04"),
             Ok(Request::OnFrame(4, Input::AssignCard))
         ));
-        let setup = frame(1, Status::Ready, true, Shortcut::AssignCard, None, b"jpeg").unwrap();
-        assert_eq!(&*setup, b"J\0\0\0\x01\0\x05\0jpeg");
+        for shortcut in [Shortcut::Off, Shortcut::AssignCard] {
+            assert!(frame(1, Status::Ready, true, shortcut, None, b"jpeg").is_err());
+        }
+        let setup = frame(1, Status::Ready, false, Shortcut::AssignCard, None, b"jpeg").unwrap();
+        assert_eq!(&*setup, b"J\0\0\0\x01\0\x04\0jpeg");
         let data = frame(
             256,
             Status::Stale,

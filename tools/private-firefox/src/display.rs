@@ -22,6 +22,7 @@ pub struct Snapshot {
     pub jpeg: Zeroizing<Vec<u8>>,
     pub pixels: [u8; 32],
     pub window: u32,
+    pub sole_browser: bool,
 }
 
 pub(crate) struct Display {
@@ -209,8 +210,14 @@ impl Display {
         Ok(Zeroizing::new(frame.data))
     }
 
+    fn sole_browser(&self, focus: Window, windows: &[Window]) -> bool {
+        focus == self.browser && windows.len() == 1
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot> {
-        let (window, frame) = self.with_windows(|focus, _| Ok((focus, self.pixels()?)))?;
+        let (window, sole_browser, frame) = self.with_windows(|focus, windows| {
+            Ok((focus, self.sole_browser(focus, windows), self.pixels()?))
+        })?;
         let pixels = crate::transport::digest(&frame);
         let mut rgb = Zeroizing::new(Vec::with_capacity(
             usize::from(WIDTH) * usize::from(HEIGHT) * 3,
@@ -227,14 +234,17 @@ impl Display {
         )?;
         Ok(Snapshot {
             window,
+            sole_browser,
             pixels,
             jpeg,
         })
     }
 
-    pub fn matches(&self, window: u32, pixels: [u8; 32]) -> Result<bool> {
-        self.with_windows(|focus, _| {
-            Ok(focus == window && crate::transport::digest(&self.pixels()?) == pixels)
+    pub fn shortcut_matches(&self, window: u32, pixels: [u8; 32]) -> Result<bool> {
+        self.with_windows(|focus, windows| {
+            Ok(focus == window
+                && self.sole_browser(focus, windows)
+                && crate::transport::digest(&self.pixels()?) == pixels)
         })
     }
 
@@ -250,11 +260,10 @@ impl Display {
                 pointer.mask == KeyButMask::default(),
                 "unexpected held input"
             );
-            if matches!(input, Input::Vault | Input::Card | Input::AssignCard) {
-                ensure!(
-                    focus == self.browser && windows.len() == 1,
-                    "ambiguous shortcut target"
-                );
+            if matches!(input, Input::Vault | Input::Card | Input::AssignCard)
+                && !self.sole_browser(focus, windows)
+            {
+                return Ok(false);
             }
             match input {
                 Input::Tap(x, y) => self.pointer(windows, x, y, 1, 1),
@@ -286,7 +295,8 @@ impl Display {
                     7 => &[key::Control_L, key::a],
                     _ => anyhow::bail!("invalid key"),
                 }),
-                Input::Vault => self.chord(&[key::Control_L, key::Shift_L, key::y]),
+                // Linux Firefox reserves Ctrl+Shift+Y for Downloads.
+                Input::Vault => self.chord(&[key::Control_L, key::Shift_L, key::u]),
                 Input::Card | Input::AssignCard => {
                     self.chord(&[key::Control_L, key::Shift_L, key::_7])
                 }
