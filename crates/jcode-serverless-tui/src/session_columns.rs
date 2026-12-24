@@ -96,7 +96,7 @@ pub(super) fn closed_status_color(
     if let Some(error) = &u.last_error {
         return match errors::State::of(error) {
             errors::State::Resolved | errors::State::Cancelled => MUTED,
-            _ => BAD,
+            _ => errors::color(error),
         };
     }
     if never_answered { BAD } else { MUTED }
@@ -1028,7 +1028,7 @@ impl<'a> Table<'a> {
             false,
             RowColors {
                 status: color,
-                error: error.map_or(MUTED, |e| errors::State::of(e).color()),
+                error: error.map_or(MUTED, errors::color),
                 route: provider.map_or(MUTED, provider_color),
                 versions: version_colors,
                 hours: entitlement

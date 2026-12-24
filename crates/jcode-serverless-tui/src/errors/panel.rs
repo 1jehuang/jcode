@@ -28,7 +28,7 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
     }
     let mut summary = vec![
         bold("24h ", HEADER),
-        s(format!("{open} open"), BAD),
+        s(format!("{open} open"), HEADER),
         s(format!(" · {fixed} resolved"), GOOD),
         s(format!(" · {stopped} cancelled"), MUTED),
     ];
@@ -47,12 +47,14 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
         let email_width = (w / 4).min(34);
         for (idx, &i) in indices.iter().enumerate().skip(start).take(body) {
             let (usage, e) = row(i);
-            let state = State::of(e);
+            let (label, color) = badge(e);
+            let status = if w >= 48 {
+                format!("{label:<15} ")
+            } else {
+                format!("{:<9} ", State::of(e).label())
+            };
             let age = session_columns::short_age(now, e.at_unix_s);
-            let mut cells = vec![
-                bold(format!("{:<9} ", state.label()), state.color()),
-                s(format!("{age:>4} "), MUTED),
-            ];
+            let mut cells = vec![bold(status, color), s(format!("{age:>4} "), MUTED)];
             if w >= 60 {
                 let email = clip_str(snap.email(&usage.tenant_id), email_width);
                 cells.push(s(
@@ -60,7 +62,7 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
                     INPUT_TINT,
                 ));
             }
-            cells.push(s(clip_str(&e.message, w), INK));
+            cells.push(s(clip_str(&e.message, w), color));
             let mut line = fit_line(cells, w);
             if idx == selected && focused {
                 line = line.style(Style::default().bg(SELECTION));
