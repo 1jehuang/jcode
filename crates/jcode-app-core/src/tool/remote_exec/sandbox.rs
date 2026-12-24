@@ -197,7 +197,9 @@ pub(crate) async fn refresh_device(session: &str) {
         && let Ok((client, _)) = dispatch::native_client(session)
         && client.guest.get().is_none()
     {
-        let _ = client.reachable().await;
+        // The probe updates transport liveness. The list reads that state
+        // separately so it can also show offline or replaced devices.
+        client.reachable().await;
     }
 }
 
@@ -312,7 +314,10 @@ where
     );
     let (reader, writer) = tokio::io::split(stream);
     let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
-    let _ = client.guest.set(guest_id);
+    anyhow::ensure!(
+        client.guest.set(guest_id).is_ok(),
+        "sandbox worker already has a guest identity"
+    );
     let mut probe = client.submit(Frame::ProbeEnv {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: Some(cwd.clone()),

@@ -36,13 +36,28 @@ fn hostname() -> Option<String> {
     if let Ok(output) = jcode_env::command("/bin/hostname").output()
         && output.status.success()
     {
-        return String::from_utf8(output.stdout).ok().and_then(nonempty);
+        let Ok(name) = String::from_utf8(output.stdout) else {
+            return None;
+        };
+        return nonempty(name);
     }
-    ["/proc/sys/kernel/hostname", "/etc/hostname"]
-        .into_iter()
-        .find_map(|path| std::fs::read_to_string(path).ok().and_then(nonempty))
-        .or_else(|| jcode_env::var("HOSTNAME").ok().and_then(nonempty))
-        .or_else(|| jcode_env::var("COMPUTERNAME").ok().and_then(nonempty))
+    // These platform-specific hints are optional. Try the next source if one
+    // is absent or unreadable, then require an explicit --name.
+    for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
+        if let Ok(value) = std::fs::read_to_string(path)
+            && let Some(name) = nonempty(value)
+        {
+            return Some(name);
+        }
+    }
+    for key in ["HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(value) = jcode_env::var(key)
+            && let Some(name) = nonempty(value)
+        {
+            return Some(name);
+        }
+    }
+    None
 }
 
 impl Device {
@@ -217,11 +232,10 @@ impl Login {
     }
 
     fn refresh(&self) -> Result<SecretString> {
-        Self::load()
-            .ok()
-            .filter(|(current, _)| current == self)
-            .map(|(_, token)| token)
-            .context(SIGN_IN_CHANGED)
+        match Self::load() {
+            Ok((current, token)) if &current == self => Ok(token),
+            _ => bail!("{SIGN_IN_CHANGED}"),
+        }
     }
 
     async fn monitor(&self) -> Result<()> {
