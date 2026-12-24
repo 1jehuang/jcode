@@ -524,8 +524,13 @@ impl BackgroundTaskManager {
         let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
 
         // Spawn the background task
+        let terminal = model::TerminalClaim::default();
+        let completion = terminal.clone();
         let handle = tokio::spawn(runtime_activity.scope(async move {
             let result = execute_fn(output_path_clone.clone()).await;
+            if !completion.take() {
+                return result; // Cancellation owns terminal delivery.
+            }
 
             let duration_secs = started_at.elapsed().as_secs_f64();
             let (status, exit_code, error) = match &result {
@@ -625,6 +630,7 @@ impl BackgroundTaskManager {
 
         // Track the running task
         let running_task = RunningTask {
+            terminal,
             task_id: task_id.clone(),
             tool_name: tool_name.to_string(),
             display_name,
@@ -735,6 +741,8 @@ impl BackgroundTaskManager {
         let status_updates = Arc::clone(&self.progress_updates);
         let tasks_for_prune = Arc::clone(&self.tasks);
         let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
+        let terminal = model::TerminalClaim::default();
+        let completion = terminal.clone();
         let wrapper_handle = tokio::spawn(runtime_activity.scope(async move {
             let tool_result = (&mut handle.0).await.unwrap_or_else(|_| {
                 Err(jcode_tool_types::UnknownToolOutcome::new(
@@ -742,6 +750,10 @@ impl BackgroundTaskManager {
                 )
                 .into())
             });
+            anyhow::ensure!(
+                completion.take(),
+                "task cancellation already owns completion"
+            );
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
@@ -860,6 +872,7 @@ impl BackgroundTaskManager {
         }));
 
         let running_task = RunningTask {
+            terminal,
             task_id: task_id.clone(),
             tool_name: tool_name.to_string(),
             display_name: None,
@@ -953,6 +966,18 @@ impl BackgroundTaskManager {
             .any(|task| task.session_id == session_id)
     }
 
+    /// IDs only include the last six digits of epoch milliseconds and wrap
+    /// every 1,000 seconds. Use the actual start instant for list and latest,
+    /// including across offsets, with ID as a deterministic tiebreaker.
+    fn newest_first(tasks: &mut [TaskStatusFile]) {
+        tasks.sort_by_cached_key(|task| {
+            std::cmp::Reverse((
+                DateTime::parse_from_rfc3339(&task.started_at).ok(),
+                task.task_id.clone(),
+            ))
+        });
+    }
+
     /// List all tasks (both running and completed from disk)
     pub async fn list(&self) -> Vec<TaskStatusFile> {
         let mut results = Vec::new();
@@ -973,8 +998,7 @@ impl BackgroundTaskManager {
             }
         }
 
-        // Sort by task_id (which includes timestamp)
-        results.sort_by(|a, b| b.task_id.cmp(&a.task_id));
+        Self::newest_first(&mut results);
         results
     }
 
@@ -1228,7 +1252,17 @@ impl BackgroundTaskManager {
     ) -> Result<bool> {
         // Never hold the map or status lock while awaiting the task: completion
         // needs both locks before it can exit.
-        let task = self.tasks.write().await.remove(task_id);
+        let task = {
+            let mut tasks = self.tasks.write().await;
+            if let Some(task) = tasks.get(task_id)
+                && !task.terminal.take()
+            {
+                // The wrapper has the actual result. It must finish saving,
+                // pruning and notifying, especially for a lost receipt.
+                return Ok(false);
+            }
+            tasks.remove(task_id)
+        };
         if let Some(mut task) = task {
             task.handle.abort();
             let _ = (&mut task.handle).await;
@@ -1352,7 +1386,9 @@ impl BackgroundTaskManager {
         };
 
         let mut rows: Vec<RunningBackgroundProgress> = Vec::new();
-        for task in tasks.values() {
+        let mut running: Vec<_> = tasks.values().collect();
+        running.sort_unstable_by_key(|task| std::cmp::Reverse((task.started_at, &task.task_id)));
+        for task in running {
             let status = std::fs::read_to_string(&task.status_path)
                 .ok()
                 .and_then(|content| serde_json::from_str::<TaskStatusFile>(&content).ok());
@@ -1371,7 +1407,6 @@ impl BackgroundTaskManager {
             });
         }
 
-        rows.sort_by(|a, b| b.task_id.cmp(&a.task_id));
         let latest = rows.iter().find(|row| row.detail.is_some()).cloned();
 
         (

@@ -371,6 +371,44 @@ mod bash_budget {
     }
 
     #[tokio::test]
+    async fn explicit_script_background_bash_keeps_the_worker_terminal_budget() -> Result<()> {
+        let session = "codemode::bash-background-budget";
+        let mut peer = attach(session, false).await;
+        let manager = crate::background::global();
+        let input = json!({"command":"long", "timeout":1_800_000, "run_in_background":true});
+        let admitted = timeout(
+            Duration::from_secs(5),
+            WAIT_DEADLINE.scope(
+                Instant::now() + Duration::from_secs(10),
+                remote_exec::execute("bash", input, &ctx(session)),
+            ),
+        )
+        .await??;
+        let metadata = admitted.metadata.unwrap();
+        let id = metadata["task_id"].as_str().unwrap();
+        assert!(manager.owned_by(session, id).await);
+        let call = next(&mut peer).await?;
+        let reply = json!({"type":"result", "id":call["id"], "output":"done",
+            "metadata":{"exit_code":0}});
+        peer.get_mut()
+            .write_all(format!("{reply}\n").as_bytes())
+            .await?;
+        let saved = manager
+            .wait(id, Duration::from_secs(5), false)
+            .await
+            .unwrap()
+            .task;
+        remote_exec::unregister_session_worker(session).await;
+        let _ = std::fs::remove_file(manager.status_path_for(id));
+        let _ = std::fs::remove_file(manager.output_path_for(id));
+        assert_eq!(call["bash_terminal_v1"], 1_800_000);
+        assert_eq!(call["input"]["run_in_background"], false);
+        assert_eq!(saved.exit_code, Some(0));
+        assert!(!saved.outcome_unknown());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn local_bash_has_no_wire_cost_and_other_dispatches_keep_their_policy() -> Result<()> {
         assert_eq!(bash::foreground_timeout_ms(Some(u64::MAX)), 600_000);
         let local = bash::BashTool::new();

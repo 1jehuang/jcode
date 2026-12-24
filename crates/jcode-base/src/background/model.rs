@@ -250,8 +250,23 @@ pub struct BackgroundCleanupResult {
     pub skipped_running_files: usize,
 }
 
+/// Cancellation and the returned result have one terminal writer. The live
+/// map entry must survive until the receipt reaches disk, so membership alone
+/// cannot tell a cancel request whether it may still abort the owner.
+#[derive(Clone, Default)]
+pub(super) struct TerminalClaim(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl TerminalClaim {
+    pub(super) fn take(&self) -> bool {
+        // Only arbitration, not publication. Status writes and delivery flags
+        // remain serialized by the manager's normal update lock.
+        !self.0.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Internal tracking for a running task
 pub(super) struct RunningTask {
+    pub(super) terminal: TerminalClaim,
     pub(super) task_id: String,
     pub(super) tool_name: String,
     pub(super) display_name: Option<String>,
