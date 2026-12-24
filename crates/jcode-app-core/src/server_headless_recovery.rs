@@ -4,6 +4,13 @@ use super::*;
 
 impl Server {
     pub(super) async fn recover_headless_sessions_on_startup(&self) {
+        // Relays share JCODE_HOME with local daemons but never resume their
+        // workers. Leave transcripts and pending intents to the owning daemon
+        // instead of publishing unrelated agents before deciding to skip them.
+        if self.provider.name() == "serverless" {
+            return;
+        }
+
         let sessions_to_restore = {
             let members = self.swarm_state.members.read().await;
             members
@@ -85,7 +92,7 @@ impl Server {
             };
 
             let previous_status = session.status.clone();
-            let hosted = session.has_serverless_route() || self.provider.name() == "serverless";
+            let hosted = session.has_serverless_route();
             let provider = self.provider.fork();
             let registry = crate::tool::Registry::new(provider.clone()).await;
             if session.is_canary {
