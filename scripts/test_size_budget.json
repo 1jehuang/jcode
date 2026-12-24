@@ -17,7 +17,7 @@
     "crates/jcode-base/src/provider/tests.rs": 1211,
     "crates/jcode-base/src/provider/tests/model_resolution.rs": 2223,
     "crates/jcode-base/src/provider_catalog_tests.rs": 1350,
-    "crates/jcode-base/src/session_tests/cases.rs": 3093,
+    "crates/jcode-base/src/session_tests/cases.rs": 3151,
     "crates/jcode-base/src/usage/tests.rs": 1256,
     "crates/jcode-harness-api-server/src/translate_tests.rs": 3872,
     "crates/jcode-provider-anthropic-runtime/src/anthropic_tests.rs": 1931,
@@ -52,7 +52,7 @@
     "crates/jcode-base/src/background/tests.rs": 1318,
     "crates/jcode-tui-markdown/src/markdown_tests/cases/rendering.rs": 1255,
     "crates/jcode-app-core/src/serverless_runtime/live_routes_tests.rs": 1323,
-    "crates/jcode-serverless/src/gateway/tests.rs": 1414,
+    "crates/jcode-serverless/src/gateway/tests.rs": 1422,
     "crates/jcode-tui/src/tui/app/remote/server_events/hosted_input_tests.rs": 1315
   },
   "version": 1
