@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use jcode_codemode::{Host, Limits, ToolInfo};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +32,7 @@ const WAIT_SETTLEMENT_MARGIN: Duration = Duration::from_secs(15);
 
 tokio::task_local! {
     static WAIT_DEADLINE: Instant;
+    static SCRIPT_CALL: (Arc<Mutex<Dispatch>>, usize);
 }
 
 /// Apply the shared script budget at the actual built-in wait, after hooks,
@@ -92,14 +94,42 @@ struct Dispatch {
     started: usize,
     completed: usize,
     stopped: bool,
+    pending_bash: BTreeMap<usize, String>,
     on_loss: Option<super::ReceiptReporter>,
 }
 
-fn lost_receipt() -> anyhow::Error {
+/// A gateway admission is not the command's exit. Close new dispatches
+/// before JS can handle the rejection. Already started siblings still drain.
+pub(super) fn record_bash_handoff(id: &str) {
+    let _ = SCRIPT_CALL.try_with(|(dispatch, n)| {
+        let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending_bash.insert(*n, id.to_owned());
+    });
+}
+
+fn handoff_report(tasks: BTreeMap<usize, String>) -> ToolOutput {
+    // Bound the notice independently of script logs. Never truncate a task ID
+    // or suggest repeating an effectful script to recover a smaller result.
+    const SHOWN: usize = 32;
+    let mut text = String::from(
+        "Bash is continuing in the background. The script stopped issuing tools. Other subcalls may have run, so do not rerun the script or commands. Use bg action=wait with the original task IDs.\n",
+    );
+    if tasks.len() > SHOWN {
+        text.push_str(&format!(
+            "Showing {SHOWN} of {} tasks. Use bg action=list for the rest.\n",
+            tasks.len()
+        ));
+    }
+    for (n, id) in tasks.into_iter().take(SHOWN) {
+        text.push_str(&format!("Subcall {n} · Task ID: {id}\n"));
+    }
+    ToolOutput::new(text).with_title("codemode: Bash pending")
+}
+
+fn lost_receipt() -> super::remote_exec::UnknownToolOutcome {
     super::remote_exec::UnknownToolOutcome::new(
         "Script lost a tool receipt. Earlier subcalls may have completed. Do not rerun the script.",
     )
-    .into()
 }
 
 // A host task panic becomes a catchable JS rejection. Stop subsequent dispatches
@@ -118,7 +148,7 @@ impl Drop for PendingReceipt<'_> {
             state.stopped = true;
             if let Some(report) = state.on_loss.take() {
                 drop(state);
-                report(&lost_receipt());
+                report(&lost_receipt().into());
             }
         }
     }
@@ -142,6 +172,9 @@ impl Host for RegistryHost {
                 if state.stopped {
                     return Err("Script stopped after losing a tool receipt".into());
                 }
+                if !state.pending_bash.is_empty() {
+                    return Err("Script stopped while a Bash result is pending".into());
+                }
                 state.started += 1;
                 state.started
             };
@@ -150,10 +183,15 @@ impl Host for RegistryHost {
                 received: false,
             };
             let sub_ctx = ctx.for_subcall(format!("codemode-{n}-{name}"));
-            let result = WAIT_DEADLINE
-                .scope(wait_deadline, registry.execute(&name, args, sub_ctx))
-                .await;
+            let work = WAIT_DEADLINE.scope(wait_deadline, registry.execute(&name, args, sub_ctx));
+            let result = SCRIPT_CALL.scope((dispatch.clone(), n), work).await;
+            let promoted = dispatch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_bash
+                .contains_key(&n);
             let reply = match result {
+                Ok(_) if promoted => Err("Bash result pending. Do not rerun the command.".into()),
                 Ok(output) => Ok(jcode_codemode::decode_tool_output(&output.output)),
                 Err(err) if err.is::<super::remote_exec::UnknownToolOutcome>() => {
                     drop(receipt);
@@ -337,11 +375,11 @@ impl Tool for CodemodeTool {
         // A catch cannot erase a lost receipt. Even after draining sibling
         // calls, timeouts and task failures can leave outcomes missing. Close
         // admission under the same lock so a late task cannot start afterward.
-        let uncertain = {
+        let (uncertain, pending) = {
             let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());
             let uncertain = state.stopped || state.started != state.completed;
             state.stopped = true;
-            uncertain
+            (uncertain, std::mem::take(&mut state.pending_bash))
         };
         save_store(&ctx.session_id, &out.store);
 
@@ -353,8 +391,18 @@ impl Tool for CodemodeTool {
             out.error.as_deref().unwrap_or("none")
         ));
 
+        // JS can catch or filter its result. Deliver task IDs independently
+        // without downgrading a genuine receipt loss in another subcall.
+        let handoff = (!pending.is_empty()).then(|| handoff_report(pending));
         if uncertain {
-            return Err(lost_receipt());
+            let mut error = lost_receipt();
+            if let Some(report) = handoff {
+                error = error.with_partial(report);
+            }
+            return Err(error.into());
+        }
+        if let Some(report) = handoff {
+            return Ok(report);
         }
         let report = render_report(&out);
         if out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {
