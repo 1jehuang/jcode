@@ -61,7 +61,9 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn message(raw: &[u8], turn: &str) -> Option<InterleaveRequest> {
-    let input: Message = serde_json::from_slice(raw).ok()?;
+    let Ok(input) = serde_json::from_slice::<Message>(raw) else {
+        return None;
+    };
     (input.display_role == "user"
         && valid_id(&input.client_id)
         && !input.client_id.eq_ignore_ascii_case(turn)
