@@ -200,7 +200,12 @@ impl IndexTokens {
         for field in metadata {
             self.read(field.as_bytes())?;
         }
-        self.read(File::open(path).ok()?)?;
+        // Unlike the optional journal, the primary file must be readable.
+        // Leave it an always-candidate rather than index metadata alone.
+        let Ok(file) = File::open(path) else {
+            return None;
+        };
+        self.read(file)?;
         if let Some(path) = journal {
             match File::open(path) {
                 Ok(file) => self.read(file)?,
@@ -229,7 +234,11 @@ impl IndexTokens {
                 Ok(text) => text,
                 // Leave a split UTF-8 scalar in the window for the next read.
                 Err(err) if !eof && err.error_len().is_none() => {
-                    std::str::from_utf8_mut(&mut self.buf[..err.valid_up_to()]).ok()?
+                    let Ok(prefix) = std::str::from_utf8_mut(&mut self.buf[..err.valid_up_to()])
+                    else {
+                        return None;
+                    };
+                    prefix
                 }
                 Err(_) => return None,
             };

@@ -29,8 +29,6 @@ const DEFAULT_TIMEOUT_MS: u64 = 120000;
 pub(super) const MAX_FOREGROUND_TIMEOUT_MS: u64 = 600_000;
 /// Worker-enforced maximum for a negotiated, gateway-owned Bash call.
 pub(crate) const MAX_TERMINAL_TIMEOUT_MS: u64 = 3_600_000;
-const PROGRESS_MARKER_PREFIX: &str = "JCODE_PROGRESS ";
-const CHECKPOINT_MARKER_PREFIX: &str = "JCODE_CHECKPOINT ";
 const BASH_TOOL_DESCRIPTION: &str =
     "Run Bash commands. Use agentgrep for code and file searches. Keep output focused.";
 const WINDOWS_SHELL_TOOL_DESCRIPTION: &str =
@@ -144,35 +142,12 @@ fn progress_percent_regex() -> Result<&'static regex::Regex> {
         .map_err(|err| anyhow::anyhow!("invalid progress percent regex: {err}"))
 }
 
-#[derive(Deserialize)]
-struct ProgressMarker {
-    #[serde(default)]
-    percent: Option<f32>,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    current: Option<u64>,
-    #[serde(default)]
-    total: Option<u64>,
-    #[serde(default)]
-    unit: Option<String>,
-    #[serde(default)]
-    eta_seconds: Option<u64>,
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default)]
-    checkpoint: Option<bool>,
-}
+#[path = "bash_markers.rs"]
+mod markers;
+use markers::{parse_checkpoint_marker, parse_progress_marker_with_checkpoint};
 
 fn task_id_from_output_path(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str()
-}
-
-fn parse_progress_kind(kind: Option<&str>) -> BackgroundTaskProgressKind {
-    match kind {
-        Some("indeterminate") => BackgroundTaskProgressKind::Indeterminate,
-        _ => BackgroundTaskProgressKind::Determinate,
-    }
 }
 
 fn summarize_background_command(description: Option<&str>, command: &str) -> String {
@@ -216,68 +191,9 @@ fn summarize_background_command(description: Option<&str>, command: &str) -> Str
     truncate_str(&label, 28).to_string()
 }
 
-fn parse_progress_marker_with_checkpoint(line: &str) -> Option<(BackgroundTaskProgress, bool)> {
-    let payload = line.trim().strip_prefix(PROGRESS_MARKER_PREFIX)?.trim();
-    let marker: ProgressMarker = serde_json::from_str(payload).ok()?;
-    let is_checkpoint =
-        marker.checkpoint.unwrap_or(false) || matches!(marker.kind.as_deref(), Some("checkpoint"));
-    let kind = if marker.percent.is_some()
-        || matches!((marker.current, marker.total), (_, Some(total)) if total > 0)
-    {
-        BackgroundTaskProgressKind::Determinate
-    } else {
-        parse_progress_kind(marker.kind.as_deref())
-    };
-
-    Some((
-        BackgroundTaskProgress {
-            kind,
-            percent: marker.percent,
-            message: marker.message,
-            current: marker.current,
-            total: marker.total,
-            unit: marker.unit,
-            eta_seconds: marker.eta_seconds,
-            updated_at: Utc::now().to_rfc3339(),
-            source: BackgroundTaskProgressSource::Reported,
-        }
-        .normalize(),
-        is_checkpoint,
-    ))
-}
-
 #[cfg(all(test, unix))]
 fn parse_progress_marker(line: &str) -> Option<BackgroundTaskProgress> {
     parse_progress_marker_with_checkpoint(line).map(|(progress, _)| progress)
-}
-
-fn parse_checkpoint_marker(line: &str) -> Option<BackgroundTaskProgress> {
-    let payload = line.trim().strip_prefix(CHECKPOINT_MARKER_PREFIX)?.trim();
-    let marker: ProgressMarker = serde_json::from_str(payload).unwrap_or_else(|_| ProgressMarker {
-        percent: None,
-        message: Some(payload.to_string()),
-        current: None,
-        total: None,
-        unit: None,
-        eta_seconds: None,
-        kind: Some("checkpoint".to_string()),
-        checkpoint: Some(true),
-    });
-
-    Some(
-        BackgroundTaskProgress {
-            kind: BackgroundTaskProgressKind::Indeterminate,
-            percent: marker.percent,
-            message: marker.message,
-            current: marker.current,
-            total: marker.total,
-            unit: marker.unit,
-            eta_seconds: marker.eta_seconds,
-            updated_at: Utc::now().to_rfc3339(),
-            source: BackgroundTaskProgressSource::Reported,
-        }
-        .normalize(),
-    )
 }
 
 fn progress_message_from_line(line: &str, matched_fragment: &str) -> Option<String> {
@@ -972,13 +888,14 @@ impl BashTool {
         let timeout_ms = foreground_timeout_ms(params.timeout);
         let timeout_duration = Duration::from_millis(timeout_ms);
         // Local execution has no wire budget or async worker admission.
-        let _ = super::codemode::bash_start_deadline(timeout_duration)?;
+        super::codemode::bash_start_deadline(timeout_duration)?;
         let shared = SHARED_DEVICE_CALL.try_with(|_| ()).is_ok();
         #[cfg(unix)]
-        let terminal = TERMINAL_CALL
-            .try_with(|budget| *budget)
-            .ok()
-            .filter(|_| !shared);
+        let terminal = match TERMINAL_CALL.try_with(|budget| *budget) {
+            Ok(budget) if !shared => Some(budget),
+            // Ordinary calls lack this scope. Shared devices never opt in.
+            _ => None,
+        };
         #[cfg(unix)]
         if !shared && terminal.is_none() && self.supports_reload_persistence(ctx) {
             return self
