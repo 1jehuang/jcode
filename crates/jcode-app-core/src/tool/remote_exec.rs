@@ -883,18 +883,19 @@ async fn execute_background(
     // A foreground timeout is a soft wait. An explicit background timeout
     // is a runtime limit. Only a worker offering terminal receipts can use
     // the latter without silently handing the job to its own manager.
-    let terminal_ms =
-        (!super::codemode::in_script() && !sandbox::managed(&ctx.session_id)).then(|| {
-            let max = super::bash::MAX_TERMINAL_TIMEOUT_MS;
-            match foreground_ms {
-                Some(_) => max,
-                None => input
-                    .get("timeout")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(max)
-                    .clamp(1, max),
-            }
-        });
+    // A script reaches this path only for explicit background work. Its
+    // receipt is admission to the gateway manager, not the eventual exit.
+    let terminal_ms = (!sandbox::managed(&ctx.session_id)).then(|| {
+        let max = super::bash::MAX_TERMINAL_TIMEOUT_MS;
+        match foreground_ms {
+            Some(_) => max,
+            None => input
+                .get("timeout")
+                .and_then(Value::as_u64)
+                .unwrap_or(max)
+                .clamp(1, max),
+        }
+    });
     if let Some(fields) = input.as_object_mut() {
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());

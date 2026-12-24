@@ -1,5 +1,53 @@
 use super::*;
 
+#[tokio::test]
+async fn latest_wait_does_not_select_an_older_lost_receipt_after_id_wrap() -> Result<()> {
+    use crate::tool::{ToolExecutionMode, remote_exec::UnknownToolOutcome};
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let session = "latest::receipt";
+    let mut agent = ctx(session);
+    agent.execution_mode = ToolExecutionMode::AgentTurn;
+    let old = "999999abcd";
+    let new = "000000abcd";
+    for (id, started_at, status, error) in [
+        (
+            old,
+            "2026-12-24T00:09:59.999+00:00",
+            BackgroundTaskStatus::Failed,
+            Some(UnknownToolOutcome::new("lost").to_string()),
+        ),
+        (
+            new,
+            "2026-12-24T00:10:00.000+00:00",
+            BackgroundTaskStatus::Completed,
+            None,
+        ),
+    ] {
+        std::fs::write(
+            manager.status_path_for(id),
+            serde_json::to_vec(&json!({
+                "task_id":id, "session_id":session, "tool_name":"bash",
+                "started_at":started_at, "status":status, "error":error,
+            }))?,
+        )?;
+    }
+    assert_eq!(manager.list().await[0].task_id, new);
+    assert_eq!(manager.list_owned(session).await[0].task_id, new);
+    let wait = |input| BgTool::execute_with_manager(&manager, input, agent.clone());
+    let input = json!({"action":"wait", "latest":true, "intent":"wait", "max_wait_seconds":0});
+    let result = wait(input.clone()).await?;
+    assert_eq!(result.metadata.unwrap()["task_id"], new);
+    // A selected unknown must still stop the turn, never silently skip to a success.
+    for (field, value) in [("task_id", old), ("status_filter", "failed")] {
+        let mut specific = input.clone();
+        specific[field] = json!(value);
+        let error = wait(specific).await.unwrap_err();
+        assert!(error.is::<UnknownToolOutcome>() && error.to_string().contains(old));
+    }
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn compound_bg_waits_use_remaining_time_even_for_inferred_actions() -> Result<()> {
     use crate::tool::{Registry, codemode::CodemodeTool};
