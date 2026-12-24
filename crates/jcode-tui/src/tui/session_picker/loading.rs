@@ -1729,7 +1729,8 @@ fn load_session_summary(path: &Path) -> Result<SessionSummary> {
         for (line_idx, line) in reader.lines().enumerate() {
             let line = line?;
             let trimmed = line.trim();
-            if trimmed.is_empty() {
+            // A checkpoint marker is not an entry; see `CheckpointMarker`.
+            if trimmed.is_empty() || trimmed.starts_with("{\"checkpoint\":") {
                 continue;
             }
 

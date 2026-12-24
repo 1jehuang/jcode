@@ -58,7 +58,9 @@ where
         .unwrap_or(app.session.id.as_str());
     let mut session = crate::session::Session::load(session_id)?;
     update(&mut session);
-    session.save()?;
+    // The daemon owns this session's files; a full save here could delete
+    // journal entries it appended after our load.
+    session.save_metadata_append_only()?;
     // The write above needs the complete authoritative session. Do not undo
     // the startup stub by retaining a second transcript on /save or mode changes.
     session.strip_transcript_for_remote_client();
@@ -79,7 +81,7 @@ pub(super) fn set_remote_improve_mode(app: &mut App, mode: Option<ImproveMode>) 
     );
 }
 
-pub(super) fn flush_pending_improve_mode(app: &mut App) {
+pub(super) fn flush_pending_improve_mode(app: &mut App, remote: &mut impl RemoteEventState) {
     let Some(id) = app.pending_improve_mode_session.take() else {
         return;
     };
@@ -87,6 +89,9 @@ pub(super) fn flush_pending_improve_mode(app: &mut App) {
         return;
     }
     let saved = app.improve_mode.map(session_improve_mode_for);
+    // The daemon's in-memory session owns later writes. Without this it
+    // would persist its old mode on its next save and undo the write below.
+    remote.set_improve_mode(saved);
     let Err(error) = persist_remote_session_metadata(app, |session| session.improve_mode = saved)
     else {
         return;

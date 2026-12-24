@@ -182,20 +182,17 @@ pub fn capture_current_snapshot() -> Result<RestartSnapshot> {
 }
 
 pub fn restore_snapshot(exe: &Path) -> Result<RestoreSnapshotResult> {
-    let snapshot = load_snapshot()?;
-    let mut outcomes = Vec::new();
-
-    for session in &snapshot.sessions {
+    restore_sessions_with(load_snapshot()?, exe, |session| {
         let cwd = resolve_session_cwd(session.working_dir.as_deref());
         let context = crate::session_launch::SessionSpawnContext::kind("restart");
-        let launched = if session.is_selfdev {
+        if session.is_selfdev {
             crate::session_launch::spawn_selfdev_in_new_terminal_with_context(
                 exe,
                 &session.session_id,
                 &cwd,
                 None,
                 &context,
-            )?
+            )
         } else {
             crate::session_launch::spawn_resume_in_new_terminal_with_context(
                 exe,
@@ -203,8 +200,27 @@ pub fn restore_snapshot(exe: &Path) -> Result<RestoreSnapshotResult> {
                 &cwd,
                 None,
                 &context,
-            )?
-        };
+            )
+        }
+    })
+}
+
+fn restore_sessions_with(
+    snapshot: RestartSnapshot,
+    exe: &Path,
+    mut launch: impl FnMut(&RestartSnapshotSession) -> Result<bool>,
+) -> Result<RestoreSnapshotResult> {
+    let mut outcomes = Vec::new();
+
+    for session in &snapshot.sessions {
+        // Reported as not launched, so the caller prints the manual command.
+        let launched = launch(session).unwrap_or_else(|error| {
+            crate::logging::warn(&format!(
+                "Failed to reopen session {}: {error}",
+                session.session_id
+            ));
+            false
+        });
         outcomes.push(RestoreLaunchOutcome {
             session: session.clone(),
             launched,

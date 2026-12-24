@@ -202,6 +202,10 @@ pub struct Session {
     /// (`jcode cloud move` / `return`). Zero for sessions that never moved.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub migration_epoch: u64,
+    /// Token of the journal marker this snapshot folded. Journal lines up to
+    /// that marker are already in the snapshot (see `checkpoint_snapshot`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint_token: Option<String>,
     #[serde(skip)]
     persist_state: SessionPersistState,
     /// Set by the gateway, never by the transcript or client.
@@ -300,6 +304,8 @@ struct SessionStartupStub {
     save_label: Option<String>,
     #[serde(default)]
     migration_epoch: u64,
+    #[serde(default)]
+    checkpoint_token: Option<String>,
 }
 
 const MAX_SESSION_JOURNAL_BYTES: u64 = 512 * 1024;
@@ -387,6 +393,7 @@ impl Session {
         session.saved = stub.saved;
         session.save_label = stub.save_label;
         session.migration_epoch = stub.migration_epoch;
+        session.checkpoint_token = stub.checkpoint_token;
         session.messages.clear();
         session.env_snapshots.clear();
         session.memory_injections.clear();
@@ -433,6 +440,7 @@ impl Session {
         session.is_debug = snapshot.is_debug;
         session.saved = snapshot.saved;
         session.save_label = snapshot.save_label;
+        session.checkpoint_token = snapshot.checkpoint_token;
         session.replay_events.clear();
         session.env_snapshots.clear();
         session.memory_injections.clear();
@@ -947,6 +955,7 @@ impl Session {
             memory_injections: Vec::new(),
             replay_events: Vec::new(),
             migration_epoch: 0,
+            checkpoint_token: None,
             persist_state: SessionPersistState::default(),
             externally_stored: false,
             provider_messages_cache: Vec::new(),
@@ -1023,6 +1032,36 @@ impl Session {
             (!title.is_empty()).then(|| title.to_string())
         });
         self.updated_at = Utc::now();
+        // This rename is newer than any still waiting to be picked up.
+        if let Ok(path) = self.pending_rename_path() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn pending_rename_path(&self) -> anyhow::Result<std::path::PathBuf> {
+        Ok(storage_paths::session_path(&self.id)?
+            .with_file_name(format!("{}.rename.meta", self.id)))
+    }
+
+    /// For a rename made outside the process that owns the session: leave the
+    /// title where that process picks it up, so its next save keeps it.
+    pub fn publish_rename_to_owner(&self) -> anyhow::Result<()> {
+        std::fs::write(
+            self.pending_rename_path()?,
+            serde_json::to_vec(&self.custom_title)?,
+        )?;
+        Ok(())
+    }
+
+    /// Apply a title left by [`Self::publish_rename_to_owner`]. Returns the file
+    /// to delete once the save has succeeded.
+    fn adopt_pending_rename(&mut self) -> Option<std::path::PathBuf> {
+        if self.last_pid != Some(std::process::id()) {
+            return None;
+        }
+        let path = self.pending_rename_path().ok()?;
+        self.custom_title = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        Some(path)
     }
 
     /// Get the title users should see for this session: custom rename first,

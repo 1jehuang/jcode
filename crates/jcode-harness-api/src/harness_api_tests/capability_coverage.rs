@@ -88,6 +88,7 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("SetAgentModel", Covered),
     ("SetCompactionMode", ClientInternal),
     ("SetFeature", ClientInternal),
+    ("SetImproveMode", ClientInternal),
     ("SetModel", Covered),
     ("SetPremiumMode", ClientInternal),
     ("SetReasoningEffort", Covered),
