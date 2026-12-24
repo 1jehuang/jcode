@@ -3558,21 +3558,21 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
 
     let frame_elapsed = total_start.elapsed();
     if frame_elapsed >= Duration::from_millis(250) {
+        // A skipped widget pass costs no time in the phase breakdown.
+        let widget_render_ms = widget_render_ms.unwrap_or(0.0);
         crate::logging::warn(&format!(
             "TUI_RENDER_PHASES prepare={}ms messages={}ms chrome={}ms widget_data={}ms widget_render={}ms final={}ms total={}ms",
             prep_elapsed.as_millis(),
             messages_draw.as_millis(),
             chrome_elapsed.as_millis(),
             widget_data_elapsed.as_millis(),
-            widget_render_ms.unwrap_or_default(),
+            widget_render_ms,
             frame_elapsed
                 .saturating_sub(prep_elapsed)
                 .saturating_sub(messages_draw)
                 .saturating_sub(chrome_elapsed)
                 .saturating_sub(widget_data_elapsed)
-                .saturating_sub(Duration::from_secs_f32(
-                    widget_render_ms.unwrap_or_default() / 1000.0,
-                ))
+                .saturating_sub(Duration::from_secs_f32(widget_render_ms / 1000.0))
                 .as_millis(),
             frame_elapsed.as_millis(),
         ));
