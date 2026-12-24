@@ -193,6 +193,16 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_a_closed_sibling_mod_does_not_stay_in_the_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod empty {} mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
 
 if __name__ == "__main__":
     unittest.main()
