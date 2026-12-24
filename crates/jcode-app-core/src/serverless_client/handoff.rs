@@ -724,9 +724,14 @@ impl Submission<'_> {
             && resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+                .is_some_and(|value| {
+                    value.to_str().is_ok_and(|content_type| {
+                        let mime = content_type
+                            .split_once(';')
+                            .map_or(content_type, |(mime, _)| mime);
+                        mime.trim().eq_ignore_ascii_case("text/event-stream")
+                    })
+                });
         let (status, body) = if streamed {
             let can_lookup = resp
                 .headers()
