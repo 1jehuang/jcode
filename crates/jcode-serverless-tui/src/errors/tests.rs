@@ -152,7 +152,8 @@ fn unreadable_preflight_and_lost_acknowledgement_have_distinct_guidance() {
     let err = save(
         &endpoint(&host).unwrap(),
         "fixture",
-        row,
+        &row.tenant_id,
+        &row.session_id,
         row.last_error.as_ref().unwrap(),
         Some("verified note"),
     )
