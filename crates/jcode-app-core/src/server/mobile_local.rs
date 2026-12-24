@@ -127,11 +127,10 @@ impl DaemonSessions {
             .map_err(|_| SESSION_CHANGED)?;
         let mut reader = idle_recovery(&agent, session).map_err(|_| CHECK)?;
         let recovery = reader.as_mut().ok_or(CHECK)?;
-        let check = tokio::time::timeout(Duration::from_secs(3), recovery.check())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(CHECK)?;
+        let Ok(Ok(check)) = tokio::time::timeout(Duration::from_secs(3), recovery.check()).await
+        else {
+            return Err(CHECK);
+        };
         let mut owner = agent
             .clone()
             .try_lock_owned()
