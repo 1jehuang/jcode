@@ -164,9 +164,9 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
             "Hint: the endpoint or model was not found. Check that the base URL includes the API version (usually /v1) and that the model exists on the provider."
         }
         // The provider answered, so this is server-side overload or failure,
-        // not connectivity (#1596). These are retried before surfacing.
+        // not connectivity (#1596). Retry policy is decided by the caller.
         500..=599 if !is_local => {
-            "Hint: the provider is overloaded or having a temporary server problem, not a network problem. jcode already retried; try again shortly or switch to another provider with /model."
+            "Hint: the provider may be overloaded or experiencing a temporary server problem. Check the provider's service status or choose another provider with /model."
         }
         _ => endpoint_hint,
     }
@@ -962,6 +962,8 @@ mod tests {
         let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3", "");
         assert!(hint.contains("overloaded"), "{hint}");
         assert!(!hint.contains("check network"), "{hint}");
+        // This hint is constructed even on the first attempt with a budget of one.
+        assert!(!hint.contains("already retried"), "{hint}");
     }
 
     #[test]
