@@ -452,7 +452,15 @@ mod bash_budget {
 
     #[tokio::test]
     async fn script_preserves_task_ids_but_stops_if_a_parallel_receipt_is_lost() -> Result<()> {
-        let session = "codemode::bash-partial";
+        check_mixed_receipt("codemode::bash-partial", false).await
+    }
+
+    #[tokio::test]
+    async fn batch_keeps_script_handoffs_in_the_failed_receipt_only() -> Result<()> {
+        check_mixed_receipt("codemode::batched-bash-partial", true).await
+    }
+
+    async fn check_mixed_receipt(session: &str, batched: bool) -> Result<()> {
         let registry = registry().await;
         registry
             .register("bash".into(), Arc::new(bash::BashTool::new()))
@@ -463,9 +471,22 @@ mod bash_budget {
             tools.bash({command:'two', timeout:150}),
             tools.bash({command:'lost', timeout:5000})
         ])"#;
+        let (tool, input) = if batched {
+            registry
+                .register(
+                    "batch".into(),
+                    Arc::new(crate::tool::batch::BatchTool::new(registry.downgrade())),
+                )
+                .await;
+            (
+                "batch",
+                json!({"tool_calls":[{"tool":"functions.codemode", "code":code}]}),
+            )
+        } else {
+            ("codemode", json!({"code":code}))
+        };
         let manager = crate::background::global();
-        let mut script =
-            std::pin::pin!(registry.execute("codemode", json!({"code":code}), ctx(session)));
+        let mut script = std::pin::pin!(registry.execute(tool, input, ctx(session)));
         let (ids, lost) = tokio::select! {
             result = &mut script => panic!("script didn't drain: {result:?}"),
             calls = timeout(Duration::from_secs(3), async {
@@ -484,16 +505,21 @@ mod bash_budget {
             .write_all(format!("{result}\n").as_bytes())
             .await?;
         let mut error = timeout(Duration::from_secs(3), script).await?.unwrap_err();
-        let partial = error
-            .downcast_mut::<remote_exec::UnknownToolOutcome>()
-            .unwrap()
-            .take_partial()
-            .unwrap();
-        assert_eq!(partial.output.matches("Task ID:").count(), 2);
+        assert!(error.is::<remote_exec::UnknownToolOutcome>());
+        let diagnostic = format!("{error:#} {error:?}");
+        let (receipt, blocks) = crate::agent::tool_error_result(tool, &mut error);
+        assert!(matches!(
+            &blocks[0],
+            crate::message::ContentBlock::ToolResult { content, is_error: Some(true), .. }
+                if content == &receipt
+        ));
+        assert!(!receipt.contains("not an exit"));
+        assert_eq!(receipt.matches("Task ID:").count(), 2);
+        assert!(receipt.contains("do not rerun"));
         for task in ids {
             let id = task.task_id;
-            assert!(partial.output.contains(&id));
-            assert!(!format!("{error:#}").contains(&id));
+            assert_eq!(receipt.matches(&id).count(), 1);
+            assert!(!diagnostic.contains(&id));
             assert!(manager.cancel(&id).await?);
             std::fs::remove_file(manager.status_path_for(&id))?;
             std::fs::remove_file(manager.output_path_for(&id))?;
