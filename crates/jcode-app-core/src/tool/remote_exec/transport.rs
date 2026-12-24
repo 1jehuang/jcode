@@ -288,9 +288,26 @@ impl Client {
         // infer support from another socket or fields inside model input.
         let terminal_ms = match &mut frame {
             Frame::Call {
-                bash_terminal_v1, ..
+                bash_terminal_v1,
+                input,
+                ..
             } => {
-                if !bash || self.terminal_bash.get().is_none() {
+                let supported = self.terminal_bash.get().is_some();
+                if bash && bash_terminal_v1.is_some() {
+                    // Only an explicit background timeout is a hard request.
+                    // Foreground waits and omitted limits may still downgrade.
+                    if !supported
+                        && input["run_in_background"] == true
+                        && let Some(ms) = input["timeout"].as_u64()
+                    {
+                        anyhow::ensure!(
+                            ms <= BACKGROUND_COMMAND_TIMEOUT_MS,
+                            "Bash not dispatched: this worker cannot return a final result for a background timeout of {ms} ms (legacy limit: {BACKGROUND_COMMAND_TIMEOUT_MS} ms). Update and reconnect the worker for longer jobs, or request at most {BACKGROUND_COMMAND_TIMEOUT_MS} ms for a shorter job."
+                        );
+                    }
+                    worker_foreground(input);
+                }
+                if !bash || !supported {
                     *bash_terminal_v1 = None;
                 }
                 *bash_terminal_v1
