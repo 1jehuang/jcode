@@ -3,6 +3,20 @@
 //! Kept in its own file so the policy seam is easy to find and review: this is
 //! the only thing standing between a model's `rm -rf` and the user's data.
 
+pub(super) fn ensure_allowed(
+    params: &super::BashInput,
+    ctx: &super::ToolContext,
+) -> anyhow::Result<()> {
+    if let Some(refusal) = destructive_command_refusal(
+        &params.command,
+        params.justification.as_deref(),
+        ctx.working_dir.clone(),
+    ) {
+        anyhow::bail!(refusal);
+    }
+    Ok(())
+}
+
 /// Apply the deterministic destructive-command gate, returning refusal text
 /// when the command must not run as-issued.
 ///
@@ -10,7 +24,7 @@
 /// into a reflection prompt that a blind retry cannot satisfy. Catastrophic
 /// targets (`/`, `$HOME`, credential stores, device nodes) are denied outright.
 /// See issue #604.
-pub(super) fn destructive_command_refusal(
+fn destructive_command_refusal(
     command: &str,
     justification: Option<&str>,
     working_dir: Option<std::path::PathBuf>,

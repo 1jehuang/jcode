@@ -35,6 +35,20 @@ fn bash_definition_directs_searches_to_agentgrep() {
     assert!(!definition.description.contains("--no-ignore"));
 }
 
+#[tokio::test]
+async fn state_search_refuses_custom_home_before_foreground_or_background_dispatch() {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let command = format!("grep -R needle '{}' | head", home.root().display());
+    for background in [false, true] {
+        let input = json!({"command": command, "run_in_background": background});
+        let error = BashTool::new()
+            .execute(input, make_ctx(None))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("session_search"));
+    }
+}
+
 #[test]
 fn bash_optional_nulls_use_omitted_defaults() {
     let omitted: BashInput = serde_json::from_value(json!({"command": "printf ok"})).unwrap();
