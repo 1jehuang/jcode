@@ -183,7 +183,7 @@ struct ByokTenantProvider {
     native_endpoint: Option<String>,
     /// Never shared with other turns or the durable per-tenant health cache.
     fallbacks: native_transport::TurnFallbacks,
-    routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
+    routing_state: Arc<routing::Health>,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
     vault_routes: jcode_serverless::gateway::LiveVaultRoutes,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
@@ -275,26 +275,29 @@ impl ByokTenantProvider {
             .unwrap_or_else(|e| e.into_inner()) = Some(account_key.to_string());
     }
 
-    fn record_success(
-        &self,
-        route: &jcode_provider_core::VaultAccountRoute,
-        started: u64,
-    ) -> Result<()> {
+    async fn record_success(&self, route: &jcode_provider_core::VaultAccountRoute, started: u64) {
         self.note_served(&route.account_key);
-        let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
-        state.mark_success(route, started);
-        state.persist()
+        // A stream already exists. Failed affinity bookkeeping must not
+        // discard it or turn it into a retryable inference error.
+        if self
+            .routing_state
+            .update(|state| state.mark_success(route, started))
+            .await
+            .is_err()
+        {
+            crate::logging::warn("Could not save tenant account health after accepted inference");
+        }
     }
 
-    fn record_failure(
+    async fn record_failure(
         &self,
         route: &jcode_provider_core::VaultAccountRoute,
         until: u64,
         observed: u64,
-    ) -> Result<()> {
-        let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
-        state.mark_unavailable(route, until, observed);
-        state.persist()
+    ) -> Result<routing::RoutingState> {
+        self.routing_state
+            .update(|state| state.mark_unavailable(route, until, observed))
+            .await
     }
 
     async fn complete_on_snapshot(
@@ -340,11 +343,10 @@ impl ByokTenantProvider {
         } else {
             None
         };
+        let health = self.routing_state.read().await?;
         let automatic_candidates = automatic_source.as_ref().and_then(|source| {
             manifest.and_then(|manifest| {
-                self.routing_state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                health
                     .candidates_for_source(
                         manifest,
                         &self.provider_name,
@@ -372,9 +374,7 @@ impl ByokTenantProvider {
         }
         let candidates = automatic_candidates.or_else(|| {
             manifest.and_then(|manifest| {
-                self.routing_state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                health
                     .candidates(manifest, &self.provider_name, routing::now_unix_ms())
                     .map(|routes| routes.into_iter().cloned().collect::<Vec<_>>())
             })
@@ -432,12 +432,8 @@ impl ByokTenantProvider {
             let route = candidates.remove(0);
             attempted.insert(route.account_key.clone());
             let request_started_at = routing::now_unix_ms();
-            if !self
-                .routing_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .ready(&route, request_started_at)
-            {
+            let health = self.routing_state.read().await?;
+            if !health.ready(&route, request_started_at) {
                 continue;
             }
             *revision_pin = Some(route.account_key.clone());
@@ -461,7 +457,7 @@ impl ByokTenantProvider {
                 .await
             {
                 Ok(accepted) => {
-                    self.record_success(&route, request_started_at)?;
+                    self.record_success(&route, request_started_at).await;
                     return Ok(turn_usage::observe(request.model, Some(&route), accepted));
                 }
                 Err(error)
@@ -480,9 +476,7 @@ impl ByokTenantProvider {
                 Err(error) if byok_error_should_rotate(&error) => {
                     let observed_at = routing::now_unix_ms();
                     let until = byok_failure_deadline(&error, observed_at);
-                    let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.mark_unavailable(&route, until, observed_at);
-                    state.persist()?;
+                    let state = self.record_failure(&route, until, observed_at).await?;
                     // A changed manifest may have enrolled new billing identities.
                     // Do not undo the revision pin by rebuilding its pool on error.
                     if resuming {
@@ -820,29 +814,11 @@ impl Provider for ByokTenantProvider {
 /// using the tenant's own BYOK credential from `jcode-auth-proxy`.
 pub fn byok_provider_factory() -> ProviderFactory {
     let client = reqwest::Client::new();
-    // Scoped by authenticated tenant AND proxy endpoint. Never use a vault slot
-    // alone as a cross-request key, and never store credentials in this map.
-    type TenantRoutingStates =
-        std::collections::BTreeMap<(String, String), Arc<std::sync::Mutex<routing::RoutingState>>>;
-    let routing_states = Arc::new(std::sync::Mutex::new(TenantRoutingStates::new()));
     Arc::new(move |ctx, provider_name| {
         require_supported_byok_provider(provider_name)?;
         let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport()
         else {
             anyhow::bail!("serverless turn missing AuthProxy transport");
-        };
-        let state_key = (ctx.tenant_id().as_key().to_string(), endpoint.clone());
-        let routing_state = {
-            let mut states = routing_states.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(state) = states.get(&state_key) {
-                Arc::clone(state)
-            } else {
-                let state = Arc::new(std::sync::Mutex::new(routing::RoutingState::restore(
-                    ctx.store().clone(),
-                )?));
-                states.insert(state_key, Arc::clone(&state));
-                state
-            }
         };
         Ok(Arc::new(ByokTenantProvider {
             proxy_endpoint: endpoint.clone(),
@@ -851,7 +827,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             client: client.clone(),
             native_endpoint: None,
             fallbacks: Default::default(),
-            routing_state,
+            routing_state: Arc::new(routing::Health::Shared(ctx.store().clone())),
             vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
             vault_routes: ctx.vault_routes().clone(),
             exact_route: std::sync::Mutex::new(None),

@@ -228,15 +228,13 @@ impl ByokTenantProvider {
         request: &mut Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
         let request_started_at = routing::now_unix_ms();
+        let health = self.routing_state.read().await?;
         anyhow::ensure!(
             !route.quota_exhausted_at(request_started_at),
             VaultRouteError::Exhausted
         );
         anyhow::ensure!(
-            self.routing_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .healthy(route, request_started_at),
+            health.healthy(route, request_started_at),
             VaultRouteError::CoolingDown
         );
         let secret = self.fetch_route(route, None, revision).await?;
@@ -257,11 +255,11 @@ impl ByokTenantProvider {
             )
             .await;
         match &result {
-            Ok(_) => self.record_success(route, request_started_at)?,
+            Ok(_) => self.record_success(route, request_started_at).await,
             Err(error) if byok_error_should_rotate(error) => {
                 let observed_at = routing::now_unix_ms();
                 let until = byok_failure_deadline(error, observed_at);
-                self.record_failure(route, until, observed_at)?;
+                self.record_failure(route, until, observed_at).await?;
             }
             Err(_) => {}
         }
