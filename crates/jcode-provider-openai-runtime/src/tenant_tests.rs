@@ -228,6 +228,10 @@ async fn failed_repair_does_not_teach_the_next_tenant_request() {
     for (oauth, denial) in [
         (true, PLAN_REJECTION),
         (false, r#"{"detail":"Unsupported tool type: clock"}"#),
+        (
+            false,
+            r#"{"error":{"message":"Tool updates require the full tool history.","type":"invalid_request_error","param":null,"code":null}}"#,
+        ),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut route = spec(oauth);

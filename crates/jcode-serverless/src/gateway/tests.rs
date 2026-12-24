@@ -1412,3 +1412,11 @@ fn admin_transcript_view_reports_only_scoped_durable_admission() {
         assert_eq!(idle["awaiting_admission"], false, "{field}");
     }
 }
+
+#[test]
+fn body_read_timeout_scales_with_declared_size() {
+    assert_eq!(body_read_timeout(0), REQUEST_READ_TIMEOUT);
+    // A 4 MiB conversation body on a slow phone uplink gets over a minute.
+    assert!(body_read_timeout(4 * 1024 * 1024) >= Duration::from_secs(75));
+    assert!(body_read_timeout(MAX_BODY_BYTES) <= Duration::from_secs(600));
+}
