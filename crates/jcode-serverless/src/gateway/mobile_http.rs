@@ -144,7 +144,7 @@ impl MobileWorkspace {
             429 => anyhow::bail!("The sandbox startup limit was reached. Try again later."),
             _ => return Err(unavailable()),
         }
-        let value = bounded_json(response).await.ok_or_else(unavailable)?;
+        let value = bounded_json(response).await.map_err(|_| unavailable())?;
         match (status, value["state"].as_str()) {
             (202, Some("starting")) => Ok(None),
             (200, Some("ready")) => Ok(Some(value)),
@@ -153,50 +153,53 @@ impl MobileWorkspace {
     }
 }
 
-async fn bounded_json(mut response: reqwest::Response) -> Option<serde_json::Value> {
+async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > 64 * 1024 {
-            return None;
-        }
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            chunk.len() <= 64 * 1024 - bytes.len(),
+            "oversize metadata reply"
+        );
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).ok()
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Option<serde_json::Value> {
+async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Result<serde_json::Value> {
     let CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
-        return None;
+        anyhow::bail!("missing auth proxy transport");
     };
     let host = endpoint.strip_prefix("http://").unwrap_or(endpoint);
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?
+        .build()?
         .get(format!("http://{host}/v1/vault/{resource}"))
-        .header(GRANT_HEADER, grant.current().ok()?.expose())
+        .header(GRANT_HEADER, grant.current()?.expose())
         .send()
-        .await
-        .ok()?;
-    if response.status() != reqwest::StatusCode::OK {
-        return None;
-    }
+        .await?;
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "vault metadata unavailable"
+    );
     bounded_json(response).await
 }
 
-async fn primary_slots(ctx: &TenantContext) -> Option<Vec<String>> {
-    let value = vault_metadata(ctx, "providers").await?;
-    Some(
-        value["providers"]
-            .as_array()?
-            .iter()
-            .filter_map(|s| s.as_str())
-            .filter(|s| matches!(*s, "anthropic" | "openai"))
-            .map(str::to_owned)
-            .collect(),
-    )
+async fn primary_slots(ctx: &TenantContext) -> Vec<String> {
+    // Discovery is optional. Never advertise a model for an unverified slot.
+    let Ok(value) = vault_metadata(ctx, "providers").await else {
+        return Vec::new();
+    };
+    let Some(providers) = value["providers"].as_array() else {
+        return Vec::new();
+    };
+    providers
+        .iter()
+        .filter_map(|s| s.as_str())
+        .filter(|s| matches!(*s, "anthropic" | "openai"))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn validated_routing(
@@ -210,10 +213,13 @@ fn validated_routing(
     // The shared manifest has defaults for legacy uploads. Do not infer a
     // supported version when a read-only proxy response omits it.
     snapshot["routing"]["version"].as_u64()?;
-    let Snapshot {
+    let Ok(Snapshot {
         routing_revision,
         routing,
-    } = serde_json::from_value(snapshot).ok()?;
+    }) = serde_json::from_value(snapshot)
+    else {
+        return None;
+    };
     if routing_revision == 0 || crate::auth_proxy::validate_routes(&routing).is_err() {
         return None;
     }
@@ -341,14 +347,15 @@ pub(super) async fn handle(
             ApiRequest::GetRuntimeInfo { .. } if handlers.mobile_oauth.is_some() => {
                 let (slots, snapshot) =
                     tokio::join!(primary_slots(ctx), vault_metadata(ctx, "routing"));
-                (
-                    slots.unwrap_or_default(),
-                    snapshot.and_then(validated_routing),
-                )
+                let routing = match snapshot {
+                    Ok(data) => validated_routing(data),
+                    Err(_) => None, // Discovery is optional. Never infer a login on failure.
+                };
+                (slots, routing)
             }
             ApiRequest::GetRuntimeInfo { .. }
             | ApiRequest::SetModel { .. }
-            | ApiRequest::ListModels { .. } => (primary_slots(ctx).await.unwrap_or_default(), None),
+            | ApiRequest::ListModels { .. } => (primary_slots(ctx).await, None),
             _ => (Vec::new(), None),
         };
         let active = metrics
@@ -358,10 +365,10 @@ pub(super) async fn handle(
             .clone();
         // Save and report the same provider. Mobile exchanges a matching
         // tenant grant before submission. Older proxies keep the old default.
-        let provider = if matches!(input, ApiRequest::CreateSession { .. }) {
-            vault_metadata(ctx, "routing")
-                .await
-                .and_then(|snapshot| initial_provider(snapshot, now_unix_s().saturating_mul(1000)))
+        let provider = if matches!(input, ApiRequest::CreateSession { .. })
+            && let Ok(snapshot) = vault_metadata(ctx, "routing").await
+        {
+            initial_provider(snapshot, now_unix_s().saturating_mul(1000))
         } else {
             None
         }
@@ -445,7 +452,10 @@ pub(super) async fn handle(
     }
     // A tenant grant and a workspace entitlement must never be spliced across
     // two accounts, even by the holder of both credentials.
-    if verify(account.expose().to_owned()).await.as_ref().ok() != Some(ctx.tenant_id()) {
+    if !verify(account.expose().to_owned())
+        .await
+        .is_ok_and(|tenant| &tenant == ctx.tenant_id())
+    {
         return respond(
             stream,
             "403 Forbidden",

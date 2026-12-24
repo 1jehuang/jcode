@@ -31,9 +31,9 @@ fn valid(id: &str) -> bool {
 }
 
 fn milliseconds(time: SystemTime) -> i64 {
+    // Session IDs and picker timestamps use unsigned time since the epoch.
     time.duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
 fn open(store: &TenantStore, path: &str) -> Result<Option<File>> {
@@ -310,7 +310,11 @@ fn summary(store: &TenantStore, id: &str, limit: u64) -> Result<Summary> {
     Ok(Summary {
         title,
         bytes: meta.len(),
-        updated: meta.modified().ok().map(milliseconds),
+        // Modification time is optional display metadata on some filesystems.
+        updated: match meta.modified() {
+            Ok(time) => Some(milliseconds(time)),
+            Err(_) => None,
+        },
     })
 }
 
@@ -348,14 +352,12 @@ fn candidates(store: &TenantStore, active: &TurnCancellations) -> Result<Vec<(i6
     let mut seen = std::collections::HashSet::new();
     let iter = rustix::fs::Dir::read_from(&dir).map_err(|_| anyhow!(UNAVAILABLE))?;
     for entry in iter.take(4096).flatten() {
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .ok()
-            .and_then(|n| {
-                n.strip_suffix(".checkpoint.json")
-                    .or_else(|| n.strip_suffix(".json"))
-            })
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        let Some(id) = name
+            .strip_suffix(".checkpoint.json")
+            .or_else(|| name.strip_suffix(".json"))
             .filter(|id| valid(id))
         else {
             continue;
@@ -431,11 +433,12 @@ pub(super) fn list(
 
 #[cfg(unix)]
 #[test]
-fn settings_unlock_before_an_inherited_descriptor_closes() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let lock = SettingsLock(file.reopen().unwrap());
-    lock.0.try_lock().unwrap();
-    let _inherited = lock.0.try_clone().unwrap();
+fn settings_unlock_before_an_inherited_descriptor_closes() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let lock = SettingsLock(file.reopen()?);
+    lock.0.try_lock()?;
+    let _inherited = lock.0.try_clone()?;
     drop(lock);
-    file.reopen().unwrap().try_lock().unwrap();
+    file.reopen()?.try_lock()?;
+    Ok(())
 }

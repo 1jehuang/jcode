@@ -78,8 +78,8 @@ fn supported_effort(settings: &Settings, effort: &str) -> bool {
 
 fn route_spec(route: &ModelRouteInfo) -> Option<String> {
     let provider = route.api_method.strip_prefix("serverless:")?;
-    check_provider(provider).ok()?;
-    (route.available && !route.model.is_empty()).then(|| format!("{provider}:{}", route.model))
+    (check_provider(provider).is_ok() && route.available && !route.model.is_empty())
+        .then(|| format!("{provider}:{}", route.model))
 }
 
 fn reply(provider: &str, event: ApiEvent, active_turn_id: Option<String>) -> Result<Value> {
