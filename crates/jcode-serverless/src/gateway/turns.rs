@@ -889,6 +889,19 @@ pub(super) async fn handle_live_turn(
         .await;
     }
     let started = Instant::now();
+    // The 1.11.7 desktop recognizes the original cooldown reason as a
+    // terminal account choice. With newer guidance it can resend automatic
+    // continuations. Use only the actual header, never a version in a prompt.
+    // This selects wording, not admission, routing, or the outcome.
+    let legacy_native = client_version.is_some_and(|v| v.split('+').next() == Some("1.11.7"))
+        && migration.enabled
+        && migration.resume.is_none()
+        && recovery_events
+        && matches!(req.provider.as_str(), "anthropic" | "openai")
+        && req
+            .context
+            .as_ref()
+            .is_some_and(|c| c.inference_binding.is_none());
     // Clients older than the identity headers (<= 1.5.0) still announce their
     // version and OS in the "# Session Context" reminder they send.
     let reported = if client_version.is_none() || client_os.is_none() {
@@ -1231,7 +1244,8 @@ pub(super) async fn handle_live_turn(
                     )
                     .await;
             }
-            let body = client_error_body(&format!("{error:#}"));
+            let detail = format!("{error:#}");
+            let body = client_error_body(&detail);
             let prompt = jcode_provider_core::parse_failover_prompt_message(&body);
             let summary = prompt
                 .as_ref()
@@ -1240,12 +1254,23 @@ pub(super) async fn handle_live_turn(
                     body.strip_prefix("turn execution or persistence failed: ")
                         .unwrap_or(&body)
                 });
+            // Match the whole unwrapped precondition. In particular, never
+            // replace a committed or uncertain receipt, even on a 409. Keep
+            // the canonical guidance in the journal and operator dashboard.
+            let wire = if legacy_native
+                && status == "409 Conflict"
+                && detail == VaultRouteError::CoolingDown.message()
+            {
+                "turn execution or persistence failed: selected serverless account is cooling down"
+            } else {
+                &body
+            };
             if let Some(emitter) = events.as_mut() {
                 errors.record(status, summary);
-                return emitter.finish(stream, status, &body).await;
+                return emitter.finish(stream, status, wire).await;
             }
             errors
-                .send(stream, status, "text/plain", body.as_bytes(), summary)
+                .send(stream, status, "text/plain", wire.as_bytes(), summary)
                 .await
         }
     }
