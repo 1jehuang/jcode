@@ -54,6 +54,7 @@ pub mod session_index;
 mod session_usage;
 pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
+pub use session_usage::resolutions::ErrorResolution;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 pub use turn_log::TurnLogEntry;
 mod turn_stream;
@@ -963,12 +964,18 @@ async fn handle_request(
                 Some(_) => {}
             }
         }
-        let mut snap = metrics.lock().unwrap_or_else(|e| e.into_inner()).snapshot(
-            handlers
-                .admin_token
-                .as_ref()
-                .is_some_and(|t| !t.expose().is_empty()),
-        );
+        let authenticated = handlers
+            .admin_token
+            .as_ref()
+            .is_some_and(|t| !t.expose().is_empty());
+        let mut snap = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(authenticated);
+        if authenticated {
+            session_usage::resolutions::annotate(storage_root.clone(), &mut snap.session_usage)
+                .await?;
+        }
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
@@ -1015,7 +1022,12 @@ async fn handle_request(
         return respond(&mut stream, "200 OK", "application/json", &json).await;
     }
 
-    if method == "POST" && matches!(path, "/v1/admin/drain" | "/v1/admin/undrain") {
+    if method == "POST"
+        && matches!(
+            path,
+            "/v1/admin/drain" | "/v1/admin/undrain" | "/v1/admin/error-resolution"
+        )
+    {
         if !handlers.admin_token.as_ref().is_some_and(|expected| {
             !expected.expose().is_empty()
                 && admin_token_hdr
@@ -1029,6 +1041,9 @@ async fn handle_request(
                 b"admin token required",
             )
             .await;
+        }
+        if path == "/v1/admin/error-resolution" {
+            return session_usage::resolutions::serve(&mut stream, storage_root, &body).await;
         }
         let draining = path == "/v1/admin/drain";
         metrics

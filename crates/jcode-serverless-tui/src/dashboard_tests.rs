@@ -412,7 +412,8 @@ fn sessions_reserve_last_error_even_when_unselected_and_other_columns_appear() {
         assert_eq!(row.width(), width, "{width}: {text}");
         // Account for the spinner and ellipses in the row in terminal cells.
         let prefix = text
-            .split_once("2m")
+            .split_once("!2m")
+            .or_else(|| text.split_once("Open 2m"))
             .unwrap_or_else(|| panic!("{width}: {text}"))
             .0;
         assert_eq!(prefix.width(), heading_prefix.width(), "{width}: {text}");
@@ -460,13 +461,14 @@ fn last_error_shows_age_and_selected_detail_even_on_narrow_terminals() {
         assert!(rows.len() <= 5);
         if width >= 110 {
             assert!(rows[0].to_string().contains("LAST ERROR"));
-            assert!(
-                rows.iter()
-                    .any(|r| r.to_string().contains(&format!("{age} ago 409")))
-            );
+            assert!(rows.iter().any(|r| {
+                let line = r.to_string();
+                line.contains(&format!("Open {age} ago 409"))
+                    || line.contains(&format!("!{age} 409"))
+            }));
         }
         assert!(rows.last().unwrap().to_string().starts_with(&format!(
-            "Last error ({age} ago): 409: selected serverless account"
+            "Open · 0123456789ab · {age} ago: 409: selected serverless"
         )));
     }
     snap.session_usage[0].last_error = None;
@@ -483,6 +485,7 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
     let mut view = View::default();
     let mut refresh = false;
     for (key, panel, tab) in [
+        (KeyCode::Left, Panel::Workers, "Errors"),
         (KeyCode::Left, Panel::Workers, "History"),
         (KeyCode::Tab, Panel::Runtime, "AWS Host"),
         (KeyCode::Right, Panel::Runtime, "Vault"),

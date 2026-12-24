@@ -42,6 +42,12 @@ pub(super) fn run() -> Result<()> {
             .and_then(|i| args.get(i + 1).cloned())
     };
     let demo = args.iter().any(|a| a == "--demo");
+    if errors::requested(&args) {
+        anyhow::ensure!(
+            !onboarding && !sandbox,
+            "Use the Sessions dashboard for error administration"
+        );
+    }
     let dump_size = if args.iter().any(|a| a == "--dump") {
         Some(
             match value("--dump").filter(|value| !value.starts_with('-')) {
@@ -68,6 +74,9 @@ pub(super) fn run() -> Result<()> {
         None => load_admin_token()?,
     };
 
+    if errors::requested(&args) {
+        return errors::run(&args, &gateway_url, admin_token.as_deref(), demo);
+    }
     if args.iter().any(|a| a == "--logs") {
         return print_logs(
             &gateway_url,
@@ -140,12 +149,19 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
     });
     let mut history = history::Poller::new(events.waker.clone());
     let mut loader = open::Loader::new(events.waker.clone());
+    let mut editor: Option<errors::Editor> = None;
+    let mut saving: Option<Job<Result<String>>> = None;
+    let mut quit_after_save = false;
+    let mut reselect = false;
     let mut viewport = session_columns::Viewport::default();
     let mut dirty = true;
     let mut next_draw = Instant::now();
     let mut manual = false;
     loop {
-        if let Some(error) = screen.reload(&view)? {
+        if editor.is_none()
+            && saving.is_none()
+            && let Some(error) = screen.reload(&view)?
+        {
             displayed.notice = Some(format!("Dashboard reload failed: {error}"));
             dirty = true;
         }
@@ -166,7 +182,40 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
             displayed.notice = shown.err().map(|e| format!("{e:#}"));
             dirty = true;
         }
-        dirty |= displayed.sync(&shared, Instant::now() >= next_draw, poller.as_ref());
+        if let Some(result) = Job::take(&mut saving, || {
+            Err(anyhow::anyhow!("Save interrupted, check Errors"))
+        }) {
+            if quit_after_save && result.is_ok() {
+                return screen.close();
+            }
+            quit_after_save = false;
+            displayed.notice = Some(result.unwrap_or_else(|e| format!("{e:#}")));
+            if let Some(poller) = &poller {
+                poller.refresh()?;
+            }
+            dirty = true;
+        }
+        // Freeze the edited row, not the status poller. Never resolve the
+        // session which happens to occupy this cursor after a refresh.
+        if editor.is_none() {
+            let previous = (view.tabs[0] == errors::TAB)
+                .then(|| displayed.snapshot.clone())
+                .flatten();
+            if displayed.sync(&shared, Instant::now() >= next_draw, poller.as_ref()) {
+                if let (Some(before), Some(after)) = (previous, &displayed.snapshot)
+                    && !Arc::ptr_eq(&before, after)
+                    && !errors::follow(&before, after, &mut view.cursor[0])
+                {
+                    reselect = true;
+                    displayed.notice = Some(
+                        "Selected error changed. Move the cursor or refresh before acting.".into(),
+                    );
+                }
+                dirty = true;
+            }
+        } else if Instant::now() >= next_draw {
+            dirty = true;
+        }
         if dirty {
             view.clamp_cursors(&displayed, onboarding);
             let mut animated = false;
@@ -174,7 +223,14 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
                 if onboarding {
                     onboarding_dash::draw(f, &view, &displayed);
                 } else {
+                    if let Some(draft) = &editor {
+                        displayed.notice =
+                            Some(draft.prompt(f.area().width.saturating_sub(2) as usize));
+                    }
                     animated = draw_cached(f, &view, &displayed, &mut viewport);
+                    if editor.is_some() {
+                        errors::Editor::render_hint(f);
+                    }
                 }
             })?;
             next_draw = Instant::now()
@@ -192,7 +248,10 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
         }
         let mut deadline = next_draw;
         #[cfg(target_os = "linux")]
-        if let Some(watch) = &screen.watcher {
+        if editor.is_none()
+            && saving.is_none()
+            && let Some(watch) = &screen.watcher
+        {
             deadline = deadline.min(watch.deadline());
         }
         if view.history_visible()
@@ -203,6 +262,44 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
         let input = events.read(deadline.saturating_duration_since(Instant::now()))?;
         dirty |= input.resized;
         for key in input.keys {
+            if reselect && matches!(key.code, KeyCode::Char('R') | KeyCode::Enter) {
+                continue;
+            }
+            if saving.is_some() {
+                quit_after_save |= matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL));
+                continue;
+            }
+            if let Some(mut draft) = editor.take() {
+                dirty = true;
+                if key.code == KeyCode::Esc
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL))
+                {
+                    displayed.notice = None;
+                } else if draft.edit(key) {
+                    let token = admin_token.clone().unwrap_or_default();
+                    saving = Some(Job::spawn(&events.waker, move || draft.save(&token)));
+                    displayed.notice = Some("Saving resolution…".into());
+                } else {
+                    editor = Some(draft);
+                }
+                continue;
+            }
+            if !onboarding
+                && key.code == KeyCode::Char('R')
+                && view.focus == Panel::Workers
+                && view.tabs[0] == errors::TAB
+                && !loader.pending()
+            {
+                match errors::Editor::start(&displayed, view.cursor[0]) {
+                    Ok(draft) => editor = Some(draft),
+                    Err(e) => displayed.notice = Some(e.to_string()),
+                }
+                dirty = true;
+                continue;
+            }
             if key.code == KeyCode::Enter {
                 if !loader.pending()
                     && let Some(notice) = loader.open(
@@ -235,10 +332,14 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
             }
             view.clamp_cursors(&displayed, onboarding);
             if view != before {
+                reselect = false;
                 loader.cancel();
                 dirty = true;
             }
-            if !loader.pending() {
+            if manual {
+                reselect = false;
+            }
+            if !loader.pending() && !reselect {
                 dirty |= displayed.notice.take().is_some();
             }
         }

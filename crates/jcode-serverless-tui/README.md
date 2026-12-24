@@ -22,6 +22,45 @@ The frame benchmark reports median and p95 times to acquire a snapshot and redra
 
 ## Sessions card
 
+### Track verified fixes
+
+Press **!** for **Errors**, newest first. The counters cover the last 24 hours,
+the list covers all ages, and both use only the latest recorded error per
+session. This is a review queue, not the total number of failed requests.
+Enter opens the session replay. Press **!** again to return to Sessions.
+
+In the compact Sessions column, **!** means open, **✓** resolved, **Stop** an
+explicit cancellation, **?** untracked (old gateway or unavailable resolution
+store). A dash means no recorded error. Select a row for the occurrence ID
+and, if resolved, the fix reference and when it was recorded.
+
+After verifying a fix in production, select the occurrence in Errors, press
+**R**, enter a short commit or verification note and press **Ctrl+S**. Escape
+cancels. To undo it press **R**, type `reopen`, then **Ctrl+S**. Do not paste
+credentials, prompts, or personal data. Use a single line of at most 160 UTF-8
+bytes. The note is visible to all gateway admins. Demo is read-only.
+
+For the same operations from a terminal:
+
+```sh
+dash() { jcode-serverless-tui --gateway https://runtime.jcode.sh "$@"; }
+dash --open-errors
+dash --errors
+dash --resolve-error OCCURRENCE --fix 'abc1234 verified on the production canary'
+dash --reopen-error OCCURRENCE
+```
+
+Use the unique occurrence ID printed by the listing. Administration requires
+the configured admin token and HTTPS or loopback. A stale ID or competing
+change is rejected. If a write is interrupted, read status before retrying.
+Resolution notes live outside tenant data in the gateway's private
+`gateway-error-resolutions.json`. A fix never deletes the original failure,
+authorizes a retry or changes the outcome of a command. A successful turn
+does not mark a bug fixed. A repeat gets a new ID and is open again, even if
+the session, second and text are identical.
+
+### Reading the columns
+
 `LAST ERROR` has reserved space on each row, even when the selection is elsewhere. It shows elapsed time and a message preview, or `-` if no error was reported. Select the session for a longer preview below the table. Compact headers such as `STATUS`, `EMAIL`, `PROMPT` and `PLAN` leave space for the error. `Idle ≥20s` means the available history only establishes a lower bound.
 
 `TOKENS` uses `12K↑ 840↓` for 12,000 input and 840 output tokens. Input is cyan, output is violet, and measured API estimates are gold. Missing values stay gray. K, M and B mean thousand, million and billion. Older records with only a combined measurement show `total`, never an invented split. Prompt counts in `LAST PROMPT` are red under 10, yellow under 50, green at 50 or more. `TOKENS` and `API EST $` are session totals through the last completed turn. The dollar amount estimates API-equivalent cost in USD, not an invoice, subscription charge, or AWS hosting cost. `MODEL/PROVIDER` (model first) identifies the last completed turn's route, even if earlier turns used another model. Older gateways can supply the last observed provider without a model or usage totals. A dash means unavailable, not zero. At 102 columns the table keeps email, paired versions, tokens, the API estimate, model, provider, prompt, plan and last error. Smaller windows drop optional fields before the error preview.
