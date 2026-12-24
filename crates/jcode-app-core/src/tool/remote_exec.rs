@@ -858,6 +858,13 @@ pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Resu
     call(name, input, ctx, start_by).await
 }
 
+fn worker_foreground(input: &mut Value) {
+    if let Some(fields) = input.as_object_mut() {
+        fields.insert("run_in_background".into(), Value::Bool(false));
+        fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
+    }
+}
+
 /// Keep Bash in the foreground on the worker. Only the gateway can hand its
 /// receipt to a task that this session can actually inspect, wait on or cancel.
 async fn execute_background(
@@ -894,11 +901,13 @@ async fn execute_background(
                 .clamp(1, max),
         }
     });
-    if let Some(fields) = input.as_object_mut() {
-        fields.insert("run_in_background".into(), Value::Bool(false));
-        fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
+    // Keep the original hard limit until the accepting socket can check it.
+    let scoped = reserved_worker_scope(&ctx.session_id);
+    if !scoped || terminal_ms.is_none() {
+        worker_foreground(&mut input);
     }
-    let handle = if reserved_worker_scope(&ctx.session_id) {
+    let mut legacy = false;
+    let handle = if scoped {
         // Never report a background task, or let it follow a later binding,
         // if there was no worker when the model actually requested Bash.
         let request = admit(
@@ -906,6 +915,7 @@ async fn execute_background(
             start_by,
         )
         .await?;
+        legacy = terminal_ms.is_some() && request.terminal_ms.is_none();
         if foreground_ms == Some(BACKGROUND_COMMAND_TIMEOUT_MS) && request.terminal_ms.is_none() {
             // No extra time is available on this worker. Wait out the wire
             // reserve for a real result, not a task with no remaining budget.
@@ -951,6 +961,9 @@ async fn execute_background(
     let reason = match foreground_ms {
         Some(ms) => format!(
             "Foreground wait ended after {ms}ms. The original command's result is pending in background. Wait for this task; do not rerun the command."
+        ),
+        None if legacy => format!(
+            "Command started in background as requested. This worker may lose the final result after {BACKGROUND_COMMAND_TIMEOUT_MS} ms. Wait for this task and do not rerun the command. For longer jobs, update and reconnect the worker first."
         ),
         None => "Command started in background as requested.".into(),
     };
