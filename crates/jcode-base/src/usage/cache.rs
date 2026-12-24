@@ -6,13 +6,13 @@ use super::{
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 /// Shared Anthropic usage cache used by the info widget, `/usage`, and
 /// multi-account fallback logic so they don't hammer the same endpoint through
 /// separate code paths.
-static ANTHROPIC_USAGE_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, UsageData>>> =
-    std::sync::OnceLock::new();
+static ANTHROPIC_USAGE_CACHE: OnceLock<Mutex<HashMap<String, UsageData>>> = OnceLock::new();
 
 static OPENAI_USAGE_GENERATION: AtomicU64 = AtomicU64::new(0);
 static ROUTING_USAGE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -70,15 +70,22 @@ impl OpenAiUsageCache {
     }
 }
 
-static OPENAI_ACCOUNT_USAGE_CACHE: std::sync::OnceLock<std::sync::Mutex<OpenAiUsageCache>> =
-    std::sync::OnceLock::new();
+static OPENAI_ACCOUNT_USAGE_CACHE: OnceLock<Mutex<OpenAiUsageCache>> = OnceLock::new();
 
-pub(super) fn anthropic_usage_cache() -> &'static std::sync::Mutex<HashMap<String, UsageData>> {
-    ANTHROPIC_USAGE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+pub(super) fn anthropic_usage_cache() -> &'static Mutex<HashMap<String, UsageData>> {
+    ANTHROPIC_USAGE_CACHE.get_or_init(Default::default)
 }
 
-pub(super) fn openai_usage_cache() -> &'static std::sync::Mutex<OpenAiUsageCache> {
+pub(super) fn openai_usage_cache() -> &'static Mutex<OpenAiUsageCache> {
     OPENAI_ACCOUNT_USAGE_CACHE.get_or_init(Default::default)
+}
+
+fn try_usage_cache<T>(cache: &OnceLock<Mutex<T>>) -> Option<MutexGuard<'_, T>> {
+    // Renderers must not wait for a writer or rely on data left by a panicked one.
+    let Ok(guard) = cache.get()?.try_lock() else {
+        return None;
+    };
+    Some(guard)
 }
 
 /// Prime account routing from authoritative local probes, not the advisory UI
@@ -156,7 +163,7 @@ pub fn cached_account_usage_status_snapshot(
     let key = format!("label:{label}");
     match provider {
         super::MultiAccountProviderKind::Anthropic => {
-            let map = ANTHROPIC_USAGE_CACHE.get()?.try_lock().ok()?;
+            let map = try_usage_cache(&ANTHROPIC_USAGE_CACHE)?;
             let data = map.get(&key)?;
             if data.is_stale() {
                 return None;
@@ -164,7 +171,7 @@ pub fn cached_account_usage_status_snapshot(
             Some(anthropic_snapshot_from_usage(label.into(), None, data))
         }
         super::MultiAccountProviderKind::OpenAI => {
-            let map = OPENAI_ACCOUNT_USAGE_CACHE.get()?.try_lock().ok()?;
+            let map = try_usage_cache(&OPENAI_ACCOUNT_USAGE_CACHE)?;
             let data = map.get(&key)?;
             if data.is_stale() {
                 return None;
@@ -198,14 +205,9 @@ pub fn account_known_exhausted(provider: super::MultiAccountProviderKind, label:
     }
     let key = format!("label:{label}");
     match provider {
-        super::MultiAccountProviderKind::Anthropic => ANTHROPIC_USAGE_CACHE
-            .get()
-            .and_then(|cache| cache.try_lock().ok())
-            .and_then(|map| map.get(&key).map(anthropic_known_exhausted))
-            .unwrap_or(false),
-        super::MultiAccountProviderKind::OpenAI => OPENAI_ACCOUNT_USAGE_CACHE
-            .get()
-            .and_then(|cache| cache.try_lock().ok())
+        super::MultiAccountProviderKind::Anthropic => try_usage_cache(&ANTHROPIC_USAGE_CACHE)
+            .is_some_and(|map| map.get(&key).is_some_and(anthropic_known_exhausted)),
+        super::MultiAccountProviderKind::OpenAI => try_usage_cache(&OPENAI_ACCOUNT_USAGE_CACHE)
             .is_some_and(|cache| cache.known_exhausted(&key)),
     }
 }
@@ -224,13 +226,13 @@ pub fn account_exhaustion_reset_unix_ms(
     let key = format!("label:{label}");
     match kind {
         super::MultiAccountProviderKind::Anthropic => {
-            let cache = ANTHROPIC_USAGE_CACHE.get()?.try_lock().ok()?;
+            let cache = try_usage_cache(&ANTHROPIC_USAGE_CACHE)?;
             let data = cache.get(&key)?;
             let snapshot = anthropic_snapshot_from_usage(String::new(), None, data);
             anthropic_exhaustion_reset(&snapshot)
         }
         super::MultiAccountProviderKind::OpenAI => {
-            let cache = OPENAI_ACCOUNT_USAGE_CACHE.get()?.try_lock().ok()?;
+            let cache = try_usage_cache(&OPENAI_ACCOUNT_USAGE_CACHE)?;
             cache.observations.get(&key)?.deadline()
         }
     }
@@ -268,18 +270,20 @@ pub(crate) fn request_account_exhausted(
 }
 
 fn reset_in_future(reset: Option<&str>) -> bool {
-    reset
-        .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
-        .is_some_and(|reset| reset > chrono::Utc::now())
+    reset.is_some_and(|reset| {
+        chrono::DateTime::parse_from_rfc3339(reset).is_ok_and(|at| at > chrono::Utc::now())
+    })
 }
 
 pub(super) fn exhausted_window_reset(ratio: f32, reset: Option<&str>) -> Option<u64> {
     if !(0.99..=1.0).contains(&ratio) {
         return None;
     }
-    let at = chrono::DateTime::parse_from_rfc3339(reset?)
-        .ok()?
-        .timestamp_millis();
+    // A malformed timestamp cannot establish a routing deadline.
+    let Ok(reset) = chrono::DateTime::parse_from_rfc3339(reset?) else {
+        return None;
+    };
+    let at = reset.timestamp_millis();
     (at > chrono::Utc::now().timestamp_millis()).then_some(at as u64)
 }
 
@@ -1130,9 +1134,7 @@ pub(super) fn anthropic_snapshot_from_usage(
         if !value.is_finite() || !(0.0..=1.0).contains(&value) {
             return None;
         }
-        let future_reset = reset
-            .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
-            .is_some_and(|reset| reset > chrono::Utc::now());
+        let future_reset = reset_in_future(reset);
         if usage.last_error.is_none() {
             // A success can remain cached across a reset while polling backs
             // off. Never route or display the rolled-over window as current.
