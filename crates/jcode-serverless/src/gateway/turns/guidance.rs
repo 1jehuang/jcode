@@ -59,9 +59,7 @@ pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
         .trim_start();
     // Committed vault conflicts retain their exact wire messages.
     if !committed && lower.eq_ignore_ascii_case(VaultRouteError::PoolUnavailable.message()) {
-        return Some(
-            "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model.",
-        );
+        return Some(jcode_provider_core::recovery::HOSTED_POOL_UNAVAILABLE);
     }
     if lower.starts_with("anthropic api error (403 forbidden): ")
         && lower.contains("oauth authentication is currently not allowed")
@@ -94,9 +92,7 @@ pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
         );
     }
     if !committed && lower == "selected serverless account is cooling down" {
-        return Some(
-            "The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.",
-        );
+        return Some(jcode_provider_core::recovery::HOSTED_ACCOUNT_COOLDOWN);
     }
     if lower.starts_with("auth proxy routing unavailable (403") {
         return Some(
