@@ -367,7 +367,7 @@ impl ReceiptReader {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(5))
+            .timeout(super::RECEIPT_BUDGET)
             .build()?;
         let endpoint = format!("{}/v1/sessions/{sid}", url.trim_end_matches('/'));
         Ok(Self { client, endpoint })
@@ -430,8 +430,8 @@ impl Fence {
 }
 
 impl super::LocalInput {
-    // /result only knows live and committed turns. A terminal tool failure
-    // returns 404 there. Ask for the authenticated checkpoint while we still
+    // Both a terminal conflict and a lost stream followed by a /result 404
+    // need the authenticated checkpoint. Ask for it while we still
     // own this exact submission. This can only *add* a review requirement,
     // never advance the transcript, acknowledge an effect or permit a retry.
     pub(in crate::serverless_client) async fn confirm_tool_loss(

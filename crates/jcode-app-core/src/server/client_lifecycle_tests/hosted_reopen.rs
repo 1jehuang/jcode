@@ -368,6 +368,11 @@ async fn unknown_effect_stays_fenced(lost_stream: bool) -> Result<()> {
         .await;
         if id == 4 {
             let body = blocked("unknown_outcome", Some(FIRST)).to_string();
+            if lost_stream {
+                // The authenticated read can easily outlast the two-second
+                // idle-lock budget. The held message must still stay local.
+                tokio::time::sleep(Duration::from_millis(2200)).await;
+            }
             timeout(
                 Duration::from_secs(5),
                 f.respond("/continuity", "200 OK", &body),

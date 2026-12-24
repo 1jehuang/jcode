@@ -15,6 +15,9 @@ const CURRENT: &[u8] = b"jcode-interactive-relay-v3";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
     "desktop.reconcile-turn.v2",
+    // Old relays promote long commands into a worker-local task. A new
+    // client must not silently reuse one and lose its terminal receipt.
+    jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
 ];
 #[cfg(any(test, target_os = "linux"))]
 const PREVIOUS: &[u8] = b"jcode-interactive-relay-v2";
@@ -382,6 +385,7 @@ mod tests {
                     &[continuity, "desktop.stop-check.v1"],
                     &[continuity, "desktop.stop-check.v2"],
                     &[continuity, "desktop.reconcile-turn.v1"],
+                    &[continuity, "desktop.reconcile-turn.v2"],
                 ] {
                     for generation in [PREVIOUS, CURRENT] {
                         let old = pool_path_for_relay("auto", generation, protocols)?;
