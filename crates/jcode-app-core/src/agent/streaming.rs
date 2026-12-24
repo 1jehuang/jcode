@@ -224,10 +224,14 @@ impl Agent {
             {
                 let images =
                     super::tool_output_side_pane_images(&call.id, &call.name, &call.input, output);
-                let _ = tx.send(ServerEvent::SidePaneImages {
+                let event = ServerEvent::SidePaneImages {
                     session_id: self.session.id.clone(),
                     images,
-                });
+                };
+                if tx.send(event).is_err() {
+                    // A lost viewer must not prevent checkpointing remote effects.
+                    crate::logging::debug("Client disconnected before tool image delivery");
+                }
             }
         });
         if let Some((assistant, user)) = round {
