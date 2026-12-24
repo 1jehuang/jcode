@@ -1421,16 +1421,7 @@ fn client_initial_model_spec(
     provider_profile: Option<&str>,
 ) -> Option<String> {
     let model = model.map(str::trim).filter(|m| !m.is_empty())?;
-    if model.contains(':') {
-        return Some(model.to_string());
-    }
-    if let Some(profile) = provider_profile.map(str::trim).filter(|p| !p.is_empty()) {
-        return Some(format!("{profile}:{model}"));
-    }
-    if *provider != ProviderChoice::Auto {
-        return Some(format!("{}:{model}", provider.as_arg_value()));
-    }
-    Some(model.to_string())
+    Some(provider.startup_model_spec(model, provider_profile))
 }
 
 fn print_provider_test_coverage_report(report: &str, colorize: bool) {

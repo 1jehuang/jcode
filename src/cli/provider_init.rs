@@ -151,6 +151,24 @@ pub enum ProviderChoice {
 }
 
 impl ProviderChoice {
+    /// Qualify a CLI request for MultiProvider, not a standalone transport.
+    /// Profile, account and provider-qualified routes already carry their own
+    /// destination. An OpenRouter `model@seller` is not a bare Copilot ID.
+    pub(super) fn startup_model_spec(&self, model: &str, profile: Option<&str>) -> String {
+        let model = model.trim();
+        if model.contains(':') {
+            return model.to_owned();
+        }
+        if let Some(profile) = profile.map(str::trim).filter(|p| !p.is_empty()) {
+            return format!("{profile}:{model}");
+        }
+        match self {
+            Self::Auto => model.to_owned(),
+            Self::Copilot if model.contains('@') => model.to_owned(),
+            _ => format!("{}:{model}", self.as_arg_value()),
+        }
+    }
+
     #[allow(deprecated)]
     pub fn as_arg_value(&self) -> &'static str {
         match self {
@@ -1824,7 +1842,15 @@ async fn init_provider_with_model_policy(
     }
 
     if let Some(model_name) = model {
-        report_model(model_name, provider.set_model(model_name))?;
+        // These proxies run through MultiProvider, and their model IDs can
+        // look exactly like native Claude or GPT IDs. Match the running
+        // client's provider-qualified request instead of guessing a login.
+        let proxy_spec = matches!(choice, ProviderChoice::Copilot | ProviderChoice::Openrouter)
+            .then(|| choice.startup_model_spec(model_name, None));
+        report_model(
+            model_name,
+            provider.set_model(proxy_spec.as_deref().unwrap_or(model_name)),
+        )?;
     }
 
     Ok(provider)

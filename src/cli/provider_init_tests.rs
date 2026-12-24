@@ -226,6 +226,92 @@ async fn explicit_anthropic_api_choice_pins_api_key_over_available_oauth() {
     clippy::await_holding_lock,
     reason = "test env locks intentionally stay held across provider init to isolate process-global auth env"
 )]
+async fn explicit_proxy_model_stays_on_the_chosen_login_across_fresh_clients() {
+    use jcode_env::EnvVarGuard;
+
+    let _guard = lock_env();
+    let _env_guard = crate::storage::lock_test_env();
+    let dir = TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", dir.path());
+    let _transport: Vec<_> = jcode_env::vars()
+        .filter(|(key, _)| key.starts_with("JCODE_OPENROUTER_"))
+        .map(|(key, _)| EnvVarGuard::remove(key))
+        .collect();
+    let _clean = [
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_INITIAL_PROVIDER_EXPLICIT",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_COPILOT_MODEL",
+        "JCODE_SUBSCRIPTION_ACTIVE",
+        "ANTHROPIC_API_KEY",
+    ]
+    .map(EnvVarGuard::remove);
+    let _copilot = EnvVarGuard::set("COPILOT_GITHUB_TOKEN", "test-copilot");
+    let _router = EnvVarGuard::set("OPENROUTER_API_KEY", "test-router");
+    let _native = EnvVarGuard::set("OPENAI_API_KEY", "test-native");
+    crate::config::invalidate_config_cache();
+    crate::auth::AuthStatus::invalidate_cache();
+    let api = provider::openai_catalog_scope_for_credential(false, "test-native");
+    provider::populate_account_models_for_scope(&api, vec!["gpt-5.4".into(), "gpt-88".into()]);
+    for (choice, spec, name, model) in [
+        (
+            ProviderChoice::Copilot,
+            "claude-opus-5.5",
+            "Copilot",
+            "claude-opus-5.5",
+        ),
+        (ProviderChoice::Copilot, "gpt-5.4", "Copilot", "gpt-5.4"),
+        (
+            ProviderChoice::Copilot,
+            "gpt-5.4@OpenAI",
+            "OpenRouter",
+            "openai/gpt-5.4",
+        ),
+        (
+            ProviderChoice::Openrouter,
+            "gpt-5.4",
+            "OpenRouter",
+            "gpt-5.4",
+        ),
+        (
+            ProviderChoice::Openrouter,
+            "copilot:gpt-5.4",
+            "Copilot",
+            "gpt-5.4",
+        ),
+    ] {
+        let template =
+            init_provider_with_model_policy(&choice, Some(spec), false, false, false, true)
+                .await
+                .unwrap();
+        for provider in [template.fork_for_new_session(), template] {
+            assert_eq!(provider.name(), name, "{spec}");
+            assert_eq!(provider.model(), model, "{spec}");
+            assert_eq!(
+                provider
+                    .explicit_provider_pin_for_current_model()
+                    .as_deref(),
+                spec.split_once('@').map(|(_, seller)| seller),
+                "{spec}"
+            );
+            assert!(!provider.automatic_model_fallback());
+            assert!(!provider.catalog_default_pending());
+        }
+    }
+    provider::models::reset_model_catalog_services_for_tests();
+    crate::auth::copilot::invalidate_github_token_cache();
+    crate::auth::AuthStatus::invalidate_cache();
+    crate::config::invalidate_config_cache();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test env locks intentionally stay held across provider init to isolate process-global auth env"
+)]
 async fn explicit_openai_api_choice_overrides_configured_compatible_default() {
     let _guard = lock_env();
     let _env_guard = crate::storage::lock_test_env();
