@@ -435,6 +435,19 @@ pub(super) fn hosted_request_rejection(message: &str) -> Option<&str> {
     matches!(status, "400 Bad Request" | "409 Conflict").then_some(detail)
 }
 
+// The worker owns the retry policy for this inference. Its final, sanitized
+// HTTP status isn't a lost connection and doesn't prove how many attempts ran.
+// Match the gateway's complete worker_rejection::fallback envelope only.
+pub(super) fn hosted_worker_server_error(message: &str) -> Option<&str> {
+    let ("502 Bad Gateway", detail) = hosted_execution_failure(message)? else {
+        return None;
+    };
+    let status = detail
+        .strip_prefix("The model provider returned HTTP ")?
+        .strip_suffix(". Check the provider's service status.")?;
+    matches!(status.as_bytes(), [b'5', b'0'..=b'9', b'0'..=b'9']).then_some(detail)
+}
+
 // These gateway rejections require a different route or a later attempt, not
 // another copy of the same prompt. Keep structured failover offers separate.
 pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
