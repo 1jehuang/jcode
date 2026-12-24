@@ -30,6 +30,9 @@ pub struct McpHandle {
     tools: Arc<std::sync::RwLock<Vec<McpToolDef>>>,
     /// Reply timeout applied to every request on this server.
     request_timeout: std::time::Duration,
+    /// Protocol version when the connection uses per-request metadata
+    /// (MCP 2026-07-28+) instead of the legacy `initialize` handshake.
+    modern_protocol: Arc<std::sync::RwLock<Option<String>>>,
 }
 
 /// Removes waiters on timeout, send failure and cancellation of the caller.
@@ -68,8 +71,24 @@ pub fn request_timeout_for(config: &McpServerConfig) -> std::time::Duration {
 }
 
 impl McpHandle {
-    /// Send a request and wait for response
+    /// Send a request and wait for response, turning a JSON-RPC error into an
+    /// `Err`.
     pub async fn request(&self, method: &str, params: Option<Value>) -> Result<JsonRpcResponse> {
+        let response = self.request_raw(method, params).await?;
+        if let Some(err) = &response.error {
+            anyhow::bail!("MCP error {}: {}", err.code, err.message);
+        }
+        Ok(response)
+    }
+
+    /// Send a request and return the response envelope even when the server
+    /// answered with a JSON-RPC error (needed for version negotiation).
+    pub(crate) async fn request_raw(
+        &self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<JsonRpcResponse> {
+        let params = self.with_request_meta(params);
         let id = self.request_id.fetch_add(1, Ordering::SeqCst);
         let request = JsonRpcRequest::new(id, method, params);
 
@@ -97,11 +116,44 @@ impl McpHandle {
             self.request_timeout.as_secs(), self.name
         ))??;
 
-        if let Some(err) = &response.error {
-            anyhow::bail!("MCP error {}: {}", err.code, err.message);
-        }
-
         Ok(response)
+    }
+
+    pub(crate) fn set_modern_protocol(&self, version: Option<&str>) {
+        *self
+            .modern_protocol
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = version.map(str::to_string);
+    }
+
+    fn modern_protocol(&self) -> Option<String> {
+        self.modern_protocol
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// MCP 2026-07-28 carries protocol version and client identity in
+    /// `params._meta` on every request instead of an `initialize` handshake.
+    fn with_request_meta(&self, params: Option<Value>) -> Option<Value> {
+        let Some(version) = self.modern_protocol() else {
+            return params;
+        };
+        let meta = RequestMeta {
+            protocol_version: version,
+            client_info: ClientInfo {
+                name: "jcode".to_string(),
+                version: jcode_build_meta::pkg_version().to_string(),
+            },
+            client_capabilities: ClientCapabilities::default(),
+        };
+        let mut object = match params {
+            Some(Value::Object(object)) => object,
+            Some(other) => return Some(other),
+            None => serde_json::Map::new(),
+        };
+        object.insert("_meta".to_string(), serde_json::to_value(meta).ok()?);
+        Some(Value::Object(object))
     }
 
     /// Call a tool
@@ -437,6 +489,7 @@ impl McpClient {
             capabilities: Arc::new(std::sync::RwLock::new(ServerCapabilities::default())),
             tools: Arc::new(std::sync::RwLock::new(Vec::new())),
             request_timeout: request_timeout_for(config),
+            modern_protocol: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -509,6 +562,11 @@ impl McpClient {
         .map_err(|err| (err, false))?;
 
         let handle = Self::new_handle(name, config, pending, closed, writer_tx);
+        // MCP 2026-07-28 is stateless: negotiate it with `server/discover`
+        // before falling back to the legacy `initialize` handshake.
+        let modern = transport == RemoteTransport::StreamableHttp
+            && !connection.is_legacy()
+            && Self::try_modern(&handle, &connection).await;
         let mut client = Self {
             handle,
             backend: Backend::Remote(connection),
@@ -516,7 +574,7 @@ impl McpClient {
             relay: None,
         };
 
-        if let Err(err) = client.initialize().await {
+        if !modern && let Err(err) = client.initialize().await {
             let wants_sse = matches!(&client.backend, Backend::Remote(c) if c.wants_sse_fallback());
             return Err((
                 err.context(format!("MCP server '{name}' failed to initialize")),
@@ -536,6 +594,91 @@ impl McpClient {
             client.handle.tools().len()
         ));
         Ok(client)
+    }
+
+    /// Negotiate the stateless MCP 2026-07-28 revision over Streamable HTTP.
+    /// Returns false when the server only speaks the legacy `initialize`
+    /// handshake, leaving the connection ready for that fallback.
+    async fn try_modern(handle: &McpHandle, connection: &super::remote::RemoteConnection) -> bool {
+        const MODERN: &str = "2026-07-28";
+        const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
+        let disable = || {
+            handle.set_modern_protocol(None);
+            connection.clear_protocol_version();
+        };
+        handle.set_modern_protocol(Some(MODERN));
+        connection.set_protocol_version(MODERN);
+
+        let mut response = match handle.request_raw("server/discover", None).await {
+            Ok(response) => response,
+            Err(_) => {
+                disable();
+                return false;
+            }
+        };
+        if let Some(error) = response.error.clone() {
+            if error.code != UNSUPPORTED_PROTOCOL_VERSION {
+                disable();
+                return false;
+            }
+            let supported = error
+                .data
+                .as_ref()
+                .and_then(|data| data.get("supported"))
+                .and_then(Value::as_array)
+                .and_then(|versions| {
+                    versions
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .find(|version| *version == MODERN)
+                });
+            let Some(supported) = supported else {
+                disable();
+                return false;
+            };
+            handle.set_modern_protocol(Some(supported));
+            connection.set_protocol_version(supported);
+            response = match handle.request_raw("server/discover", None).await {
+                Ok(response) => response,
+                Err(_) => {
+                    disable();
+                    return false;
+                }
+            };
+        }
+        let Some(result) = response.result else {
+            disable();
+            return false;
+        };
+        let Ok(discover) = serde_json::from_value::<DiscoverResult>(result) else {
+            disable();
+            return false;
+        };
+        if let Some(server) = discover
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("io.modelcontextprotocol/serverInfo"))
+        {
+            *handle
+                .server_info
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = Some(ServerInfo {
+                name: server
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                version: server
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            });
+        }
+        *handle
+            .capabilities
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = discover.capabilities;
+        true
     }
 
     /// Get a shareable handle to this client

@@ -244,9 +244,19 @@ impl RemoteState {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
+
+    /// True while speaking the stateless MCP 2026-07-28 revision.
+    fn is_modern(&self) -> bool {
+        self.protocol_version
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_deref()
+            == Some("2026-07-28")
+    }
 }
 
 /// Metadata about an outbound message needed for routing errors.
+#[derive(Clone)]
 struct Outbound {
     id: Option<u64>,
     method: Option<String>,
@@ -324,6 +334,14 @@ impl RemoteConnection {
             .protocol_version
             .write()
             .unwrap_or_else(|p| p.into_inner()) = Some(version.to_string());
+    }
+
+    pub(super) fn clear_protocol_version(&self) {
+        *self
+            .state
+            .protocol_version
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Terminate the session (best effort) and stop background tasks.
@@ -597,14 +615,50 @@ async fn send_post(
     state: &RemoteState,
     url: reqwest::Url,
     body: &str,
+    info: &Outbound,
 ) -> reqwest::Result<reqwest::Response> {
-    state
+    let mut builder = state
         .request(reqwest::Method::POST, url)
         .header(CONTENT_TYPE, "application/json")
-        .header(ACCEPT, "application/json, text/event-stream")
-        .body(body.to_string())
-        .send()
-        .await
+        .header(ACCEPT, "application/json, text/event-stream");
+    if state.is_modern() {
+        // MCP 2026-07-28 mirrors routing information from the body into
+        // headers so intermediaries can route without parsing the payload.
+        if let Some(method) = info.method.as_deref() {
+            builder = builder.header("Mcp-Method", method);
+            if let Some(name) = outbound_name(body) {
+                builder = builder.header("Mcp-Name", mcp_header_value(&name));
+            }
+        }
+    }
+    builder.body(body.to_string()).send().await
+}
+
+/// Name carried by a request (`params.name` for tools/prompts,
+/// `params.uri` for resources), mirrored in the `Mcp-Name` header.
+fn outbound_name(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let params = value.get("params")?;
+    params
+        .get("name")
+        .or_else(|| params.get("uri"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// Encode a header value per MCP 2026-07-28: plain visible ASCII stays as-is,
+/// anything else is Base64-wrapped in the `=?base64?…?=` sentinel.
+fn mcp_header_value(value: &str) -> String {
+    let plain = value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+        && !(value.starts_with("=?base64?") && value.ends_with("?="));
+    if plain {
+        return value.to_string();
+    }
+    use base64::Engine;
+    format!(
+        "=?base64?{}?=",
+        base64::engine::general_purpose::STANDARD.encode(value)
+    )
 }
 
 async fn streamable_post_inner(
@@ -616,8 +670,9 @@ async fn streamable_post_inner(
     let send = |state: &Arc<RemoteState>| {
         let url = state.url.clone();
         let body = body.to_string();
+        let info = info.clone();
         let state = Arc::clone(state);
-        async move { send_post(&state, url, &body).await }
+        async move { send_post(&state, url, &body, &info).await }
     };
 
     let failed = state.bearer_token();
@@ -910,7 +965,7 @@ async fn sse_reader(
 async fn sse_post_inner(
     state: &Arc<RemoteState>,
     body: &str,
-    _info: &Outbound,
+    info: &Outbound,
 ) -> std::result::Result<(), String> {
     if state.closed.load(Ordering::SeqCst) {
         return Err("MCP SSE connection is closed".to_string());
@@ -922,13 +977,13 @@ async fn sse_post_inner(
         .clone()
         .ok_or_else(|| "MCP SSE connection has no endpoint".to_string())?;
     let failed = state.bearer_token();
-    let mut response = send_post(state, endpoint.clone(), body)
+    let mut response = send_post(state, endpoint.clone(), body, info)
         .await
         .map_err(|err| format!("MCP HTTP request failed: {}", err.without_url()))?;
     if response.status() == StatusCode::UNAUTHORIZED
         && state.recover_from_unauthorized(failed).await
     {
-        response = send_post(state, endpoint, body)
+        response = send_post(state, endpoint, body, info)
             .await
             .map_err(|err| format!("MCP HTTP request failed: {}", err.without_url()))?;
     }
