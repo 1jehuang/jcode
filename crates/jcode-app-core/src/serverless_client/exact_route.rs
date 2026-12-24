@@ -10,6 +10,9 @@ pub(super) struct Selection {
     pub route: Option<TurnRoute>,
     pub allow_account_failover: bool,
     pub allow_model_fallback: bool,
+    /// A fresh bootstrap may consume a prefetched catalog once. Unlike denial
+    /// repair consent this is never restored from a saved session.
+    pub initial_model_pending: bool,
     pub reasoning_effort: Option<String>,
 }
 
@@ -66,7 +69,24 @@ impl Selection {
             route: None,
             allow_account_failover: false,
             allow_model_fallback: true,
+            initial_model_pending: false,
             reasoning_effort: None,
+        }
+    }
+
+    pub(super) fn enable_model_fallback_for(
+        &mut self,
+        model: &str,
+        method: Option<&str>,
+        onboarding: bool,
+    ) {
+        if self
+            .route
+            .as_ref()
+            .is_some_and(|r| r.model == model && r.api_method.as_deref() == method)
+        {
+            self.allow_model_fallback = true;
+            self.initial_model_pending = onboarding;
         }
     }
 
@@ -182,6 +202,7 @@ impl Selection {
             allow_account_failover: model_only && self.allow_account_failover,
             // Even selecting the same model by name is an explicit pin.
             allow_model_fallback: false,
+            initial_model_pending: false,
             reasoning_effort: None,
         };
         next.reasoning_effort = self.reasoning_effort.clone().filter(|effort| {
@@ -265,6 +286,56 @@ mod tests {
             .set_model("claude-oauth@other:claude-opus-5-5")
             .unwrap();
         assert!(provider.set_model("gpt-future").is_err());
+    }
+
+    #[tokio::test]
+    async fn serverless_auto_model_is_committed_only_on_an_unresumed_first_turn() -> Result<()> {
+        use crate::message::Message;
+
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let _mobile = jcode_env::EnvVarGuard::remove(super::super::mobile_relay::READ_ONLY);
+        let mut relay = gateway();
+        // Drop each stream immediately: selection must already be committed
+        // before the spawned gateway task can send the request.
+        relay.gateway_url = "http://127.0.0.1:1".into();
+        let method = "claude-oauth@first-submit";
+        let original = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
+        relay.set_onboarding_route(&crate::provider::RouteSelection {
+            model: original.into(),
+            api_method: method.into(),
+            runtime_key: jcode_provider_core::RuntimeKey::ClaudeOAuth,
+            provider_label: "Claude".into(),
+            detail: String::new(),
+        })?;
+        crate::provider::populate_anthropic_models_for_scope(
+            "oauth::first-submit",
+            vec![original.into(), "claude-opus-13-7".into()],
+        );
+        let first = [Message::user("hello")];
+        let continued = [Message::assistant_text("hello"), Message::user("again")];
+        for (messages, resume) in [(&first[..], Some("resume")), (&continued[..], None)] {
+            let saved = relay.fork();
+            drop(saved.complete(messages, &[], "", resume).await?);
+            assert_eq!(saved.model(), original);
+        }
+        // A restored session can have neither an assistant row nor a native
+        // resume token. Its saved automatic denial policy is not a new login.
+        let restored = relay.fork();
+        restored.set_model(&format!("{method}:{original}"))?;
+        restored.set_automatic_model_fallback_for(original, Some(method));
+        drop(restored.complete(&first, &[], "", None).await?);
+        assert!(restored.automatic_model_fallback());
+        assert_eq!(restored.model(), original);
+        drop(relay.complete(&first, &[], "", None).await?);
+        assert_eq!(relay.model(), "claude-opus-13-7");
+        assert_eq!(relay.active_route_api_method().as_deref(), Some(method));
+        crate::provider::populate_anthropic_models_for_scope(
+            "oauth::first-submit",
+            vec!["claude-opus-19-8".into()],
+        );
+        drop(relay.complete(&first, &[], "", None).await?);
+        assert_eq!(relay.model(), "claude-opus-13-7");
+        Ok(())
     }
 
     #[tokio::test]
