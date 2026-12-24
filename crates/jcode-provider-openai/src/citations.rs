@@ -356,7 +356,12 @@ mod tests {
         let text = format!("Claim {a}. Next {b}. Literal `{a}`");
         let annotations = json!([
             citation(&text, "turn0view0", "http://example.org", "Source"),
-            citation(&text, b, "data:text/html,unsafe", "Unsafe"),
+            citation(
+                &text,
+                b,
+                "data:text/html,%3Cp%3EUntrusted%3C%2Fp%3E",
+                "Unsafe"
+            ),
         ]);
         assert_eq!(
             render_annotated_text(&text, Some(&annotations)),
