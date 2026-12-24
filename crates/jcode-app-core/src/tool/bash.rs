@@ -882,7 +882,10 @@ where
 
 #[path = "bash_destructive_gate.rs"]
 mod destructive_gate;
-use destructive_gate::destructive_command_refusal;
+#[cfg(not(windows))]
+#[path = "bash_state_search.rs"]
+mod state_search;
+
 #[async_trait]
 impl Tool for BashTool {
     fn name(&self) -> &str {
@@ -905,14 +908,10 @@ impl Tool for BashTool {
         let mut params: BashInput = serde_json::from_value(input)?;
         let run_in_background = params.run_in_background.unwrap_or(false);
 
-        // Destructive-command gate (#604), before background dispatch.
-        if let Some(refusal) = destructive_command_refusal(
-            &params.command,
-            params.justification.as_deref(),
-            ctx.working_dir.clone(),
-        ) {
-            return Err(anyhow::anyhow!(refusal));
-        }
+        // Check the original command before wrapping or background dispatch.
+        destructive_gate::ensure_allowed(&params, &ctx)?;
+        #[cfg(not(windows))]
+        state_search::ensure_bounded(&params.command, ctx.working_dir.as_deref())?;
 
         #[cfg(unix)]
         if let Some(wrapped) = wrap_repo_cargo_commands(&params.command, ctx.working_dir.as_deref())
