@@ -60,7 +60,10 @@ pub(super) async fn terminal_startup(
                     // task that owns startup has gone away.
                     _ = done.closed() => {}
                     outcome = await_serverless_startup(startup) => {
-                        let _ = done.send(outcome);
+                        if done.send(outcome).is_err() {
+                            // Cancellation can race the selected startup result.
+                            crate::logging::debug("Serverless bootstrap owner already exited");
+                        }
                     }
                 }
             });
