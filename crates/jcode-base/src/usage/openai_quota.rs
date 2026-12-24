@@ -61,10 +61,14 @@ impl Observation {
     }
 
     pub(super) fn deadline(self) -> Option<u64> {
-        let at = i64::try_from(self.reset_unix_ms?).ok()?;
+        let reset = self.reset_unix_ms?;
+        let Ok(at) = i64::try_from(reset) else {
+            // An out-of-range timestamp cannot establish a real quota deadline.
+            return None;
+        };
         (at > chrono::Utc::now().timestamp_millis()
             && chrono::DateTime::from_timestamp_millis(at).is_some())
-        .then_some(at as u64)
+        .then_some(reset)
     }
 
     pub(super) fn merge(self, previous: Option<&Self>) -> Self {
@@ -103,21 +107,34 @@ pub(super) fn saved_key(key: &str) -> bool {
 }
 
 fn path() -> Option<PathBuf> {
-    Some(crate::storage::jcode_dir().ok()?.join("openai_quota.json"))
+    let Ok(root) = crate::storage::jcode_dir() else {
+        crate::logging::debug("OpenAI quota cache directory unavailable, using local observations");
+        return None;
+    };
+    Some(root.join("openai_quota.json"))
 }
 
 fn read(path: &Path) -> HashMap<String, Observation> {
-    let mut entries: HashMap<String, Observation> = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    // Shared evidence is optional. Never log its contents, account labels or paths.
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+        Err(_) => {
+            crate::logging::debug("Could not read shared OpenAI quota observations");
+            return HashMap::new();
+        }
+    };
+    let Ok(mut entries) = serde_json::from_slice::<HashMap<String, Observation>>(&bytes) else {
+        crate::logging::debug("Ignoring malformed OpenAI quota cache");
+        return HashMap::new();
+    };
     let now = chrono::Utc::now().timestamp_micros();
     entries.retain(|key, entry| saved_key(key) && (1..=now).contains(&entry.observed_unix_us));
     entries
 }
 
 pub(super) fn load() -> HashMap<String, Observation> {
-    path().map(|path| read(&path)).unwrap_or_default()
+    path().map_or_else(HashMap::new, |path| read(&path))
 }
 
 pub(super) fn persist(
@@ -132,6 +149,7 @@ pub(super) fn persist(
         return observation;
     };
     let Ok(_lock) = disk_cache::map_lock(&path) else {
+        crate::logging::debug("Could not lock the OpenAI quota cache, keeping local observation");
         return observation;
     };
     if generation.is_some_and(|generation| generation != cache::openai_usage_generation()) {
@@ -142,7 +160,10 @@ pub(super) fn persist(
     let merged = observation.merge(previous);
     if previous != Some(&merged) {
         entries.insert(key, merged);
-        let _ = crate::storage::write_json_secret(&path, &entries);
+        if crate::storage::write_json_secret(&path, &entries).is_err() {
+            // Keep the merged evidence in memory even when it cannot be shared.
+            crate::logging::debug("Could not persist shared OpenAI quota observations");
+        }
     }
     merged
 }
