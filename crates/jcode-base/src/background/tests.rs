@@ -171,6 +171,12 @@ async fn adopted_bash_settles_from_receipt_not_stdout_or_worker_handoff() -> Res
             None,
             false,
         ),
+        (
+            json!({"timed_out":true,"timeout_ms":100,"exit_code":null}),
+            BackgroundTaskStatus::Failed,
+            None,
+            false,
+        ),
         (json!({}), BackgroundTaskStatus::Completed, None, false),
         (
             json!({"timeout_promoted":true,"task_id":"worker"}),

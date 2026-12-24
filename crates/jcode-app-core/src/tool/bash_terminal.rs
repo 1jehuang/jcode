@@ -1,0 +1,146 @@
+//! A negotiated reverse-worker RPC owns the shell and its pipes until exit.
+//! Never hand a still-running command to the device's background manager.
+use super::{MAX_OUTPUT_LEN, ToolOutput, command_receipt, truncate_str};
+use crate::tool::remote_exec::RequestGroup;
+use anyhow::Result;
+use serde_json::json;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::{Duration, Instant, timeout, timeout_at};
+
+// Don't use lines(): even a single unterminated line can grow without bound.
+// Preserve a prefix and one extra byte for truncation, then drain to EOF.
+async fn capture(mut pipe: impl AsyncRead + Unpin, prefix: &mut Vec<u8>) -> std::io::Result<()> {
+    (&mut pipe)
+        .take(MAX_OUTPUT_LEN as u64 + 1)
+        .read_to_end(prefix)
+        .await?;
+    tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+    Ok(())
+}
+
+enum End {
+    Exit(Option<i32>),
+    TimedOut,
+    Unknown,
+}
+
+pub(super) async fn run(
+    mut command: tokio::process::Command,
+    title: &str,
+    timeout_ms: u64,
+    deadline: Instant,
+) -> Result<ToolOutput> {
+    let title = truncate_str(title, MAX_OUTPUT_LEN);
+    if Instant::now() >= deadline {
+        return Ok(
+            ToolOutput::new("Bash timed out before launch. The command was not started.")
+                .with_metadata(
+                    json!({"timed_out": true, "timeout_ms": timeout_ms, "exit_code": null}),
+                )
+                .with_title(title),
+        );
+    }
+    let mut group = RequestGroup(Some(command.spawn()?));
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let end = async {
+        let Some(child) = group.0.as_mut() else {
+            return End::Unknown;
+        };
+        let (Some(pid), Some(out), Some(err)) =
+            (child.id(), child.stdout.take(), child.stderr.take())
+        else {
+            return End::Unknown;
+        };
+        // Drain first. The unreaped group leader pins its PID even if a
+        // descendant keeps a pipe open after the shell exits.
+        let complete = async {
+            tokio::try_join!(capture(out, &mut stdout), capture(err, &mut stderr))?;
+            child.wait().await
+        };
+        tokio::pin!(complete);
+        match timeout_at(deadline, &mut complete).await {
+            Ok(Ok(status)) => End::Exit(status.code()),
+            Ok(Err(_)) => End::Unknown,
+            Err(_) => {
+                let killed = jcode_sys::kill_group(pid as i32, libc::SIGKILL).is_ok();
+                if !killed {
+                    // Still target the unreaped shell, but don't infer that
+                    // its descendants stopped from the leader's status.
+                    let _ = jcode_sys::kill(pid as i32, libc::SIGKILL);
+                }
+                // Keep the same readers and wait future: a sent signal alone
+                // is not proof of termination. Bound settlement independently.
+                let stopped = timeout(Duration::from_secs(5), complete).await;
+                if killed && matches!(stopped, Ok(Ok(_))) {
+                    End::TimedOut
+                } else {
+                    End::Unknown
+                }
+            }
+        }
+    }
+    .await;
+    drop(group);
+    let mut text = String::from_utf8_lossy(&stdout).into_owned();
+    if !text.is_empty() && !stderr.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(&String::from_utf8_lossy(&stderr));
+    let (mut notice, metadata) = match end {
+        End::Exit(code) => return Ok(command_receipt(text, code).with_title(title)),
+        End::TimedOut => (
+            format!(
+                "Bash timed out after {timeout_ms}ms. Sent SIGKILL to its process group and reaped the shell."
+            ),
+            json!({"timed_out": true, "timeout_ms": timeout_ms, "exit_code": null}),
+        ),
+        End::Unknown => (
+            "Could not confirm Bash termination or collect its final receipt.".to_owned(),
+            json!({"bash_outcome_unknown": true, "exit_code": null}),
+        ),
+    };
+    notice.push_str(" Check for partial effects. Do not replay the command.");
+    if !text.is_empty() {
+        notice.push_str("\n\nPartial output:\n");
+        notice.push_str(truncate_str(&text, MAX_OUTPUT_LEN));
+        if text.len() > MAX_OUTPUT_LEN {
+            notice.push_str("\n... (output truncated)");
+        }
+    }
+    Ok(ToolOutput::new(notice)
+        .with_metadata(metadata)
+        .with_title(title))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn capture_keeps_only_a_bounded_binary_prefix() {
+    let mut prefix = Vec::new();
+    capture(tokio::io::repeat(0xff).take(2_000_000), &mut prefix)
+        .await
+        .unwrap();
+    assert_eq!(prefix.len(), MAX_OUTPUT_LEN + 1);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn stopping_only_the_leader_does_not_confirm_the_group_outcome() {
+    // Deliberately inherit the test's group: the child is not a group
+    // leader, so only the direct fallback signal can succeed.
+    let mut cmd = tokio::process::Command::new("sleep");
+    cmd.arg("5").kill_on_drop(true);
+    super::configure_background_command_stdio(&mut cmd);
+    let result = run(
+        cmd,
+        "test",
+        100,
+        Instant::now() + Duration::from_millis(100),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.metadata.unwrap(),
+        json!({"bash_outcome_unknown":true,"exit_code":null})
+    );
+    assert!(result.output.contains("Do not replay"));
+}

@@ -123,6 +123,7 @@ pub(super) struct Client {
     pub(super) alive: Arc<AtomicBool>,
     pub(super) guest: std::sync::OnceLock<[u8; 32]>,
     probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
+    terminal_bash: std::sync::OnceLock<()>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
 }
@@ -131,6 +132,7 @@ pub(super) struct Request {
     pub(super) id: u64,
     // From the submitted call, never inferred from untrusted reply text.
     pub(super) bash: bool,
+    pub(super) terminal_ms: Option<u64>,
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
     client: Arc<Client>,
@@ -140,9 +142,14 @@ pub(super) struct Request {
 }
 
 impl Client {
-    pub(super) fn enable_probes(&self) {
-        self.lock().last_response = Some(tokio::time::Instant::now());
-        self.probe_gate.get_or_init(Default::default);
+    pub(super) fn configure(&self, caps: jcode_serverless::gateway::WorkerCapabilities) {
+        if caps.probe {
+            self.lock().last_response = Some(tokio::time::Instant::now());
+            self.probe_gate.get_or_init(Default::default);
+        }
+        if caps.bash_terminal {
+            self.terminal_bash.get_or_init(Default::default);
+        }
     }
 
     pub(super) fn invalidate_probe(&self) {
@@ -274,9 +281,22 @@ impl Client {
     fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub(super) fn submit(self: &Arc<Self>, frame: Frame) -> Result<Request> {
+    pub(super) fn submit(self: &Arc<Self>, mut frame: Frame) -> Result<Request> {
         let (id, kind) = frame.request().context("not a worker request")?;
         let bash = matches!(&frame, Frame::Call { name, .. } if name == "bash");
+        // Negotiate only with the exact client accepting this Call. Never
+        // infer support from another socket or fields inside model input.
+        let terminal_ms = match &mut frame {
+            Frame::Call {
+                bash_terminal_v1, ..
+            } => {
+                if !bash || self.terminal_bash.get().is_none() {
+                    *bash_terminal_v1 = None;
+                }
+                *bash_terminal_v1
+            }
+            _ => None,
+        };
         let mut pending = self.lock();
         anyhow::ensure!(
             self.alive.load(Ordering::Acquire),
@@ -302,6 +322,7 @@ impl Client {
         Ok(Request {
             activity: None,
             bash,
+            terminal_ms,
             id,
             client: Arc::clone(self),
             closed,
@@ -437,6 +458,7 @@ where
         alive: Arc::new(AtomicBool::new(true)),
         guest: Default::default(),
         probe_gate: Default::default(),
+        terminal_bash: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
     });

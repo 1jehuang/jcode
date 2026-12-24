@@ -918,7 +918,7 @@ async fn start_gateway_with(
 ) -> Result<ServerlessGateway> {
     mark_agent_gateway_process();
     let worker_attach: WorkerAttachHandler = Arc::new(
-        |ctx, session_id, stream, workdir, env_name, client_env, probe_env| {
+        |ctx, session_id, stream, workdir, env_name, client_env, capabilities| {
             Box::pin(async move {
                 let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
                 // Remember, across runtime restarts, that this session's
@@ -942,7 +942,7 @@ async fn start_gateway_with(
                     read_half,
                     write_half,
                     workdir.map(PathBuf::from),
-                    probe_env,
+                    capabilities,
                 )
                 .await;
                 // The sender is dropped to signal EOF, not sent a value.

@@ -168,3 +168,152 @@ async fn no_invalid_override_or_false_manual_handoff() -> Result<()> {
     unregister_session_worker(session).await;
     Ok(())
 }
+
+async fn terminal(session: &str) -> (Arc<Client>, Peer) {
+    let (stream, peer) = duplex(8192);
+    let (r, w) = split(stream);
+    let _closed = attach_gateway_worker_stream(
+        session,
+        None,
+        None,
+        r,
+        w,
+        None,
+        jcode_serverless::gateway::WorkerCapabilities {
+            probe: false,
+            bash_terminal: true,
+        },
+    )
+    .await;
+    (client_for(session).await.unwrap().0, BufReader::new(peer))
+}
+
+#[tokio::test]
+async fn long_budget_survives_rotation_but_does_not_follow_the_replacement() -> Result<()> {
+    let session = "transport::bash-budget";
+    let (client, mut peer) = terminal(session).await;
+    let ctx = context(session);
+    tokio::time::pause();
+    let mut work = std::pin::pin!(execute(
+        "bash",
+        json!({"command":"example","timeout":600_000}),
+        &ctx
+    ));
+    let frame = tokio::select! {
+        biased;
+        r = &mut work => panic!("unexpected result: {r:?}"),
+        frame = read(&mut peer) => frame,
+    };
+    let Frame::Call {
+        id,
+        bash_terminal_v1,
+        ..
+    } = frame
+    else {
+        panic!()
+    };
+    assert_eq!(bash_terminal_v1, Some(3_600_000));
+    advance(Duration::from_secs(601)).await;
+    tokio::time::resume();
+    let out = timeout(LIMIT, work).await??;
+    let task = out.metadata.unwrap()["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, mut legacy) = attach(session).await;
+    tokio::time::pause();
+    advance(TOOL_REPLY_TIMEOUT).await;
+    tokio::time::resume();
+    assert_eq!(client.pending_count(), 1);
+    send(&mut peer, result(id, Some(json!({"exit_code":0})))).await;
+    let manager = crate::background::global();
+    let saved = manager.wait(&task, LIMIT, false).await.unwrap().task;
+    assert_eq!(saved.exit_code, Some(0));
+    clean(&task);
+    // Same selected slot, different peer. A model field cannot opt in and
+    // neither the extended timer nor a bogus gateway task should appear.
+    let (lost, ()) = tokio::join!(
+        execute(
+            "bash",
+            json!({"command":"example","timeout":600_000,"bash_terminal_v1":3_600_000}),
+            &ctx
+        ),
+        async {
+            let frame = read(&mut legacy).await;
+            assert!(
+                serde_json::to_value(&frame)
+                    .unwrap()
+                    .get("bash_terminal_v1")
+                    .is_none()
+            );
+            send(
+                &mut legacy,
+                result(
+                    frame.request_id().unwrap(),
+                    Some(json!({"timeout_promoted":true})),
+                ),
+            )
+            .await;
+        }
+    );
+    assert!(lost.unwrap_err().is::<UnknownToolOutcome>());
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn explicit_background_cap_requires_matching_terminal_receipt() -> Result<()> {
+    let session = "transport::bash-hard-cap";
+    let (_, mut peer) = terminal(session).await;
+    let manager = crate::background::global();
+    for (meta, confirmed) in [
+        (
+            Some(json!({"exit_code":null,"timeout_ms":950,"timed_out":true})),
+            true,
+        ),
+        (
+            Some(json!({"exit_code":null,"timeout_ms":951,"timed_out":true})),
+            false,
+        ),
+        (
+            Some(json!({"exit_code":null,"bash_outcome_unknown":true})),
+            false,
+        ),
+        (Some(json!({"exit_code":0,"background":true})), false),
+        (None, false),
+    ] {
+        let output = execute(
+            "bash",
+            json!({"command":"example","timeout":950,"run_in_background":true,"wake":true}),
+            &context(session),
+        )
+        .await?;
+        let task = output.metadata.unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let Frame::Call {
+            id,
+            bash_terminal_v1,
+            input,
+            ..
+        } = read(&mut peer).await
+        else {
+            panic!()
+        };
+        assert_eq!(bash_terminal_v1, Some(950));
+        assert_eq!(input["run_in_background"], false);
+        send(&mut peer, result(id, meta)).await;
+        let saved = manager.wait(&task, LIMIT, false).await.unwrap().task;
+        assert_eq!(saved.status, crate::bus::BackgroundTaskStatus::Failed);
+        assert_eq!(saved.exit_code, None);
+        assert_eq!(saved.outcome_unknown(), !confirmed);
+        assert_eq!(saved.wake, confirmed);
+        if confirmed {
+            assert!(saved.error.unwrap().contains("time limit"));
+        }
+        clean(&task);
+    }
+    unregister_session_worker(session).await;
+    Ok(())
+}

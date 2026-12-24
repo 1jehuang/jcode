@@ -17,7 +17,8 @@ pub(super) struct Offer {
     pub name: Option<String>,
     pub client: Option<String>,
     pub idle_close: bool,
-    pub probe: bool,
+    #[serde(flatten)]
+    pub capabilities: WorkerCapabilities,
 }
 
 impl Offer {
@@ -229,7 +230,7 @@ async fn serve(
         offer.workdir.clone(),
         offer.name.clone(),
         offer.client.clone(),
-        offer.probe,
+        offer.capabilities,
     );
     tokio::pin!(attached);
     if let (Some(idle), Some(socket)) = (idle, shutdown) {

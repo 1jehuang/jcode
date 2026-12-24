@@ -135,16 +135,104 @@ async fn binding_change_or_drop_aborts_active_and_draining_sockets() {
 
 #[tokio::test]
 async fn drain_timeout_bounds_a_stalled_callback() {
+    check_callback_deadline(None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn settled_terminal_bash_does_not_extend_a_stalled_callback() {
+    check_callback_deadline(Some("cancel")).await;
+    check_callback_deadline(Some("finish")).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_live_terminal_bash_survives_the_original_callback_deadline() {
+    for late in ["exact", "duplicate", "unknown", "mismatch"] {
+        check_callback_deadline(Some(late)).await;
+    }
+}
+
+async fn check_callback_deadline(bash: Option<&str>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let execution = ExecutionWorker::new(dir.path().into());
     let mut old = turn_socket(&execution, &listener, "grant").await;
     let mut prior = pending_callback(&execution, &mut old, 1).await;
+    if bash.is_some() {
+        worker_write_frame(&mut old, serde_json::json!({
+            "type":"call", "id":2, "name":"bash", "session_id":"s", "message_id":"m",
+            "tool_call_id":"t", "bash_terminal_v1":3_600_000,
+            "input":{"command":"echo $$ > pid; touch ready; while ! test -f release; do sleep .01; done"}
+        })).await;
+        timeout(Duration::from_secs(5), async {
+            while !dir.path().join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
     let _active = turn_socket(&execution, &listener, "grant").await;
     let mut task = execution.state.lock().unwrap().draining.pop().unwrap();
+    if bash == Some("cancel") {
+        worker_write_frame(&mut old, serde_json::json!({"type":"cancel","id":2})).await;
+        let pid = std::fs::read_to_string(dir.path().join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        timeout(Duration::from_secs(5), async {
+            while crate::platform::is_process_running(pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    } else if bash == Some("finish") {
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        assert_eq!(reply(&mut old).await.unwrap()["metadata"]["exit_code"], 0);
+    }
     let drain = crate::tool::remote_exec::TOOL_REPLY_TIMEOUT;
     let margin = Duration::from_secs(1);
     tokio::time::pause();
     assert!(timeout(drain - margin, &mut task).await.is_err());
+    if let Some(late) = bash.filter(|mode| !matches!(*mode, "cancel" | "finish")) {
+        assert!(timeout(margin * 2, &mut task).await.is_err());
+        tokio::time::resume();
+        let end = reply(&mut old).await.unwrap();
+        assert_eq!(end["type"], "infer_end");
+        assert_eq!(end["id"], 1);
+        assert!(end["error"].is_string() && prior.is_closed());
+        let receipt = serde_json::json!({
+            "type":"infer_receipt", "id":if late == "unknown" { 3 } else { 1 },
+            "request_id":if late == "mismatch" { "other" } else { "pending" },
+            "content":"late", "is_error":false
+        });
+        worker_write_frame(&mut old, receipt.clone()).await;
+        if late == "exact" {
+            std::fs::write(dir.path().join("release"), "").unwrap();
+            let result = reply(&mut old).await.unwrap();
+            assert_eq!(result["id"], 2);
+            assert_eq!(result["metadata"]["exit_code"], 0);
+            task.await.unwrap().unwrap();
+        } else {
+            if late == "duplicate" {
+                worker_write_frame(&mut old, receipt).await;
+            }
+            let error = timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("native tool receipt"),
+                "{late}: {error}"
+            );
+        }
+        assert!(reply(&mut old).await.is_none());
+        return;
+    }
     let error = timeout(margin * 2, task)
         .await
         .unwrap()
