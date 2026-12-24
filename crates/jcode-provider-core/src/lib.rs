@@ -45,7 +45,9 @@ pub use auth_mode::{
     AuthMode, AuthRoute, DualAuthProvider, pinned_mode_for, runtime_env_auth_route,
     runtime_env_pinned_mode,
 };
-pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
+pub use catalog_refresh::{
+    CatalogDefault, ModelCatalogRefreshSummary, summarize_model_catalog_refresh,
+};
 pub use execution_environment::{
     ExecutionEnvironment, ExecutionEnvironmentKind, ExecutionEnvironmentState,
     MAX_EXECUTION_ENVIRONMENTS, deserialize_execution_environments,
@@ -374,6 +376,16 @@ pub trait Provider: Send + Sync {
         self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
         Ok(())
     }
+
+    /// A fresh provider choice is not a user-supplied model. This is local
+    /// bootstrap state, separate from permission to retry a rejected model.
+    fn catalog_default_pending(&self) -> bool {
+        false
+    }
+
+    /// The router used the ordinary model setter to bind a fresh account.
+    /// Only mark the exact automatic suggestion, never a restored selection.
+    fn mark_catalog_default_for(&self, _model: &str) {}
 
     /// Tenant policies are independent. Retrying on the same account is not consent to rotate.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
