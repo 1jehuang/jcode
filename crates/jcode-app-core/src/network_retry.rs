@@ -186,7 +186,10 @@ pub(crate) enum ProviderOverload {
 /// not an upstream reset in its prose or a past overload quoted by a later fault.
 pub(crate) fn provider_overload(message: &str) -> Option<ProviderOverload> {
     if let Some(body) = message.strip_prefix("Retryable stream error: ") {
-        let frame: serde_json::Value = serde_json::from_str(body).ok()?;
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(body) else {
+            // A malformed frame is not evidence of provider overload.
+            return None;
+        };
         return (frame["type"] == "overloaded_error"
             || (frame["type"] == "error" && frame["error"]["type"] == "overloaded_error"))
             .then_some(ProviderOverload::Server);
