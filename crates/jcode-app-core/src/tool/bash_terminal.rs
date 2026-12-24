@@ -66,7 +66,11 @@ pub(super) async fn run(
                 if !killed {
                     // Still target the unreaped shell, but don't infer that
                     // its descendants stopped from the leader's status.
-                    let _ = jcode_sys::kill(pid as i32, libc::SIGKILL);
+                    if let Err(error) = jcode_sys::kill(pid as i32, libc::SIGKILL)
+                        && error.raw_os_error() != Some(libc::ESRCH)
+                    {
+                        crate::logging::warn("Could not terminate timed-out Bash leader");
+                    }
                 }
                 // Keep the same readers and wait future: a sent signal alone
                 // is not proof of termination. Bound settlement independently.
