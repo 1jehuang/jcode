@@ -1516,6 +1516,17 @@ impl App {
             finish_mouse_event!(false, "pinned_todos_toggle");
         }
 
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && let Some(item) = crate::tui::status_command::clicked(
+                self.status_command.rows(),
+                mouse.column,
+                mouse.row,
+            )
+        {
+            self.run_status_item(item);
+            finish_mouse_event!(false, "status_command_click");
+        }
+
         if self.pinned_todos_expanded
             && matches!(
                 mouse.kind,

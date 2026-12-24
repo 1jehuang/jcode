@@ -610,6 +610,10 @@ impl crate::tui::TuiState for App {
         self.justrust_status.row()
     }
 
+    fn status_command_rows(&self) -> &[crate::tui::status_command::Row] {
+        self.status_command.rows()
+    }
+
     fn plan_balance_row(&self) -> Option<&str> {
         self.pinned_plan_balance_row.as_deref()
     }

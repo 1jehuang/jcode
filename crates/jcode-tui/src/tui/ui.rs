@@ -2975,13 +2975,20 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // Session status line (dir, branch, context, provider, model), always
     // pinned directly below the input line.
     let overscroll_height: u16 = 1;
+    // Keep a short window for the transcript and the prompt.
+    let status_rows_height = if chat_area.height >= 12 {
+        app.status_command_rows().len() as u16
+    } else {
+        0
+    };
     let fixed_height = 1
+        + status_rows_height
         + notification_height
         + inline_block_height
         + inline_ui_gap_height
         + input_height
         + overscroll_height
-        + donut_height; // status + queued + swarm strip + notification + inline UI + gap + input + overscroll + donut
+        + donut_height; // status + status command + queued + swarm strip + notification + inline UI + gap + input + overscroll + donut
     let available_height = chat_area.height;
     let stable_fixed_height = fixed_height;
     let overflows = |prepared: &PreparedChatFrame| {
@@ -3136,7 +3143,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                     content_height.max(1)
                 }), // 0 Messages (exact height; 0 when terminal-cleared)
                 Constraint::Length(0),                    // 1 Retired queue row
-                Constraint::Length(0),                    // 2 Retired swarm strip slot
+                Constraint::Length(status_rows_height),   // 2 Status command rows
                 Constraint::Length(1),                    // 3 Status line
                 Constraint::Length(notification_height),  // 4 Notification line
                 Constraint::Length(inline_block_height),  // 5 Inline UI
@@ -3149,7 +3156,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             vec![
                 Constraint::Min(3),                       // 0 Messages (scrollable)
                 Constraint::Length(0),                    // 1 Retired queue row
-                Constraint::Length(0),                    // 2 Retired swarm strip slot
+                Constraint::Length(status_rows_height),   // 2 Status command rows
                 Constraint::Length(1),                    // 3 Status line
                 Constraint::Length(notification_height),  // 4 Notification line
                 Constraint::Length(inline_block_height),  // 5 Inline UI
@@ -3176,6 +3183,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         queue_row_height + u16::from(shared_row),
     );
     record_status_area(chunks[3]);
+    super::status_command::record_area(chunks[2]);
 
     // Capture layout info for visual debug
     if let Some(ref mut capture) = debug_capture {
@@ -3393,6 +3401,10 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let chrome_start = Instant::now();
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("draw_status".to_string());
+    }
+    if status_rows_height > 0 {
+        let rows = super::status_command::lines(app.status_command_rows(), chunks[2].width);
+        frame.render_widget(Paragraph::new(rows), chunks[2]);
     }
     input_ui::draw_status(frame, app, chunks[3], pending_count);
     if notification_height > 0 {
