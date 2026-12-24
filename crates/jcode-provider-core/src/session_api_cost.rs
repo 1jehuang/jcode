@@ -19,11 +19,10 @@ fn write_nanos<S: Serializer>(nanos: &u64, serializer: S) -> Result<S::Ok, S::Er
 
 fn read_nanos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let value = String::deserialize(deserializer)?;
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|n| n.to_string() == value)
-        .ok_or_else(|| serde::de::Error::custom("expected canonical decimal u64"))
+    match value.parse::<u64>() {
+        Ok(nanos) if nanos.to_string() == value => Ok(nanos),
+        _ => Err(serde::de::Error::custom("expected canonical decimal u64")),
+    }
 }
 
 /// Invalid optional metadata must never prevent delivery of a turn or receipt.
@@ -31,11 +30,14 @@ pub fn deserialize_session_api_cost<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<SessionApiCost>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(if value.is_object() {
-        serde_json::from_value(value).ok()
-    } else {
-        None
-    })
+    if !value.is_object() {
+        return Ok(None);
+    }
+    match serde_json::from_value(value) {
+        Ok(cost) => Ok(Some(cost)),
+        // A malformed display snapshot means unknown cost, not a free turn.
+        Err(_) => Ok(None),
+    }
 }
 
 /// Keep receipt arithmetic exact. Do not saturate out-of-range amounts or

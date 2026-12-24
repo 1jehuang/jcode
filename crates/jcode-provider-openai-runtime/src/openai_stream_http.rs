@@ -424,10 +424,13 @@ async fn stream_one(
         if !tenant && let (Some(reset), Some(label)) = (reset, account_label) {
             // Make the denial visible to the very next session. Disk locking
             // and the atomic write belong on the blocking pool.
-            let _ = tokio::task::spawn_blocking(move || {
+            let record = tokio::task::spawn_blocking(move || {
                 jcode_base::usage::record_openai_quota_denial(&label, reset, stream_started_at);
-            })
-            .await;
+            });
+            if record.await.is_err() {
+                // A failed cache update must not supersede the provider's error or timing.
+                jcode_base::logging::warn("OpenAI quota denial recording task did not finish");
+            }
         }
         let error =
             jcode_provider_core::retry_after::error_with_provider_timing(msg, retry_after, reset);

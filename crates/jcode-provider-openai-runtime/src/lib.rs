@@ -1308,18 +1308,18 @@ impl OpenAIProvider {
     }
 
     fn load_max_output_tokens() -> Option<u32> {
-        let raw = jcode_env::var("JCODE_OPENAI_MAX_OUTPUT_TOKENS").ok();
-        let parsed = Self::parse_max_output_tokens(raw.as_deref());
-        if raw.is_some() {
-            match parsed {
-                Some(value) => jcode_base::logging::info(&format!(
-                    "OpenAI max_output_tokens configured to {}",
-                    value
-                )),
-                None => jcode_base::logging::info(
-                    "OpenAI max_output_tokens disabled (JCODE_OPENAI_MAX_OUTPUT_TOKENS=0)",
-                ),
-            }
+        let Ok(raw) = jcode_env::var("JCODE_OPENAI_MAX_OUTPUT_TOKENS") else {
+            // Missing or non-Unicode overrides leave the default in effect.
+            return Self::parse_max_output_tokens(None);
+        };
+        let parsed = Self::parse_max_output_tokens(Some(&raw));
+        match parsed {
+            Some(value) => jcode_base::logging::info(&format!(
+                "OpenAI max_output_tokens configured to {value}"
+            )),
+            None => jcode_base::logging::info(
+                "OpenAI max_output_tokens disabled (JCODE_OPENAI_MAX_OUTPUT_TOKENS=0)",
+            ),
         }
         parsed
     }
