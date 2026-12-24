@@ -518,3 +518,141 @@ fn find_session_by_name_or_id_bare_id_without_snapshot_still_errors() -> anyhow:
     crate::env::remove_var("JCODE_HOME");
     Ok(())
 }
+
+fn text(body: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text {
+        text: body.into(),
+        cache_control: None,
+    }]
+}
+
+#[test]
+fn resume_by_title_containing_a_colon() -> anyhow::Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+    let id = "session_colon_1770000000000";
+    let mut session = Session::create_with_id(id.into(), None, None);
+    session.rename_title(Some("fix: login bug".into()));
+    session.add_message(Role::User, text("hello"));
+    session.save()?;
+    assert_eq!(find_session_by_name_or_id("fix: login bug")?, id);
+    Ok(())
+}
+
+#[test]
+fn recovery_keeps_tool_limits_system_prompt_and_compaction() -> anyhow::Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+    let id = "session_restricted_1770000000000";
+    let mut old = Session::create_with_id(id.into(), None, None);
+    old.tool_allowlist = Some(vec!["read".into()]);
+    old.system_prompt = Some("only read".into());
+    old.add_message(Role::User, text("summarised"));
+    old.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "t".into(),
+            content: "dropped by recovery".into(),
+            is_error: None,
+        }],
+    );
+    old.add_message(Role::User, text("still live"));
+    old.compaction = Some(std::sync::Arc::new(crate::session::StoredCompactionState {
+        summary_text: "summary".into(),
+        openai_encrypted_content: None,
+        covers_up_to_turn: 1,
+        original_turn_count: 1,
+        compacted_count: 2,
+    }));
+    old.mark_crashed(None);
+    old.save()?;
+
+    let new_ids = recover_crashed_sessions_by_ids(&[id.to_string()])?;
+    let new = Session::load(&new_ids[0])?;
+    assert_eq!(new.tool_allowlist, Some(vec!["read".to_string()]));
+    assert_eq!(new.system_prompt.as_deref(), Some("only read"));
+    let compaction = new.compaction.as_deref().expect("compaction kept");
+    assert_eq!(compaction.summary_text, "summary");
+    // Recovery header plus the one kept message the summary covered.
+    assert_eq!(compaction.compacted_count, 2);
+    assert_eq!(new.messages.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn rename_from_outside_survives_the_owners_next_save() -> anyhow::Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+    let id = "session_owned_1770000000000";
+    let mut owner = Session::create_with_id(id.into(), None, None);
+    owner.mark_active();
+    owner.add_message(Role::User, text("hello"));
+    owner.save()?;
+
+    let mut cli = Session::load(id)?;
+    cli.rename_title(Some("new name".into()));
+    cli.save()?;
+    cli.publish_rename_to_owner()?;
+
+    owner.add_message(Role::User, text("next turn"));
+    owner.save()?;
+    assert_eq!(Session::load(id)?.display_title(), Some("new name"));
+
+    // A later rename by the owner wins over the one already picked up.
+    owner.rename_title(Some("owner name".into()));
+    owner.save()?;
+    assert_eq!(Session::load(id)?.display_title(), Some("owner name"));
+    Ok(())
+}
+
+#[test]
+fn legacy_scan_skips_already_recovered_sessions() -> anyhow::Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+    let parent_id = "session_lost";
+    let mut parent = Session::create_with_id(parent_id.into(), None, None);
+    parent.add_message(Role::User, text("hello"));
+    parent.mark_crashed(None);
+    parent.last_active_at = Some(Utc::now());
+    parent.save()?;
+    assert_eq!(find_crashed_legacy_scan().len(), 1);
+
+    let mut recovery = Session::create_with_id(
+        "session_recovery_rec_x".into(),
+        Some(parent_id.into()),
+        None,
+    );
+    recovery.add_message(Role::User, text("recovered"));
+    recovery.save()?;
+    assert!(find_crashed_legacy_scan().is_empty());
+    Ok(())
+}
+
+#[test]
+fn unreadable_session_keeps_its_crash_marker() -> anyhow::Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = HomeGuard::set(temp.path());
+    std::fs::create_dir_all(temp.path().join("sessions"))?;
+    let broken = "session_broken_1770000000000";
+    std::fs::write(session_path(broken)?, b"not JSON")?;
+    let gone = "session_gone_1770000000000";
+    let markers = active_pids_dir().expect("marker dir");
+    std::fs::create_dir_all(&markers)?;
+    for id in [broken, gone] {
+        std::fs::write(markers.join(id), "999999")?;
+    }
+
+    find_crashed_via_pid_files();
+
+    assert!(
+        markers.join(broken).exists(),
+        "still on disk, so retry later"
+    );
+    assert!(!markers.join(gone).exists(), "nothing left to recover");
+    Ok(())
+}

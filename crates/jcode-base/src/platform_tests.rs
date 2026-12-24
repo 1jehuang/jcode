@@ -207,3 +207,75 @@ fn replace_process_env_overlay_reaches_child_but_explicit_wins() {
         Some(&Some("explicit".into()))
     );
 }
+
+#[cfg(windows)]
+const REPLACEMENT_HELPER_ENV: &str = "JCODE_TEST_REPLACEMENT_HELPER";
+
+/// Not a test of its own: the two tests below rerun this binary with the env
+/// var set, so the real `replace_process` can end a process that is not the
+/// test runner. The replacement writes `marker` after about two seconds.
+#[cfg(windows)]
+#[test]
+fn replacement_helper_process() {
+    let Some(mode) = jcode_env::var_os(REPLACEMENT_HELPER_ENV) else {
+        return;
+    };
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.args(["/C", "ping -n 3 127.0.0.1 >NUL & echo done>marker & exit 7"]);
+    let error = if mode == "daemon" {
+        super::replace_daemon_process(&mut cmd)
+    } else {
+        super::replace_process(&mut cmd)
+    };
+    panic!("replacement did not start: {error}");
+}
+
+#[cfg(windows)]
+fn run_replacement_helper(mode: &str, dir: &std::path::Path) -> Option<i32> {
+    use std::process::Stdio;
+
+    jcode_env::command(std::env::current_exe().expect("test binary"))
+        .args(["replacement_helper_process", "--nocapture"])
+        .env(REPLACEMENT_HELPER_ENV, mode)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run helper")
+        .code()
+}
+
+/// A shell that launched jcode takes the keyboard back as soon as that process
+/// exits, so it has to stay until its replacement is done.
+#[cfg(windows)]
+#[test]
+fn replaced_process_stays_until_its_replacement_exits() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let code = run_replacement_helper("client", dir.path());
+
+    assert!(
+        dir.path().join("marker").exists(),
+        "left before the replacement"
+    );
+    assert_eq!(code, Some(7), "the replacement's exit code is passed on");
+}
+
+/// A daemon hands its listeners to the replacement, so it must not linger.
+#[cfg(windows)]
+#[test]
+fn replaced_daemon_exits_without_waiting() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let marker = dir.path().join("marker");
+
+    let code = run_replacement_helper("daemon", dir.path());
+
+    assert!(!marker.exists(), "waited for the replacement");
+    assert_eq!(code, Some(0));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !marker.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(marker.exists(), "the replacement keeps running");
+}

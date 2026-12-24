@@ -505,6 +505,15 @@ impl Agent {
         self.session.save_prepared()
     }
 
+    /// Record the loop mode a client chose, so this copy's later saves keep it.
+    pub fn set_improve_mode(
+        &mut self,
+        mode: Option<crate::session::SessionImproveMode>,
+    ) -> Result<()> {
+        self.session.improve_mode = mode;
+        self.session.save()
+    }
+
     /// Bookmark or unbookmark the session, returning the effective label.
     pub fn set_session_saved(
         &mut self,

@@ -357,14 +357,62 @@ fn spawn_replacement_process(
     cmd.spawn()
 }
 
+/// Leave the terminal to the replacement while this process waits for it.
+///
+/// Detaching from the console means nothing left running here can read its
+/// keyboard or be stopped by its Ctrl+C. Trimming the working set gives back
+/// the memory this process no longer touches.
+#[cfg(windows)]
+fn step_aside_for_replacement() {
+    use windows_sys::Win32::System::Console::FreeConsole;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+    // SAFETY: FreeConsole takes no arguments and only detaches this process.
+    let _ = unsafe { FreeConsole() };
+    // SAFETY: GetCurrentProcess returns a pseudo handle that is always valid.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: the handle is valid, and usize::MAX for both sizes is the
+    // documented request to trim the working set.
+    let _ = unsafe { SetProcessWorkingSetSize(process, usize::MAX, usize::MAX) };
+}
+
+/// Windows has no exec. A shell that launched jcode reads the keyboard again as
+/// soon as the process it started exits, so that process has to stay until its
+/// replacement is done, then pass on the exit code.
+#[cfg(windows)]
+fn run_replacement(cmd: &mut std::process::Command, wait: bool) -> std::io::Result<i32> {
+    let mut child = spawn_replacement_process(cmd)?;
+    if !wait {
+        return Ok(0);
+    }
+    step_aside_for_replacement();
+    // The replacement is already running, so a failed wait is not a failed exec.
+    Ok(child
+        .wait()
+        .ok()
+        .and_then(|status| status.code())
+        .unwrap_or(0))
+}
+
 /// Replace the current process with a new command (exec on Unix).
 ///
 /// On Unix, this calls exec() which never returns on success.
-/// On Windows, this spawns the process and exits.
+/// On Windows, this spawns the process, waits for it and exits with its code.
 ///
-/// Returns an error only if the operation fails. On success (Unix exec),
-/// this function never returns.
+/// Returns an error only if the operation fails. On success, this function
+/// never returns.
 pub fn replace_process(cmd: &mut std::process::Command) -> std::io::Error {
+    replace_process_with(cmd, true)
+}
+
+/// [`replace_process`] for a daemon. On Windows the old process exits at once,
+/// because a daemon that lingered would keep its listeners open.
+pub fn replace_daemon_process(cmd: &mut std::process::Command) -> std::io::Error {
+    replace_process_with(cmd, false)
+}
+
+#[cfg_attr(unix, allow(unused_variables))]
+fn replace_process_with(cmd: &mut std::process::Command, wait: bool) -> std::io::Error {
     apply_env_overlay_preserving_explicit(cmd);
     #[cfg(unix)]
     {
@@ -379,8 +427,8 @@ pub fn replace_process(cmd: &mut std::process::Command) -> std::io::Error {
     }
     #[cfg(windows)]
     {
-        match spawn_replacement_process(cmd) {
-            Ok(_child) => std::process::exit(0),
+        match run_replacement(cmd, wait) {
+            Ok(code) => std::process::exit(code),
             Err(e) => e,
         }
     }

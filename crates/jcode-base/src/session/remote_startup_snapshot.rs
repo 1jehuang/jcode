@@ -73,4 +73,6 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) saved: bool,
     #[serde(default)]
     pub(super) save_label: Option<String>,
+    #[serde(default)]
+    pub(super) checkpoint_token: Option<String>,
 }

@@ -635,6 +635,13 @@ fn cloud_resume_target_args(
     Some(args)
 }
 
+/// A picker started with an explicit `--serverless` or `--no-serverless` must
+/// resume its selection in that mode, not in whatever the config defaults to.
+fn keep_runtime_mode(mut args: Vec<String>, current: impl Iterator<Item = String>) -> Vec<String> {
+    args.extend(current.filter(|arg| arg == "--serverless" || arg == "--no-serverless"));
+    args
+}
+
 /// Binary a session picker launches its selection with. A picker window can
 /// sit open for hours while builds move on, and `current_exe()` is the frozen
 /// versioned binary it started from. Resume onto the active channel instead,
@@ -654,6 +661,14 @@ pub fn list_sessions() -> Result<()> {
         if let Some(args) = cloud_resume_target_args(target) {
             return (exe.to_path_buf(), args);
         }
+        let (program, args) = local_resume_target_command(exe, target);
+        (program, keep_runtime_mode(args, std::env::args()))
+    }
+
+    fn local_resume_target_command(
+        exe: &std::path::Path,
+        target: &jcode_tui_session_picker::ResumeTarget,
+    ) -> (std::path::PathBuf, Vec<String>) {
         match target {
             jcode_tui_session_picker::ResumeTarget::JcodeSession { session_id } => (
                 exe.to_path_buf(),

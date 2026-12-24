@@ -256,6 +256,8 @@ pub(crate) trait RemoteEventState {
     fn take_tool_duration(&mut self, _id: &str) -> Option<f32> {
         None
     }
+    /// Tell the daemon the session's loop mode. Replay has no daemon.
+    fn set_improve_mode(&mut self, _mode: Option<crate::session::SessionImproveMode>) {}
     fn clear_pending(&mut self);
     fn call_output_tokens_seen(&mut self) -> &mut u64;
     fn reset_call_output_tokens_seen(&mut self);

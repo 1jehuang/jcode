@@ -223,7 +223,12 @@ fn process_is_running(pid: u32) -> bool {
     jcode_sys::pid_exists(pid as i32)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn process_is_running(pid: u32) -> bool {
+    jcode_sys::windows::is_process_running(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn process_is_running(pid: u32) -> bool {
     // Best-effort fallback for platforms where this low-level storage crate does
     // not have a process API. The active PID file is still useful, and stale

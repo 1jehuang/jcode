@@ -40,6 +40,12 @@ impl RemoteEventState for RemoteConnection {
         self.tool_diff.take_tool_duration(id)
     }
 
+    fn set_improve_mode(&mut self, mode: Option<crate::session::SessionImproveMode>) {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request_detached(Request::SetImproveMode { id, mode }, "set_improve_mode");
+    }
+
     fn clear_pending(&mut self) {
         Self::clear_pending(self);
     }

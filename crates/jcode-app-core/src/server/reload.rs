@@ -315,7 +315,7 @@ pub(super) async fn await_reload_signal(
                     cmd.env("JCODE_RELOAD_AUTH_STATUS", auth_status);
                 }
                 prepare_server_exec(&mut cmd, &socket);
-                let err = crate::platform::replace_process(&mut cmd);
+                let err = crate::platform::replace_daemon_process(&mut cmd);
                 crate::server::write_reload_state(
                     &signal.request_id,
                     &signal.hash,

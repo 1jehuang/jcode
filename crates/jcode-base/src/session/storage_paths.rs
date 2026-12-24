@@ -23,6 +23,12 @@ pub(super) fn persist_vector_mode_label(mode: PersistVectorMode) -> &'static str
 }
 
 pub fn session_path(session_id: &str) -> Result<PathBuf> {
+    // The id becomes a file name. A separator (or a Windows drive prefix,
+    // which `join` treats as a new root) would address a file outside the
+    // sessions directory.
+    if session_id.contains(['/', '\\', '\0']) || (cfg!(windows) && session_id.contains(':')) {
+        anyhow::bail!("invalid session id: {session_id:?}");
+    }
     let base = storage::jcode_dir()?;
     Ok(session_path_in_dir(&base, session_id))
 }

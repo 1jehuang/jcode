@@ -193,8 +193,15 @@ fn apply_latest_journal_meta(session: &mut Session, journal_path: &Path) {
     let Ok(file) = std::fs::File::open(journal_path) else {
         return;
     };
-    for line in BufReader::new(file).lines() {
+    let folded_through = session
+        .checkpoint_token
+        .as_deref()
+        .and_then(|token| folded_marker_line(journal_path, token));
+    for (line_idx, line) in BufReader::new(file).lines().enumerate() {
         let Ok(line) = line else { break };
+        if folded_through.is_some_and(|marker| line_idx <= marker) {
+            continue;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -207,8 +214,47 @@ fn apply_latest_journal_meta(session: &mut Session, journal_path: &Path) {
     }
 }
 
+/// Journal line a checkpoint appends just before writing its snapshot, which
+/// stores the same token. If the journal then outlives the checkpoint (crash
+/// or failed delete), everything up to the marker is known to be folded into
+/// that snapshot. Message ids alone cannot tell: a rewind removes messages, so
+/// their stale journal entries look new and would be replayed back in.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CheckpointMarker {
+    checkpoint: String,
+}
+
+fn checkpoint_marker_token(line: &str) -> Option<String> {
+    if !line.starts_with("{\"checkpoint\":") {
+        return None;
+    }
+    serde_json::from_str::<CheckpointMarker>(line)
+        .ok()
+        .map(|marker| marker.checkpoint)
+}
+
+/// Index of the last journal line holding the marker for `token`.
+fn folded_marker_line(journal_path: &Path, token: &str) -> Option<usize> {
+    let file = std::fs::File::open(journal_path).ok()?;
+    let mut found = None;
+    for (line_idx, line) in BufReader::new(file).lines().enumerate() {
+        let Ok(line) = line else { break };
+        // `rfind`: the marker may be glued after a line torn by an earlier crash.
+        let marker = line
+            .rfind("{\"checkpoint\":")
+            .map(|start| line[start..].trim());
+        if marker.and_then(checkpoint_marker_token).as_deref() == Some(token) {
+            found = Some(line_idx);
+        }
+    }
+    found
+}
+
+/// `folded_token` is the loaded snapshot's checkpoint token: lines up to its
+/// marker are skipped.
 fn replay_journal_lines(
     journal_path: &Path,
+    folded_token: Option<&str>,
     mut apply: impl FnMut(SessionJournalEntry),
 ) -> Result<JournalReplayStats> {
     let mut stats = JournalReplayStats::default();
@@ -216,12 +262,18 @@ fn replay_journal_lines(
         return Ok(stats);
     }
 
+    let folded_through = folded_token.and_then(|token| folded_marker_line(journal_path, token));
     let file = std::fs::File::open(journal_path)?;
     let reader = BufReader::new(file);
     for (line_idx, line) in reader.lines().enumerate() {
         let line = line?;
+        if folded_through.is_some_and(|marker| line_idx <= marker) {
+            continue;
+        }
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        // A marker that matches no snapshot belongs to a checkpoint whose
+        // snapshot write failed; it carries no data.
+        if trimmed.is_empty() || checkpoint_marker_token(trimmed).is_some() {
             continue;
         }
         match serde_json::from_str::<SessionJournalEntry>(trimmed) {
@@ -352,9 +404,35 @@ impl Session {
         }
         self.guard_snapshot_shrink(snapshot_path, journal_path);
         self.trim_env_snapshots();
+        // See `CheckpointMarker`: makes a journal that survives this
+        // checkpoint harmless on the next load.
+        let token = crate::id::new_id("checkpoint");
+        if journal_path.exists()
+            && let Err(err) = storage::append_json_line_fast(
+                journal_path,
+                &CheckpointMarker {
+                    checkpoint: token.clone(),
+                },
+            )
+        {
+            crate::logging::warn(&format!(
+                "Session {} checkpoint marker not written to {}: {}",
+                self.id,
+                journal_path.display(),
+                err
+            ));
+        }
+        self.checkpoint_token = Some(token);
         storage::write_json_fast(snapshot_path, self)?;
-        if journal_path.exists() {
-            let _ = std::fs::remove_file(journal_path);
+        if let Err(err) = std::fs::remove_file(journal_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn(&format!(
+                "Session {} journal {} not removed after checkpoint: {}",
+                self.id,
+                journal_path.display(),
+                err
+            ));
         }
         self.reset_persist_state(true);
         Ok(())
@@ -427,7 +505,8 @@ impl Session {
         let journal_bytes = file_len_or_zero(&journal_path);
         let journal_start = Instant::now();
         let mut dedupe = JournalReplayDedupe::new(&session);
-        let replay_stats = replay_journal_lines(&journal_path, |entry| {
+        let folded_token = session.checkpoint_token.clone();
+        let replay_stats = replay_journal_lines(&journal_path, folded_token.as_deref(), |entry| {
             if let Some(entry) = dedupe.filter(entry) {
                 session.apply_journal_entry(entry);
             }
@@ -615,7 +694,8 @@ impl Session {
         let journal_start = Instant::now();
         let mut journal_entries = 0usize;
         let mut dedupe = JournalReplayDedupe::new(&session);
-        replay_journal_lines(&journal_path, |entry| {
+        let folded_token = session.checkpoint_token.clone();
+        replay_journal_lines(&journal_path, folded_token.as_deref(), |entry| {
             journal_entries += 1;
             let Some(entry) = dedupe.filter(entry) else {
                 return;
@@ -665,7 +745,7 @@ impl Session {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        self.save_inner(false)
+        self.save_with_pending_rename(false)
     }
 
     /// Persist the session even when it has no visible conversation message
@@ -673,7 +753,64 @@ impl Session {
     /// another (for example visible swarm spawns), where caller-configured
     /// state such as model, provider, or effort must survive until attach.
     pub fn save_prepared(&mut self) -> Result<()> {
-        self.save_inner(true)
+        self.save_with_pending_rename(true)
+    }
+
+    fn save_with_pending_rename(&mut self, force: bool) -> Result<()> {
+        let pending = self.adopt_pending_rename();
+        self.save_inner(force)?;
+        if let Some(path) = pending {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
+    }
+
+    /// Persist a metadata change made by a process that does not own the
+    /// session (a remote client while the daemon runs it) by appending one
+    /// journal entry. Unlike `save`, this never rewrites the snapshot or
+    /// deletes the journal, so it cannot drop entries the owner appends
+    /// between this copy's load and its write.
+    pub fn save_metadata_append_only(&mut self) -> Result<()> {
+        if self.externally_stored {
+            return Ok(());
+        }
+        let _save_guard = SAVES_IN_FLIGHT
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(block) = self.migration_lease_block() {
+            crate::logging::warn(&format!("Session {} not persisted: {}", self.id, block));
+            return Ok(());
+        }
+        let path = session_path(&self.id)?;
+        if !path.exists() {
+            // Never create a transcript-less journal for an unsaved session.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {} has no snapshot", self.id),
+            )
+            .into());
+        }
+        self.updated_at = Utc::now();
+        let mut meta = self.journal_meta();
+        // Not changed here: omit it so replay keeps the owner's value.
+        meta.compaction = None;
+        meta.compaction_unchanged = true;
+        let entry = SessionJournalEntry {
+            meta,
+            append_messages: Vec::new(),
+            append_env_snapshots: Vec::new(),
+            append_memory_injections: Vec::new(),
+            append_replay_events: Vec::new(),
+        };
+        storage::append_json_line_fast(&session_journal_path_from_snapshot(&path), &entry)?;
+        self.reset_persist_state(true);
+        if let Err(error) = crate::recent_session_index::upsert_session(self) {
+            crate::logging::warn(&format!(
+                "Failed to update recent-session metadata for {}: {error}",
+                self.id
+            ));
+        }
+        Ok(())
     }
 
     fn save_inner(&mut self, force: bool) -> Result<()> {
@@ -971,6 +1108,76 @@ mod tests {
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
             .filter(|path| path.to_string_lossy().contains(".pre-wipe-"))
             .collect()
+    }
+
+    fn text(text: &str) -> Vec<ContentBlock> {
+        vec![ContentBlock::Text {
+            text: text.into(),
+            cache_control: None,
+        }]
+    }
+
+    /// A journal that outlives its checkpoint (crash or failed delete) must
+    /// not replay messages a rewind removed before that checkpoint.
+    #[test]
+    fn journal_surviving_a_rewind_checkpoint_does_not_resurrect_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot_path = dir.path().join("session_rewind.json");
+        let journal_path = dir.path().join("session_rewind.journal.jsonl");
+
+        let mut session = Session::create_with_id("session_rewind".into(), None, None);
+        session.add_message(Role::User, text("one"));
+        session
+            .checkpoint_snapshot(&snapshot_path, &journal_path)
+            .unwrap();
+
+        // Journal the second message the way an append save does.
+        let rewound_id = session.add_message(Role::Assistant, text("two"));
+        let entry = SessionJournalEntry {
+            meta: session.journal_meta(),
+            append_messages: session.messages[1..].to_vec(),
+            append_env_snapshots: Vec::new(),
+            append_memory_injections: Vec::new(),
+            append_replay_events: Vec::new(),
+        };
+        storage::append_json_line_fast(&journal_path, &entry).unwrap();
+        session.reset_persist_state(true);
+
+        // Rewind, checkpoint, then put the journal back as if its delete failed.
+        session.truncate_messages(1);
+        session
+            .checkpoint_snapshot(&snapshot_path, &journal_path)
+            .unwrap();
+        assert!(!journal_path.exists());
+        let mut stale = serde_json::to_vec(&entry).unwrap();
+        stale.push(b'\n');
+        stale.extend(
+            serde_json::to_vec(&CheckpointMarker {
+                checkpoint: session.checkpoint_token.clone().unwrap(),
+            })
+            .unwrap(),
+        );
+        stale.push(b'\n');
+        std::fs::write(&journal_path, stale).unwrap();
+
+        let mut replayed = Vec::new();
+        replay_journal_lines(
+            &journal_path,
+            session.checkpoint_token.as_deref(),
+            |entry| replayed.push(entry),
+        )
+        .unwrap();
+        assert!(replayed.is_empty(), "folded entries must be skipped");
+
+        // The metadata-only reader used by startup stubs skips them too.
+        session.status = crate::session::SessionStatus::Closed;
+        apply_latest_journal_meta(&mut session, &journal_path);
+        assert_eq!(session.status, crate::session::SessionStatus::Closed);
+
+        // Without the snapshot's token the same journal still replays.
+        replay_journal_lines(&journal_path, None, |entry| replayed.push(entry)).unwrap();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].append_messages[0].id, rewound_id);
     }
 
     #[test]
