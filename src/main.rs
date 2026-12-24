@@ -113,6 +113,8 @@ fn main() -> Result<()> {
 }
 
 fn run_main() -> Result<()> {
+    // Needs a single-threaded process, so it comes before everything else.
+    jcode::process_title::hide_launcher_payload_name();
     #[cfg(not(feature = "jemalloc"))]
     jcode_tui::serverless::alloc_meter::mark_installed();
     configure_system_allocator();

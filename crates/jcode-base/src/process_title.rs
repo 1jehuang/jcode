@@ -110,6 +110,22 @@ fn set_killall_process_name() {
     jcode_sys::set_thread_name(KILLALL_PROCESS_NAME);
 }
 
+/// Linux releases start `jcode-linux-<arch>.bin` from a `jcode` launcher script.
+/// Show the launcher's name in `argv[0]` instead, which is what tmux names
+/// windows after and what `--help` prints. Call before starting any thread.
+pub fn hide_launcher_payload_name() {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().next().is_some_and(|argv0| {
+        std::path::Path::new(&argv0)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("jcode-linux-") && name.ends_with(".bin"))
+    }) {
+        // Cosmetic: if the rename is refused, the old name stays.
+        jcode_sys::set_argv0_file_name(KILLALL_PROCESS_NAME);
+    }
+}
+
 pub fn set_server_title(server_name: &str) {
     set_title(compact_process_title("jcode:s:", Some(server_name)));
 }

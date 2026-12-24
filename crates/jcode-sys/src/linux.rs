@@ -131,6 +131,55 @@ pub fn set_thread_name(name: &str) {
     unsafe { libc::prctl(libc::PR_SET_NAME, buf.as_ptr(), 0, 0, 0) };
 }
 
+/// Replace the file name in `argv[0]`, keeping its directory. tmux and `ps` read
+/// it from `/proc/<pid>/cmdline`, which [`set_thread_name`] does not change.
+///
+/// The argument area has a fixed size, so a shorter name is padded with `/`,
+/// which leaves an equivalent path and every other argument in place. Returns
+/// `false`, changing nothing, if `name` does not fit or the process has more
+/// than one thread, because `std::env::args` reads the same memory.
+pub fn set_argv0_file_name(name: &str) -> bool {
+    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        return false;
+    };
+    let Some(area) = single_threaded_arg_area(&stat) else {
+        return false;
+    };
+    let start = std::ptr::with_exposed_provenance_mut::<u8>(area.start);
+    // SAFETY: the kernel reports this range as our argument strings, which stay
+    // mapped and writable on the initial stack. No other thread exists to
+    // access them, and `std::env::args` hands out copies, not borrows.
+    let args = unsafe { std::slice::from_raw_parts_mut(start, area.len()) };
+    let len = args.iter().position(|byte| *byte == 0).unwrap_or(0);
+    let Some(renamed) = padded_argv0(&args[..len], name) else {
+        return false;
+    };
+    args[..len].copy_from_slice(&renamed);
+    true
+}
+
+/// `arg_start..arg_end` from `/proc/self/stat`, if the process has one thread.
+fn single_threaded_arg_area(stat: &str) -> Option<std::ops::Range<usize>> {
+    // The command name may contain spaces and parentheses. Field 3 follows it.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let field = |number: usize| fields.get(number - 3).copied();
+    let (threads, start, end) = (field(20)?, field(48)?, field(49)?);
+    let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) else {
+        return None;
+    };
+    (threads == "1" && start != 0 && start < end).then_some(start..end)
+}
+
+/// `argv0` with its file name replaced by `name`, at exactly the same length.
+fn padded_argv0(argv0: &[u8], name: &str) -> Option<Vec<u8>> {
+    let dir = argv0.iter().rposition(|byte| *byte == b'/')? + 1;
+    let padding = (argv0.len() - dir).checked_sub(name.len())?;
+    let mut renamed = argv0[..dir].to_vec();
+    renamed.resize(dir + padding, b'/');
+    renamed.extend_from_slice(name.as_bytes());
+    Some(renamed)
+}
+
 /// PID of the process on the other end of a connected Unix socket.
 pub fn peer_pid(socket: impl AsFd) -> io::Result<i32> {
     let mut cred = libc::ucred {
@@ -445,6 +494,27 @@ mod tests {
                 .iter()
                 .any(|e| e.wd == wd && e.mask & libc::IN_CREATE != 0 && e.name == b"hello")
         );
+    }
+
+    #[test]
+    fn argv0_keeps_its_directory_and_length() {
+        let renamed = padded_argv0(b"/opt/jcode-linux-x86_64.bin", "jcode").unwrap();
+        assert_eq!(renamed, b"/opt//////////////////jcode");
+        assert_eq!(padded_argv0(b"/opt/sh", "jcode"), None);
+        // Without a directory, padding would turn the name into a root path.
+        assert_eq!(padded_argv0(b"jcode-linux-x86_64.bin", "jcode"), None);
+    }
+
+    #[test]
+    fn arg_area_requires_a_single_thread() {
+        let stat = |threads: u32| {
+            let before = "0 ".repeat(16);
+            let between = "0 ".repeat(27);
+            format!("7 (a) b) S {before}{threads} {between}4096 4128 4128 8192 0")
+        };
+        assert_eq!(single_threaded_arg_area(&stat(1)), Some(4096..4128));
+        assert_eq!(single_threaded_arg_area(&stat(2)), None);
+        assert_eq!(single_threaded_arg_area("garbage"), None);
     }
 
     #[test]
