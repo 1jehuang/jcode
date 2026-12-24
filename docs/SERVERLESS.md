@@ -910,10 +910,13 @@ units and simulated processes, HTTP responses, systemd and firewall rules.
 ### Verify the turn, not just the listener
 
 Before approving a gateway, run this on the build host with the exact binary
-that will be checksummed and staged:
+that will be checksummed and staged. Set `next` from the reviewed clean source
+revision, **not** from the binary. A source-only builder may not have Git
+metadata. If `--version` is unknown or stale, rebuild with the Git metadata
+from the isolated checkout. Do not relabel a binary with a runtime override.
 
 ```sh
-python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode
+python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode --expected-revision "$next"
 ```
 
 The isolated CLI, reverse worker and gateway must
