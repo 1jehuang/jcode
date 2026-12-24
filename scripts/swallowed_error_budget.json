@@ -1,7 +1,7 @@
 {
-  "total": 3903,
+  "total": 3904,
   "totals_by_pattern": {
-    "dot_ok": 1659,
+    "dot_ok": 1660,
     "let_underscore": 1291,
     "unwrap_or_default": 953
   },
@@ -3378,6 +3378,11 @@
     },
     "crates/jcode-serverless/src/gateway/session_usage/status.rs": {
       "dot_ok": 5,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/serverless_client/handoff.rs": {
+      "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
     }
