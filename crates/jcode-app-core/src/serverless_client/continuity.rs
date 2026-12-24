@@ -260,9 +260,18 @@ fn local_cursor(session: &str) -> Option<Cursor> {
     if !jcode_serverless::gateway::valid_session_id(session) {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path(session).ok()?).ok()?)
-        .ok()
-        .filter(Cursor::valid)
+    // A desktop hint requires a readable, valid primary witness. Never
+    // substitute a backup or an empty cursor for a missing or damaged one.
+    let Ok(path) = path(session) else {
+        return None;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return None;
+    };
+    let Ok(cursor) = serde_json::from_slice::<Cursor>(&bytes) else {
+        return None;
+    };
+    cursor.valid().then_some(cursor)
 }
 
 /// Never accept a notification as transcript data or as a session selector.
@@ -368,7 +377,8 @@ impl Tracking {
     }
 
     pub(super) fn current() -> Option<Arc<LocalInput>> {
-        INPUT.try_with(|input| input.0.clone()).ok().flatten()
+        // A task outside bind() has no local input by design.
+        INPUT.try_with(|input| input.0.clone()).unwrap_or(None)
     }
 
     pub(crate) fn reply_id(&self, session: &Session) -> Result<Option<String>> {

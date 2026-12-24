@@ -48,11 +48,16 @@ pub(super) fn register(
                 return None;
             }
             signal.cancel();
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                crate::logging::warn(
+                    "Remote cancellation unconfirmed: no runtime to forward Stop.",
+                );
+                return None;
+            };
             let client = client.clone();
             let grant = grant.clone();
             let renewal = renewal.clone();
             let url = url.clone();
-            let runtime = tokio::runtime::Handle::try_current().ok()?;
             Some(runtime.spawn(async move {
                 // The local streaming task may be aborted immediately after
                 // Stop. Bound the read-only grant exchange and the single
