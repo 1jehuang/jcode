@@ -128,6 +128,9 @@ use request_watchdog::{
 #[path = "client_event_control.rs"]
 mod client_event_control;
 use client_event_control::*;
+#[path = "client_bus_updates.rs"]
+mod client_bus_updates;
+use client_bus_updates::ClientBusUpdates;
 
 #[expect(
     clippy::too_many_arguments,
@@ -339,8 +342,7 @@ pub(super) async fn handle_client(
     let registry_ms = t0.elapsed().as_millis();
 
     let mut swarm_enabled = crate::config::config().features.swarm;
-    let mut last_available_models_snapshot: Option<Arc<str>> = None;
-    let mut model_catalog_retry = ModelCatalogRetry::default();
+    let mut bus_updates = ClientBusUpdates::default();
 
     // Create a new session for this client
     let t0 = std::time::Instant::now();
@@ -547,8 +549,6 @@ pub(super) async fn handle_client(
     // subscribe. Under heavy swarm file-activity load, ignored bus frames can
     // otherwise monopolize the select loop before the initial subscribe/read.
     let mut client_subscribed = false;
-    // Session and payload of the last todo snapshot sent on this connection.
-    let mut last_pushed_todos: Option<(String, String)> = None;
     let mut provisional_session = true;
     let mut pending_request = Some(initial_request);
 
@@ -615,107 +615,20 @@ pub(super) async fn handle_client(
                 }
                 continue;
             }
-            _ = async {
-                match model_catalog_retry.deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending::<()>().await,
-                }
-            }, if client_subscribed => {
-                let Some(catalog) = try_available_models_catalog_offloaded(&agent).await else {
-                    model_catalog_retry.busy();
-                    continue;
-                };
-                model_catalog_retry.complete();
-                if !last_available_models_snapshot.as_ref().is_some_and(|previous| {
-                    Arc::ptr_eq(previous, &catalog.dedup_key)
-                        || previous.as_ref() == catalog.dedup_key.as_ref()
-                }) {
-                    if let Some(event) = catalog.live_event() {
-                        let _ = client_event_tx.send(event.clone());
-                    } else {
-                        crate::logging::warn(&format!(
-                            "Skipping oversized catalog for connection {} ({} bytes)",
-                            client_connection_id, catalog.encoded_len
-                        ));
-                    }
-                    last_available_models_snapshot = Some(Arc::clone(&catalog.dedup_key));
-                }
+            _ = bus_updates.wait_for_catalog(), if client_subscribed => {
+                bus_updates.refresh_catalog(&agent, &client_connection_id, &client_event_tx).await;
                 continue;
             }
             // Forward bus events to this client
             bus_event = bus_rx.recv(), if client_subscribed => {
-                match bus_event {
-                    Ok(BusEvent::ModelUsageUpdated(route)) => {
-                        if model_usage_updates_enabled
-                            && client_event_tx.send(ServerEvent::ModelUsageUpdated { route }).is_err()
-                        {
-                            crate::logging::debug("Client disconnected before model usage update");
-                        }
-                    }
-                    Ok(BusEvent::ModelsUpdated) => {
-                        // One pending refresh per connection. Repeated events must
-                        // not reset the busy backoff or allocate waiting tasks.
-                        model_catalog_retry.queue();
-                    }
-                    // Push the todo card to windows showing this session, so
-                    // they do not each poll for it. One todo-tool call writes
-                    // todos, goals and plan in turn; identical snapshots are
-                    // not resent.
-                    Ok(BusEvent::TodoStateStored(session_id)) => {
-                        if session_id == client_session_id {
-                            let event = super::client_writer::todos_snapshot_event(&client_session_id);
-                            let key = todos_event_key(&event);
-                            if key != last_pushed_todos {
-                                last_pushed_todos = key;
-                                let _ = client_event_tx.send(event);
-                            }
-                        }
-                    }
-                    // Missed bus events may include a todo write. The client no
-                    // longer polls, so resend the snapshot rather than guess.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // A catalog update may also have been lost.
-                        model_catalog_retry.queue();
-                        let event = super::client_writer::todos_snapshot_event(&client_session_id);
-                        let key = todos_event_key(&event);
-                        if key != last_pushed_todos {
-                            last_pushed_todos = key;
-                            let _ = client_event_tx.send(event);
-                        }
-                    }
-                    Ok(BusEvent::BatchProgress(progress)) => {
-                        if progress.session_id == client_session_id {
-                            let _ = client_event_tx.send(ServerEvent::BatchProgress { progress });
-                        }
-                    }
-                    Ok(BusEvent::SidePanelUpdated(update)) => {
-                        if update.session_id == client_session_id {
-                            let _ = client_event_tx.send(ServerEvent::SidePanelState {
-                                snapshot: super::client_writer::side_panel_for_client(
-                                    update.snapshot, supports_pdf_panels,
-                                ),
-                            });
-                        }
-                    }
-                    Ok(BusEvent::AppletsUpdated(update)) => {
-                        if update.session_id == client_session_id {
-                            let _ = client_event_tx.send(ServerEvent::AppletState {
-                                session_id: update.session_id,
-                                snapshot: update.snapshot,
-                            });
-                        }
-                    }
-                    Ok(BusEvent::CompactionFinished) => {
-                        let agent = Arc::clone(&agent);
-                        let tx = client_event_tx.clone();
-                        tokio::spawn(async move {
-                            if let Some(event) = poll_agent_compaction_completion(agent).await {
-                                let _ = tx.send(event);
-                            }
-                        });
-                    }
-                    _ => {}
-                }
+                bus_updates.forward(
+                    bus_event,
+                    &client_session_id,
+                    &agent,
+                    &client_event_tx,
+                    model_usage_updates_enabled,
+                    supports_pdf_panels,
+                );
                 continue;
             }
             // Handle client debug commands from debug socket
@@ -1545,7 +1458,7 @@ pub(super) async fn handle_client(
 
             Request::GetTodos { .. } => {
                 let event = super::client_writer::todos_snapshot_event(&client_session_id);
-                last_pushed_todos = todos_event_key(&event);
+                bus_updates.last_pushed_todos = todos_event_key(&event);
                 let _ = client_event_tx.send(event);
             }
 
@@ -1729,7 +1642,7 @@ pub(super) async fn handle_client(
                             )
                             .await;
                             if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                                last_available_models_snapshot = Some(snapshot);
+                                bus_updates.last_available_models_snapshot = Some(snapshot);
                             }
                         } else {
                             crate::logging::warn(&format!(
@@ -1816,7 +1729,7 @@ pub(super) async fn handle_client(
                     // records the baseline right after). Building the snapshot
                     // here cost ~200ms on a cold server and sat directly in
                     // front of the client's GetHistory, delaying first paint.
-                    last_available_models_snapshot = None;
+                    bus_updates.last_available_models_snapshot = None;
                 }
                 super::client_session::apply_or_defer_desktop_response_capability(
                     &agent,
@@ -1870,7 +1783,7 @@ pub(super) async fn handle_client(
                 // mutation broadcast.
                 send_swarm_plan_to_session(&client_session_id, &swarm_members, &swarm_plans).await;
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                    last_available_models_snapshot = Some(snapshot);
+                    bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
             }
 
@@ -1883,7 +1796,7 @@ pub(super) async fn handle_client(
                     break;
                 }
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                    last_available_models_snapshot = Some(snapshot);
+                    bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
             }
 
@@ -2010,7 +1923,7 @@ pub(super) async fn handle_client(
                 )
                 .await;
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
-                    last_available_models_snapshot = Some(snapshot);
+                    bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
                 let resumed_id = client_session_id.clone();
                 tokio::spawn(async move {
