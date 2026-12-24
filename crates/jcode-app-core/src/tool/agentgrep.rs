@@ -273,7 +273,7 @@ impl Tool for AgentGrepTool {
                 },
                 "path": {
                     "type": "string",
-                    "description": "Directory or file, relative to the workspace. Recursive searches skip agent state and *.log. Name one file to search it directly."
+                    "description": "Workspace-relative file or dir. Recursion skips agent state and *.log. Name a file directly."
                 },
                 "glob": {
                     "type": "string",
