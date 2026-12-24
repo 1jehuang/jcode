@@ -305,7 +305,7 @@ async fn native_mock(
                 .unwrap(),
             native_endpoint: Some(format!("{endpoint}/v1/{path}")),
             fallbacks: Default::default(),
-            routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
+            routing_state: Arc::new(routing::Health::Memory(Default::default())),
             vault_sync: Default::default(),
             vault_routes: Default::default(),
             exact_route: std::sync::Mutex::new(None),
@@ -943,6 +943,54 @@ async fn byok_primary_without_rotation_obeys_its_previous_cooldown() {
 
 #[path = "serverless_native_retry_tests.rs"]
 mod native_retry;
+
+#[tokio::test]
+async fn other_generation_cooldown_prevents_pinned_and_pooled_lookup() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store =
+        || jcode_serverless::TenantStore::for_tenant(root.path(), TenantId::remote("overlap")?);
+    let health = routing::Health::Shared(store()?);
+    let snapshot: RoutingSnapshot = serde_json::from_str(&routing_response())?;
+    let manifest = snapshot.routing.unwrap();
+    let (mut provider, server) = byok_mock(vec![
+        ("get /v1/vault/routing ", 200, routing_response()),
+        ("get /v1/vault/routing ", 200, routing_response()),
+        (
+            "x-jcode-provider: anthropic#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (
+            ALTERNATE_SECRET,
+            200,
+            r#"{"content":[],"stop_reason":"end_turn"}"#.into(),
+        ),
+    ])
+    .await;
+    provider.routing_state = Arc::new(routing::Health::Shared(store()?));
+    provider.set_model("claude-oauth@a:claude-sonnet-4-6")?;
+    let now = routing::now_unix_ms();
+    assert!(
+        provider
+            .routing_state
+            .read()
+            .await?
+            .ready(&manifest.routes[0], now)
+    );
+    health
+        .update(|s| s.mark_unavailable(&manifest.routes[0], now + 300_000, now))
+        .await?;
+    let err = provider.complete(&[], &[], "", None).await.err().unwrap();
+    assert_eq!(err.downcast_ref(), Some(&VaultRouteError::CoolingDown));
+    provider.set_automatic_account_failover(true);
+    drop(provider.fork().complete(&[], &[], "", None).await?);
+    server.await?;
+    assert_eq!(provider.serving_account_key().as_deref(), Some("claude:b"));
+    let latest = health.read().await?;
+    assert!(!latest.ready(&manifest.routes[0], now + 299_999));
+    assert!(latest.ready(&manifest.routes[1], now));
+    Ok(())
+}
 
 #[test]
 fn byok_rotation_only_handles_account_specific_failures() {

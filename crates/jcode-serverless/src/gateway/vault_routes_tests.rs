@@ -37,6 +37,51 @@ fn first(request: &AuthExchangeRequest) -> &VaultAccountRoute {
     &request.routing.as_ref().unwrap().routes[0]
 }
 
+#[tokio::test(start_paused = true)]
+async fn health_lease_is_bounded_tenant_scoped_and_independent_of_import() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let owner = context(dir.path(), "owner");
+    let peer = context(dir.path(), "owner");
+    let other = context(dir.path(), "other");
+    let lock = owner
+        .store()
+        .scoped_lock_file("routing/account-health-v1.lock")?;
+    lock.try_lock_shared()?;
+    peer.store().with_account_health(false, || Ok(())).await?;
+    assert!(
+        peer.store()
+            .with_account_health(true, || -> Result<()> { panic!("writer raced reader") })
+            .await
+            .is_err()
+    );
+    lock.unlock()?;
+    lock.try_lock()?;
+    assert!(
+        peer.store()
+            .with_account_health(false, || -> Result<()> { panic!("reader raced writer") })
+            .await
+            .is_err()
+    );
+    other.store().with_account_health(true, || Ok(())).await?;
+    assert!(
+        begin_import(peer.store(), &snapshot(&["other"]))
+            .await?
+            .is_some()
+    );
+    lock.unlock()?;
+    peer.store()
+        .with_account_health(true, || {
+            assert!(matches!(
+                lock.try_lock_shared(),
+                Err(TryLockError::WouldBlock)
+            ));
+            Ok(())
+        })
+        .await?;
+    lock.try_lock()?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn only_live_identities_are_required_and_only_in_the_owning_tenant() -> Result<()> {
     let dir = tempfile::tempdir()?;
