@@ -63,6 +63,42 @@ pub(super) fn decode_status(body: &[u8]) -> Result<super::GatewayStatusSnapshot>
     Ok(serde_json::from_str(text)?)
 }
 
+/// Mutations are explicit and one-shot. Do not forward credentials through a
+/// redirect or include an arbitrary server error body in the operator's shell.
+pub(super) fn update_resolution(base: &str, token: &str, update: &serde_json::Value) -> Result<()> {
+    let base = base.trim_end_matches('/');
+    let url = format!("{base}/v1/admin/error-resolution");
+    let mut header = HeaderValue::from_str(token).context("invalid admin header")?;
+    header.set_sensitive(true);
+    let mut response = agent(base.starts_with("https://"))
+        .post(url)
+        .header(jcode_serverless::gateway::ADMIN_TOKEN_HEADER, header)
+        .header("content-type", "application/json")
+        .config()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .send(serde_json::to_vec(update)?)?;
+    match response.status() {
+        StatusCode::OK => {
+            let reply = response
+                .body_mut()
+                .with_config()
+                .limit(1024)
+                .read_to_vec()?;
+            anyhow::ensure!(
+                serde_json::from_slice::<serde_json::Value>(&reply)?["ok"] == true,
+                "update not confirmed, check --errors"
+            );
+            Ok(())
+        }
+        StatusCode::CONFLICT => anyhow::bail!("error or resolution changed, refresh --errors"),
+        StatusCode::BAD_REQUEST => {
+            anyhow::bail!("invalid resolution: use a short, single-line fix without credentials")
+        }
+        code => anyhow::bail!("resolution not confirmed ({code}), check --errors"),
+    }
+}
+
 fn read_into(
     gateway_url: &str,
     admin_token: Option<&str>,

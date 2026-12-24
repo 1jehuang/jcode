@@ -79,6 +79,10 @@ impl Loader {
         } else {
             match view.tabs[0] {
                 6 => history::selected_session(&displayed.history, view.cursor[0]),
+                errors::TAB => snap.errors.get(view.cursor[0]).map(|&i| {
+                    let row = &snap.session_usage[i];
+                    (row.tenant_id.clone(), row.session_id.clone())
+                }),
                 0 | 4 | 5 => session_columns::selected_session(snap, view.cursor[0]),
                 _ => None,
             }
