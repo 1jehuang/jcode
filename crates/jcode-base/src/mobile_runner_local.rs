@@ -140,6 +140,7 @@ fn report(sessions: Vec<LiveSession>) -> Vec<LiveSession> {
 struct ClaimLocalRequest<'a> {
     machine: &'a str,
     sessions: ClaimLocalSessions<'a>,
+    supports_attachment_refs: bool,
     supports_images: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     supports_session_actions: bool,
@@ -192,6 +193,7 @@ async fn claim_local(
         let body = ClaimLocalRequest {
             machine,
             sessions: ClaimLocalSessions { sessions, contexts },
+            supports_attachment_refs: true,
             supports_images: true,
             supports_session_actions,
         };
@@ -310,7 +312,7 @@ pub async fn run_local_once(
         }
         let command: MobileCommand = serde_json::from_value(command)
             .map_err(|_| anyhow::anyhow!("invalid message payload"))?;
-        let images = command.validated_images()?;
+        let images = command.resolved_images(client, base, key).await?;
         if command.text.trim().is_empty() && images.is_empty() {
             anyhow::bail!("empty message");
         }

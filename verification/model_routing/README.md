@@ -22,11 +22,11 @@ No daemon, model API or user session is involved. Ignoring `.staging` in Git wou
 prevent hosted mirroring, so that directory is deliberately not ignored and is
 empty after a completed run.
 
-Validated on 2026-12-05 using hosted builds: **156,663 ordered catalog/tier
-checks passed**, the legacy-parser negative control failed at the required
-semantic assertion, **two Kani harnesses verified**, and all 13 Python
-extraction/runner failure-contract tests passed. The native generated crate also runs five existing
-production model-id normalization tests.
+The standalone run on 2026-12-24 passed **157,921 ordered catalog/tier checks**
+and five production model-id normalization tests. The legacy-parser negative
+control failed at the required semantic assertion. All 13 Python extraction and
+runner tests passed. The separate hosted Kani run on 2026-12-05 verified the
+two version-comparison harnesses, not the entire selection policy.
 
 ## Continuous integration and standalone mode
 
@@ -56,13 +56,12 @@ an authenticated justrust installation in standalone mode.
 The runner extracts the **current production Rust bodies** from
 `crates/jcode-base/src/auth/lifecycle.rs`: `ranked_flagship_for_provider` and the
 contiguous policy items from `ALL_BEDROCK_MODELS` through
-`newest_frontier_release`. It also embeds the real provider-core model-id module
-and the current `ALL_OPENAI_MODELS` / `ALL_CLAUDE_MODELS` arrays with their default
-constants. If lifecycle delegates to `auth/model_routing_policy.rs`, that production
-module is embedded verbatim too. It does not
-reimplement parsing, version comparison, normalization, baseline selection or
-ranking. Extraction fails if the named items disappear. Generated source remains
-available for inspection.
+`newest_frontier_release`. It embeds `crates/jcode-provider-core/src/model_routing_policy.rs`
+and `model_id.rs` verbatim, together with the current `ALL_OPENAI_MODELS` and
+`ALL_CLAUDE_MODELS` arrays, default constants, listability checks and Copilot
+route eligibility functions. It does not reimplement parsing, normalization,
+version comparison or ranking. Extraction fails if the named items disappear.
+Generated source remains available for inspection.
 
 Only the data boundary is stubbed: route and activation DTO fields and a provider
 normalizer that returns the input unchanged. All provider inputs are canonical
@@ -77,20 +76,27 @@ For OpenAI, OpenAI API, Azure OpenAI, Copilot, Cursor and OpenRouter, enumerate
 
 * GPT releases 70, 71 and 72, each bare, `-astra` and `-futureprofile`.
 * Each release/profile in bare form, slash-qualified form, and uppercase with
-  surrounding spaces and `[1m]`.
+  surrounding spaces. Copilot does not accept `[1m]` routes.
 * The current first curated OpenAI model and a newer `gpt-99-mini` distractor.
 
 For Claude, Claude API and Bedrock, likewise enumerate every ordered catalog of
 lengths 1 through 3 drawn from bare Opus releases 70, 71 and 72 in the same three
-normalization forms, `claude-opus-4-8`, and `claude-opus-99-mini`.
+normalization forms (adding `[1m]` to the uppercase variant), `claude-opus-4-8`,
+and `claude-opus-99-mini`.
 
 For every catalog containing at least one generated eligible release, assert that
 the production selector returns an entry at the **highest generated release**.
 No assertion is made for catalogs with only distractors. Ties permit any entry at
-the highest release. Each production `NON_FLAGSHIP_TIER_WORDS` entry is also tested
+the highest release. Each shared `NON_FLAGSHIP_TIER_WORDS` entry, including
+coding, moderation and media specializations, is also tested
 as both a direct suffix and after a named profile at release 99, in both orders
 against an eligible release 70, for every corresponding provider. That check
 asserts the tier does not displace the eligible flagship.
+
+Another 34 checks cover 17 specific pairs in both orders, including newer
+**already bundled** releases, provider-prefixed IDs, dated GPT profiles,
+specialists, Claude family precedence, Composer, Grok, Gemini and Antigravity.
+These are regressions, not exhaustive coverage of those families.
 
 This is a complete exhaustive check of that finite domain, not a theorem over
 all strings, release numbers, catalog lengths or provider families. In particular,
@@ -138,8 +144,8 @@ one proof worker. That attempt is **not a successful proof**. Parser eligibility
 is covered by the native exhaustive domain above instead, without solver stubs.
 
 The property applies to automatic **provider-scoped fallback ranking** only.
-Configured defaults, a valid current selection and activation-supplied selections
-are intentionally preserved by other production branches and are not required to
-track the newest model. Nor does this check prove that every startup caller uses
+Configured defaults and valid current selections are intentionally preserved by
+other production branches. An automatic activation hint can follow newer catalog
+data. This check does not prove that every startup caller uses
 the scoped policy, that discovered catalogs are fresh/complete, or that unavailable
 routes are removed correctly. Those require caller/integration tests.

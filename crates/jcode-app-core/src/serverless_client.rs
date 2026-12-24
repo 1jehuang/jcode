@@ -444,7 +444,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         messages: &[crate::message::Message],
         tools: &[crate::message::ToolDefinition],
         _system: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
@@ -456,11 +456,24 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         use live_relay::RelayItem;
         let (tx, rx) = tokio::sync::mpsc::channel::<RelayItem>(128);
         let (mut selection, stream, worker) = {
-            let selected = self.lock_selection();
+            let mut selected = self.lock_selection();
             if let Some(local) = &self.inference {
                 let (stream, models, measured) = live_relay::worker_stream(self, rx);
                 (selected.clone(), stream, Some((local, models, measured)))
             } else {
+                // Commit the automatic model before taking the turn snapshot.
+                // A turn-local promotion would revert on the next message.
+                if std::mem::take(&mut selected.initial_model_pending)
+                    && resume_session_id.is_none()
+                    && !messages
+                        .iter()
+                        .any(|m| m.role == crate::message::Role::Assistant)
+                {
+                    routing_catalog::reconcile_first_turn(
+                        &mut selected,
+                        conversation::has_video(&context),
+                    );
+                }
                 let stream = live_relay::serving_stream(self, &selected.provider, rx);
                 (selected.clone(), stream, None)
             }
@@ -472,9 +485,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .inference
             .as_ref()
             .is_some_and(|p| p.handles_tools_internally());
-        let first_turn = !messages
-            .iter()
-            .any(|m| m.role == crate::message::Role::Assistant);
         context.allow_account_failover = selection.allow_account_failover
             && crate::config::Config::load()
                 .provider
@@ -555,7 +565,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             });
             let outcome = async {
                 if context.inference_binding.is_none() {
-                    routing_catalog::reconcile_openai_default(&mut selection, first_turn).await;
+                    routing_catalog::repair_openai_default(&mut selection);
                     if context.allow_account_failover
                         && !mobile_relay::read_only()
                         && routing_catalog::restrict_model_denials(
@@ -788,7 +798,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             self.lock_serving().reset();
         } else {
             self.set_route_selection(selection)?;
-            self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+            self.lock_selection().enable_model_fallback_for(
+                &selection.model,
+                Some(&selection.api_method),
+                true,
+            );
         }
         Ok(())
     }
@@ -846,14 +860,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.set_automatic_model_fallback_for(model, method);
         }
-        let mut selected = self.lock_selection();
-        if selected
-            .route
-            .as_ref()
-            .is_some_and(|r| r.model == model && r.api_method.as_deref() == method)
-        {
-            selected.allow_model_fallback = true;
-        }
+        self.lock_selection()
+            .enable_model_fallback_for(model, method, false);
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {

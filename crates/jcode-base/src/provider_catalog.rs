@@ -48,10 +48,10 @@ pub fn resolve_openai_compatible_profile_with_api_key_hint(
     let mut resolved = resolve_openai_compatible_profile_endpoint(profile, api_key_hint);
     // Never silently promote a native subscription login into a Contributor
     // model, which has different content-use implications.
-    if profile.id != OPENAI_COMPAT_PROFILE.id
-        && profile.id != "muse-subscription"
-        && let Some(newest_model) =
-            newest_released_model_for_resolved_openai_compatible_profile(profile.id, &resolved)
+    if profile_uses_catalog_default(profile.id)
+        && let Some(newest_model) = newest_released_model_for_resolved_openai_compatible_profile(
+            profile.id, &resolved, None,
+        )
     {
         resolved.default_model = Some(newest_model);
     }
@@ -145,17 +145,62 @@ fn resolve_openai_compatible_profile_endpoint(
 }
 
 pub fn newest_released_model_for_openai_compatible_profile(profile_id: &str) -> Option<String> {
+    newest_eligible_profile_model(profile_id, None)
+}
+
+/// Custom endpoints own their defaults. A Muse subscription must never
+/// silently opt into a Contributor model with a different content-use policy.
+pub fn profile_uses_catalog_default(profile_id: &str) -> bool {
+    openai_compatible_profile_by_id(profile_id).is_some_and(|profile| {
+        profile.id != OPENAI_COMPAT_PROFILE.id && profile.id != "muse-subscription"
+    })
+}
+
+/// Only configured defaults belong in the runtime's explicit model slot.
+/// Built-in profiles resolve a provisional default from their own catalog.
+pub fn profile_model_pin(profile: &ResolvedOpenAiCompatibleProfile) -> Option<String> {
+    if profile_uses_catalog_default(&profile.id) {
+        None
+    } else {
+        profile.default_model.clone()
+    }
+}
+
+/// Intersect the endpoint's snapshot with the usable routes *before* ranking.
+/// Otherwise an unavailable winner hides the next release and callers fall
+/// back to the first (often oldest) row.
+pub(crate) fn newest_eligible_profile_model(
+    profile_id: &str,
+    candidates: Option<&[&str]>,
+) -> Option<String> {
+    if !profile_uses_catalog_default(profile_id) {
+        return None;
+    }
     let profile = openai_compatible_profile_by_id(profile_id)?;
-    let resolved = resolve_openai_compatible_profile(profile);
-    newest_released_model_for_resolved_openai_compatible_profile(profile_id, &resolved)
+    let resolved = resolve_openai_compatible_profile_endpoint(profile, None);
+    newest_released_model_for_resolved_openai_compatible_profile(profile_id, &resolved, candidates)
 }
 
 fn newest_released_model_for_resolved_openai_compatible_profile(
     profile_id: &str,
     resolved: &ResolvedOpenAiCompatibleProfile,
+    candidates: Option<&[&str]>,
 ) -> Option<String> {
-    openai_compatible_profile_by_id(profile_id)?;
-    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
+    let mut cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
+    if cache
+        .source_api_base
+        .as_deref()
+        .and_then(normalize_api_base)
+        != normalize_api_base(&resolved.api_base)
+    {
+        return None;
+    }
+    if let Some(candidates) = candidates {
+        let eligible: HashSet<_> = candidates.iter().copied().collect();
+        cache
+            .models
+            .retain(|model| eligible.contains(model.id.trim()));
+    }
     // Ranking is a pure function of the profile, its API base, and the cached
     // catalog, but costs ~8ms for OpenRouter's catalog. Every provider fork
     // (each client reconnect) resolves it, so remember the answer for this
@@ -187,7 +232,7 @@ fn newest_released_model_for_resolved_openai_compatible_profile(
     {
         return hit.clone();
     }
-    let ranked = rank_newest_released_model(profile_id, resolved, cache);
+    let ranked = preferred_profile_catalog_model(profile_id, &cache.models);
     let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if memo.len() > 64 {
         memo.clear();
@@ -200,7 +245,7 @@ fn newest_released_model_for_resolved_openai_compatible_profile(
 mod model_ranking;
 #[cfg(test)]
 use model_ranking::openai_compatible_model_quality_tier;
-use model_ranking::rank_newest_released_model;
+pub use model_ranking::preferred_profile_catalog_model;
 fn apply_profile_key_based_endpoint_overrides(
     profile: OpenAiCompatibleProfile,
     resolved: &mut ResolvedOpenAiCompatibleProfile,

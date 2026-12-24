@@ -14,7 +14,6 @@ pub async fn bootstrap_mobile_relay(url: &str, requested: &str) -> Result<GrantE
         // The isolated workspace does not receive a subscription key. Only
         // the authenticated SSH client can pass a short-lived tenant grant.
         let encoded = jcode_env::var("JCODE_MOBILE_GRANT_B64").context("Missing mobile grant")?;
-        crate::env::remove_var("JCODE_MOBILE_GRANT_B64");
         anyhow::ensure!(
             url == DEFAULT_SERVERLESS_URL,
             "Unexpected execution gateway"
@@ -23,6 +22,8 @@ pub async fn bootstrap_mobile_relay(url: &str, requested: &str) -> Result<GrantE
         let exchange =
             decode_grant(&encoded, &account, now_unix_s()).context("Invalid mobile grant")?;
         validate_grant(url, &exchange).await?;
+        // Keep the grant until it validates so a network blip can retry.
+        crate::env::remove_var("JCODE_MOBILE_GRANT_B64");
         crate::env::set_var("JCODE_MOBILE_EXECUTION", "1");
         exchange
     } else {

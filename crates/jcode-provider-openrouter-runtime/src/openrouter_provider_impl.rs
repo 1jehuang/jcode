@@ -54,9 +54,9 @@ impl Provider for OpenRouterProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
         system: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        let model = self.model.read().await.clone();
+        let model = self.model_for_request(messages, resume_session_id).await;
         // Direct callers can bypass MultiProvider. Check the exact model this
         // request will use before dispatching to Azure or a Responses adapter.
         if messages
@@ -364,6 +364,18 @@ impl Provider for OpenRouterProvider {
             .unwrap_or_else(|_| DEFAULT_MODEL.to_string())
     }
 
+    fn catalog_default_pending(&self) -> bool {
+        self.catalog_default.pending()
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        if let Ok(current) = self.model.try_read()
+            && *current == model
+        {
+            self.catalog_default.set_pending(true);
+        }
+    }
+
     fn supports_image_input(&self) -> bool {
         let raw_model = self.model();
         let model_id = self
@@ -455,6 +467,7 @@ impl Provider for OpenRouterProvider {
             );
         }
         if let Ok(mut current) = self.model.try_write() {
+            self.catalog_default.set_pending(false);
             *current = model_id.clone();
         } else {
             return Err(anyhow::anyhow!(
@@ -854,6 +867,7 @@ impl Provider for OpenRouterProvider {
             model: Arc::new(RwLock::new(
                 self.model.try_read().map(|m| m.clone()).unwrap_or_default(),
             )),
+            catalog_default: self.catalog_default.clone(),
             reasoning_effort: Arc::new(RwLock::new(self.reasoning_effort())),
             api_base: self.api_base.clone(),
             auth: self.auth.clone(),
@@ -994,12 +1008,13 @@ impl OpenRouterProvider {
     /// path already passes an explicit namespace; the foreground paths did not.
     /// See issue #607.
     ///
-    /// Standard/direct OpenRouter and built-in profiles keep the existing
-    /// env-var-driven `cache_path()` semantics.
+    /// Built-in profiles also outlive changes to the process-wide active
+    /// namespace. Keep their reads and writes in the original namespace.
     pub(crate) fn foreground_cache_namespace(&self) -> Option<String> {
-        (self.is_user_named_profile() || self.profile_id.as_deref() == Some("grok-build"))
-            .then(|| self.profile_id.clone())
-            .flatten()
+        self.profile_id.clone().or_else(|| {
+            (self.supports_provider_features && self.api_base == DEFAULT_API_BASE)
+                .then(|| "openrouter".to_owned())
+        })
     }
 
     /// The disk cache entry usable for this provider, i.e. its own namespace

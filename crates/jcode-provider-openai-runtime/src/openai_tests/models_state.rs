@@ -816,6 +816,107 @@ fn openai_api_key_scope_is_per_key() {
 }
 
 #[test]
+fn api_key_catalog_never_crosses_responses_endpoints() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", dir.path());
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "auto");
+    let _model = EnvVarGuard::remove("JCODE_OPENAI_MODEL");
+    let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", OPENAI_API_BASE);
+    let creds = api_key_creds("sk-profile-scope-fixture");
+    let native = OpenAIProvider::catalog_scope_for(&creds);
+    jcode_base::provider::populate_account_models_for_scope(&native, vec!["gpt-70-astra".into()]);
+    {
+        let _custom = EnvVarGuard::set("JCODE_OPENAI_API_BASE", "http://127.0.0.1:9999/v1");
+        let scope = OpenAIProvider::catalog_scope_for(&creds);
+        assert_ne!(scope, native);
+        assert!(!scope.contains("fixture"));
+        assert_eq!(OpenAIProvider::new(creds.clone()).model(), DEFAULT_MODEL);
+        jcode_base::provider::populate_account_models_for_scope(
+            &scope,
+            vec!["gpt-81-solar".into()],
+        );
+        let _alias = EnvVarGuard::set(
+            "JCODE_OPENAI_API_BASE",
+            "http://127.0.0.1:9999/v1/responses/",
+        );
+        assert_eq!(OpenAIProvider::new(creds.clone()).model(), "gpt-81-solar");
+    }
+    assert_eq!(OpenAIProvider::new(creds).model(), "gpt-70-astra");
+}
+
+#[tokio::test]
+async fn late_catalog_is_consumed_once_without_overriding_an_existing_gpt_session() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", dir.path());
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "auto");
+    let _model = EnvVarGuard::remove("JCODE_OPENAI_MODEL");
+    let creds = api_key_creds("sk-automatic-catalog-fixture");
+    let scope = OpenAIProvider::catalog_scope_for(&creds);
+    let populate = |next: &str| {
+        jcode_base::provider::populate_account_models_for_scope(
+            &scope,
+            vec![DEFAULT_MODEL.into(), next.into(), "gpt-99-codex".into()],
+        )
+    };
+    populate(DEFAULT_MODEL);
+    let automatic = OpenAIProvider::new(creds.clone());
+    let resumed = OpenAIProvider::new(creds.clone());
+    let continued = OpenAIProvider::new(creds.clone());
+    let pinned = OpenAIProvider::new(creds.clone());
+    let explicit_effort = OpenAIProvider::new(creds.clone());
+    explicit_effort.set_reasoning_effort("persistent").unwrap();
+    let explicit_tier = OpenAIProvider::new(creds.clone());
+    explicit_tier.set_service_tier("priority").unwrap();
+    explicit_tier
+        .model_service_tiers
+        .write()
+        .unwrap()
+        .insert("gpt-70.10-aurora".into(), vec![]);
+    let with_video = OpenAIProvider::new(creds);
+    pinned.set_model(DEFAULT_MODEL).unwrap();
+    assert!(!pinned.fork().catalog_default_pending());
+    populate("gpt-70.10-aurora");
+    let first = &[ChatMessage::user("hello")];
+    let mut video = ChatMessage::user("watch");
+    video
+        .content
+        .push(jcode_message_types::ContentBlock::Video {
+            media_type: "video/mp4".into(),
+            data: "AA==".into(),
+        });
+    with_video.finalize_catalog_default(&[video], None).await;
+    explicit_effort.finalize_catalog_default(first, None).await;
+    explicit_tier.finalize_catalog_default(first, None).await;
+    assert_eq!(
+        explicit_effort.reasoning_effort().as_deref(),
+        Some("persistent")
+    );
+    assert_eq!(explicit_tier.service_tier().as_deref(), Some("priority"));
+    resumed.finalize_catalog_default(first, Some("id")).await;
+    continued
+        .finalize_catalog_default(&[ChatMessage::assistant_text("previous")], None)
+        .await;
+    automatic.finalize_catalog_default(first, None).await;
+    assert_eq!(automatic.model(), "gpt-70.10-aurora");
+    populate("gpt-71");
+    automatic.finalize_catalog_default(first, None).await;
+    assert_eq!(automatic.model(), "gpt-70.10-aurora");
+    for provider in [
+        pinned,
+        resumed,
+        continued,
+        with_video,
+        explicit_effort,
+        explicit_tier,
+    ] {
+        provider.finalize_catalog_default(first, None).await;
+        assert_eq!(provider.model(), DEFAULT_MODEL);
+    }
+}
+
+#[test]
 fn startup_uses_scoped_named_frontier_catalog_and_preserves_explicit_override() {
     let _guard = jcode_base::storage::lock_test_env();
     let home = tempfile::TempDir::new().unwrap();

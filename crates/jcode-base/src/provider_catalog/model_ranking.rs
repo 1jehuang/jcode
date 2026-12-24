@@ -1,16 +1,12 @@
 use super::*;
 
-pub(super) fn rank_newest_released_model(
+/// Rank the models returned by this exact built-in profile. Both fresh HTTP
+/// responses and source-checked disk snapshots use this policy.
+pub fn preferred_profile_catalog_model(
     profile_id: &str,
-    resolved: &ResolvedOpenAiCompatibleProfile,
-    cache: jcode_provider_openrouter::DiskCache,
+    models: &[jcode_provider_openrouter::ModelInfo],
 ) -> Option<String> {
-    let source_matches = cache
-        .source_api_base
-        .as_deref()
-        .and_then(normalize_api_base)
-        == normalize_api_base(&resolved.api_base);
-    if !source_matches {
+    if !profile_uses_catalog_default(profile_id) {
         return None;
     }
 
@@ -18,35 +14,24 @@ pub(super) fn rank_newest_released_model(
     // under vendor prefixes) rank by quality first. Plain recency picks
     // whatever shipped last; live, that put OpenRouter on
     // `mistralai/mistral-large-4-0` over `anthropic/claude-opus-5.5`.
-    let chat_ids: Vec<&str> = cache
-        .models
+    let chat: Vec<_> = models
         .iter()
-        .map(|model| model.id.trim())
-        .filter(|id| !id.is_empty() && crate::provider::is_listable_model_name(id))
+        .map(|model| (model.id.trim(), model.created))
+        .filter(|(id, _)| !id.is_empty() && crate::provider::is_listable_model_name(id))
         .collect();
+    let chat_ids: Vec<_> = chat.iter().map(|&(id, _)| id).collect();
     if let Some(flagship) =
         crate::auth::lifecycle::ranked_flagship_for_provider(profile_id, &chat_ids)
     {
         return Some(flagship);
     }
 
-    cache
-        .models
-        .into_iter()
+    let dated = chat
+        .iter()
         .enumerate()
-        .filter_map(|(index, model)| {
-            let id = model.id.trim().to_string();
-            let created = model.created?;
-            // Never auto-select an obviously non-chat model (TTS/speech/embeddings/
-            // rerankers/image/etc.) as a profile's default. Catalogs like Groq,
-            // NVIDIA NIM, and Chutes expose their entire model list, and the
-            // newest-released entry is frequently a non-chat model (e.g. Groq's
-            // `canopylabs/orpheus-*` TTS), which must not become the chat default.
-            if id.is_empty() || !crate::provider::is_listable_model_name(&id) {
-                return None;
-            }
-            let tier = openai_compatible_model_quality_tier(&id);
-            Some((tier, created, std::cmp::Reverse(index), id))
+        .filter_map(|(index, &(id, created))| {
+            let tier = openai_compatible_model_quality_tier(id);
+            Some((tier, created?, std::cmp::Reverse(index), id))
         })
         // Pick the strongest tier first, then the newest within that tier, then
         // catalog order. Ranking by quality *before* recency stops a brand-new
@@ -54,6 +39,58 @@ pub(super) fn rank_newest_released_model(
         // becoming the default of a heterogeneous proxy catalog (OpenCode Zen,
         // Groq, ...) when a stronger sibling is available.
         .max_by_key(|(tier, created, reverse_index, _)| (*tier, *created, *reverse_index))
+        .map(|(_, created, _, id)| (id, created));
+    // Many compatible /models responses do not contain a release timestamp.
+    // Follow an unambiguous numbered sibling, not catalog order or a number
+    // from a different family (often a parameter count or context size).
+    let anchor = dated
+        .map(|(id, _)| id)
+        .or_else(|| openai_compatible_profile_by_id(profile_id)?.default_model)?;
+    // A bigger number must not override a known, earlier release date. Some
+    // vendors stamp a whole batch alike, so allow numeric ties within a batch.
+    let siblings = chat
+        .into_iter()
+        .filter(|&(_, date)| date.is_none() || date == dated.map(|(_, created)| created));
+    newest_numbered_sibling(anchor, siblings)
+        .or_else(|| dated.map(|(id, _)| id))
+        .map(str::to_owned)
+}
+
+/// Only a terminal numeric release may change: glm-4.9 -> glm-4.10,
+/// MiniMax-M2.7 -> MiniMax-M3. Keep the full prefix (including the vendor)
+/// and return the endpoint's original wire spelling. Never strip a specialist
+/// suffix to manufacture a match or treat a snapshot date as a version.
+fn newest_numbered_sibling<'a>(
+    anchor: &str,
+    models: impl Iterator<Item = (&'a str, Option<u64>)>,
+) -> Option<&'a str> {
+    fn release(id: &str) -> Option<(&str, Vec<u32>)> {
+        let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if prefix.is_empty() || prefix.len() == id.len() {
+            return None;
+        }
+        let mut version = id[prefix.len()..]
+            .split('.')
+            .map(|part| (part.len() <= 3).then(|| part.parse().ok()).flatten())
+            .collect::<Option<Vec<_>>>()?;
+        while version.last() == Some(&0) {
+            version.pop();
+        }
+        Some((prefix, version))
+    }
+    let (family, _) = release(anchor)?;
+    models
+        .enumerate()
+        .filter_map(|(index, (id, created))| {
+            let (prefix, version) = release(id)?;
+            prefix.eq_ignore_ascii_case(family).then_some((
+                version,
+                created.is_some(),
+                std::cmp::Reverse(index),
+                id,
+            ))
+        })
+        .max()
         .map(|(_, _, _, id)| id)
 }
 

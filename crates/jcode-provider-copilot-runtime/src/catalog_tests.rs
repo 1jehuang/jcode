@@ -164,6 +164,44 @@ fn refresh_replaces_filtered_legacy_cache_with_live_picker_ids_and_preserves_pin
 }
 
 #[test]
+fn onboarding_tracks_new_releases_but_in_use_and_restored_conversations_do_not() {
+    sandbox(async {
+        let previous = "claude-opus-5.5";
+        CopilotApiProvider::persist_catalog(&[previous.into(), DEFAULT_MODEL.into()]);
+        let (provider, listener) = fixture().await;
+        let suggestion = jcode_provider_core::RouteSelection::from_model_route(
+            &jcode_base::provider::build_copilot_route(DEFAULT_MODEL, true, ""),
+        );
+        provider.set_onboarding_route(&suggestion).unwrap();
+        assert_eq!(provider.model(), previous);
+        let fresh = provider.fork();
+        let pinned = provider.fork();
+        pinned.set_model(previous).unwrap();
+        let restored = pinned.fork();
+        restored.set_automatic_model_fallback_for(previous, Some("copilot"));
+        assert_eq!(provider.model_for_request(), previous);
+        let catalog = r#"{"data":[
+            {"id":"claude-opus-5.5","model_picker_enabled":true},
+            {"id":"claude-sonnet-4.6","model_picker_enabled":true},
+            {"id":"claude-opus-99.10","model_picker_enabled":true},
+            {"id":"claude-opus-100","model_picker_enabled":false},
+            {"id":"claude-opus-101-fast","model_picker_enabled":true}
+        ]}"#;
+        let (result, _) = tokio::join!(
+            provider.refresh_model_catalog(),
+            reply(&listener, "GET /models", "200 OK", catalog)
+        );
+        result.unwrap();
+        assert_eq!(fresh.model(), "claude-opus-99.10");
+        assert_eq!(provider.model(), previous);
+        assert_eq!(restored.model(), previous);
+        assert!(restored.automatic_model_fallback());
+        assert_eq!(pinned.model(), previous);
+        assert!(!pinned.automatic_model_fallback());
+    });
+}
+
+#[test]
 fn retired_env_pin_fails_before_post_without_silently_replacing_the_pin() {
     sandbox(async {
         CopilotApiProvider::persist_catalog(&["claude-opus-4.6".into()]);

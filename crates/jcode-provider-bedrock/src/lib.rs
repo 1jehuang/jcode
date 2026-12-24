@@ -46,7 +46,9 @@ use tokio::sync::mpsc;
 #[cfg(feature = "aws-sdk")]
 use tokio_stream::wrappers::ReceiverStream;
 
-const DEFAULT_MODEL: &str = "anthropic.claude-opus-5-5";
+const OPUS_5_5: &str = "anthropic.claude-opus-5-5";
+const OPUS_5_6: &str = "anthropic.claude-opus-5-6";
+const DEFAULT_MODEL: &str = OPUS_5_5;
 const DEFAULT_MAX_OUTPUT_TOKENS: usize = 4096;
 
 mod usage;
@@ -70,9 +72,16 @@ struct BedrockModelInfo {
     pricing: Option<(u64, u64)>,
 }
 
+#[derive(Clone)]
+struct ModelSelection {
+    id: String,
+    explicit: bool,
+    in_use: bool,
+}
+
 pub struct BedrockProvider {
     usage_recorder: Option<UsageRecorder>,
-    model: Arc<RwLock<String>>,
+    model: RwLock<ModelSelection>,
     effort: Arc<RwLock<Option<String>>>,
     fetched_models: Arc<RwLock<Vec<String>>>,
     fetched_inference_profiles: Arc<RwLock<Vec<String>>>,
@@ -86,11 +95,14 @@ mod default_model;
 
 impl BedrockProvider {
     pub fn new() -> Self {
-        let model =
-            jcode_env::var("JCODE_BEDROCK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+        let model = jcode_env::var("JCODE_BEDROCK_MODEL").ok();
         let provider = Self {
             usage_recorder: None,
-            model: Arc::new(RwLock::new(model)),
+            model: RwLock::new(ModelSelection {
+                explicit: model.is_some(),
+                id: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+                in_use: false,
+            }),
             effort: Arc::new(RwLock::new(Self::env_or_config("JCODE_BEDROCK_EFFORT"))),
             fetched_models: Arc::new(RwLock::new(Vec::new())),
             fetched_inference_profiles: Arc::new(RwLock::new(Vec::new())),
@@ -197,7 +209,8 @@ impl BedrockProvider {
             })
     }
 
-    fn configured_region() -> Option<String> {
+    /// Region configured before the SDK resolves its own region chain.
+    pub fn configured_region() -> Option<String> {
         Self::env_or_config(REGION_ENV)
             .or_else(|| Self::env_or_config("AWS_REGION"))
             .or_else(|| Self::env_or_config("AWS_DEFAULT_REGION"))
@@ -579,9 +592,9 @@ impl BedrockProvider {
                     .collect::<Vec<_>>()
             })
             .filter(|v| !v.is_empty());
-        // Opus 5.5 rejects non-default sampling parameters. Omit them,
+        // Opus 5.5 and 5.6 reject non-default sampling parameters. Omit them,
         // including legacy environment overrides, while preserving token/stop settings.
-        let (temperature, top_p) = if Self::normalize_model_id(model) == DEFAULT_MODEL {
+        let (temperature, top_p) = if Self::is_adaptive_opus(&Self::normalize_model_id(model)) {
             (None, None)
         } else {
             (temperature, top_p)
@@ -603,32 +616,8 @@ impl BedrockProvider {
         )
     }
 
-    /// Resolve only the bare Opus default. Explicit profiles (including global)
-    /// and application profile ARNs are user choices and are never rewritten.
-    /// Keep this allowlist aligned with AWS's Opus 5.5 model card. Unknown and
-    /// global-only regions fail closed rather than silently exporting data.
-    // Canada is intentionally not mapped to US: that profile can leave Canada.
-    // GovCloud is also left explicit rather than assuming commercial routing.
-    #[cfg_attr(not(feature = "aws-sdk"), allow(dead_code))]
-    fn opus_default_route(model: &str, region: Option<&str>) -> Result<String> {
-        if model != DEFAULT_MODEL {
-            return Ok(model.to_string());
-        }
-        let prefix = match region {
-            Some("eu-west-2") => return Ok(model.to_string()),
-            Some("us-east-1" | "us-east-2" | "us-west-1" | "us-west-2") => "us",
-            Some(
-                "eu-central-1" | "eu-central-2" | "eu-north-1" | "eu-south-1" | "eu-south-2"
-                | "eu-west-1" | "eu-west-3",
-            ) => "eu",
-            Some("ap-southeast-2" | "ap-southeast-4") => "au",
-            Some("ap-northeast-1" | "ap-northeast-3") => "jp",
-            _ => anyhow::bail!(
-                "No geography-safe Claude Opus 5.5 default for Bedrock region {:?}. Choose an explicit inference profile with JCODE_BEDROCK_MODEL (global profiles allow worldwide routing), or choose a supported region.",
-                region
-            ),
-        };
-        Ok(format!("{prefix}.{DEFAULT_MODEL}"))
+    fn is_adaptive_opus(id: &str) -> bool {
+        matches!(id, OPUS_5_5 | OPUS_5_6)
     }
 
     fn normalize_model_id(model: &str) -> String {
@@ -673,24 +662,9 @@ impl BedrockProvider {
         None
     }
 
-    fn region_profile_prefix() -> Option<&'static str> {
-        let region = Self::configured_region()?;
-        if region.starts_with("us-") {
-            Some("us.")
-        } else if region.starts_with("eu-") {
-            Some("eu.")
-        } else if region.starts_with("ap-") {
-            Some("apac.")
-        } else {
-            None
-        }
-    }
-
     fn inference_profile_priority(profile_id: &str) -> u8 {
         let id = profile_id.trim().to_ascii_lowercase();
-        if let Some(prefix) = Self::region_profile_prefix()
-            && id.starts_with(prefix)
-        {
+        if Self::is_default_model_eligible(&id, Self::configured_region().as_deref()) {
             return 0;
         }
         if id.starts_with("us.") || id.starts_with("eu.") || id.starts_with("apac.") {
@@ -741,13 +715,14 @@ impl BedrockProvider {
 
     fn profile_route_for_model(&self, model: &str) -> Option<String> {
         let model = model.trim();
-        if model.is_empty() {
+        // Explicit profiles and ARNs are already routes. Resolve bare Opus IDs
+        // against the SDK region, never a cached global or foreign profile.
+        if model.is_empty()
+            || model.starts_with("arn:")
+            || Self::foundation_model_id_from_profile_id(model).is_some()
+            || Self::is_adaptive_opus(model)
+        {
             return None;
-        }
-
-        // The new default must never inherit a cached global/foreign profile.
-        if model == DEFAULT_MODEL {
-            return Some(model.to_string());
         }
 
         if let Ok(routes) = self.inference_profile_routes.read()
@@ -803,7 +778,7 @@ impl BedrockProvider {
 
     fn model_info(model: &str) -> BedrockModelInfo {
         let id = Self::normalize_model_id(model).to_ascii_lowercase();
-        if id == DEFAULT_MODEL {
+        if Self::is_adaptive_opus(&id) {
             BedrockModelInfo {
                 context_tokens: 1_000_000,
                 max_output_tokens: 128_000,
@@ -958,14 +933,29 @@ impl BedrockProvider {
     fn all_display_models(&self) -> Vec<String> {
         let mut seen = HashSet::new();
         let mut models = Vec::new();
+        let region = Self::configured_region();
+        let has_catalog = self.has_catalog();
+        let required = self.profile_required_models.read().ok();
         let inference_profile_routes = self
             .inference_profile_routes
             .read()
             .map(|guard| guard.clone())
             .unwrap_or_default();
-        let should_hide_duplicate_foundation_model =
-            |model: &str| model != DEFAULT_MODEL && inference_profile_routes.contains_key(model);
+        let should_hide_duplicate_foundation_model = |model: &str| {
+            model != DEFAULT_MODEL
+                && inference_profile_routes.get(model).is_some_and(|profile| {
+                    required.as_ref().is_some_and(|ids| ids.contains(model))
+                        || Self::is_default_model_eligible(profile, region.as_deref())
+                })
+        };
         for model in Self::known_models().into_iter().map(str::to_string) {
+            // A known ID isn't evidence of regional availability. Keep the
+            // logical fallback alongside profiles, but not unrelated guesses.
+            if has_catalog
+                && !(model == DEFAULT_MODEL && inference_profile_routes.contains_key(&model))
+            {
+                continue;
+            }
             if should_hide_duplicate_foundation_model(&model) {
                 continue;
             }
@@ -1048,9 +1038,10 @@ impl BedrockProvider {
             let resp = match page {
                 Ok(resp) => resp,
                 Err(err) => {
-                    // Never replace a complete warm profile catalog with the
-                    // prefix of a paginated response after a later-page error.
-                    if received_profile_page {
+                    // A cold account may be allowed to list only foundations.
+                    // Never replace a working regional snapshot with a failed
+                    // or partially fetched profile listing.
+                    if received_profile_page || self.has_catalog() {
                         return Err(anyhow::anyhow!(Self::classify_error_message(
                             &Self::sdk_error_message(&err)
                         )));
@@ -1064,6 +1055,11 @@ impl BedrockProvider {
             };
             received_profile_page = true;
             for summary in resp.inference_profile_summaries() {
+                // The cached ID list also feeds route reconstruction. Never
+                // let it resurrect inactive profiles as automatic candidates.
+                if summary.status().as_str() != "ACTIVE" {
+                    continue;
+                }
                 let id = summary.inference_profile_id();
                 if !id.is_empty() {
                     profiles.push(id.to_string());
@@ -1072,7 +1068,7 @@ impl BedrockProvider {
                 if !arn.is_empty() {
                     profiles.push(arn.to_string());
                 }
-                if summary.status().as_str() == "ACTIVE" && !id.is_empty() {
+                if !id.is_empty() {
                     for model in summary.models() {
                         if let Some(model_arn) = model.model_arn()
                             && let Some(foundation_model) =
@@ -1090,6 +1086,10 @@ impl BedrockProvider {
         }
         profiles.sort();
         profiles.dedup();
+        anyhow::ensure!(
+            !models.is_empty() || !profiles.is_empty(),
+            "Bedrock returned an empty model catalog"
+        );
         Self::merge_profile_routes_from_profile_ids(&mut inference_profile_routes, profiles.iter());
 
         if let Ok(mut guard) = self.fetched_models.write() {
@@ -1108,6 +1108,10 @@ impl BedrockProvider {
             *guard = legacy_models.clone();
         }
         Self::persist_catalog(
+            client
+                .config()
+                .region()
+                .map(|region| region.as_ref().to_owned()),
             &models,
             &profiles,
             &profile_required_models,
@@ -1136,10 +1140,8 @@ impl Provider for BedrockProvider {
     ) -> Result<EventStream> {
         Self::validate_credentials_if_requested().await?;
         let (client, auth_method) = Self::runtime_client().await;
-        let model = Self::opus_default_route(
-            &self.model(),
-            client.config().region().map(|region| region.as_ref()),
-        )?;
+        let model =
+            self.model_for_request(client.config().region().map(|region| region.as_ref()))?;
         let info = Self::model_info(&model);
         let request_messages = Self::to_bedrock_messages(messages, info.supports_vision)?;
         let tool_config = if info.supports_tools {
@@ -1325,11 +1327,31 @@ impl Provider for BedrockProvider {
     }
 
     fn model(&self) -> String {
-        self.model.read().unwrap_or_else(|p| p.into_inner()).clone()
+        self.model
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .id
+            .clone()
+    }
+
+    fn catalog_default_pending(&self) -> bool {
+        let current = self.model.read().unwrap_or_else(|p| p.into_inner());
+        !current.explicit && !current.in_use
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        let mut current = self.model.write().unwrap_or_else(|p| p.into_inner());
+        if !current.in_use
+            && current.id == model
+            && jcode_env::var_os("JCODE_BEDROCK_MODEL").is_none()
+            && Self::is_default_model_eligible(model, Self::configured_region().as_deref())
+        {
+            current.explicit = false;
+        }
     }
 
     fn reasoning_effort(&self) -> Option<String> {
-        if Self::normalize_model_id(&self.model()) != DEFAULT_MODEL {
+        if !Self::is_adaptive_opus(&Self::normalize_model_id(&self.model())) {
             return None;
         }
         Some(
@@ -1347,9 +1369,7 @@ impl Provider for BedrockProvider {
             effort.as_str(),
             "low" | "medium" | "high" | "xhigh" | "max" | "default"
         ) {
-            anyhow::bail!(
-                "Bedrock Opus 5.5 effort must be low, medium, high, xhigh, max, or default"
-            );
+            anyhow::bail!("Bedrock Opus effort must be low, medium, high, xhigh, max, or default");
         }
         *self.effort.write().unwrap_or_else(|p| p.into_inner()) =
             (effort != "default").then_some(effort);
@@ -1364,8 +1384,13 @@ impl Provider for BedrockProvider {
         let model = model.trim();
         let model = self
             .profile_route_for_model(model)
+            .filter(|profile| {
+                Self::is_default_model_eligible(profile, Self::configured_region().as_deref())
+            })
             .unwrap_or_else(|| model.to_string());
-        *self.model.write().unwrap_or_else(|p| p.into_inner()) = model;
+        let mut current = self.model.write().unwrap_or_else(|p| p.into_inner());
+        current.id = model;
+        current.explicit = true;
         Ok(())
     }
 
@@ -1382,6 +1407,8 @@ impl Provider for BedrockProvider {
     }
 
     fn model_routes(&self) -> Vec<ModelRoute> {
+        let has_catalog = self.has_catalog();
+        let region = Self::configured_region();
         let legacy_models = self
             .legacy_models
             .read()
@@ -1396,11 +1423,16 @@ impl Provider for BedrockProvider {
             .into_iter()
             .map(|model| {
                 let info = Self::model_info(&model);
-                let is_legacy = legacy_models.contains(&model);
                 let profile_foundation = Self::foundation_model_id_from_profile_id(&model);
-                let missing_required_profile = profile_foundation.is_none()
-                    && profile_required_models.contains(&model)
-                    && self.profile_route_for_model(&model).is_none();
+                let is_legacy = legacy_models.contains(&model)
+                    || profile_foundation.as_ref().is_some_and(|id| legacy_models.contains(id));
+                let missing_required_profile = if has_catalog && Self::is_adaptive_opus(&model) {
+                    !self.catalog_has_route(&model, region.as_deref())
+                } else {
+                    profile_foundation.is_none()
+                        && profile_required_models.contains(&model)
+                        && self.profile_route_for_model(&model).is_none()
+                };
                 let mut features = Vec::new();
                 if info.supports_tools {
                     features.push("tools");
@@ -1492,9 +1524,17 @@ impl Provider for BedrockProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self {
+        Arc::new(self.fork_provider())
+    }
+}
+
+impl BedrockProvider {
+    /// Fork without replaying `set_model`, which would turn an automatic
+    /// geographic route into an explicit opt-in. Catalog data stays shared.
+    pub fn fork_provider(&self) -> Self {
+        Self {
             usage_recorder: self.usage_recorder,
-            model: Arc::new(RwLock::new(self.model())),
+            model: RwLock::new(self.model.read().unwrap_or_else(|p| p.into_inner()).clone()),
             effort: Arc::new(RwLock::new(
                 self.effort
                     .read()
@@ -1506,7 +1546,7 @@ impl Provider for BedrockProvider {
             profile_required_models: self.profile_required_models.clone(),
             inference_profile_routes: self.inference_profile_routes.clone(),
             legacy_models: self.legacy_models.clone(),
-        })
+        }
     }
 }
 

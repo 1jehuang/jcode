@@ -683,6 +683,7 @@ pub struct OpenAIProvider {
     credential_mode: Arc<RwLock<OpenAICredentialMode>>,
     oauth_account: StdRwLock<Option<String>>,
     model: Arc<RwLock<String>>,
+    catalog_default: jcode_provider_core::CatalogDefault,
     prompt_cache_key: Option<String>,
     cache_session_id: StdRwLock<String>,
     prompt_cache_retention: Option<String>,
@@ -772,11 +773,13 @@ impl OpenAIProvider {
 
         // Check for model override from environment
         let catalog_scope = Self::catalog_scope_for(&credentials);
+        let override_model = jcode_env::var("JCODE_OPENAI_MODEL").ok();
+        let automatic = !browser_only && override_model.is_none();
         let mut model = if browser_only {
             CHATGPT_WEB_MODEL.to_string()
         } else {
-            jcode_env::var("JCODE_OPENAI_MODEL")
-                .unwrap_or_else(|_| {
+            override_model
+                .unwrap_or_else(|| {
                     jcode_base::provider::get_best_available_openai_model_for_scope(&catalog_scope)
                         .unwrap_or_else(|| DEFAULT_MODEL.to_string())
                 })
@@ -847,6 +850,7 @@ impl OpenAIProvider {
             credential_mode: Arc::new(RwLock::new(credential_mode)),
             oauth_account: StdRwLock::new(None),
             model: Arc::new(RwLock::new(model)),
+            catalog_default: jcode_provider_core::CatalogDefault::new(automatic),
             prompt_cache_key,
             cache_session_id: StdRwLock::new(Self::new_cache_session_id()),
             prompt_cache_retention,

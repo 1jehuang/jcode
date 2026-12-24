@@ -359,12 +359,7 @@ async fn tenant_pinned_model_repairs_reasoning_and_search_history_before_accepta
 async fn tenant_implicit_model_replacement_reshapes_split_request_on_same_credential() {
     for (oauth, status, body, expected) in [
         (false, "404 Not Found", MODEL_REJECTED, "claude-opus-4-8"),
-        (
-            true,
-            "429 Too Many Requests",
-            FABLE_LIMIT,
-            "claude-opus-5-5",
-        ),
+        (true, "429 Too Many Requests", FABLE_LIMIT, DEFAULT_MODEL),
     ] {
         let (endpoint, server) = mock([(status, body), ("200 OK", DONE)]);
         let mut injected = spec("tenant-secret", oauth, Some(endpoint));

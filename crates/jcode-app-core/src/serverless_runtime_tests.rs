@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const PRIMARY_SECRET: &str = "sk-primary-regression-secret";
+const OPENAI_DEFAULT_REQUEST: &str = "sk-primary-regression-secret|model|gpt-6.3-astra";
 pub(super) const ALTERNATE_SECRET: &str = "sk-alternate-regression-secret";
 const TEST_GRANT: &str = "tenant-grant-regression-secret";
 
@@ -789,7 +790,7 @@ async fn byok_turn_remembers_an_accepted_plan_fallback_but_not_after_pinning() -
         200,
         credential(PRIMARY_SECRET),
     );
-    let original = "sk-primary-regression-secret|model|gpt-6.1-sol";
+    let original = OPENAI_DEFAULT_REQUEST;
     let repaired = "sk-primary-regression-secret|model|gpt-6-luna";
     let denial = r#"{"error":{"code":"model_not_in_account"}}"#;
     let (provider, server) = openai_mock(vec![
@@ -805,7 +806,10 @@ async fn byok_turn_remembers_an_accepted_plan_fallback_but_not_after_pinning() -
         (original, 400, denial.into()),
     ])
     .await;
-    provider.set_model("openai-oauth@a:gpt-6.1-sol")?;
+    provider.set_model(&format!(
+        "openai-oauth@a:{}",
+        jcode_provider_core::DEFAULT_OPENAI_MODEL
+    ))?;
     provider.set_automatic_model_fallback(Some(true));
     for _ in 0..2 {
         provider

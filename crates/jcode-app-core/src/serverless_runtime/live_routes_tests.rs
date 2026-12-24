@@ -589,6 +589,47 @@ async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<
     Ok(())
 }
 
+#[test]
+fn byok_unbound_model_uses_shared_defaults_without_overriding_pins() -> Result<()> {
+    if !isolated_gateway_test("byok_unbound_model_uses_shared_defaults_without_overriding_pins")? {
+        return Ok(());
+    }
+    let storage = tempfile::tempdir()?;
+    let factory = byok_provider_factory();
+    for (name, key, default, configured, pin) in [
+        (
+            "anthropic",
+            "JCODE_SERVERLESS_ANTHROPIC_MODEL",
+            jcode_provider_core::DEFAULT_CLAUDE_MODEL,
+            "claude-sonnet-4-6",
+            "claude-opus-5-5",
+        ),
+        (
+            "openai",
+            "JCODE_SERVERLESS_OPENAI_MODEL",
+            jcode_provider_core::DEFAULT_OPENAI_MODEL,
+            "gpt-6-luna",
+            "gpt-6.1-sol",
+        ),
+    ] {
+        let ctx = TenantContext::hosted(
+            TenantId::remote("default-test")?,
+            storage.path(),
+            "http://127.0.0.1:1".to_owned(),
+            &TenantGrantSigner::new(SecretString::new("test-signer")),
+            name,
+            60,
+        )?;
+        let provider = factory(&ctx, name)?;
+        assert_eq!(provider.model(), default);
+        let _override = jcode_env::EnvVarGuard::set(key, configured);
+        assert_eq!(provider.model(), configured);
+        provider.set_model(pin)?;
+        assert_eq!(provider.model(), pin);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn byok_gateway_onboarding_model_intent() -> Result<()> {
     use jcode_serverless::auth_proxy::GRANT_HEADER;
@@ -597,16 +638,26 @@ async fn byok_gateway_onboarding_model_intent() -> Result<()> {
     if !isolated_gateway_test("byok_gateway_onboarding_model_intent")? {
         return Ok(());
     }
-    for (model_policy, account_pool, expected) in [
-        (Some(true), true, 200),
-        (Some(true), false, 200),
-        (Some(false), true, 400),
-        (None, false, 400),
-        (None, true, 409),
+    let current = (
+        jcode_provider_core::DEFAULT_OPENAI_MODEL,
+        OPENAI_DEFAULT_REQUEST,
+    );
+    let legacy = (
+        "gpt-6.1-sol",
+        "sk-primary-regression-secret|model|gpt-6.1-sol",
+    );
+    for ((model, request), model_policy, account_pool, expected) in [
+        (current, Some(true), true, 200),
+        (current, Some(true), false, 200),
+        (current, Some(false), true, 400),
+        (current, None, true, 400),
+        (legacy, Some(false), true, 400),
+        (legacy, None, false, 400),
+        (legacy, None, true, 409),
     ] {
         let storage = tempfile::tempdir()?;
         let rejection = json!({
-            "detail": "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",
+            "detail": format!("The '{model}' model is not supported when using Codex with a ChatGPT account."),
             "error": {"type":"invalid_request_error", "code":"model_not_found", "subreason":"model_not_in_accessible_catalog"}
         });
         let mut steps = vec![
@@ -616,11 +667,7 @@ async fn byok_gateway_onboarding_model_intent() -> Result<()> {
                 200,
                 credential(PRIMARY_SECRET),
             ),
-            (
-                "sk-primary-regression-secret|model|gpt-6.1-sol",
-                400,
-                rejection.to_string(),
-            ),
+            (request, 400, rejection.to_string()),
         ];
         if expected == 200 {
             steps.push((
@@ -641,7 +688,7 @@ async fn byok_gateway_onboarding_model_intent() -> Result<()> {
         )
         .await?;
         let mut context = json!({
-            "route": {"model":"gpt-6.1-sol", "api_method":"openai-oauth@a"},
+            "route": {"model":model, "api_method":"openai-oauth@a"},
             "allow_account_failover": account_pool,
         });
         if let Some(enabled) = model_policy {
@@ -664,7 +711,7 @@ async fn byok_gateway_onboarding_model_intent() -> Result<()> {
         server.await?;
         assert_eq!(
             status, expected,
-            "{model_policy:?}, pool={account_pool}: {body}"
+            "{model}, {model_policy:?}, pool={account_pool}: {body}"
         );
         match status {
             200 => {
@@ -675,6 +722,7 @@ async fn byok_gateway_onboarding_model_intent() -> Result<()> {
             }
             409 => {
                 let offer = jcode_provider_core::parse_failover_prompt_message(&body).unwrap();
+                assert_eq!(offer.from_label, model);
                 assert_eq!(
                     offer.target_route.as_deref(),
                     Some("openai-oauth@a:gpt-6-luna")
@@ -785,14 +833,14 @@ async fn byok_gateway_exhausted_oauth_default_requires_pool_consent() -> Result<
 }
 
 #[tokio::test]
-async fn byok_gateway_v1_10_implicit_sol_fallback() -> Result<()> {
+async fn byok_gateway_v1_10_implicit_default_fallback() -> Result<()> {
     use jcode_serverless::{
         auth_proxy::GRANT_HEADER,
         gateway::{CAPABILITIES_HEADER, SERVING_MODEL_HEADER, STREAM_TURN_HEADER, TURN_ID_HEADER},
     };
     use serde_json::{Value, json};
 
-    if !isolated_gateway_test("byok_gateway_v1_10_implicit_sol_fallback")? {
+    if !isolated_gateway_test("byok_gateway_v1_10_implicit_default_fallback")? {
         return Ok(());
     }
     let denial = json!({"error": {
@@ -812,11 +860,7 @@ async fn byok_gateway_v1_10_implicit_sol_fallback() -> Result<()> {
                 200,
                 credential(PRIMARY_SECRET),
             ),
-            (
-                "sk-primary-regression-secret|model|gpt-6.1-sol",
-                400,
-                denial.to_string(),
-            ),
+            (OPENAI_DEFAULT_REQUEST, 400, denial.to_string()),
             (
                 "sk-primary-regression-secret|model|gpt-6-luna",
                 status,

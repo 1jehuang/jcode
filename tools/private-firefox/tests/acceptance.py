@@ -53,6 +53,9 @@ class Page(BaseHTTPRequestHandler):
             self.wfile.write(Page.mode.encode())
         elif self.path.startswith("/event/"):
             Page.events.append(self.path[7:])
+        elif self.path == "/plain":
+            # No listener or script. Only the test extension can show a receipt.
+            self.wfile.write(b"<!doctype html><title>Plain test</title>Offline fixture")
         else:
             self.wfile.write(b"""<!doctype html><title>Test only</title>
 <style>body{background:#fff; height:2000px}input{position:absolute;left:50px;top:190px;width:240px;height:60px;background:#00ff00}</style>
@@ -402,12 +405,17 @@ class Phone:
             time.sleep(0.12)
         raise AssertionError(("missing stable document", self.host, self.flags))
 
-    def challenge(self):
-        assert self.host == "pay.example" and self.flags & 2
-        send(self.conn, b"C" + struct.pack(">I", self.seq))
+    def challenge(self, *, setup=False):
+        if setup:
+            assert not self.host and self.flags == 4
+            kind, target = b"B", b"about:addons"
+        else:
+            assert self.host == "pay.example" and self.flags & 2
+            kind, target = b"C", b"pay.example"
+        send(self.conn, kind + struct.pack(">I", self.seq))
         challenge = packet(self.conn)
-        assert challenge[0:1] == b"C", ("challenge refused", challenge[5:7])
-        assert challenge[33:] == struct.pack(">I", self.seq) + b"pay.example"
+        assert challenge[0:1] == kind, ("challenge refused", challenge[5:7])
+        assert challenge[33:] == struct.pack(">I", self.seq) + target
         return challenge
 
 
@@ -564,7 +572,8 @@ def test_session(key, pin):
     assert "submitted" not in Page.events and Page.events.count("shortcut") == 1
 
 
-def main():
+@contextmanager
+def fixture(script, prepare=jail):
     if not __debug__:
         raise SystemExit("assertions required")
     if len(sys.argv) == 1:
@@ -582,7 +591,8 @@ def main():
                 "--net",
                 "--mount-proc",
                 sys.executable,
-                __file__,
+                "-B",
+                script,
                 os.readlink("/proc/self/ns/net"),
             ],
         )
@@ -599,7 +609,7 @@ def main():
         profile = tmp / "state/firefox-home/profile"
         profile.mkdir(parents=True, mode=0o700)
         (tmp / "state").chmod(0o700)
-        cmd = jail(tmp)
+        cmd = prepare(tmp)
         key = ec.generate_private_key(ec.SECP256R1())
         pin = enroll(cmd, key)
         with (
@@ -619,17 +629,18 @@ def main():
             ) as server,
         ):
             try:
-                test_setup(key, pin)
-                test_session(key, pin)
+                yield tmp, key, pin
                 wait_browser_closed()
             finally:
                 server.terminate()
                 out, err = server.communicate(timeout=10)
                 assert b"demo-input" not in out + err and b"demo-only" not in out + err
-        print(
-            "PASS: offline enrollment, TLS, device consent, stale/replay denial, real Firefox, domain-restricted shortcut, manual control, isolated shortcut setup and disconnect. No payment submitted."
-        )
 
 
 if __name__ == "__main__":
-    main()
+    with fixture(__file__) as (_, key, pin):
+        test_setup(key, pin)
+        test_session(key, pin)
+    print(
+        "PASS: offline enrollment, TLS, device consent, stale/replay denial, real Firefox, domain-restricted shortcut, manual control, isolated shortcut setup and disconnect. No payment submitted."
+    )

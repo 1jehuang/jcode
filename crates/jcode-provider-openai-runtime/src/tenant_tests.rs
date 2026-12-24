@@ -371,7 +371,14 @@ async fn tenant_repairs_only_authorized_model_or_rejected_clock_before_streaming
         assert_eq!(second["model"], provider.model());
         if oauth {
             assert_eq!(first["reasoning"]["effort"], "disabled");
-            assert_eq!(provider.model(), CHATGPT_PLAN_FALLBACK_MODELS[0]);
+            // Astra itself may now be the bootstrap model. Never retry the
+            // model that this account just rejected.
+            let expected = CHATGPT_PLAN_FALLBACK_MODELS
+                .iter()
+                .copied()
+                .find(|model| first["model"] != *model)
+                .unwrap();
+            assert_eq!(provider.model(), expected);
             assert_eq!(second["instructions"], "system");
             assert!(!second["input"].to_string().contains("persistent_mode"));
             assert_ne!(second["reasoning"]["effort"], "disabled");

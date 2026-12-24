@@ -193,6 +193,61 @@ fn resolved_named_profile_suggests_newest_cached_live_release() {
 }
 
 #[test]
+fn undated_profile_catalog_only_promotes_numeric_siblings() {
+    use jcode_provider_openrouter::ModelInfo;
+    for (id, old, new) in [
+        ("zai", "glm-4.9", "GLM-4.10"),
+        ("minimax", "MiniMax-M3.9", "minimax-m3.11"),
+        ("moonshotai", "kimi-k2.9", "kimi-k3"),
+        ("baseten", "zai-org/GLM-4.8", "zai-org/glm-4.10"),
+    ] {
+        let mut catalog = [
+            old,
+            new,
+            "glm-999-fast",
+            "glm-20261224",
+            "vendor/GLM-88",
+            "other-99",
+            "glm-999-mini",
+        ]
+        .map(|id| ModelInfo {
+            id: id.into(),
+            ..Default::default()
+        });
+        for _ in 0..2 {
+            assert_eq!(
+                preferred_profile_catalog_model(id, &catalog).as_deref(),
+                Some(new),
+                "{id}"
+            );
+            catalog.reverse();
+        }
+        // Missing or tied dates can be resolved numerically. A contrary
+        // release timestamp is authoritative, even for the larger number.
+        for (new_date, expected) in [
+            (None, new),
+            (Some(1_700_000_000), new),
+            (Some(1_600_000_000), old),
+            (Some(1_800_000_000), new),
+        ] {
+            catalog[0].created = Some(1_700_000_000);
+            catalog[1].created = new_date;
+            for _ in 0..2 {
+                assert_eq!(
+                    preferred_profile_catalog_model(id, &catalog).as_deref(),
+                    Some(expected),
+                    "{id}, {new_date:?}"
+                );
+                catalog.reverse();
+            }
+        }
+        for excluded in ["openai-compatible", "muse-subscription", "local-profile"] {
+            assert_eq!(preferred_profile_catalog_model(excluded, &catalog), None);
+        }
+    }
+}
+
+#[test]
 fn resolved_named_profile_skips_non_chat_models_when_picking_newest_default() {
     // Regression: a profile's auto-selected default must never be a non-chat
     // model (TTS/speech/embeddings/image/etc.). Catalogs such as Groq expose

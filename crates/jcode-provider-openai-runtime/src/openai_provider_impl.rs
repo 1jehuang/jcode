@@ -144,11 +144,13 @@ impl Provider for OpenAIProvider {
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         if let Some(label) = self.oauth_account_label() {
             jcode_base::auth::codex::load_credentials_for_account(&label)?;
         }
+        self.finalize_catalog_default(messages, resume_session_id)
+            .await;
         let selected_model = self.model();
         if is_chatgpt_web_model(&selected_model) {
             let messages = jcode_base::message::video::for_provider(messages, self)?;
@@ -909,6 +911,18 @@ impl Provider for OpenAIProvider {
         self.select_model(model)
     }
 
+    fn catalog_default_pending(&self) -> bool {
+        self.catalog_default.pending()
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        if let Ok(current) = self.model.try_read()
+            && *current == model
+        {
+            self.catalog_default.set_pending(true);
+        }
+    }
+
     fn available_models(&self) -> Vec<&'static str> {
         if self.is_browser_only() {
             return vec![CHATGPT_WEB_MODEL];
@@ -1176,6 +1190,7 @@ impl Provider for OpenAIProvider {
             credential_mode: Arc::new(RwLock::new(mode)),
             oauth_account: StdRwLock::new(self.oauth_account_label()),
             model: Arc::new(RwLock::new(model)),
+            catalog_default: self.catalog_default.clone(),
             prompt_cache_key: self.prompt_cache_key.clone(),
             cache_session_id: StdRwLock::new(
                 self.cache_session_id

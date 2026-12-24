@@ -5,6 +5,8 @@ use super::*;
 fn inference_profile_discovery_reads_all_sdk_pages() {
     use std::io::{BufRead, Write};
     let _guard = lock_test_env();
+    let _region = EnvVarGuard::set(REGION_ENV, "eu-west-2");
+    let _model = EnvVarGuard::remove("JCODE_BEDROCK_MODEL");
     let home = tempfile::tempdir().unwrap();
     let _home = EnvVarGuard::set("JCODE_HOME", home.path().to_str().unwrap());
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -12,7 +14,7 @@ fn inference_profile_discovery_reads_all_sdk_pages() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        for index in 0..6 {
+        for index in 0..8 {
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
@@ -39,7 +41,8 @@ fn inference_profile_discovery_reads_all_sdk_pages() {
                     break;
                 }
             }
-            if index == 5 {
+            if matches!(index, 5 | 7) {
+                assert!(request.contains("/inference-profiles"));
                 let body = r#"{"message":"access denied"}"#;
                 write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 continue;
@@ -51,12 +54,17 @@ fn inference_profile_discovery_reads_all_sdk_pages() {
             } else {
                 assert!(request.contains("/inference-profiles"));
                 if page == 2 { assert!(request.contains("nextToken=second-page")); }
-                let mut body = json!({"inferenceProfileSummaries": [{
-                    "inferenceProfileName": format!("profile-{index}"),
-                    "inferenceProfileId": format!("profile-{index}"),
-                    "inferenceProfileArn": format!("arn:aws:bedrock:us-east-1:123456789012:inference-profile/profile-{index}"),
-                    "type": "SYSTEM_DEFINED", "status": "ACTIVE", "models": []
-                }]});
+                let profile = |id: &str, status: &str| json!({
+                    "inferenceProfileName": id,
+                    "inferenceProfileId": id,
+                    "inferenceProfileArn": format!("arn:aws:bedrock:us-east-1:123456789012:inference-profile/{id}"),
+                    "type": "SYSTEM_DEFINED", "status": status, "models": []
+                });
+                let mut body = json!({"inferenceProfileSummaries": [
+                    profile(&format!("profile-{index}"), "ACTIVE"),
+                    if page == 1 { profile("us.anthropic.claude-opus-6-v1", "INACTIVE") }
+                    else { profile("us.anthropic.claude-opus-5-6", "ACTIVE") }
+                ]});
                 if page == 1 { body["nextToken"] = json!("second-page"); }
                 body
             }.to_string();
@@ -81,11 +89,25 @@ fn inference_profile_discovery_reads_all_sdk_pages() {
         let (_, profiles) = provider.refresh_catalog_with_client(&client).await.unwrap();
         assert!(profiles.contains(&"profile-1".into()));
         assert!(profiles.contains(&"profile-2".into()));
-        assert!(provider.refresh_catalog_with_client(&client).await.is_err());
-        assert_eq!(
-            *provider.fetched_inference_profiles.read().unwrap(),
-            profiles
+        assert!(profiles.iter().all(|id| !id.contains("opus-6-v1")));
+        assert!(
+            !BedrockProvider::new().has_catalog(),
+            "SDK region differs from env"
         );
+        let _region = EnvVarGuard::set(REGION_ENV, "us-east-1");
+        let cached = BedrockProvider::new();
+        assert!(cached.has_catalog());
+        assert!(cached.replace_placeholder_default_model("us.anthropic.claude-opus-5-6"));
+        for page in [2, 1] {
+            assert!(provider.refresh_catalog_with_client(&client).await.is_err());
+            for snapshot in [&provider, &BedrockProvider::new()] {
+                assert_eq!(
+                    *snapshot.fetched_inference_profiles.read().unwrap(),
+                    profiles,
+                    "failed profile page {page} replaced the good catalog"
+                );
+            }
+        }
     });
     server.join().unwrap();
 }
@@ -161,6 +183,12 @@ fn opus_default_routes_stay_in_geography() {
                 BedrockProvider::opus_default_route(DEFAULT_MODEL, Some(region)).unwrap(),
                 format!("{prefix}.{DEFAULT_MODEL}")
             );
+            let newer = BedrockProvider::opus_default_route(OPUS_5_6, Some(region));
+            if prefix == "us" {
+                assert_eq!(newer.unwrap(), format!("us.{OPUS_5_6}"));
+            } else {
+                assert!(newer.is_err());
+            }
         }
     }
     assert_eq!(
@@ -180,6 +208,145 @@ fn opus_default_routes_stay_in_geography() {
     ] {
         let error = BedrockProvider::opus_default_route(DEFAULT_MODEL, region).unwrap_err();
         assert!(error.to_string().contains("explicit inference profile"));
+        assert!(!BedrockProvider::is_default_model_eligible(
+            OPUS_5_6, region
+        ));
+        assert!(!BedrockProvider::is_default_model_eligible(
+            &format!("us.{OPUS_5_6}"),
+            region
+        ));
+    }
+}
+
+#[test]
+fn scoped_catalog_promotion_requires_a_listed_profile_and_stops_at_first_use() {
+    let _guard = lock_test_env();
+    let _model = EnvVarGuard::remove("JCODE_BEDROCK_MODEL");
+    let _effort = EnvVarGuard::remove("JCODE_BEDROCK_EFFORT");
+    let _region = EnvVarGuard::set(REGION_ENV, "us-east-1");
+    let p = BedrockProvider::new().with_usage_recorder(|_, _| Box::pin(async { None }));
+    let regional = format!("us.{OPUS_5_6}");
+    assert_eq!(p.model(), OPUS_5_5);
+    assert!(!p.replace_placeholder_default_model(&regional));
+    *p.fetched_models.write().unwrap() = vec![OPUS_5_5.into(), OPUS_5_6.into()];
+    *p.fetched_inference_profiles.write().unwrap() =
+        vec![format!("us.{OPUS_5_5}"), format!("global.{OPUS_5_6}")];
+    assert!(!p.replace_placeholder_default_model(OPUS_5_6));
+    assert!(!p.replace_placeholder_default_model(&regional));
+    assert!(
+        !p.model_routes()
+            .iter()
+            .any(|r| r.available && r.model == OPUS_5_6)
+    );
+    p.fetched_inference_profiles
+        .write()
+        .unwrap()
+        .push(regional.clone());
+    assert!(p.replace_placeholder_default_model(&regional));
+    assert_eq!(p.model(), regional);
+    assert_eq!(p.reasoning_effort().as_deref(), Some("low"));
+    assert_eq!(p.context_window(), 1_000_000);
+    assert!(p.supports_image_input());
+    assert!(BedrockProvider::model_supports_tools(&regional));
+    let fork = p.fork_provider();
+    assert!(fork.usage_recorder.is_some());
+    assert!(fork.model_for_request(Some("eu-central-1")).is_err());
+    assert!(fork.replace_placeholder_default_model(OPUS_5_5));
+    assert_eq!(p.model_for_request(Some("us-east-1")).unwrap(), regional);
+    assert!(!p.replace_placeholder_default_model(OPUS_5_5));
+    assert!(
+        !p.fork_provider()
+            .replace_placeholder_default_model(OPUS_5_5)
+    );
+    assert_eq!(p.model(), regional);
+}
+
+#[test]
+fn global_and_foreign_profiles_require_explicit_opt_in() {
+    let _guard = lock_test_env();
+    let _model = EnvVarGuard::remove("JCODE_BEDROCK_MODEL");
+    let global = format!("global.{OPUS_5_6}");
+    let foreign = format!("us.{OPUS_5_6}");
+    let arn = format!("arn:aws:bedrock:us-east-1:123456789012:inference-profile/{foreign}");
+    for (region, prefix) in [
+        ("eu-central-1", "eu."),
+        ("eu-west-2", ""),
+        ("ap-southeast-2", "au."),
+        ("ap-northeast-1", "jp."),
+    ] {
+        let _region = EnvVarGuard::set(REGION_ENV, region);
+        let local = format!("{prefix}{OPUS_5_5}");
+        let mut profiles = vec![global.clone(), foreign.clone(), arn.clone()];
+        let mut required = HashSet::from([OPUS_5_6.to_owned()]);
+        if !prefix.is_empty() {
+            profiles.push(local.clone());
+            required.insert(OPUS_5_5.to_owned());
+        }
+        BedrockProvider::persist_catalog(
+            Some(region.into()),
+            &[OPUS_5_5.into(), OPUS_5_6.into()],
+            &profiles,
+            &required,
+            &HashMap::new(),
+            &HashSet::new(),
+        );
+        let p = BedrockProvider::new();
+        let routes = p.model_routes();
+        assert!(routes.iter().any(|r| r.model == local && r.available));
+        assert!(routes.iter().any(|r| r.model == global && r.available));
+        for route in routes.iter().filter(|r| {
+            r.available && BedrockProvider::is_default_model_eligible(&r.model, Some(region))
+        }) {
+            assert_eq!(BedrockProvider::normalize_model_id(&route.model), OPUS_5_5);
+        }
+        assert_eq!(p.model_for_request(Some(region)).unwrap(), local);
+        p.set_model(OPUS_5_6).unwrap();
+        assert_eq!(p.model(), OPUS_5_6);
+        assert!(p.model_for_request(Some(region)).is_err());
+        for id in [&global, &foreign, &arn] {
+            assert!(!BedrockProvider::is_default_model_eligible(
+                id,
+                Some(region)
+            ));
+            p.set_model(id).unwrap();
+            assert_eq!(&p.model_for_request(Some(region)).unwrap(), id);
+        }
+    }
+}
+
+#[test]
+fn explicit_placeholder_pins_survive_refresh_but_automatic_choices_can_advance() {
+    let _guard = lock_test_env();
+    let _region = EnvVarGuard::set(REGION_ENV, "us-west-1");
+    let _model = EnvVarGuard::remove("JCODE_BEDROCK_MODEL");
+    let future = "anthropic.claude-opus-6-v1:0";
+    let newer = format!("us.{OPUS_5_6}");
+    BedrockProvider::persist_catalog(
+        BedrockProvider::configured_region(),
+        &[future.into()],
+        &[newer.clone(), format!("global.{future}")],
+        &HashSet::new(),
+        &HashMap::new(),
+        &HashSet::new(),
+    );
+    let p = BedrockProvider::new();
+    assert!(p.replace_placeholder_default_model(&newer));
+    assert!(p.replace_placeholder_default_model(future));
+    assert_eq!(p.model_for_request(Some("us-west-1")).unwrap(), future);
+    let env_pin = {
+        let _pin = EnvVarGuard::set("JCODE_BEDROCK_MODEL", OPUS_5_5);
+        BedrockProvider::new()
+    };
+    let session_pin = BedrockProvider::new();
+    session_pin.set_model(OPUS_5_5).unwrap();
+    for pinned in [env_pin, session_pin] {
+        assert!(!pinned.replace_placeholder_default_model(&newer));
+        assert!(
+            !pinned
+                .fork_provider()
+                .replace_placeholder_default_model(&newer)
+        );
+        assert_eq!(pinned.model(), OPUS_5_5);
     }
 }
 
@@ -236,13 +403,22 @@ fn opus_request_omits_sampling_overrides_but_preserves_limits() {
     let _top_p = EnvVarGuard::set("JCODE_BEDROCK_TOP_P", "0.8");
     let _tokens = EnvVarGuard::set("JCODE_BEDROCK_MAX_TOKENS", "8192");
     let _stops = EnvVarGuard::set("JCODE_BEDROCK_STOP_SEQUENCES", "END, STOP");
-    for prefix in ["", "us.", "eu.", "au.", "jp.", "global."] {
-        let config =
-            BedrockProvider::inference_config(&format!("{prefix}{DEFAULT_MODEL}")).unwrap();
-        assert_eq!(config.temperature(), None);
-        assert_eq!(config.top_p(), None);
-        assert_eq!(config.max_tokens(), Some(8192));
-        assert_eq!(config.stop_sequences(), &["END", "STOP"]);
+    for id in [OPUS_5_5, OPUS_5_6] {
+        for prefix in [
+            "",
+            "us.",
+            "eu.",
+            "au.",
+            "jp.",
+            "global.",
+            "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.",
+        ] {
+            let config = BedrockProvider::inference_config(&format!("{prefix}{id}")).unwrap();
+            assert_eq!(config.temperature(), None);
+            assert_eq!(config.top_p(), None);
+            assert_eq!(config.max_tokens(), Some(8192));
+            assert_eq!(config.stop_sequences(), &["END", "STOP"]);
+        }
     }
     let old =
         BedrockProvider::inference_config("anthropic.claude-3-5-sonnet-20241022-v2:0").unwrap();
@@ -572,6 +748,7 @@ fn switches_arbitrary_model_ids() {
 #[test]
 fn maps_profile_required_foundation_model_to_inference_profile() {
     let _guard = lock_test_env();
+    let _region = EnvVarGuard::set(REGION_ENV, "us-east-1");
     let p = BedrockProvider::new();
     p.profile_required_models
         .write()
@@ -590,6 +767,7 @@ fn maps_profile_required_foundation_model_to_inference_profile() {
 #[test]
 fn maps_foundation_model_from_stale_cached_profile_list() {
     let _guard = lock_test_env();
+    let _region = EnvVarGuard::set(REGION_ENV, "us-east-1");
     let p = BedrockProvider::new();
     *p.fetched_inference_profiles.write().unwrap() = vec![
         "global.amazon.nova-2-lite-v1:0".to_string(),
@@ -633,6 +811,7 @@ fn hides_profile_required_foundation_model_when_profile_route_exists() {
 #[test]
 fn hides_foundation_model_when_profile_route_exists() {
     let _guard = lock_test_env();
+    let _region = EnvVarGuard::set(REGION_ENV, "us-east-1");
     let p = BedrockProvider::new();
     *p.fetched_models.write().unwrap() = vec!["amazon.nova-2-lite-v1:0".to_string()];
     *p.fetched_inference_profiles.write().unwrap() = vec!["us.amazon.nova-2-lite-v1:0".to_string()];
@@ -704,6 +883,7 @@ fn ignores_persisted_bedrock_catalog_from_different_region() {
     {
         let _region = EnvVarGuard::set(REGION_ENV, "us-east-1");
         BedrockProvider::persist_catalog(
+            BedrockProvider::configured_region(),
             &["openai.gpt-oss-120b-1:0".to_string()],
             &[],
             &HashSet::new(),
