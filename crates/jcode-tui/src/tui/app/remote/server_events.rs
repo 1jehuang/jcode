@@ -1137,6 +1137,7 @@ fn handle_server_event_inner(
                 .flatten();
             let reset_duration = if hosted_stop.is_some()
                 || policy_stop
+                || rejected.is_some()
                 || request_rejection.is_some()
                 || missing_login
                 || is_failover_prompt
@@ -1277,10 +1278,8 @@ fn handle_server_event_inner(
                 return false;
             }
             if rejected.is_some() {
-                app.restore_terminal_remote_retry_input();
-                app.clear_pending_remote_retry();
+                app.stop_turn_resend();
                 crate::tui::app::commands::disable_auto_poke(app);
-                app.overnight_auto_poke = None;
                 app.set_status_notice(
                     "Not retrying. Send again after resolving the account or model issue.",
                 );
