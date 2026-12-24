@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-type Callback = Arc<dyn Fn() + Send + Sync>;
+type Delivery = tokio::task::JoinHandle<bool>;
+type Callback = Arc<dyn Fn() -> Option<Delivery> + Send + Sync>;
 type Entries = HashMap<String, Vec<(u64, Callback)>>;
 static CALLBACKS: LazyLock<Mutex<Entries>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -16,7 +17,17 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 pub struct RemoteCancelGuard(u64);
 
 /// Register only while the corresponding remote request is in flight.
-pub fn register(session_id: &str, callback: Callback) -> RemoteCancelGuard {
+pub fn register(session_id: &str, callback: Arc<dyn Fn() + Send + Sync>) -> RemoteCancelGuard {
+    register_with_delivery(
+        session_id,
+        Arc::new(move || {
+            callback();
+            None
+        }),
+    )
+}
+
+pub(crate) fn register_with_delivery(session_id: &str, callback: Callback) -> RemoteCancelGuard {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     CALLBACKS
         .lock()
@@ -30,6 +41,22 @@ pub fn register(session_id: &str, callback: Callback) -> RemoteCancelGuard {
 /// Signal remote turns only in response to an explicit user Stop.
 /// Callbacks run outside the lock and should enqueue bounded network work.
 pub fn fire(session_id: &str) {
+    // A daemon stays alive after the turn exits. Detach the bounded sends.
+    drop(dispatch(session_id));
+}
+
+/// A one-shot client must not tear down its runtime while Stop is in flight.
+/// Acceptance acknowledges the request only, not the outcome of any tools.
+pub async fn fire_and_wait(session_id: &str) -> bool {
+    let deliveries = dispatch(session_id);
+    let mut accepted = !deliveries.is_empty();
+    for delivery in deliveries {
+        accepted &= delivery.await.unwrap_or(false);
+    }
+    accepted
+}
+
+fn dispatch(session_id: &str) -> Vec<Delivery> {
     let callbacks: Vec<Callback> = CALLBACKS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -38,9 +65,10 @@ pub fn fire(session_id: &str) {
         .flatten()
         .map(|(_, callback)| Arc::clone(callback))
         .collect();
-    for callback in callbacks {
-        callback();
-    }
+    callbacks
+        .into_iter()
+        .filter_map(|callback| callback())
+        .collect()
 }
 
 pub fn rename(old_id: &str, new_id: &str) {

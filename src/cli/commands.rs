@@ -15,6 +15,7 @@ mod menubar;
 mod provider_setup;
 mod report_info;
 mod restart;
+mod run_interrupt;
 mod run_prompt;
 
 pub(crate) use super::auth_test::run_post_login_validation;
@@ -2373,7 +2374,27 @@ pub async fn run_single_message_command(
         return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
-    run_single_message_with_agent(&mut agent, provider, prompt.into(), emit_json, emit_ndjson).await
+    // This agent runs in-process. There is no daemon left to deliver Stop
+    // after Ctrl+C tears down the one-shot client's Tokio runtime.
+    let hosted = (provider.name() == "serverless").then(|| {
+        (
+            agent.session_id().to_owned(),
+            agent.graceful_shutdown_signal(),
+        )
+    });
+    let run =
+        run_single_message_with_agent(&mut agent, provider, prompt.into(), emit_json, emit_ndjson);
+    let Some((session, shutdown)) = hosted else {
+        return run.await;
+    };
+    match run_interrupt::until_stop(&session, shutdown, run, tokio::signal::ctrl_c).await {
+        run_interrupt::Exit::Finished(result) => result,
+        run_interrupt::Exit::Interrupted { accepted } => {
+            // Dropping the run future bypassed its normal close path.
+            agent.mark_closed();
+            run_interrupt::exit(&session, emit_ndjson, accepted)
+        }
+    }
 }
 
 /// Provider id for `jcode run --json`/`--ndjson` output.

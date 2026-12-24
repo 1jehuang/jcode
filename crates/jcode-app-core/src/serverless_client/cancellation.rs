@@ -37,42 +37,44 @@ pub(super) fn register(
     let fired = AtomicBool::new(false);
     let stop = CancellationToken::new();
     let signal = stop.clone();
-    let guard = crate::turn_cancel_registry::remote::register(
+    let guard = crate::turn_cancel_registry::remote::register_with_delivery(
         session_id,
         Arc::new(move || {
             if fired.swap(true, Ordering::AcqRel) {
-                return;
+                return None;
             }
             signal.cancel();
             let client = client.clone();
             let grant = grant.clone();
             let renewal = renewal.clone();
             let url = url.clone();
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    // The local streaming task may be aborted immediately after
-                    // Stop. Bound the read-only grant exchange and the single
-                    // cancel POST together, independent of that task's lifetime.
-                    let send = async {
-                        let grant = match renewal {
-                            Some((grants, provider)) => grants.stop_grant(&provider, grant).await?,
-                            None => grant,
-                        };
-                        let response = client.post(url).header(GRANT_HEADER, grant).send().await?;
-                        Ok::<_, anyhow::Error>(response.status())
+            let runtime = tokio::runtime::Handle::try_current().ok()?;
+            Some(runtime.spawn(async move {
+                // The local streaming task may be aborted immediately after
+                // Stop. Bound the read-only grant exchange and the single
+                // cancel POST together, independent of that task's lifetime.
+                let send = async {
+                    let grant = match renewal {
+                        Some((grants, provider)) => grants.stop_grant(&provider, grant).await?,
+                        None => grant,
                     };
-                    match tokio::time::timeout(Duration::from_secs(5), send).await {
-                        Ok(Ok(status)) if status.is_success() => {}
-                        Ok(Ok(status)) => crate::logging::warn(&format!(
-                            "Remote turn cancellation rejected: {status}"
-                        )),
-                        // Errors may include a private turn URL or an exchange body.
-                        Ok(Err(_)) | Err(_) => crate::logging::warn(
-                            "Remote cancellation unconfirmed. Check whether the turn is still running.",
-                        ),
+                    let response = client.post(url).header(GRANT_HEADER, grant).send().await?;
+                    Ok::<_, anyhow::Error>(response.status())
+                };
+                match tokio::time::timeout(Duration::from_secs(5), send).await {
+                    Ok(Ok(status)) if status.is_success() => {
+                        return status == reqwest::StatusCode::ACCEPTED;
                     }
-                });
-            }
+                    Ok(Ok(status)) => crate::logging::warn(&format!(
+                        "Remote turn cancellation rejected: {status}"
+                    )),
+                    // Errors may include a private turn URL or an exchange body.
+                    Ok(Err(_)) | Err(_) => crate::logging::warn(
+                        "Remote cancellation unconfirmed. Check whether the turn is still running.",
+                    ),
+                }
+                false
+            }))
         }),
     );
     Registration {
@@ -94,6 +96,63 @@ mod tests {
     impl Drop for Dropped {
         fn drop(&mut self) {
             self.0.notify_one();
+        }
+    }
+
+    #[tokio::test]
+    async fn one_shot_stop_waits_for_the_exact_post_and_only_reports_acceptance_once() {
+        use crate::turn_cancel_registry::remote::fire_and_wait;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for (status, accepted) in [
+            ("202 Accepted", true),
+            ("503 Unavailable", false),
+            ("200 OK", false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let session = "stop_delivery";
+            let cancel = register(
+                &build_client(&url, None).unwrap(),
+                &url,
+                session,
+                "test-grant",
+                "turn-1",
+                None,
+            );
+            let send = fire_and_wait(session);
+            tokio::pin!(send);
+            let handshake = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 8192);
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(
+                    "POST /v1/sessions/stop_delivery/turns/turn-1/cancel HTTP/1.1\r\n"
+                ));
+                assert!(
+                    request
+                        .lines()
+                        .any(|s| s.eq_ignore_ascii_case(&format!("{GRANT_HEADER}: test-grant")))
+                );
+                socket
+            };
+            let mut socket = tokio::select! {
+                _ = &mut send => panic!("reported delivery before acknowledgement"),
+                socket = handshake => socket,
+            };
+            assert!(cancel.cancelled());
+            assert!(!fire_and_wait(session).await, "duplicate Stop");
+            drop(cancel);
+            socket
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(send.await, accepted);
+            assert!(!fire_and_wait(session).await);
         }
     }
 
