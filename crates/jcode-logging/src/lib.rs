@@ -1,6 +1,8 @@
 //! Logging infrastructure for jcode
 //!
-//! Logs to ~/.jcode/logs/ with automatic rotation
+//! Logs to `~/.jcode/logs/jcode-YYYY-MM-DD.log`. Follow that name with `tail -F`.
+//! At 16 MiB the next write rotates the file to `jcode-YYYY-MM-DD.1.log`,
+//! replacing the previous segment. Both expire after seven days.
 //!
 //! Supports thread-local context for server, session, provider, and model info.
 #![deny(unsafe_code)]
@@ -8,11 +10,12 @@
 pub mod watchdog;
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
+use jcode_core::util::truncate_str;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,6 +24,11 @@ static LOGGER: Mutex<Option<Logger>> = Mutex::new(None);
 static CLEANUP_STARTED: AtomicBool = AtomicBool::new(false);
 static TASK_LOG_CONTEXTS: OnceLock<Mutex<HashMap<String, TaskLogContext>>> = OnceLock::new();
 static RATE_LIMITS: OnceLock<Mutex<HashMap<String, RateLimitState>>> = OnceLock::new();
+
+const LOG_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+const ROTATION_LOCK: &str = ".jcode-log-rotation.lock";
+const MAX_RECORD_BYTES: usize = 64 * 1024;
+const TRUNCATED: &str = "… [truncated]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogLevel {
@@ -108,11 +116,8 @@ pub fn set_provider_info(provider: &str, model: &str) {
 
 /// Get the current context as a prefix string
 fn context_prefix() -> String {
-    if let Some(task_ctx) = task_context_snapshot() {
-        return context_prefix_for(&task_ctx);
-    }
-
-    LOG_CONTEXT.with(|c| context_prefix_for(&c.borrow()))
+    with_task_context(context_prefix_for)
+        .unwrap_or_else(|| LOG_CONTEXT.with(|c| context_prefix_for(&c.borrow())))
 }
 
 fn current_task_id() -> Option<String> {
@@ -159,41 +164,38 @@ fn evict_stale_task_contexts(contexts: &mut HashMap<String, TaskLogContext>) {
     contexts.retain(|_, entry| entry.last_used > cutoff);
 }
 
-fn task_context_snapshot() -> Option<LogContext> {
+fn with_task_context<T>(read: impl FnOnce(&LogContext) -> T) -> Option<T> {
     let task_id = current_task_id()?;
     let store = TASK_LOG_CONTEXTS.get()?;
     let mut contexts = store.lock().ok()?;
     let entry = contexts.get_mut(&task_id)?;
     entry.last_used = Instant::now();
-    Some(entry.context.clone())
+    Some(read(&entry.context))
 }
 
 /// Snapshot the current logging context for diagnostics that need stable,
 /// session-scoped in-memory keys in addition to the rendered log prefix.
 pub fn current_context_snapshot() -> LogContext {
-    task_context_snapshot().unwrap_or_else(|| LOG_CONTEXT.with(|c| c.borrow().clone()))
+    with_task_context(Clone::clone).unwrap_or_else(|| LOG_CONTEXT.with(|c| c.borrow().clone()))
 }
 
 fn context_prefix_for(ctx: &LogContext) -> String {
+    // Bound the rendered prefix, not the context used as a session key.
+    const FIELD_BYTES: usize = 1024;
     let mut parts = Vec::new();
 
     if let Some(ref server) = ctx.server {
-        parts.push(format!("srv:{}", server));
+        parts.push(format!("srv:{}", truncate_str(server, FIELD_BYTES)));
     }
     if let Some(ref session) = ctx.session {
-        // Truncate session name if too long
-        let short = if session.len() > 20 {
-            &session[..20]
-        } else {
-            session
-        };
-        parts.push(format!("ses:{}", short));
+        parts.push(format!("ses:{}", truncate_str(session, 20)));
     }
     if let Some(ref provider) = ctx.provider {
-        parts.push(format!("prv:{}", provider));
+        parts.push(format!("prv:{}", truncate_str(provider, FIELD_BYTES)));
     }
     if let Some(ref model) = ctx.model {
         // Just use first part of model name
+        let model = truncate_str(model, FIELD_BYTES);
         let short = model.split('-').next().unwrap_or(model);
         parts.push(format!("mod:{}", short));
     }
@@ -215,6 +217,40 @@ fn log_dir() -> Option<PathBuf> {
     jcode_storage::logs_dir().ok()
 }
 
+fn daily_path(dir: &Path, day: NaiveDate) -> PathBuf {
+    dir.join(format!("jcode-{day}.log"))
+}
+
+// Never follow a symlink or block on a FIFO in place of a log or lock file.
+fn check_log_path(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => Err(io::Error::other("expected a regular log file")),
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+fn rotation_lock(dir: &Path) -> io::Result<File> {
+    let path = dir.join(ROTATION_LOCK);
+    check_log_path(&path)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    // LOGGER is held. Don't let a stopped process block the whole application.
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_millis(25) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
 impl Logger {
     fn new() -> Option<Self> {
         let log_dir = std::path::absolute(log_dir()?).ok()?;
@@ -222,12 +258,44 @@ impl Logger {
         Self::open(log_dir, Local::now().date_naive()).ok()
     }
 
-    fn open(dir: PathBuf, day: NaiveDate) -> std::io::Result<Self> {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(format!("jcode-{day}.log")))?;
+    fn open(dir: PathBuf, day: NaiveDate) -> io::Result<Self> {
+        let path = daily_path(&dir, day);
+        check_log_path(&path)?;
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Self { file, dir, day })
+    }
+
+    fn rotate_if_full(&mut self) -> io::Result<()> {
+        // Check the actual append handle, not a process-local byte counter.
+        // Allow the last record (and concurrent appends) to cross the limit:
+        // every stale writer then sees a full handle on its next write.
+        if self.file.metadata()?.len() < LOG_SEGMENT_BYTES {
+            return Ok(());
+        }
+
+        // Lock a stable name only on rollover. A lock on the log itself would
+        // protect different inodes in processes spanning several rotations.
+        let _lock = rotation_lock(&self.dir)?;
+        *self = Self::open(self.dir.clone(), self.day)?;
+        if self.file.metadata()?.len() < LOG_SEGMENT_BYTES {
+            return Ok(()); // Another process already rotated it.
+        }
+
+        let active = daily_path(&self.dir, self.day);
+        let backup = active.with_extension("1.log");
+        check_log_path(&backup)?;
+        // Rename even an oversized legacy log without reading or copying it.
+        fs::rename(&active, &backup)?;
+        match Self::open(self.dir.clone(), self.day) {
+            Ok(next) => *self = next,
+            Err(err) => {
+                // Restore the old name without overwriting a newly created log.
+                fs::hard_link(&backup, &active)?;
+                fs::remove_file(&backup)?;
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 
     fn write(&mut self, level: &str, message: &str) {
@@ -244,8 +312,20 @@ impl Logger {
             *self = next;
         }
         let timestamp = now.format("%Y-%m-%d %H:%M:%S%.3f");
-        let ctx = context_prefix();
-        let line = format!("[{}] [{}] {}{}\n", timestamp, level, ctx, message);
+        let mut line = format!("[{timestamp}] [{level}] {}", context_prefix());
+        // Slice the borrowed message before copying any payload into the line.
+        let available = MAX_RECORD_BYTES - line.len() - 1;
+        if message.len() > available {
+            line.push_str(truncate_str(message, available - TRUNCATED.len()));
+            line.push_str(TRUNCATED);
+        } else {
+            line.push_str(message);
+        }
+        line.push('\n');
+        if let Err(err) = self.rotate_if_full() {
+            eprintln!("jcode logger rotation failed: {err}");
+            return;
+        }
         if let Err(err) = self.file.write_all(line.as_bytes()) {
             eprintln!("jcode logger write failed: {err}");
             return;
@@ -566,7 +646,7 @@ pub fn auth_event(event: &str, provider: &str, fields: &[(&str, &str)]) {
 pub fn tool_call(name: &str, input: &str, output: &str) {
     let msg = format!(
         "TOOL[{}] input={} output={}",
-        name,
+        truncate_str(name, MAX_RECORD_BYTES),
         truncate(input, 200),
         truncate(output, 500)
     );
@@ -583,7 +663,11 @@ pub fn tool_call(name: &str, input: &str, output: &str) {
     reason = "Logger lock + optional logger branching is intentionally straightforward"
 )]
 pub fn crash(error: &str, context: &str) {
-    let msg = format!("CRASH: {} | Context: {}", error, context);
+    let msg = format!(
+        "CRASH: {} | Context: {}",
+        truncate_str(error, MAX_RECORD_BYTES),
+        truncate_str(context, MAX_RECORD_BYTES)
+    );
     if let Ok(mut guard) = LOGGER.lock() {
         if let Some(logger) = guard.as_mut() {
             logger.write("CRASH", &msg);
@@ -593,20 +677,17 @@ pub fn crash(error: &str, context: &str) {
 
 /// Get the session ID from the current logging context (thread-local or task-local).
 pub fn current_session() -> Option<String> {
-    if let Some(ctx) = task_context_snapshot() {
-        return ctx.session;
-    }
-    LOG_CONTEXT.with(|c| c.borrow().session.clone())
+    with_task_context(|ctx| ctx.session.clone())
+        .unwrap_or_else(|| LOG_CONTEXT.with(|c| c.borrow().session.clone()))
 }
 
 /// Get path to today's log file
 pub fn log_path() -> Option<PathBuf> {
-    let log_dir = log_dir()?;
-    let date = Local::now().format("%Y-%m-%d");
-    Some(log_dir.join(format!("jcode-{}.log", date)))
+    Some(daily_path(&log_dir()?, Local::now().date_naive()))
 }
 
-/// Remove daily `jcode-*.log` / `jcode-desktop-*.log` files older than 7 days.
+/// Remove daily `jcode-*.log` / `jcode-desktop-*.log` files, including size
+/// backups and compacted logs, older than 7 days.
 ///
 /// Scoped deliberately to the date-stamped log files this logger produces. The
 /// log directory also holds non-log data (e.g. `memory/`, `memory-events-*.jsonl`)
@@ -650,7 +731,7 @@ fn cleanup_old_logs_in(log_dir: &std::path::Path, now: chrono::DateTime<Local>) 
 
 fn truncate(s: &str, max_len: usize) -> String {
     if s.len() > max_len {
-        format!("{}...", jcode_core::util::truncate_str(s, max_len))
+        format!("{}...", truncate_str(s, max_len))
     } else {
         s.to_string()
     }
@@ -824,15 +905,200 @@ mod tests {
         dir
     }
 
+    fn before_midnight() -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 31)
+            .unwrap()
+            .and_hms_opt(23, 59, 59)
+            .unwrap()
+    }
+
+    #[test]
+    fn size_rollover_keeps_one_backup_and_redirects_stale_handles() {
+        let dir = test_log_dir("size");
+        let now = before_midnight();
+        let active = dir.join("jcode-2026-12-31.log");
+        let backup = dir.join("jcode-2026-12-31.1.log");
+        let last_line = "[2026-12-31 23:59:59.000] [INFO] boundary\n";
+        File::create(&active)
+            .unwrap()
+            .set_len(LOG_SEGMENT_BYTES - last_line.len() as u64)
+            .unwrap();
+        let mut first = Logger::open(dir.clone(), now.date()).unwrap();
+        let mut second = Logger::open(dir.clone(), now.date()).unwrap();
+        let mut dormant = Logger::open(dir.clone(), now.date()).unwrap();
+        first.write_at(now, "INFO", "boundary");
+        assert_eq!(active.metadata().unwrap().len(), LOG_SEGMENT_BYTES);
+        assert!(!backup.exists());
+        assert!(!dir.join(ROTATION_LOCK).exists());
+
+        first.write_at(now, "INFO", "next");
+        second.write_at(now, "INFO", "caught up");
+        assert_eq!(backup.metadata().unwrap().len(), LOG_SEGMENT_BYTES);
+        assert_eq!(
+            fs::read_to_string(&active).unwrap(),
+            "[2026-12-31 23:59:59.000] [INFO] next\n[2026-12-31 23:59:59.000] [INFO] caught up\n"
+        );
+
+        // An existing oversized file is renamed intact, not copied or truncated.
+        let oversized = LOG_SEGMENT_BYTES * 2;
+        OpenOptions::new()
+            .write(true)
+            .open(&active)
+            .unwrap()
+            .set_len(oversized)
+            .unwrap();
+        second.write_at(now, "INFO", "again");
+        dormant.write_at(now, "INFO", "two generations behind");
+        assert_eq!(backup.metadata().unwrap().len(), oversized);
+        assert!(!dir.join("jcode-2026-12-31.2.log").exists());
+        assert_eq!(
+            fs::read_to_string(&active).unwrap(),
+            "[2026-12-31 23:59:59.000] [INFO] again\n[2026-12-31 23:59:59.000] [INFO] two generations behind\n"
+        );
+        drop((first, second, dormant));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn racing_writers_rotate_the_same_full_file_once() {
+        let dir = test_log_dir("racing");
+        let now = before_midnight();
+        let active = daily_path(&dir, now.date());
+        File::create(&active)
+            .unwrap()
+            .set_len(LOG_SEGMENT_BYTES)
+            .unwrap();
+        let writers = (0..4)
+            .map(|_| Logger::open(dir.clone(), now.date()).unwrap())
+            .collect::<Vec<_>>();
+        let start = std::sync::Barrier::new(writers.len());
+        std::thread::scope(|scope| {
+            for (id, mut writer) in writers.into_iter().enumerate() {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    writer.write_at(now, "INFO", &format!("writer-{id}"));
+                });
+            }
+        });
+        let contents = fs::read_to_string(&active).unwrap();
+        for id in 0..4 {
+            assert_eq!(contents.matches(&format!("writer-{id}\n")).count(), 1);
+        }
+        assert_eq!(
+            active.with_extension("1.log").metadata().unwrap().len(),
+            LOG_SEGMENT_BYTES
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn busy_rotation_lock_times_out_and_next_write_recovers() {
+        let dir = test_log_dir("busy");
+        let now = before_midnight();
+        let active = daily_path(&dir, now.date());
+        File::create(&active)
+            .unwrap()
+            .set_len(LOG_SEGMENT_BYTES)
+            .unwrap();
+        let mut logger = Logger::open(dir.clone(), now.date()).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&active, dir.join(ROTATION_LOCK)).unwrap();
+            assert!(rotation_lock(&dir).is_err());
+            fs::remove_file(dir.join(ROTATION_LOCK)).unwrap();
+        }
+
+        let lock = rotation_lock(&dir).unwrap();
+        // Release even if an accidental blocking lock would hang this test.
+        let (release, done) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let result = done.recv_timeout(Duration::from_secs(1));
+            drop(lock);
+            result
+        });
+        logger.write_at(now, "INFO", "busy");
+        let _ = release.send(());
+        holder.join().unwrap().expect("logger blocked on rotation");
+        assert_eq!(active.metadata().unwrap().len(), LOG_SEGMENT_BYTES);
+        logger.write_at(now, "INFO", "recovered");
+        assert_eq!(
+            fs::read_to_string(active).unwrap(),
+            "[2026-12-31 23:59:59.000] [INFO] recovered\n"
+        );
+        drop(logger);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_size_rollover_preserves_the_file_and_retries_during_daily_fallback() {
+        let dir = test_log_dir("retry");
+        let now = before_midnight();
+        let midnight = now + chrono::Duration::seconds(1);
+        let old = daily_path(&dir, now.date());
+        let backup = old.with_extension("1.log");
+        let new = daily_path(&dir, midnight.date());
+        File::create(&old)
+            .unwrap()
+            .set_len(LOG_SEGMENT_BYTES)
+            .unwrap();
+        let mut logger = Logger::open(dir.clone(), now.date()).unwrap();
+        fs::create_dir(&new).unwrap();
+        fs::create_dir(&backup).unwrap();
+        logger.write_at(midnight, "WARN", "blocked");
+        assert_eq!(old.metadata().unwrap().len(), LOG_SEGMENT_BYTES);
+        fs::remove_dir(&backup).unwrap();
+        logger.write_at(midnight, "WARN", "recovered");
+        assert_eq!(backup.metadata().unwrap().len(), LOG_SEGMENT_BYTES);
+        assert_eq!(
+            fs::read_to_string(old).unwrap(),
+            "[2027-01-01 00:00:00.000] [WARN] recovered\n"
+        );
+        fs::remove_dir(&new).unwrap();
+        logger.write_at(midnight, "INFO", "today");
+        assert_eq!(
+            fs::read_to_string(new).unwrap(),
+            "[2027-01-01 00:00:00.000] [INFO] today\n"
+        );
+        drop(logger);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bounds_complete_records_at_utf8_boundaries() {
+        let dir = test_log_dir("utf8");
+        let now = before_midnight();
+        let mut logger = Logger::open(dir.clone(), now.date()).unwrap();
+        let prefix = "[2026-12-31 23:59:59.000] [INFO] ";
+        let fit = MAX_RECORD_BYTES - prefix.len() - 1;
+        let exact = "a".repeat(fit);
+        logger.write_at(now, "INFO", &exact);
+        let kept = "b".repeat(fit - TRUNCATED.len() - 1);
+        let huge = format!("{kept}🦀{}", "c".repeat(4 * MAX_RECORD_BYTES));
+        logger.write_at(now, "INFO", &huge);
+        logger.write_at(now, "INFO", "after");
+        assert_eq!(
+            fs::read_to_string(daily_path(&dir, now.date())).unwrap(),
+            format!("{prefix}{exact}\n{prefix}{kept}{TRUNCATED}\n{prefix}after\n")
+        );
+        let context = LogContext {
+            session: Some(format!("{}🦀", "s".repeat(19))),
+            provider: Some(huge),
+            ..LogContext::default()
+        };
+        let prefix = context_prefix_for(&context);
+        assert!(prefix.starts_with(&format!("[ses:{}|prv:", "s".repeat(19))));
+        assert!(prefix.len() < MAX_RECORD_BYTES);
+        drop(logger);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn daily_rollover_appends_and_retries_without_losing_a_line() {
         let dir = test_log_dir("rollover");
         let old = dir.join("jcode-2026-12-31.log");
         let new = dir.join("jcode-2027-01-01.log");
-        let before = NaiveDate::from_ymd_opt(2026, 12, 31)
-            .unwrap()
-            .and_hms_opt(23, 59, 59)
-            .unwrap();
+        let before = before_midnight();
         let midnight = before + chrono::Duration::seconds(1);
         let mut logger = Logger::open(dir.clone(), before.date()).unwrap();
         logger.write_at(before, "INFO", "before");
@@ -888,9 +1154,12 @@ mod tests {
 
         // Old log files that SHOULD be deleted.
         let old_log = write("jcode-2000-01-01.log", true);
+        let old_backup = write("jcode-2000-01-01.1.log", true);
+        let old_compacted = write("jcode-2000-01-01.zst.log", true);
         let old_desktop = write("jcode-desktop-2000-01-01.log", true);
         // Recent log file that SHOULD survive.
         let new_log = write("jcode-2099-01-01.log", false);
+        let new_backup = write("jcode-2099-01-01.1.log", false);
         // Non-log data that SHOULD survive even though it is old.
         let old_memory = write("memory-events-2000-01-01.jsonl", true);
         let old_other = write("notes-2000-01-01.txt", true);
@@ -901,8 +1170,14 @@ mod tests {
         cleanup_old_logs_in(&dir, Local::now());
 
         assert!(!old_log.exists(), "old jcode log should be deleted");
+        assert!(!old_backup.exists(), "old backup should be deleted");
+        assert!(
+            !old_compacted.exists(),
+            "old compacted log should be deleted"
+        );
         assert!(!old_desktop.exists(), "old desktop log should be deleted");
         assert!(new_log.exists(), "recent jcode log must survive");
+        assert!(new_backup.exists(), "recent backup must survive");
         assert!(old_memory.exists(), "memory-events jsonl must survive");
         assert!(old_other.exists(), "unrelated files must survive");
         assert!(subdir.is_dir(), "subdirectories must survive");
