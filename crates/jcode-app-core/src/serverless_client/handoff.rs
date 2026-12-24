@@ -355,7 +355,13 @@ enum Rejection {
 
 // Inspect the actual terminal frame, not an error chain that may quote one.
 // In particular, a generic 409 can be a tool with an unknown outcome.
-fn rejection(status: StatusCode, body: &str, observed: bool) -> Option<Rejection> {
+fn rejection(
+    status: StatusCode,
+    body: &str,
+    observed: bool,
+    native_vault: bool,
+) -> Option<Rejection> {
+    use jcode_provider_core::recovery::{HOSTED_ACCOUNT_COOLDOWN, HOSTED_POOL_UNAVAILABLE};
     if !status.is_client_error()
         || observed
         || body.trim().is_empty()
@@ -366,6 +372,17 @@ fn rejection(status: StatusCode, body: &str, observed: bool) -> Option<Rejection
     match status.as_u16() {
         400 | 401 | 402 | 403 | 404 | 413 | 422 | 429 => Some(Rejection::BeforeWork),
         409 if routing_consent::from_response(body).is_some() => Some(Rejection::BeforeWork),
+        // Current gateways translate the two pre-inference vault refusals
+        // below into /account guidance. Only an exact native terminal can
+        // retire the pending witness. Never match an upstream login error.
+        409 if native_vault
+            && matches!(
+                body.strip_prefix("turn execution or persistence failed: "),
+                Some(HOSTED_ACCOUNT_COOLDOWN | HOSTED_POOL_UNAVAILABLE)
+            ) =>
+        {
+            Some(Rejection::BeforeWork)
+        }
         409 => match body.trim() {
             STALE_REVISION
             | "session already has an active turn"
@@ -389,10 +406,10 @@ fn rejection(status: StatusCode, body: &str, observed: bool) -> Option<Rejection
 fn only_explicit_pre_work_refusals_can_retire_the_pending_identity() {
     for body in [STALE_REVISION, "session already has an active turn"] {
         assert_eq!(
-            rejection(StatusCode::CONFLICT, body, false),
+            rejection(StatusCode::CONFLICT, body, false, false),
             Some(Rejection::SyncRequired)
         );
-        assert_eq!(rejection(StatusCode::CONFLICT, body, true), None);
+        assert_eq!(rejection(StatusCode::CONFLICT, body, true, false), None);
     }
     let consent = jcode_provider_core::ProviderFailoverPrompt {
         from_provider: "anthropic".into(),
@@ -406,10 +423,10 @@ fn only_explicit_pre_work_refusals_can_retire_the_pending_identity() {
     }
     .to_error_message();
     assert_eq!(
-        rejection(StatusCode::CONFLICT, &consent, false),
+        rejection(StatusCode::CONFLICT, &consent, false, false),
         Some(Rejection::BeforeWork)
     );
-    assert_eq!(rejection(StatusCode::CONFLICT, &consent, true), None);
+    assert_eq!(rejection(StatusCode::CONFLICT, &consent, true, false), None);
     for (status, body) in [
         (StatusCode::CONFLICT, "session state unavailable"),
         (
@@ -423,7 +440,7 @@ fn only_explicit_pre_work_refusals_can_retire_the_pending_identity() {
         (StatusCode::BAD_GATEWAY, "failed"),
         (StatusCode::BAD_REQUEST, ""),
     ] {
-        assert_eq!(rejection(status, body, false), None);
+        assert_eq!(rejection(status, body, false, false), None);
     }
 }
 
@@ -600,12 +617,14 @@ impl Submission<'_> {
             }
         })?;
         let status = resp.status();
-        let (status, body) = if status == StatusCode::OK
-            && let Some(value) = resp.headers().get(reqwest::header::CONTENT_TYPE)
-            && let Ok(content_type) = value.to_str()
-            && let Some(mime) = content_type.split(';').next()
-            && mime.trim().eq_ignore_ascii_case("text/event-stream")
-        {
+        let streamed = status == StatusCode::OK
+            && resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(';').next())
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+        let (status, body) = if streamed {
             let can_lookup = resp
                 .headers()
                 .get("x-jcode-turn-result")
@@ -661,7 +680,17 @@ impl Submission<'_> {
                 .context("hosted turn outcome unknown: invalid turn response encoding")?;
             (status, body.to_owned())
         };
-        let refused = rejection(status, &body, observed);
+        let native_vault = streamed
+            && self.revision_supported
+            && kind == PostKind::Initial
+            && local.is_some()
+            && matches!(self.request.provider.as_str(), "openai" | "anthropic")
+            && self.request.context.as_ref().is_some_and(|ctx| {
+                ctx.inference_binding.is_none()
+                    && !ctx.worker_owns_loop
+                    && !ctx.worker_handles_tools
+            });
+        let refused = rejection(status, &body, observed, native_vault);
         if let Some(input) = local
             && let Some(kind) = refused
         {
