@@ -591,11 +591,29 @@ fn scrub_osc_color_replies(app: &mut App) {
     if !app.input.contains("rgb") {
         return;
     }
-    let Some((cleaned, cursor)) = strip_osc_color_replies(&app.input, app.cursor_pos) else {
+    let Some((cleaned, cursor, consumed_terminator)) =
+        strip_osc_color_replies_with_terminator(&app.input, app.cursor_pos)
+    else {
         return;
     };
     app.input = cleaned;
     app.cursor_pos = cursor;
+    app.osc_reply_terminator_pending = !consumed_terminator;
+}
+
+/// A BEL terminator arrives as Ctrl+G, which is claimed by the scroll-bookmark
+/// shortcut instead of reaching the composer. Clear any pending ST terminator
+/// so the next user backslash is not swallowed.
+pub(super) fn clear_osc_reply_terminator_for_bel_key(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) {
+    let is_bel = matches!(code, KeyCode::Char('\u{7}'))
+        || (matches!(code, KeyCode::Char('g' | 'G')) && modifiers.contains(KeyModifiers::CONTROL));
+    if is_bel {
+        app.osc_reply_terminator_pending = false;
+    }
 }
 
 /// Strip complete OSC color reply bodies from `input`, returning the cleaned
@@ -607,9 +625,17 @@ fn scrub_osc_color_replies(app: &mut App) {
 /// from matching early and leaving its tail behind. An adjacent `]` or `\` (surviving pieces of the OSC
 /// introducer and string terminator) is removed with it.
 pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(String, usize)> {
+    strip_osc_color_replies_with_terminator(input, cursor).map(|(text, cursor, _)| (text, cursor))
+}
+
+fn strip_osc_color_replies_with_terminator(
+    input: &str,
+    cursor: usize,
+) -> Option<(String, usize, bool)> {
     let bytes = input.as_bytes();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut search = 0usize;
+    let mut consumed_terminator = false;
     while let Some(found) = input[search..].find(";rgb") {
         let semi = search + found;
         search = semi + 1;
@@ -661,6 +687,7 @@ pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(Str
         }
         if bytes.get(pos) == Some(&b'\\') {
             pos += 1;
+            consumed_terminator = true;
         }
         ranges.push((start, pos));
         search = pos;
@@ -682,16 +709,26 @@ pub(super) fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(Str
         last = end;
     }
     cleaned.push_str(&input[last..]);
-    Some((cleaned, new_cursor))
+    Some((cleaned, new_cursor, consumed_terminator))
 }
 
 pub(super) fn insert_input_text(app: &mut App, text: &str) {
     insert_input_text_with_undo(app, text, false);
 }
 
-fn insert_input_text_with_undo(app: &mut App, text: &str, typed: bool) {
+fn insert_input_text_with_undo(app: &mut App, mut text: &str, typed: bool) {
     if text.is_empty() {
         return;
+    }
+
+    if app.osc_reply_terminator_pending {
+        app.osc_reply_terminator_pending = false;
+        if let Some(rest) = text.strip_prefix('\\') {
+            text = rest;
+            if text.is_empty() {
+                return;
+            }
+        }
     }
 
     // Drop terminal escape remnants before they can land in the draft (#540).
