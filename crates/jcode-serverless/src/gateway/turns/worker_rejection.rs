@@ -48,7 +48,9 @@ fn legacy(detail: &str) -> Option<(&'static str, String)> {
     let Some(body) = detail.strip_prefix(COPILOT) else {
         return bedrock(detail);
     };
-    let response = serde_json::from_str::<Value>(body).ok()?;
+    let Ok(response) = serde_json::from_str::<Value>(body) else {
+        return None;
+    };
     if let Some(stop) = envelope_stop(detail, &response) {
         return Some(("502 Bad Gateway", stop.marker().into()));
     }
@@ -132,7 +134,9 @@ pub(super) fn fallback(detail: &str) -> Option<(&'static str, String)> {
         return Some(("502 Bad Gateway", reason.into()));
     }
     let (_, status, _) = envelope(detail)?;
-    let code = status.split_once(' ')?.0.parse::<u16>().ok()?;
+    let Ok(code) = status.split_once(' ')?.0.parse::<u16>() else {
+        return None;
+    };
     let http = match code {
         429 => "429 Too Many Requests",
         401..=403 => CONFLICT,
@@ -161,7 +165,9 @@ pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
     // A hint follows the JSON. Do not search that hint (or nested previous
     // errors) for a different status or billing reason.
     let mut decoder = serde_json::Deserializer::from_str(body).into_iter::<Value>();
-    let response = decoder.next()?.ok()?;
+    let Some(Ok(response)) = decoder.next() else {
+        return None;
+    };
     if let Some(stop) = envelope_stop(detail, &response) {
         return Some(("502 Bad Gateway", stop.marker().into()));
     }
@@ -174,7 +180,8 @@ pub(super) fn classify(detail: &str) -> Option<(&'static str, String)> {
     }
     let error = &response["error"];
     let code = error["code"].as_str();
-    let message = error["message"].as_str().unwrap_or_default();
+    // A code alone can identify some rejections, but never match a text rule.
+    let message = error["message"].as_str().unwrap_or("");
     if endpoint == "gemini" {
         let invalid = error["details"]
             .as_array()?
@@ -231,12 +238,12 @@ fn safe_quantity(value: u32) -> bool {
 fn openrouter_limit(message: &str, metadata: &Value) -> Option<(&'static str, String)> {
     if let Some(counts) = message.strip_prefix("Prompt tokens limit exceeded: ") {
         let (size, limit) = counts.split_once(" > ")?;
-        let size = size.parse::<u32>().ok()?;
         let limit = limit
             .split_once(". ")
-            .map_or(limit.trim_end_matches('.'), |(n, _)| n)
-            .parse::<u32>()
-            .ok()?;
+            .map_or(limit.trim_end_matches('.'), |(n, _)| n);
+        let (Ok(size), Ok(limit)) = (size.parse::<u32>(), limit.parse::<u32>()) else {
+            return None;
+        };
         if size <= limit {
             return None;
         }
@@ -262,9 +269,10 @@ fn openrouter_limit(message: &str, metadata: &Value) -> Option<(&'static str, St
         )),
         ("in_flight_budget_exhausted", "openrouter_in_flight_budget") => {
             let mut reason = "Other requests are holding your OpenRouter credits. Wait for those requests to finish.".to_owned();
-            if let Some(seconds) = metadata["headers"]["Retry-After"].as_str()
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|value| (1..=86400).contains(value) && safe_quantity(*value))
+            if let Some(raw) = metadata["headers"]["Retry-After"].as_str()
+                && let Ok(seconds) = raw.parse::<u32>()
+                && (1..=86400).contains(&seconds)
+                && safe_quantity(seconds)
             {
                 reason.push_str(&format!(" OpenRouter suggests waiting {seconds} seconds."));
             }
