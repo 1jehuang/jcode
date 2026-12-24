@@ -13,9 +13,9 @@
 //! and `batch` subcalls are routed individually because they dispatch through
 //! the registry.
 //!
-//! Prototype limits, see `docs/SERVERLESS.md`: no interactive stdin
-//! forwarding, one worker per runtime process rather than per session, and a
-//! command that runs past ten minutes is promoted inside the worker.
+//! There is no interactive stdin forwarding. Hosted Bash keeps its receipt
+//! on the issuing connection. Legacy workers can still promote internally
+//! after ten minutes, which the gateway must treat as an unknown outcome.
 use super::{Registry, Tool, ToolContext, ToolExecutionMode, ToolImage, ToolOutput};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -81,9 +81,12 @@ const BASH_WIRE_BUDGET: std::time::Duration = transport::WRITE_LIMIT.saturating_
 /// Allow both writes plus some scheduling/settlement time. Retirement uses
 /// the same maximum so it cannot truncate an accepted command's receipt.
 pub(crate) const TOOL_REPLY_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS)
+    bash_reply_timeout(BACKGROUND_COMMAND_TIMEOUT_MS);
+const fn bash_reply_timeout(ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(ms)
         .saturating_add(BASH_WIRE_BUDGET)
-        .saturating_add(std::time::Duration::from_secs(15));
+        .saturating_add(std::time::Duration::from_secs(15))
+}
 const OTHER_TOOL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(630);
 
 /// Set in the worker process so it executes locally instead of re-routing.
@@ -126,6 +129,10 @@ enum Frame {
         message_id: String,
         tool_call_id: String,
         working_dir: Option<PathBuf>,
+        /// Total execution limit in ms. Only the gateway may request this
+        /// on a stream offering `bash.terminal.v1`, never the tool input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bash_terminal_v1: Option<u64>,
     },
     Infer {
         id: u64,
@@ -291,13 +298,13 @@ where
         reader,
         writer,
         working_dir,
-        false,
+        Default::default(),
     )
     .await
 }
 
-/// Only a worker that explicitly negotiated `probe_env.v1` on this stream
-/// can be sent a liveness probe. Legacy and anonymous peers opt out.
+/// Probes and extended Bash receipts require an explicit offer on this
+/// exact stream. Legacy and anonymous peers opt out.
 pub(crate) async fn attach_gateway_worker_stream<R, W>(
     session_id: impl Into<String>,
     env_name: Option<String>,
@@ -305,7 +312,7 @@ pub(crate) async fn attach_gateway_worker_stream<R, W>(
     reader: R,
     writer: W,
     working_dir: Option<PathBuf>,
-    probe_env: bool,
+    capabilities: jcode_serverless::gateway::WorkerCapabilities,
 ) -> tokio::sync::oneshot::Receiver<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -332,9 +339,7 @@ where
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
     let (client, disconnected) = spawn_client_io(reader, writer, None, announced, client_env);
-    if probe_env {
-        client.enable_probes();
-    }
+    client.configure(capabilities);
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -822,25 +827,45 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
 /// Run one routed tool call in the execution environment.
 pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let start_by = if name == "bash" {
-        if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
-            return execute_background(input, ctx).await;
+        // Never make malformed input executable by overwriting its timeout.
+        let requested = input.get("timeout").filter(|t| !t.is_null());
+        anyhow::ensure!(requested.is_none_or(Value::is_u64), "invalid Bash timeout");
+        let background = input.get("run_in_background").filter(|v| !v.is_null());
+        anyhow::ensure!(
+            background.is_none_or(Value::is_boolean),
+            "invalid Bash background flag"
+        );
+        if background.and_then(Value::as_bool) == Some(true) {
+            return execute_background(input, ctx, None).await;
         }
-        let timeout_ms =
-            super::bash::foreground_timeout_ms(input.get("timeout").and_then(Value::as_u64));
+        let timeout_ms = super::bash::foreground_timeout_ms(requested.and_then(Value::as_u64));
         // Both frame writes are outside the worker's own foreground timer.
-        super::codemode::bash_start_deadline(
+        let start_by = super::codemode::bash_start_deadline(
             std::time::Duration::from_millis(timeout_ms) + BASH_WIRE_BUDGET,
-        )?
+        )?;
+        // A script must settle inside its budget. A shared device enforces a
+        // hard stop rather than a handoff. Neither may extend its timeout.
+        if start_by.is_none()
+            && reserved_worker_scope(&ctx.session_id)
+            && !sandbox::managed(&ctx.session_id)
+            && input.is_object()
+        {
+            return execute_background(input, ctx, Some(timeout_ms)).await;
+        }
+        start_by
     } else {
         None
     };
     call(name, input, ctx, start_by).await
 }
 
-/// `bash` with `run_in_background`: the command runs in the foreground of the
-/// worker while the runtime's background manager owns the pending call, so
-/// `bg`, completion notices and wakeups all work without leaving the runtime.
-async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
+/// Keep Bash in the foreground on the worker. Only the gateway can hand its
+/// receipt to a task that this session can actually inspect, wait on or cancel.
+async fn execute_background(
+    mut input: Value,
+    ctx: &ToolContext,
+    foreground_ms: Option<u64>,
+) -> Result<ToolOutput> {
     let flag =
         |key: &str, default: bool| input.get(key).and_then(Value::as_bool).unwrap_or(default);
     let wake = flag("wake", false);
@@ -855,6 +880,22 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
     let display_name =
         crate::util::truncate_str(text("intent").or(text("command")).unwrap_or("bash"), 28)
             .to_string();
+    // A foreground timeout is a soft wait. An explicit background timeout
+    // is a runtime limit. Only a worker offering terminal receipts can use
+    // the latter without silently handing the job to its own manager.
+    // A script reaches this path only for explicit background work. Its
+    // receipt is admission to the gateway manager, not the eventual exit.
+    let terminal_ms = (!sandbox::managed(&ctx.session_id)).then(|| {
+        let max = super::bash::MAX_TERMINAL_TIMEOUT_MS;
+        match foreground_ms {
+            Some(_) => max,
+            None => input
+                .get("timeout")
+                .and_then(Value::as_u64)
+                .unwrap_or(max)
+                .clamp(1, max),
+        }
+    });
     if let Some(fields) = input.as_object_mut() {
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
@@ -862,9 +903,24 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
     let handle = if reserved_worker_scope(&ctx.session_id) {
         // Never report a background task, or let it follow a later binding,
         // if there was no worker when the model actually requested Bash.
-        let request = submit_call("bash", input, ctx).await?;
+        let request = submit_with_budget("bash", input, ctx, terminal_ms).await?;
+        if foreground_ms == Some(BACKGROUND_COMMAND_TIMEOUT_MS) && request.terminal_ms.is_none() {
+            // No extra time is available on this worker. Wait out the wire
+            // reserve for a real result, not a task with no remaining budget.
+            return receive_call(request, &ctx.session_id).await;
+        }
         let session = ctx.session_id.clone();
-        tokio::spawn(async move { receive_call(request, &session).await })
+        // Keep ownership until the foreground budget expires. Moving this
+        // *same* future preserves both the issuing socket and the original
+        // reply deadline. Dropping it before adoption still sends Cancel.
+        let mut receipt = Box::pin(async move { receive_call(request, &session).await });
+        if let Some(ms) = foreground_ms
+            && let Ok(result) =
+                tokio::time::timeout(std::time::Duration::from_millis(ms), &mut receipt).await
+        {
+            return result;
+        }
+        tokio::spawn(receipt)
     } else {
         let task_ctx = ctx.clone();
         tokio::spawn(async move { call("bash", input, &task_ctx, None).await })
@@ -886,13 +942,24 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
     } else {
         "Notifications disabled."
     };
+    let reason = match foreground_ms {
+        Some(ms) => format!(
+            "Foreground wait ended after {ms}ms. The original command's result is pending in background. Wait for this task; do not rerun the command."
+        ),
+        None => "Command started in background as requested.".into(),
+    };
     Ok(ToolOutput::new(format!(
-        "Command started in background as requested.\n\nTask ID: {}\nName: {}\n\n{}\n\n{}",
+        "{reason}\n\nTask ID: {}\nName: {display_name}\n\n{delivery}\n\n{}",
         info.task_id,
-        display_name,
-        delivery,
         super::BACKGROUND_WAIT_GUIDANCE
-    )))
+    ))
+    .with_metadata(serde_json::json!({
+        "background": true,
+        "task_id": info.task_id,
+        "display_name": display_name,
+        "timeout_promoted": foreground_ms.is_some(),
+        "foreground_timeout_ms": foreground_ms,
+    })))
 }
 
 async fn call(
@@ -917,7 +984,17 @@ async fn call(
 }
 
 async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<transport::Request> {
+    submit_with_budget(name, input, ctx, None).await
+}
+
+async fn submit_with_budget(
+    name: &str,
+    input: Value,
+    ctx: &ToolContext,
+    bash_terminal_v1: Option<u64>,
+) -> Result<transport::Request> {
     let call = |configured_dir: Option<PathBuf>| Frame::Call {
+        bash_terminal_v1,
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         name: name.into(),
         input,
@@ -948,7 +1025,9 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
     let limit = if request.bash {
-        TOOL_REPLY_TIMEOUT
+        request
+            .terminal_ms
+            .map_or(TOOL_REPLY_TIMEOUT, bash_reply_timeout)
     } else {
         OTHER_TOOL_REPLY_TIMEOUT
     };
@@ -987,6 +1066,28 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
             })
             .collect(),
     };
+    if let Some(ms) = request.terminal_ms {
+        // A negotiated successful RPC must provide a terminal receipt. Never
+        // infer a zero exit from text, an empty legacy reply or a device task.
+        let valid = receipt.metadata.as_ref().is_some_and(|m| {
+            let code = m.get("exit_code");
+            m["background"] != true
+                && m["timeout_promoted"] != true
+                && m["bash_outcome_unknown"] != true
+                && match m.get("timed_out") {
+                    Some(Value::Bool(true)) => m["timeout_ms"] == ms && code == Some(&Value::Null),
+                    Some(Value::Bool(false)) | None => code.is_some_and(|c| {
+                        c.is_null() || c.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
+                    }),
+                    _ => false,
+                }
+        });
+        if !valid {
+            return Err(UnknownToolOutcome::new(
+                "Bash did not return a confirmed terminal receipt. Check for partial effects on the original device and do not rerun the command.",
+            ).with_partial(receipt).into());
+        }
+    }
     // Older workers promote even gateway-owned background Bash to their own
     // background manager on timeout. The gateway cannot follow that ID. It
     // is neither an exit nor permission to continue or dispatch again.
@@ -998,6 +1099,24 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     {
         return Err(UnknownToolOutcome::new(
             "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
+        ).with_partial(receipt).into());
+    }
+    // Older Alt+B acknowledgements have no metadata or title, unlike Bash
+    // output (always titled). Never interpret arbitrary command stdout as
+    // an exit code or a completed handoff.
+    if request.bash
+        && (receipt
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m["background"] == true)
+            || (receipt.title.is_none()
+                && receipt.metadata.is_none()
+                && receipt
+                    .output
+                    .starts_with("Tool 'bash' was moved to background by user request (task_id: ")))
+    {
+        return Err(UnknownToolOutcome::new(
+            "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
         ).with_partial(receipt).into());
     }
     Ok(receipt)
@@ -1073,6 +1192,8 @@ impl crate::provider::Provider for NoModel {
 #[path = "remote_exec/worker.rs"]
 mod worker;
 mod worker_callbacks;
+#[cfg(unix)]
+pub(super) use worker::RequestGroup;
 #[cfg(test)]
 pub(crate) use worker::serve_test_share;
 #[cfg(test)]

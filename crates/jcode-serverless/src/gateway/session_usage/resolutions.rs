@@ -67,12 +67,14 @@ fn load(root: &Path) -> Result<Records> {
 /// open or offer edits. All filesystem work is outside the live metrics lock.
 pub(in crate::gateway) async fn annotate(
     root: PathBuf,
+    projection: super::status::Projection,
     rows: &mut Vec<SessionUsageSnapshot>,
 ) -> Result<()> {
     let mut snapshot = std::mem::take(rows);
     *rows = tokio::task::spawn_blocking(move || {
         let records = load(&root);
         let dir = root.join("gateway-session-usage");
+        projection.apply(&dir, &mut snapshot);
         for row in &mut snapshot {
             let Some(error) = &mut row.last_error else {
                 continue;
@@ -83,8 +85,8 @@ pub(in crate::gateway) async fn annotate(
                 continue;
             };
             if records.contains_key(&error.occurrence_id) {
-                // An old executor may have failed since this generation took
-                // its snapshot. Recheck only would-be resolved rows on disk.
+                // Never trust even a cached resolution candidate without a
+                // final on-disk occurrence check.
                 let name = record_name(&row.tenant_id, &row.session_id);
                 let Some(current) = read_record(&dir, &name).and_then(|r| r.row.last_error) else {
                     error.occurrence_id.clear();

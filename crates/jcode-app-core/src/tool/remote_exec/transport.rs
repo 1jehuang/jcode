@@ -10,6 +10,10 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
+// Retirement is best-effort, not a second I/O deadline. Bound both large
+// frames spanning many socket reads and many tiny replies in one buffer.
+const FINAL_READ_POLLS: usize = 4;
+const FINAL_READ_FRAMES: usize = 4096;
 pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 // A fresh upgrade or valid reply is sufficient for a burst of tools. Only
 // an idle native device needs an extra round trip before a new dispatch.
@@ -119,6 +123,7 @@ pub(super) struct Client {
     pub(super) alive: Arc<AtomicBool>,
     pub(super) guest: std::sync::OnceLock<[u8; 32]>,
     probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
+    terminal_bash: std::sync::OnceLock<()>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
 }
@@ -127,6 +132,7 @@ pub(super) struct Request {
     pub(super) id: u64,
     // From the submitted call, never inferred from untrusted reply text.
     pub(super) bash: bool,
+    pub(super) terminal_ms: Option<u64>,
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
     client: Arc<Client>,
@@ -136,9 +142,14 @@ pub(super) struct Request {
 }
 
 impl Client {
-    pub(super) fn enable_probes(&self) {
-        self.lock().last_response = Some(tokio::time::Instant::now());
-        self.probe_gate.get_or_init(Default::default);
+    pub(super) fn configure(&self, caps: jcode_serverless::gateway::WorkerCapabilities) {
+        if caps.probe {
+            self.lock().last_response = Some(tokio::time::Instant::now());
+            self.probe_gate.get_or_init(Default::default);
+        }
+        if caps.bash_terminal {
+            self.terminal_bash.get_or_init(Default::default);
+        }
     }
 
     pub(super) fn invalidate_probe(&self) {
@@ -270,9 +281,22 @@ impl Client {
     fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub(super) fn submit(self: &Arc<Self>, frame: Frame) -> Result<Request> {
+    pub(super) fn submit(self: &Arc<Self>, mut frame: Frame) -> Result<Request> {
         let (id, kind) = frame.request().context("not a worker request")?;
         let bash = matches!(&frame, Frame::Call { name, .. } if name == "bash");
+        // Negotiate only with the exact client accepting this Call. Never
+        // infer support from another socket or fields inside model input.
+        let terminal_ms = match &mut frame {
+            Frame::Call {
+                bash_terminal_v1, ..
+            } => {
+                if !bash || self.terminal_bash.get().is_none() {
+                    *bash_terminal_v1 = None;
+                }
+                *bash_terminal_v1
+            }
+            _ => None,
+        };
         let mut pending = self.lock();
         anyhow::ensure!(
             self.alive.load(Ordering::Acquire),
@@ -298,6 +322,7 @@ impl Client {
         Ok(Request {
             activity: None,
             bash,
+            terminal_ms,
             id,
             client: Arc::clone(self),
             closed,
@@ -433,6 +458,7 @@ where
         alive: Arc::new(AtomicBool::new(true)),
         guest: Default::default(),
         probe_gate: Default::default(),
+        terminal_bash: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
     });
@@ -443,11 +469,18 @@ where
         let _child = child;
         let read = async {
             let mut reader = BufReader::new(reader);
+            let mut trailing = 0;
             while let Some(frame) = read_frame(&mut reader).await? {
                 let Some(client) = weak.upgrade() else {
                     break;
                 };
                 client.deliver(frame)?;
+                if client.frames.is_closed() {
+                    trailing += 1;
+                    if trailing == FINAL_READ_FRAMES || released.is_cancelled() {
+                        break;
+                    }
+                }
             }
             Ok::<_, anyhow::Error>(())
         };
@@ -461,10 +494,21 @@ where
                     && let Some(client) = weak.upgrade()
                 {
                     client.stop_writing();
-                    // A later write can fail as earlier receipts arrive. Poll
-                    // the same decoder once, preserving partial-frame state and
-                    // all ID/kind checks. Never wait for more bytes or resend.
-                    drop(read.now_or_never());
+                    // An earlier receipt can be fully readable but yield partway
+                    // through decoding when Tokio runs out of cooperative budget.
+                    // Renew only that budget. Stop at an ordinary Pending, EOF,
+                    // protocol error or release. Never wait for input or resend.
+                    for poll in 0..FINAL_READ_POLLS {
+                        if poll != 0 {
+                            tokio::task::yield_now().await;
+                        }
+                        if released.is_cancelled()
+                            || read.as_mut().now_or_never().is_some()
+                            || tokio::task::coop::has_budget_remaining()
+                        {
+                            break;
+                        }
+                    }
                 }
                 result
             },

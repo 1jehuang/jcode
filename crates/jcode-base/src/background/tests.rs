@@ -73,6 +73,65 @@ async fn adopted_task_cancellation_drops_actual_owner() -> Result<()> {
 }
 
 #[tokio::test]
+async fn cancellation_cannot_replace_a_persisted_lost_receipt_before_prune() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+    let mut events = Bus::global().subscribe();
+    let (finish, done) = tokio::sync::oneshot::channel();
+    let work = tokio::spawn(async move {
+        done.await?;
+        Err(jcode_tool_types::UnknownToolOutcome::new("lost reply").into())
+    });
+    let info = manager
+        .adopt_with_options("bash", None, "owner::race", true, true, work)
+        .await;
+    // Queue cancel ahead of the completion's live-map prune, but hold both
+    // until the adopted task's authoritative status is already on disk.
+    let guard = manager.tasks.read().await;
+    let mut cancel = std::pin::pin!(manager.cancel(&info.task_id));
+    assert!(
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(cancel.as_mut().poll(cx).is_pending())
+        })
+        .await
+    );
+    finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if manager
+                .status(&info.task_id)
+                .await
+                .unwrap()
+                .outcome_unknown()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    drop(guard);
+    let cancelled = cancel.await?;
+    let saved = manager.status(&info.task_id).await.unwrap();
+    assert!(saved.outcome_unknown() && !saved.wake, "{saved:?}");
+    assert!(!cancelled);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
+                && event.task_id == info.task_id
+            {
+                assert!(event.notify && !event.wake);
+                assert!(event.output_preview.contains("lost reply"));
+                break;
+            }
+        }
+    })
+    .await?;
+    assert!(!manager.is_live_task(&info.task_id));
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_publishes_background_task_completed_event() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
@@ -167,6 +226,12 @@ async fn adopted_bash_settles_from_receipt_not_stdout_or_worker_handoff() -> Res
         ),
         (
             json!({"exit_code":null}),
+            BackgroundTaskStatus::Failed,
+            None,
+            false,
+        ),
+        (
+            json!({"timed_out":true,"timeout_ms":100,"exit_code":null}),
             BackgroundTaskStatus::Failed,
             None,
             false,

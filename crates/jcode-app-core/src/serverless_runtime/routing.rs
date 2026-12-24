@@ -4,15 +4,63 @@ use jcode_provider_core::{
     VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
     rotate_account_candidates,
 };
+use jcode_serverless::TenantStore;
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+/// A snapshot is useful only until the next admission or outcome. Never
+/// replace the tenant's file with state cached by a different session.
+pub(super) enum Health {
+    Shared(TenantStore),
+    #[cfg(test)]
+    Memory(std::sync::Mutex<RoutingState>),
+}
+
+impl Health {
+    pub(super) async fn read(&self) -> anyhow::Result<RoutingState> {
+        match self {
+            Self::Shared(store) => {
+                store
+                    .with_account_health(false, || RoutingState::load(store))
+                    .await
+            }
+            #[cfg(test)]
+            Self::Memory(state) => Ok(state.lock().unwrap().clone()),
+        }
+    }
+
+    pub(super) async fn update(
+        &self,
+        apply: impl FnOnce(&mut RoutingState),
+    ) -> anyhow::Result<RoutingState> {
+        match self {
+            Self::Shared(store) => {
+                store
+                    .with_account_health(true, || {
+                        // Apply just this outcome under the lock. A union of snapshots
+                        // could resurrect a cooldown cleared by a newer request.
+                        let mut current = RoutingState::load(store)?;
+                        apply(&mut current);
+                        current.save(store)?;
+                        Ok(current)
+                    })
+                    .await
+            }
+            #[cfg(test)]
+            Self::Memory(state) => {
+                let mut current = state.lock().unwrap();
+                apply(&mut current);
+                Ok(current.clone())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 pub(super) struct RoutingState {
     /// Deadline plus failure observation time. A request that started before
     /// that observation cannot clear it when its older success arrives late.
     unavailable_until: BTreeMap<(String, String), (u64, u64)>,
     sticky: BTreeMap<String, String>,
-    store: Option<jcode_serverless::TenantStore>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -25,11 +73,8 @@ struct HealthSnapshot {
 const HEALTH_PATH: &str = "routing/account-health-v1.json";
 
 impl RoutingState {
-    pub fn restore(store: jcode_serverless::TenantStore) -> anyhow::Result<Self> {
-        let mut state = Self {
-            store: Some(store.clone()),
-            ..Default::default()
-        };
+    fn load(store: &TenantStore) -> anyhow::Result<Self> {
+        let mut state = Self::default();
         match store.read_scoped(HEALTH_PATH) {
             Ok(bytes) => {
                 let snapshot: HealthSnapshot = serde_json::from_slice(&bytes)?;
@@ -59,10 +104,7 @@ impl RoutingState {
         Ok(state)
     }
 
-    pub fn persist(&self) -> anyhow::Result<()> {
-        let Some(store) = &self.store else {
-            return Ok(());
-        };
+    fn save(&self, store: &TenantStore) -> anyhow::Result<()> {
         let now = now_unix_ms();
         let snapshot = HealthSnapshot {
             version: 1,
@@ -76,6 +118,10 @@ impl RoutingState {
                 .collect(),
             sticky: self.sticky.clone(),
         };
+        anyhow::ensure!(
+            snapshot.unavailable.len() <= 4096 && snapshot.sticky.len() <= 64,
+            "tenant routing health snapshot too large"
+        );
         let bytes = serde_json::to_vec(&snapshot)?;
         store.replace_scoped(HEALTH_PATH, &bytes)
     }
@@ -231,8 +277,8 @@ mod tests {
         assert!(routes.iter().all(|route| route.account_key != source));
     }
 
-    #[test]
-    fn durable_health_survives_restart_without_cross_tenant_state() {
+    #[tokio::test]
+    async fn durable_health_survives_restart_without_cross_tenant_state() {
         let root = tempfile::tempdir().unwrap();
         let store = |tenant| {
             jcode_serverless::TenantStore::for_tenant(
@@ -243,19 +289,24 @@ mod tests {
         };
         let a = store("durable-a");
         let b = store("durable-b");
-        let mut state = RoutingState::restore(a.clone()).unwrap();
+        let state = Health::Shared(a.clone());
         let manifest = manifest();
         let now = now_unix_ms();
-        state.mark_success(&manifest.routes[1], now);
-        state.mark_unavailable(&manifest.routes[0], now + 300_000, now);
-        state.persist().unwrap();
-        let restarted = RoutingState::restore(a.clone()).unwrap();
+        state
+            .update(|s| s.mark_success(&manifest.routes[1], now))
+            .await
+            .unwrap();
+        state
+            .update(|s| s.mark_unavailable(&manifest.routes[0], now + 300_000, now))
+            .await
+            .unwrap();
+        let restarted = Health::Shared(a.clone()).read().await.unwrap();
         assert!(!restarted.ready(&manifest.routes[0], now));
         assert_eq!(
             keys(restarted.candidates(&manifest, "anthropic", now).unwrap())[0],
             "claude:1"
         );
-        let other = RoutingState::restore(b).unwrap();
+        let other = Health::Shared(b).read().await.unwrap();
         assert!(other.ready(&manifest.routes[0], now));
         assert_eq!(other.sticky.len(), 0);
         let snapshot = String::from_utf8(a.read_scoped(HEALTH_PATH).unwrap()).unwrap();
@@ -263,16 +314,73 @@ mod tests {
         assert!(!snapshot.contains("grant"));
     }
 
-    #[test]
-    fn malformed_durable_health_does_not_clear_existing_cooldowns() {
+    #[tokio::test]
+    async fn malformed_durable_health_does_not_clear_existing_cooldowns() {
         let root = tempfile::tempdir().unwrap();
         let store = jcode_serverless::TenantStore::for_tenant(
             root.path(),
             jcode_serverless::TenantId::remote("bad-health").unwrap(),
         )
         .unwrap();
+        let state = Health::Shared(store.clone());
+        assert!(state.read().await.is_ok());
         store.write_scoped(HEALTH_PATH, b"not json").unwrap();
-        assert!(RoutingState::restore(store).is_err());
+        assert!(state.read().await.is_err());
+        assert!(
+            state
+                .update(|_| panic!("mutated malformed health"))
+                .await
+                .is_err()
+        );
+        assert_eq!(store.read_scoped(HEALTH_PATH).unwrap(), b"not json");
+    }
+
+    #[tokio::test]
+    async fn overlapping_generations_apply_only_their_own_outcome() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let open = || -> anyhow::Result<_> {
+            Ok(Health::Shared(TenantStore::for_tenant(
+                root.path(),
+                jcode_serverless::TenantId::remote("routing-overlap")?,
+            )?))
+        };
+        let (old, new) = (open()?, open()?);
+        let m = manifest();
+        let account = &m.routes[0];
+        let start = now_unix_ms();
+        let until = start + 300_000;
+        assert!(old.read().await?.ready(account, start));
+        new.update(|s| s.mark_unavailable(account, until, start + 1))
+            .await?;
+        assert!(!old.read().await?.ready(account, start + 1));
+        old.update(|s| s.mark_success(&m.routes[2], start)).await?;
+        assert_eq!(
+            keys(
+                new.read()
+                    .await?
+                    .candidates(&m, "anthropic", start + 1)
+                    .unwrap()
+            ),
+            ["claude:2", "claude:1"]
+        );
+        old.update(|s| s.mark_success(account, start)).await?;
+        old.update(|s| s.mark_unavailable(&m.routes[1], until, start + 2))
+            .await?;
+        old.update(|s| s.mark_unavailable(account, start + 30_000, start + 3))
+            .await?;
+        new.update(|s| s.mark_success(account, start + 3)).await?;
+        let current = open()?.read().await?;
+        assert_eq!(
+            keys(current.candidates(&m, "anthropic", until - 1).unwrap()),
+            ["claude:2"]
+        );
+        assert!(current.ready(account, until));
+        new.update(|s| s.mark_success(account, start + 4)).await?;
+        old.update(|s| s.mark_success(&m.routes[2], start)).await?;
+        let fresh = new.read().await?;
+        assert!(fresh.ready(account, start + 5));
+        assert!(!fresh.ready(&m.routes[1], start + 5));
+        Ok(())
     }
     fn manifest() -> VaultRoutingManifest {
         VaultRoutingManifest {

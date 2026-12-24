@@ -46,7 +46,7 @@ async fn first_hop_after_quota_failure_skips_spent_priority_login_until_provider
     server.await.unwrap();
     assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
     let now = routing::now_unix_ms();
-    let state = provider.routing_state.lock().unwrap();
+    let state = provider.routing_state.read().await.unwrap();
     let first = |delay| {
         state.candidates(&manifest, "openai", now + delay).unwrap()[0]
             .account_key

@@ -3,6 +3,7 @@ use serde_json::json;
 use tokio::time::advance;
 
 mod admission;
+mod bash;
 
 fn context(session: &str) -> ToolContext {
     ToolContext {
@@ -26,7 +27,10 @@ async fn capable(session: &str) -> (Arc<Client>, Peer) {
         r,
         w,
         Some("/device".into()),
-        true,
+        jcode_serverless::gateway::WorkerCapabilities {
+            probe: true,
+            bash_terminal: false,
+        },
     )
     .await;
     (client_for(session).await.unwrap().0, BufReader::new(peer))

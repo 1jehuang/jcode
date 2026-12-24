@@ -158,7 +158,19 @@ async fn viewer_loss_rechecks_a_fresh_link_once_and_only_for_its_own_turn() -> R
     let first = enter(session, false, true, true);
     let (stream, peer) = tokio::io::duplex(1024);
     let (r, w) = tokio::io::split(stream);
-    let _closed = attach_gateway_worker_stream(session, None, None, r, w, None, true).await;
+    let _closed = attach_gateway_worker_stream(
+        session,
+        None,
+        None,
+        r,
+        w,
+        None,
+        jcode_serverless::gateway::WorkerCapabilities {
+            probe: true,
+            bash_terminal: false,
+        },
+    )
+    .await;
     let (client, _) = client_for(session).await?;
     let current = enter(session, false, true, true);
     recheck_after_detach(session, &Arc::downgrade(&first.permit));

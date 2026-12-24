@@ -177,13 +177,24 @@ fn sanitized_error_detail(detail: &str) -> String {
             .strip_prefix(HOSTED_UNKNOWN)
             .unwrap_or(cause)
             .trim_start();
-        if matches!(
-            cause,
-            "inference worker disconnected or silent: execution worker disconnected"
-                | "inference worker disconnected or silent: worker reply deadline expired"
-        ) {
+        let cause = cause
+            .strip_prefix("worker failed after dispatch: hosted turn outcome unknown: ")
+            .unwrap_or(cause);
+        // Request::recv retains Tokio's Elapsed source. Recognize its exact
+        // chain as well as the older context-only diagnostic.
+        let reason = match cause {
+            "inference worker disconnected or silent: execution worker disconnected" => {
+                Some("The device running the model stopped responding.")
+            }
+            "inference worker disconnected or silent: worker reply deadline expired"
+            | "inference worker disconnected or silent: worker reply deadline expired: deadline has elapsed" => {
+                Some("The device running the model stopped responding (reply deadline expired).")
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
             return format!(
-                "{HOSTED_UNKNOWN} The device running the model stopped responding. Reconnect it and check the conversation and workspace before resending. The request may have run."
+                "{HOSTED_UNKNOWN} {reason} Reconnect it and check the conversation and workspace before resending. The request may have run."
             );
         }
     }

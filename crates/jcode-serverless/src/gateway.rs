@@ -215,13 +215,13 @@ pub const PROGRESS_FROM_HEADER: &str = "x-jcode-progress-from";
 
 mod capabilities;
 pub use capabilities::{
-    CAP_ACCOUNT_ROUTING_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1,
-    CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1,
-    CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1, CAP_OUTPUT_CHUNK_V1,
-    CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
-    CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1,
-    CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1,
-    HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1,
+    CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
+    CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
+    CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1,
+    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
+    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
+    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -248,8 +248,16 @@ pub type TurnExecutor = Arc<
         + Sync,
 >;
 
-/// The final argument is this connection's explicit `probe_env.v1` offer.
-/// Do not infer it from a turn's capabilities or a previous connection.
+/// Features offered on this specific upgraded connection. A turn's header,
+/// a version number or a previous binding is not sufficient.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct WorkerCapabilities {
+    pub probe: bool,
+    // Preserve the recovery fingerprint for older workers across a roll.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bash_terminal: bool,
+}
+
 pub type WorkerAttachHandler = Arc<
     dyn Fn(
             TenantContext,
@@ -258,7 +266,7 @@ pub type WorkerAttachHandler = Arc<
             Option<String>,
             Option<String>,
             Option<String>,
-            bool,
+            WorkerCapabilities,
         ) -> Pin<Box<dyn Future<Output = ()> + Send>>
         + Send
         + Sync,
@@ -968,13 +976,20 @@ async fn handle_request(
             .admin_token
             .as_ref()
             .is_some_and(|t| !t.expose().is_empty());
-        let mut snap = metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot(authenticated);
-        if authenticated {
-            session_usage::resolutions::annotate(storage_root.clone(), &mut snap.session_usage)
-                .await?;
+        let (mut snap, projection) = {
+            let mut metrics = metrics.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                metrics.snapshot(authenticated),
+                authenticated.then(|| metrics.session_usage.projection.clone()),
+            )
+        };
+        if let Some(projection) = projection {
+            session_usage::resolutions::annotate(
+                storage_root.clone(),
+                projection,
+                &mut snap.session_usage,
+            )
+            .await?;
         }
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
@@ -1628,7 +1643,10 @@ async fn handle_request(
                     name: env_name_header,
                     client: client_env_header,
                     idle_close: offers(CAP_IDLE_CLOSE_V1),
-                    probe: offers(CAP_PROBE_ENV_V1),
+                    capabilities: WorkerCapabilities {
+                        probe: offers(CAP_PROBE_ENV_V1),
+                        bash_terminal: offers(CAP_BASH_TERMINAL_V1),
+                    },
                 },
                 attach,
             };
