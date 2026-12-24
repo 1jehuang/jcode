@@ -75,14 +75,23 @@ struct JournalReplayDedupe {
 }
 
 impl JournalReplayDedupe {
-    fn new(session: &Session) -> Self {
-        Self {
-            seen_message_ids: session.messages.iter().map(|m| m.id.clone()).collect(),
+    /// Repair duplicate IDs in the snapshot (#1632) and reuse the same set
+    /// when filtering the journal. Each retained ID is copied only once.
+    fn start(session: &mut Session) -> (Self, usize) {
+        let before = session.messages.len();
+        let mut seen_message_ids = std::collections::HashSet::with_capacity(before);
+        session
+            .messages
+            .retain(|m| seen_message_ids.insert(m.id.clone()));
+        let duplicates = before - session.messages.len();
+        let dedupe = Self {
+            seen_message_ids,
             snapshot_updated_at: session.updated_at,
             in_stale_prefix: true,
             stale_entries: 0,
             dropped_messages: 0,
-        }
+        };
+        (dedupe, duplicates)
     }
 
     /// Returns `None` when the entry is already contained in the snapshot,
@@ -117,16 +126,6 @@ impl JournalReplayDedupe {
     fn found_duplicates(&self) -> bool {
         self.stale_entries > 0 || self.dropped_messages > 0
     }
-}
-
-/// Remove messages whose id already appeared earlier in the transcript,
-/// keeping the first copy. Repairs snapshots that were already written with a
-/// duplicated journal replay before replay became idempotent (#1632).
-fn dedupe_messages_by_id(messages: &mut Vec<super::StoredMessage>) -> usize {
-    let mut seen = std::collections::HashSet::with_capacity(messages.len());
-    let before = messages.len();
-    messages.retain(|m| seen.insert(m.id.clone()));
-    before - messages.len()
 }
 
 /// Attempt to recover complete entries from a journal line that failed the
@@ -416,17 +415,21 @@ impl Session {
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(path);
         let snapshot_start = Instant::now();
-        let mut session: Session = if strict {
+        let mut session: Session = if let Some((mut snapshot, messages)) =
+            super::snapshot_reader::load::<Session>(path, snapshot_bytes)
+        {
+            snapshot.messages = messages;
+            snapshot
+        } else if strict {
             serde_json::from_slice(&std::fs::read(path)?)?
         } else {
             storage::read_json(path)?
         };
         let snapshot_ms = snapshot_start.elapsed().as_millis();
-        let snapshot_duplicates = dedupe_messages_by_id(&mut session.messages);
+        let (mut dedupe, snapshot_duplicates) = JournalReplayDedupe::start(&mut session);
         let journal_path = session_journal_path_from_snapshot(path);
         let journal_bytes = file_len_or_zero(&journal_path);
         let journal_start = Instant::now();
-        let mut dedupe = JournalReplayDedupe::new(&session);
         let replay_stats = replay_journal_lines(&journal_path, |entry| {
             if let Some(entry) = dedupe.filter(entry) {
                 session.apply_journal_entry(entry);
@@ -573,11 +576,8 @@ impl Session {
     /// session restore + history bootstrap.
     pub fn load_startup_stub(session_id: &str) -> Result<Self> {
         let path = session_path(session_id)?;
-        // `from_slice` over the whole file is several times faster than
-        // `from_reader` (which pulls bytes one at a time through io::Read) on
-        // multi-MB sessions, and resume reads this on the first-frame path.
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
+        let stub: SessionStartupStub = match std::fs::File::open(&path) {
+            Ok(file) => super::snapshot_reader::metadata(file)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(session) =
                     super::reload_handoff::load_reload_handoff_startup_stub(session_id)?
@@ -588,7 +588,6 @@ impl Session {
             }
             Err(error) => return Err(error.into()),
         };
-        let stub: SessionStartupStub = serde_json::from_slice(&bytes)?;
         let mut session = Self::session_from_startup_stub(stub);
         // Metadata changes on large sessions are journaled instead of forcing
         // a full snapshot rewrite, so the journal holds the latest metadata.
@@ -603,18 +602,22 @@ impl Session {
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(&path);
         let snapshot_start = Instant::now();
-        let bytes = std::fs::read(&path)?;
-        let snapshot: RemoteStartupSessionSnapshot = serde_json::from_slice(&bytes)?;
-        drop(bytes);
+        let snapshot = if let Some((mut snapshot, messages)) =
+            super::snapshot_reader::load::<RemoteStartupSessionSnapshot>(&path, snapshot_bytes)
+        {
+            snapshot.messages = messages;
+            snapshot
+        } else {
+            serde_json::from_slice(&std::fs::read(&path)?)?
+        };
         let snapshot_ms = snapshot_start.elapsed().as_millis();
         let mut session = Self::session_from_remote_startup_snapshot(snapshot);
-        dedupe_messages_by_id(&mut session.messages);
+        let (mut dedupe, _) = JournalReplayDedupe::start(&mut session);
         session.refresh_agent_model_overrides()?;
         let journal_path = session_journal_path_from_snapshot(&path);
         let journal_bytes = file_len_or_zero(&journal_path);
         let journal_start = Instant::now();
         let mut journal_entries = 0usize;
-        let mut dedupe = JournalReplayDedupe::new(&session);
         replay_journal_lines(&journal_path, |entry| {
             journal_entries += 1;
             let Some(entry) = dedupe.filter(entry) else {

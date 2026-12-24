@@ -140,6 +140,64 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
 }
 
 #[test]
+fn large_snapshot_loaders_preserve_journal_and_strict_recovery_policy() -> Result<()> {
+    let _env_lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
+    let id = "session_windowed_roundtrip";
+    let mut written = Session::create_with_id(id.into(), None, Some("before".into()));
+    let payload = "x".repeat(64 * 1024);
+    for i in 0..256 {
+        written.add_message(Role::User, vec![text_block(&format!("{i} {payload}"))]);
+    }
+    written.save()?;
+    let path = session_path(id)?;
+    let bytes = std::fs::metadata(&path)?.len();
+    // Verify the production writer really takes the windowed path, not just
+    // that the compatibility loader gets the same answer.
+    let (metadata, messages) = snapshot_reader::load::<Session>(&path, bytes).unwrap();
+    assert_eq!(metadata.title.as_deref(), Some("before"));
+    assert!(metadata.messages.is_empty());
+    assert_eq!(messages.len(), 256);
+    drop(messages);
+
+    written.title = Some("after".into());
+    written.set_canary("self-dev");
+    written.add_message(Role::Assistant, vec![text_block("journal tail")]);
+    written.save()?;
+    assert!(session_journal_path(id)?.is_file());
+    let stub = Session::load_startup_stub(id)?;
+    assert!(stub.is_canary && stub.messages.is_empty());
+    for load in [
+        Session::load,
+        Session::load_for_relay_handoff,
+        Session::load_for_remote_startup,
+    ] {
+        let got = load(id)?;
+        assert_eq!(got.title, written.title);
+        assert_eq!(got.messages.len(), written.messages.len());
+        for (a, b) in got.messages.iter().zip(&written.messages) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(&a.content[..], &b.content[..]);
+        }
+    }
+
+    // A truncated suffix must not turn already-decoded windows into a
+    // successful read. Only the ordinary loader may repair from .bak.
+    std::fs::copy(&path, path.with_extension("bak"))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(bytes - 1)?;
+    assert!(Session::load_for_relay_handoff(id).is_err());
+    assert!(Session::load_startup_stub(id).is_err());
+    assert!(Session::load_for_remote_startup(id).is_err());
+    assert_eq!(Session::load(id)?.messages.len(), 257);
+    assert_eq!(std::fs::metadata(path)?.len(), bytes);
+    Ok(())
+}
+
+#[test]
 fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::Builder::new()
