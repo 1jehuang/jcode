@@ -202,6 +202,11 @@ pub(crate) struct ParsedArgs<C: Subcommand> {
     #[arg(long, global = true, value_name = "TOKENS")]
     pub(crate) mcp_tools_token_threshold: Option<usize>,
 
+    /// Seconds a tool call may run in the foreground before automatic handoff (0 disables).
+    /// Headless `jcode run` defaults to disabling automatic handoff unless config.toml sets it.
+    #[arg(long, global = true, value_name = "SECONDS")]
+    pub(crate) bash_background_after: Option<u64>,
+
     #[command(subcommand)]
     pub(crate) command: Option<C>,
 }

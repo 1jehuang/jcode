@@ -154,12 +154,14 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if let Some(threshold) = args.mcp_tools_token_threshold {
         crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", threshold.to_string());
     }
+    let auto_background_override = apply_auto_background_timeout_args(&args);
     if args.tool_profile.is_some()
         || args.tools.is_some()
         || args.disabled_tools.is_some()
         || args.disable_base_tools
         || args.mcp_tools.is_some()
         || args.mcp_tools_token_threshold.is_some()
+        || auto_background_override.applied()
     {
         crate::config::invalidate_config_cache();
     }
@@ -383,6 +385,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                         provider_profile.as_deref(),
                         None,
                         server_lifecycle::ServerLifetime::ServerlessPool,
+                        false,
                         false,
                     )
                     .await
@@ -711,6 +714,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 args.provider,
                 args.model.clone(),
                 args.provider_profile.clone(),
+                auto_background_override.is_implicit_headless_default(),
             );
             commands::run_single_message_command(
                 &args.provider,
@@ -1237,7 +1241,8 @@ async fn run_default_command(args: Args, serverless_pending: bool) -> Result<()>
     let explicit_tool_options = args.tool_profile.is_some()
         || args.tools.is_some()
         || args.disabled_tools.is_some()
-        || args.disable_base_tools;
+        || args.disable_base_tools
+        || args.bash_background_after.is_some();
     if args.resume.is_none()
         && !explicit_provider_or_model
         && !explicit_tool_options
@@ -1487,4 +1492,42 @@ fn serverless_default_enabled() -> bool {
             .serverless
             .unwrap_or(false),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoBackgroundOverride {
+    None,
+    Explicit,
+    ImplicitHeadlessDefault,
+}
+
+impl AutoBackgroundOverride {
+    fn applied(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    fn is_implicit_headless_default(self) -> bool {
+        matches!(self, Self::ImplicitHeadlessDefault)
+    }
+}
+
+/// Apply the CLI/env override for automatic background handoff. Headless
+/// `jcode run` has no interactive prompt to keep responsive, so disable the
+/// default 3s handoff unless the user explicitly configured a value.
+fn apply_auto_background_timeout_args(args: &Args) -> AutoBackgroundOverride {
+    if let Some(seconds) = args.bash_background_after {
+        crate::env::set_var(
+            "JCODE_AUTO_BACKGROUND_TIMEOUT_MS",
+            seconds.saturating_mul(1000).to_string(),
+        );
+        return AutoBackgroundOverride::Explicit;
+    }
+    if matches!(&args.command, Some(Command::Run { .. }))
+        && jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS").is_none()
+        && crate::config::Config::auto_background_timeout_ms_from_file().is_none()
+    {
+        crate::env::set_var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS", "0");
+        return AutoBackgroundOverride::ImplicitHeadlessDefault;
+    }
+    AutoBackgroundOverride::None
 }

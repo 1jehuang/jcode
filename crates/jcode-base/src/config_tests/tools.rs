@@ -29,6 +29,36 @@ fn tool_config_mcp_exposure_env_overrides() {
 }
 
 #[test]
+fn tool_config_auto_background_env_override_and_file_lookup() {
+    let _guard = crate::storage::lock_test_env();
+    let previous_timeout = jcode_env::var_os("JCODE_AUTO_BACKGROUND_TIMEOUT_MS");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let temp_home = tempfile::TempDir::new().expect("temp home");
+    crate::env::set_var("JCODE_HOME", temp_home.path());
+    crate::env::set_var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS", "0");
+
+    let mut config = Config::default();
+    config.apply_env_overrides();
+    assert_eq!(config.tools.auto_background_timeout_ms, 0);
+    assert_eq!(Config::auto_background_timeout_ms_from_file(), None);
+
+    crate::env::set_var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS", "4500");
+    config = Config::default();
+    config.apply_env_overrides();
+    assert_eq!(config.tools.auto_background_timeout_ms, 4_500);
+
+    std::fs::write(
+        temp_home.path().join("config.toml"),
+        "[tools]\nauto_background_timeout_ms = 12000\n",
+    )
+    .expect("write config");
+    assert_eq!(Config::auto_background_timeout_ms_from_file(), Some(12_000));
+
+    restore_env_var("JCODE_AUTO_BACKGROUND_TIMEOUT_MS", previous_timeout);
+    restore_env_var("JCODE_HOME", previous_home);
+}
+
+#[test]
 fn tool_config_explicit_enabled_uses_allow_list() {
     let cfg = ToolConfig {
         enabled: vec!["gmail".to_string()],
