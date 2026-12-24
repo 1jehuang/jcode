@@ -112,6 +112,96 @@ async fn http_call_with_headers(
 }
 
 #[tokio::test]
+async fn resolution_requires_configured_admin_and_matches_the_current_disk_occurrence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut usage = session_usage::UsageRecords::load(tmp.path());
+    usage.submitted("tenant", "s", "private", None, None, None);
+    usage.served_error("tenant", "s", "502 Bad Gateway", "reason");
+    let id = usage.snapshot(true)[0]
+        .last_error
+        .as_ref()
+        .unwrap()
+        .occurrence_id
+        .clone();
+    let signer = TenantGrantSigner::new(SecretString::new("signing-only"));
+    let start = |token| {
+        ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            tmp.path().to_owned(),
+            "http://127.0.0.1:1".into(),
+            signer.clone(),
+            GatewayHandlers {
+                admin_token: token,
+                ..Default::default()
+            },
+        )
+    };
+    let public = start(None).await.unwrap();
+    let admin = start(Some(SecretString::new("operator"))).await.unwrap();
+    let peer = start(Some(SecretString::new("operator"))).await.unwrap();
+    let path = "/v1/admin/error-resolution";
+    let header = format!("{ADMIN_TOKEN_HEADER}: operator\r\n");
+    let mut body = serde_json::json!({"tenant_id":"tenant", "session_id":"s", "occurrence_id":id,
+        "action":{"resolve":"commit abcdef1 verified"}});
+    let post = |addr, data: String, h: String| async move {
+        http_call_with_headers(addr, "POST", path, None, &data, &h).await
+    };
+    for (addr, h) in [
+        (public.addr(), header.clone()),
+        (admin.addr(), String::new()),
+        (admin.addr(), format!("{ADMIN_TOKEN_HEADER}: wrong\r\n")),
+    ] {
+        assert!(
+            post(addr, body.to_string(), h)
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+    }
+    for data in [
+        "{}".into(),
+        "x".repeat(2049),
+        body.to_string().replace("tenant\"", "../invalid\""),
+    ] {
+        assert!(
+            post(admin.addr(), data, header.clone())
+                .await
+                .starts_with("HTTP/1.1 400")
+        );
+    }
+    assert!(
+        post(admin.addr(), body.to_string(), header.clone())
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    let status = "/v1/admin/status";
+    let response = http_call_with_headers(peer.addr(), "GET", status, None, "", &header).await;
+    let snap: GatewayStatusSnapshot =
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let error = snap.session_usage[0].last_error.as_ref().unwrap();
+    assert_eq!(error.occurrence_id, id);
+    let fixed = error.resolution.as_ref().unwrap();
+    assert_eq!(fixed.fix, "commit abcdef1 verified");
+    let public_status = http_call(public.addr(), "GET", status, None, "").await;
+    assert!(public_status.starts_with("HTTP/1.1 200"));
+    for secret in [&id[..], "occurrence_id", "resolution", "abcdef1", "private"] {
+        assert!(!public_status.contains(secret));
+    }
+    body["action"] = serde_json::json!({"reopen":fixed});
+    assert!(
+        post(peer.addr(), body.to_string(), header.clone())
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    usage.served_error("tenant", "s", "502 Bad Gateway", "reason");
+    body["action"] = serde_json::json!({"resolve":"old id"});
+    assert!(
+        post(admin.addr(), body.to_string(), header)
+            .await
+            .starts_with("HTTP/1.1 409")
+    );
+}
+
+#[tokio::test]
 async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
     let dir = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("gateway-test-key"));

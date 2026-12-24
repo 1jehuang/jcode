@@ -10,6 +10,7 @@ mod aws;
 use aws::AwsHostStatus;
 mod billing;
 mod cost;
+mod errors;
 mod idle;
 mod onboarding;
 mod onboarding_dash;
@@ -52,11 +53,15 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
 
   jcode-serverless-tui [--gateway URL]   live dashboard (default http://127.0.0.1:8788)
   jcode-serverless-tui --logs [-f]      print gateway logs via the admin API (no AWS login)
+  jcode-serverless-tui --errors         latest error per session, newest first (UTC)
+  jcode-serverless-tui --open-errors    exclude resolved errors and explicit stops
+  jcode-serverless-tui --resolve-error ID --fix NOTE    record a verified fix
+  jcode-serverless-tui --reopen-error ID                undo a resolution
   jcode-serverless-tui --sandbox        read-only sandbox dashboard (jcode-sandbox-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · enter view session · ! errors · R resolve/reopen in Errors · z zoom · u accounts · e environments · r refresh · q quit";
 
 mod panel;
 pub use panel::Panel;
@@ -110,14 +115,26 @@ impl View {
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
             KeyCode::Char('u') => {
+                if self.tabs[0] == errors::TAB {
+                    self.cursor[0] = 0;
+                }
                 self.focus = Panel::Workers;
                 self.tabs[0] = if self.tabs[0] == 4 { 0 } else { 4 };
             }
             KeyCode::Char('e') => {
+                if self.tabs[0] == errors::TAB {
+                    self.cursor[0] = 0;
+                }
                 self.focus = Panel::Workers;
                 self.tabs[0] = if self.tabs[0] == 5 { 0 } else { 5 };
             }
             KeyCode::Char('z') => self.zoom = !self.zoom,
+            KeyCode::Char('!') => {
+                let from_errors = self.focus == Panel::Workers && self.tabs[0] == errors::TAB;
+                self.focus = Panel::Workers;
+                self.tabs[0] = if from_errors { 0 } else { errors::TAB };
+                self.cursor[0] = 0;
+            }
             KeyCode::Char('r') => *refresh = true,
             _ => {}
         }
@@ -256,6 +273,8 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             last_error: Some(jcode_serverless::gateway::SessionErrorSnapshot {
                 message: "409: selected serverless account is not in the uploaded vault".into(),
                 at_unix_s: now.saturating_sub(125),
+                occurrence_id: "0123456789abcdef0123456789abcdef".into(),
+                resolution: None,
             }),
             client_version: Some("1.5.0-dev".into()),
             client_os: Some("linux".into()),
@@ -542,7 +561,14 @@ fn render_workers(
     state: &DashboardState,
     viewport: &mut session_columns::Viewport,
 ) -> bool {
-    let block = panel_block(Panel::Workers, view);
+    let block = if area.width < 88 && view.tabs[0] == errors::TAB {
+        card(
+            vec![bold("Errors", ACCENT), s(" · ! sessions", MUTED)],
+            view.focus == Panel::Workers,
+        )
+    } else {
+        panel_block(Panel::Workers, view)
+    };
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let w = inner.width as usize;
@@ -558,6 +584,10 @@ fn render_workers(
     };
 
     let height = inner.height.saturating_sub(1) as usize;
+    if tab == errors::TAB {
+        errors::render(frame, inner, snap, cursor, focused);
+        return false;
+    }
     if tab == 6 {
         history::render(frame, inner, snap, &state.history, cursor, focused);
         return false;
@@ -967,6 +997,20 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
 
 fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
     let w = area.width as usize;
+    if view.focus == Panel::Workers && view.tabs[0] == errors::TAB {
+        let line = fit_line(
+            vec![
+                bold("R", HEADER),
+                s(
+                    " resolve/reopen · Enter replay · ! sessions · j/k row · z zoom · r refresh · q quit",
+                    MUTED,
+                ),
+            ],
+            w,
+        );
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
     let zoom_label = if view.zoom { "unzoom" } else { "zoom" };
     let line = fit_line(
         vec![
@@ -974,6 +1018,8 @@ fn render_footer(frame: &mut Frame, area: Rect, view: &View) {
             s(" accounts · ", MUTED),
             bold("e", HEADER),
             s(" env · ", MUTED),
+            bold("!", HEADER),
+            s(" errors · ", MUTED),
             bold("tab", HEADER),
             s(" panel · ", MUTED),
             bold("h/l", HEADER),

@@ -1,0 +1,320 @@
+//! Shared labels for Sessions and the explicit operator CLI. Nothing is
+//! resolved by elapsed time, status code, message matching or a later success.
+use super::*;
+use anyhow::ensure;
+use jcode_serverless::gateway::{SessionErrorSnapshot, SessionUsageSnapshot};
+use ratatui::style::Color;
+use serde_json::json;
+mod panel;
+pub(super) use panel::{Editor, render};
+pub(super) const TAB: usize = 7;
+
+/// False when the selected occurrence disappeared. Do not implicitly arm
+/// the unrelated replacement for a replay or operator edit.
+pub(super) fn follow(before: &Snapshot, after: &Snapshot, cursor: &mut usize) -> bool {
+    let Some(&i) = before.errors.get(*cursor) else {
+        return true;
+    };
+    let id = &before.session_usage[i]
+        .last_error
+        .as_ref()
+        .unwrap()
+        .occurrence_id;
+    if !id.is_empty()
+        && let Some(index) = after.errors.iter().position(|&j| {
+            after.session_usage[j]
+                .last_error
+                .as_ref()
+                .unwrap()
+                .occurrence_id
+                == *id
+        })
+    {
+        *cursor = index;
+        return true;
+    }
+    id.is_empty()
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(super) enum State {
+    Open,
+    Resolved,
+    Cancelled,
+    Untracked,
+}
+
+impl State {
+    pub(super) fn of(error: &SessionErrorSnapshot) -> Self {
+        if error.resolution.is_some() {
+            Self::Resolved
+        } else if error.message == "409: turn explicitly cancelled" {
+            Self::Cancelled
+        } else if error.occurrence_id.is_empty() {
+            Self::Untracked
+        } else {
+            Self::Open
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Resolved => "Resolved",
+            Self::Cancelled => "Cancelled",
+            Self::Untracked => "Untracked",
+        }
+    }
+
+    pub(super) fn color(self) -> Color {
+        match self {
+            Self::Open => BAD,
+            Self::Resolved => GOOD,
+            Self::Cancelled => MUTED,
+            Self::Untracked => WARN,
+        }
+    }
+}
+
+pub(super) fn cell(error: &SessionErrorSnapshot, now: u64, width: usize) -> String {
+    let age = session_columns::short_age(now, error.at_unix_s);
+    let state = State::of(error);
+    if state == State::Cancelled {
+        return format!("Stop {age}");
+    }
+    if width >= 24 {
+        format!("{} {age} ago {}", state.label(), error.message)
+    } else {
+        let symbol = match state {
+            State::Open => "!",
+            State::Resolved => "✓",
+            State::Untracked => "?",
+            State::Cancelled => unreachable!(),
+        };
+        format!("{symbol}{age} {}", error.message)
+    }
+}
+
+fn short_id(error: &SessionErrorSnapshot) -> &str {
+    error.occurrence_id.get(..12).unwrap_or("-")
+}
+
+pub(super) fn detail(error: &SessionErrorSnapshot, now: u64, width: usize) -> Line<'static> {
+    let state = State::of(error);
+    let age = session_columns::short_age(now, error.at_unix_s);
+    let label = state.label();
+    let id = short_id(error);
+    let text = if let Some(fixed) = &error.resolution {
+        let since = session_columns::short_age(now, fixed.at_unix_s);
+        format!(
+            "{label} {since} ago · {id} · {} · {age} ago: {}",
+            fixed.fix, error.message
+        )
+    } else {
+        format!("{label} · {id} · {age} ago: {}", error.message)
+    };
+    Line::from(s(clip_str(&text, width), state.color()))
+}
+
+const COMMANDS: [&str; 4] = [
+    "--errors",
+    "--open-errors",
+    "--resolve-error",
+    "--reopen-error",
+];
+
+pub(super) fn requested(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| COMMANDS.contains(&arg.as_str()) || arg == "--fix")
+}
+
+fn utc(at: u64) -> String {
+    i64::try_from(at)
+        .ok()
+        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        .map_or_else(|| "-".into(), |t| t.format("%F %T").to_string())
+}
+
+pub(super) fn newest(snap: &GatewayStatusSnapshot) -> Vec<usize> {
+    let mut errors: Vec<_> = snap
+        .session_usage
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| row.last_error.as_ref().map(|_| i))
+        .collect();
+    errors.sort_by_key(|&i| {
+        std::cmp::Reverse(snap.session_usage[i].last_error.as_ref().unwrap().at_unix_s)
+    });
+    errors
+}
+
+fn report(snap: &GatewayStatusSnapshot, open_only: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("LAST ERROR (UTC)     OCCURRENCE   STATUS     REASON / FIX\n");
+    for i in newest(snap) {
+        let e = snap.session_usage[i].last_error.as_ref().unwrap();
+        let state = State::of(e);
+        if open_only && matches!(state, State::Resolved | State::Cancelled) {
+            continue;
+        }
+        let fix = e
+            .resolution
+            .as_ref()
+            .map(|r| format!(" · {} UTC: {}", utc(r.at_unix_s), r.fix))
+            .unwrap_or_default();
+        let text = format!("{}{fix}", e.message);
+        let clean: String = jcode_provider_metadata::redact_key_tokens(&text)
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        writeln!(
+            out,
+            "{} {:12} {:10} {clean}",
+            utc(e.at_unix_s),
+            short_id(e),
+            state.label()
+        )
+        .unwrap();
+    }
+    out
+}
+
+fn select<'a>(
+    snap: &'a GatewayStatusSnapshot,
+    id: &str,
+) -> Result<(&'a SessionUsageSnapshot, &'a SessionErrorSnapshot)> {
+    ensure!(
+        (12..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "use the occurrence ID from --errors"
+    );
+    let mut matching = snap.session_usage.iter().filter_map(|row| {
+        let error = row.last_error.as_ref()?;
+        error.occurrence_id.starts_with(id).then_some((row, error))
+    });
+    let entry = matching
+        .next()
+        .context("occurrence no longer current, check --errors")?;
+    ensure!(
+        matching.next().is_none(),
+        "ambiguous ID, use a longer occurrence ID"
+    );
+    Ok(entry)
+}
+
+fn endpoint(base: &str) -> Result<String> {
+    let url = if base.contains("://") {
+        base.to_owned()
+    } else {
+        format!("http://{base}")
+    };
+    let uri = url.parse::<ureq::http::Uri>()?;
+    ensure!(
+        uri.host().is_some()
+            && uri.query().is_none()
+            && !url.contains('@')
+            && (url.starts_with("https://")
+                || (url.starts_with("http://")
+                    && matches!(uri.host(), Some("127.0.0.1" | "[::1]" | "localhost")))),
+        "error administration requires HTTPS or loopback"
+    );
+    Ok(url)
+}
+
+fn parse(args: &[String]) -> Result<Vec<&str>> {
+    // Reject mixed modes and missing/duplicate flags before any network I/O.
+    let mut cmd = Vec::new();
+    let mut iter = args.iter().map(String::as_str);
+    while let Some(arg) = iter.next() {
+        match arg {
+            "--gateway" | "--admin-token" => {
+                ensure!(
+                    args.iter().filter(|a| *a == arg).count() == 1,
+                    "duplicate {arg}"
+                );
+                ensure!(
+                    iter.next().is_some_and(|v| !v.starts_with("--")),
+                    "missing {arg} value"
+                );
+            }
+            "--demo" => (),
+            "--fix" | "--resolve-error" | "--reopen-error" => {
+                let value = iter
+                    .next()
+                    .filter(|v| !v.trim_start().starts_with('-') && !v.trim().is_empty())
+                    .with_context(|| format!("missing {arg} value"))?;
+                cmd.extend([arg, value]);
+            }
+            _ => cmd.push(arg),
+        }
+    }
+    Ok(cmd)
+}
+
+pub(super) fn run(args: &[String], gateway: &str, token: Option<&str>, demo: bool) -> Result<()> {
+    let cmd = parse(args)?;
+    let change = match cmd.as_slice() {
+        ["--errors" | "--open-errors"] => None,
+        ["--resolve-error", id, "--fix", fix] => Some((*id, Some(*fix))),
+        ["--reopen-error", id] => Some((*id, None)),
+        _ => anyhow::bail!(
+            "use --errors, --open-errors, --resolve-error ID --fix NOTE or --reopen-error ID"
+        ),
+    };
+    ensure!(!demo || change.is_none(), "demo is read-only");
+    let url = endpoint(gateway)?;
+    let snap = if demo {
+        demo_snapshot()
+    } else {
+        ensure!(
+            token.is_some_and(|t| !t.trim().is_empty()),
+            "admin token required"
+        );
+        admin::fetch_status(&url, token, &mut Vec::new())?
+    };
+    let Some((id, fix)) = change else {
+        print!("{}", report(&snap, cmd[0] == "--open-errors"));
+        return Ok(());
+    };
+    let (row, e) = select(&snap, id)?;
+    let saved = save(&url, token.context("admin token required")?, row, e, fix)?;
+    println!("{saved}");
+    Ok(())
+}
+
+fn save(
+    url: &str,
+    token: &str,
+    row: &SessionUsageSnapshot,
+    e: &SessionErrorSnapshot,
+    fix: Option<&str>,
+) -> Result<String> {
+    let note = fix.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
+    let fix = note.as_deref();
+    let action = match fix {
+        Some(fix) => {
+            ensure!(
+                State::of(e) == State::Open,
+                "only open errors can be resolved"
+            );
+            ensure!(
+                !fix.is_empty() && fix.len() <= 160,
+                "enter a fix of at most 160 bytes"
+            );
+            json!({"resolve":fix})
+        }
+        None => json!({"reopen": e.resolution.as_ref().context("not resolved")?}),
+    };
+    let update = json!({"tenant_id":row.tenant_id,"session_id":row.session_id,"occurrence_id":e.occurrence_id,"action":action});
+    admin::update_resolution(url, token, &update)?;
+    let after = admin::fetch_status(url, Some(token), &mut Vec::new())
+        .context("update acknowledged, verify with --errors")?;
+    let (_, saved) = select(&after, &e.occurrence_id)?;
+    ensure!(
+        saved.resolution.as_ref().map(|r| r.fix.as_str()) == fix,
+        "update not visible, verify with --errors"
+    );
+    Ok(format!("{} {}", State::of(saved).label(), short_id(saved)))
+}
+
+#[cfg(test)]
+mod tests;

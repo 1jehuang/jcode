@@ -1,6 +1,7 @@
 //! Completed-turn telemetry. Only the executor can supply usage. The compact
 //! records live outside tenant storage and status never parses transcript bodies.
 mod backfill;
+pub(super) mod resolutions;
 mod stable_release;
 use super::valid_session_id;
 use serde::{Deserialize, Serialize};
@@ -30,10 +31,16 @@ pub struct TurnUsage {
     pub api_cost_usd: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionErrorSnapshot {
     pub message: String,
     pub at_unix_s: u64,
+    /// Opaque occurrence, not a fingerprint of the reason. Empty on old gateways.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub occurrence_id: String,
+    /// Joined only onto authenticated status copies, never saved with usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<resolutions::ErrorResolution>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -187,6 +194,14 @@ fn read_record(dir: &Path, name: &str) -> Option<Record> {
     row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
     if let Some(error) = &mut row.last_error {
         error.message = jcode_provider_metadata::redact_key_tokens(&error.message).into_owned();
+        error.resolution = None;
+        if error.occurrence_id.is_empty() {
+            // Stable across reloads and rolling generations, without rewriting
+            // legacy files or confusing two tenants with the same session ID.
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(format!("{name}:{}:{}", error.at_unix_s, error.message));
+            error.occurrence_id = hex::encode(&digest[..16]);
+        }
     }
     Some(record)
 }
@@ -313,6 +328,8 @@ impl UsageRecords {
         record.row.last_error = Some(SessionErrorSnapshot {
             message: preview(&format!("{code}: {detail}"), 600).unwrap_or_else(|| status.into()),
             at_unix_s: super::now_unix_s(),
+            occurrence_id: uuid::Uuid::new_v4().simple().to_string(),
+            resolution: None,
         });
         self.store(key, record);
     }

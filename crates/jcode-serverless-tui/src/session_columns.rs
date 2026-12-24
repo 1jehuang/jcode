@@ -93,11 +93,13 @@ pub(super) fn closed_status_color(
         && u.tokens.is_none()
         && u.input_tokens.is_none()
         && u.output_tokens.is_none();
-    if u.last_error.is_some() || never_answered {
-        BAD
-    } else {
-        MUTED
+    if let Some(error) = &u.last_error {
+        return match errors::State::of(error) {
+            errors::State::Resolved | errors::State::Cancelled => MUTED,
+            _ => BAD,
+        };
     }
+    if never_answered { BAD } else { MUTED }
 }
 
 const INPUT_COLOR: ratatui::style::Color = INPUT_TINT;
@@ -109,6 +111,7 @@ struct Columns([usize; 21]);
 
 struct RowColors {
     status: ratatui::style::Color,
+    error: ratatui::style::Color,
     route: ratatui::style::Color,
     hours: ratatui::style::Color,
     versions: [ratatui::style::Color; 2],
@@ -117,6 +120,7 @@ struct RowColors {
 impl RowColors {
     const HEADER: Self = Self {
         status: HEADER,
+        error: HEADER,
         route: MUTED,
         hours: MUTED,
         versions: [MUTED; 2],
@@ -368,7 +372,7 @@ impl Columns {
                                 "plus" | "pro" | "max" | "ultra" | "flagship" => GOOD,
                                 _ => ACCENT,
                             },
-                            14 => BAD,
+                            14 => colors.error,
                             15 => ACCENT,
                             19 => resource_color(value),
                             _ => INK,
@@ -809,13 +813,7 @@ impl<'a> Table<'a> {
                 SessionPage::Activity => target
                     .usage
                     .and_then(|i| snap.session_usage[i].last_error.as_ref())
-                    .map(|e| {
-                        let age = short_age(now, e.at_unix_s);
-                        Line::from(s(
-                            clip_str(&format!("Last error ({age} ago): {}", e.message), width),
-                            BAD,
-                        ))
-                    }),
+                    .map(|e| errors::detail(e, now, width)),
                 SessionPage::Accounts => accounts::feedback(snap, &target.tenant).map(|value| {
                     Line::from(s(clip_str(&format!("Feedback: {value}"), width), INK))
                 }),
@@ -984,17 +982,10 @@ impl<'a> Table<'a> {
             (name, None) => name.unwrap_or("-").to_owned(),
             (None, Some(_)) => "-".to_owned(),
         };
-        let error_cell = usage
+        let error = usage
             .filter(|_| columns.0[14] > 0)
-            .and_then(|u| u.last_error.as_ref())
-            .map(|e| {
-                let age = short_age(now, e.at_unix_s);
-                if width < 110 {
-                    format!("{age} {}", e.message)
-                } else {
-                    format!("{age} ago {}", e.message)
-                }
-            });
+            .and_then(|u| u.last_error.as_ref());
+        let error_cell = error.map(|e| errors::cell(e, now, columns.0[14]));
         let feedback = if self.page == SessionPage::Accounts {
             accounts::feedback(snap, tenant)
         } else {
@@ -1037,6 +1028,7 @@ impl<'a> Table<'a> {
             false,
             RowColors {
                 status: color,
+                error: error.map_or(MUTED, |e| errors::State::of(e).color()),
                 route: provider.map_or(MUTED, provider_color),
                 versions: version_colors,
                 hours: entitlement
