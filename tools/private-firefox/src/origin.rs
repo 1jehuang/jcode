@@ -27,7 +27,8 @@ const FOCUSED: u32 = 1 << 12;
 #[derive(PartialEq, Eq)]
 pub enum Site {
     Https(String),
-    Addons,
+    // The opaque object identity pins the selected shortcut row across Face ID.
+    Addons(Option<OwnedObjectPath>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -213,7 +214,47 @@ impl Inspector {
             .deserialize()?;
         Ok(Zeroizing::new(raw))
     }
-    fn visible_document(&self) -> Result<(OwnedObjectPath, u32, Zeroizing<String>)> {
+    /// On the privileged manager only, query the focused entry by state,
+    /// class and role. Never read its value, label or the extension name.
+    /// Firefox removes FOCUSED from the document when an entry gains it.
+    fn shortcut_entry(&self, app: &str, document: &OwnedObjectPath) -> Result<OwnedObjectPath> {
+        const MATCH_ALL: i32 = 1;
+        const CANONICAL: u32 = 1;
+        const ENTRY: usize = 79;
+        let mut roles = vec![0i32; 4];
+        roles[ENTRY / 32] = 1 << (ENTRY % 32);
+        let rule = (
+            vec![(FOCUSED | VISIBLE) as i32, 0],
+            MATCH_ALL,
+            HashMap::from([("tag", "input"), ("class", "shortcut-input")]),
+            MATCH_ALL,
+            roles,
+            MATCH_ALL,
+            Vec::<String>::new(),
+            MATCH_ALL,
+            false,
+        );
+        let matches: Vec<Node> = self
+            .bus
+            .call_method(
+                Some(app),
+                document.as_str(),
+                Some("org.a11y.atspi.Collection"),
+                "GetMatches",
+                &(rule, CANONICAL, 2i32, true),
+            )?
+            .body()
+            .deserialize()?;
+        let [(owner, field)] = matches.as_slice() else {
+            anyhow::bail!("select one shortcut entry")
+        };
+        ensure!(
+            owner == app && *self.url(app, document)? == wire::ADDONS,
+            "manager changed"
+        );
+        Ok(field.clone())
+    }
+    pub fn current(&self) -> Result<Document> {
         let app = self.browser()?;
         let (window, _) = self.child(&app, ROOT, FRAME)?;
         ensure!(
@@ -228,23 +269,17 @@ impl Inspector {
         let raw = self.url(&app, &id)?;
         // Only Firefox's exact internal Add-ons Manager may record the
         // shortcut. It never supplies a site or a fill capability.
-        if raw.as_str() != wire::ADDONS {
-            self.secure_indicator(&app, &window)?;
-        }
-        Ok((id, bits, raw))
-    }
-    pub fn current(&self) -> Result<Document> {
-        let (id, state, raw) = self.visible_document()?;
         let site = if raw.as_str() == wire::ADDONS {
-            Site::Addons
+            Site::Addons(self.shortcut_entry(&app, &id).ok())
         } else {
+            self.secure_indicator(&app, &window)?;
             Site::Https(https_host(&raw)?)
         };
         Ok(Document {
             site,
             id,
             location: transport::digest(raw.as_bytes()),
-            focused: state & FOCUSED != 0,
+            focused: bits & FOCUSED != 0,
         })
     }
 }

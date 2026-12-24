@@ -96,16 +96,20 @@ impl Target {
     fn host(&self) -> Option<&str> {
         match &self.document.as_ref()?.site {
             Site::Https(host) => Some(host),
-            Site::Addons => None,
+            Site::Addons(_) => None,
         }
     }
     fn shortcut(&self, options: &Options) -> Shortcut {
-        let Some(doc) = self.document.as_ref().filter(|doc| doc.focused) else {
+        let Some(doc) = self.document.as_ref() else {
             return Shortcut::Off;
         };
         match &doc.site {
-            Site::Https(host) if options.last_card_on.contains(host) => Shortcut::Card,
-            Site::Addons if !options.last_card_on.is_empty() => Shortcut::AssignCard,
+            Site::Https(host) if doc.focused && options.last_card_on.contains(host) => {
+                Shortcut::Card
+            }
+            Site::Addons(Some(_)) if !doc.focused && !options.last_card_on.is_empty() => {
+                Shortcut::AssignCard
+            }
             _ => Shortcut::Off,
         }
     }
@@ -114,13 +118,17 @@ impl Target {
 struct View {
     seq: u32,
     target: Target,
+    stable: bool,
     pixels: [u8; 32],
     sent: Instant,
 }
 impl View {
     fn input(&self, cmd: Input<'_>, session: &mut Session<'_>, end: Instant) -> Result<Status> {
         let browser = session.browser;
-        if self.sent.elapsed() > LAST_VIEW || Target::sample(browser)? != self.target {
+        if !self.stable
+            || self.sent.elapsed() > LAST_VIEW
+            || Target::sample(browser)? != self.target
+        {
             return Ok(Status::Stale);
         }
         let mut end = end;
@@ -196,6 +204,7 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
     };
     let mut seq = 1;
     let mut status = Status::Ready;
+    let mut poll_target = None;
     loop {
         let end = (start + MAX_SESSION).min(last_input + IDLE);
         let previous = {
@@ -203,8 +212,18 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
             let snapshot = browser.display.snapshot()?;
             let mut target = Target::sample(&browser)?;
             ensure!(snapshot.window == target.window, "focus changed");
-            if before != target {
+            let stable = before == target;
+            if !stable {
                 target.document = None;
+            }
+            // A phone can hold one action during a poll. A new document,
+            // route or focused shortcut entry must break that hold even
+            // when the host, capabilities and compressed picture look equal.
+            if poll_target
+                .take()
+                .is_some_and(|last| !stable || last != target)
+            {
+                status = Status::Stale;
             }
             let response = wire::frame(
                 seq,
@@ -218,6 +237,7 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
             View {
                 seq,
                 target,
+                stable,
                 pixels: snapshot.pixels,
                 sent: Instant::now(),
             }
@@ -226,7 +246,10 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
         status = match wire::request(&packet)? {
             Request::Close => return Ok(()),
             Request::Open(_) => anyhow::bail!("already started"),
-            Request::Frame => Status::Ready,
+            Request::Frame => {
+                poll_target = Some(previous.target);
+                Status::Ready
+            }
             Request::OnFrame(n, _) if n != seq => Status::Stale,
             Request::OnFrame(_, cmd) => {
                 let result = previous.input(cmd, &mut session, end)?;

@@ -75,6 +75,7 @@ setInterval(async()=>{
  previous=mode;
  if(mode==='change'){document.body.style.background='orange'; report('changed');}
  if(mode==='navigate'){history.pushState({}, '', '/other'); report('navigated');}
+ if(mode==='replace'){history.replaceState({}, '', '/next'); report('replaced');}
 },120);
 report('ready');
 </script>""")
@@ -368,7 +369,8 @@ class Phone:
             send(self.conn, command + frame + args)
         data = packet(self.conn)
         kind, seq, actual, flags, size = struct.unpack(">cIBBB", data[:8])
-        assert (kind, seq, actual) == (b"J", self.seq + 1, status), (
+        expected = (status,) if isinstance(status, int) else status
+        assert (kind, seq) == (b"J", self.seq + 1) and actual in expected, (
             kind,
             seq,
             actual,
@@ -378,16 +380,18 @@ class Phone:
         self.host = data[8 : 8 + size].decode()
         self.image = data[8 + size :]
         assert Image.open(io.BytesIO(self.image)).size == (800, 1040)
+        return actual
 
     def stable(self, host, flags=None):
         end = time.monotonic() + 12
         previous = None
         unchanged = 0
         while time.monotonic() < end:
-            self.frame()
+            status = self.frame(status=(0, 1))
             unchanged = (
                 unchanged + 1
-                if self.host == host
+                if status == 0
+                and self.host == host
                 and self.image == previous
                 and flags in (None, self.flags)
                 else 0
@@ -445,23 +449,15 @@ def test_setup(key, pin):
         phone.stable("", flags=1)
         assert browser_running()
         phone.frame(b"B", status=2)
-        # A human can bind the non-default shortcut within this isolated
-        # profile, without sharing X11 or allowing arbitrary key combinations.
+        # Opening the manager is insufficient: no shortcut entry has focus.
         phone.frame(b"K", b"\x06")
         phone.stable("")
         phone.frame(b"I", b"about:addons")
         phone.stable("")
         phone.frame(b"K", b"\x02")
-        phone.stable("", flags=5)
+        phone.stable("", flags=1)
         phone.frame(b"C", status=2)
-        send(conn, b"B" + struct.pack(">I", phone.seq))
-        challenge = packet(conn)
-        assert (
-            challenge[:1] == b"B"
-            and challenge[33:] == struct.pack(">I", phone.seq) + b"about:addons"
-        )
-        send(conn, proof(key, challenge))
-        phone.frame(None, status=3)
+        phone.frame(b"B", status=2)
         assert not Page.events
         # No X packet: dropping the transport itself must terminate Firefox.
     wait_browser_closed()
@@ -510,6 +506,12 @@ def test_session(key, pin):
             send(conn, proof(key, challenge))
             phone.frame(None, status=1)
             assert "shortcut" not in Page.events
+        # A new same-host route cannot inherit input queued during a read.
+        phone.stable("pay.example")
+        Page.mode = "replace"
+        wait_event("replaced")
+        time.sleep(0.15)
+        phone.frame(status=1)
         phone.stable("pay.example")
         challenge = phone.challenge()
         send(conn, proof(key, challenge))
