@@ -111,3 +111,65 @@ impl RemoteStartupPreview {
         (self.session, totals)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::Message;
+    use crate::session::StoredCompactionState;
+
+    #[test]
+    fn preview_preserves_the_render_window_and_first_prompt_across_batches() {
+        let mut full = Session::create_with_id("preview_batched".into(), None, None);
+        for turn in 0..50 {
+            full.add_message(Role::User, Message::user(&format!("prompt {turn}")).content);
+            for n in 0..(turn % 6 + 1) {
+                full.add_message(
+                    Role::Assistant,
+                    Message::user(&format!("reply {turn}.{n}")).content,
+                );
+            }
+        }
+        let hint = full.messages.len();
+        full.compaction = Some(
+            StoredCompactionState {
+                summary_text: "earlier turns".into(),
+                openai_encrypted_content: None,
+                covers_up_to_turn: 50,
+                original_turn_count: 50,
+                compacted_count: hint,
+            }
+            .into(),
+        );
+        full.add_message(Role::User, Message::user("latest prompt").content);
+        let render = |s: &Session, skipped| {
+            let rows = render_history(
+                s,
+                DEFAULT_VISIBLE_COMPACTED_HISTORY_MESSAGES,
+                false,
+                skipped,
+            );
+            serde_json::to_value(rows).unwrap()
+        };
+        let expected = render(&full, Prefix::default());
+        for batch in [1, 7, 81, hint + 1] {
+            let mut projected = full.clone();
+            let mut tracker = PreviewTracker {
+                hint,
+                ..Default::default()
+            };
+            for end in (batch..projected.messages.len()).step_by(batch) {
+                tracker.observe(&mut projected.messages[..end]);
+            }
+            tracker.observe(&mut projected.messages);
+            assert!(tracker.skipped.stored > 1);
+            assert!(!projected.messages[0].content.is_empty());
+            assert!(projected.messages[1].content.is_empty());
+            assert_eq!(
+                render(&projected, tracker.skipped),
+                expected,
+                "batch={batch}"
+            );
+        }
+    }
+}
