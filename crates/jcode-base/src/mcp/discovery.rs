@@ -105,7 +105,7 @@ impl McpManager {
             .server_tools(name)
             .await
             .context("MCP connection closed during discovery")?;
-        McpSchemaCache::sync_server(name, config, &tools);
+        McpSchemaCache::sync_server(name, config, &tools).await;
         Ok(tools)
     }
 }
