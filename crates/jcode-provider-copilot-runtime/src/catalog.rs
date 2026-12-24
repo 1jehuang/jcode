@@ -6,8 +6,11 @@ use super::*;
 pub(super) enum ModelSelection {
     #[default]
     Automatic,
-    /// An onboarding suggestion applies only while the catalog offers it.
+    /// An onboarding suggestion is a placeholder until a catalog is known.
     Onboarding(String),
+    /// A started or restored automatic conversation follows retirements,
+    /// not upgrades. An explicit pin never follows either.
+    Conversation(String),
     /// Manual, config and environment selections must never silently change.
     Pinned(String),
 }
@@ -32,7 +35,18 @@ impl ModelSelection {
     pub(super) fn resolve(&self, catalog: &ModelCatalog) -> String {
         match self {
             Self::Pinned(id) => id.clone(),
-            Self::Onboarding(id) if catalog.models.contains(id) => id.clone(),
+            Self::Onboarding(id)
+                if catalog.source == CatalogSource::None && catalog.models.contains(id) =>
+            {
+                id.clone()
+            }
+            Self::Conversation(id)
+                if catalog.models.contains(id)
+                    || (catalog.source == CatalogSource::None
+                        && jcode_base::provider::copilot::is_selectable_model_id(id)) =>
+            {
+                id.clone()
+            }
             _ => catalog.default.clone(),
         }
     }
@@ -57,16 +71,6 @@ impl Default for ModelCatalog {
 }
 
 impl ModelCatalog {
-    pub(super) fn onboarding_choice(&self, id: &str) -> ModelSelection {
-        if id != self.default && self.models.iter().any(|model| model == id) {
-            ModelSelection::Onboarding(id.to_string())
-        } else {
-            // This includes an older client's retired suggestion or an offline
-            // placeholder selected while live discovery was still pending.
-            ModelSelection::Automatic
-        }
-    }
-
     pub(super) fn from_cache(mut models: Vec<String>) -> Option<Self> {
         models.retain(|id| jcode_base::provider::copilot::is_selectable_model_id(id));
         let ids: Vec<_> = models.iter().map(String::as_str).collect();
@@ -105,6 +109,15 @@ struct PersistedCatalogRef<'a> {
 }
 
 impl CopilotApiProvider {
+    pub(super) fn model_for_request(&self) -> String {
+        let mut selection = self.selection.write().unwrap_or_else(|p| p.into_inner());
+        let model = selection.resolve(&self.catalog.read().unwrap_or_else(|p| p.into_inner()));
+        if !matches!(*selection, ModelSelection::Pinned(_)) {
+            *selection = ModelSelection::Conversation(model.clone());
+        }
+        model
+    }
+
     pub(super) fn persisted_catalog_path() -> Result<std::path::PathBuf> {
         Ok(jcode_base::storage::app_config_dir()?.join("copilot_models_cache.json"))
     }

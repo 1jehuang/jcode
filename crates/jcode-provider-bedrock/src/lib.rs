@@ -1334,6 +1334,22 @@ impl Provider for BedrockProvider {
             .clone()
     }
 
+    fn catalog_default_pending(&self) -> bool {
+        let current = self.model.read().unwrap_or_else(|p| p.into_inner());
+        !current.explicit && !current.in_use
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        let mut current = self.model.write().unwrap_or_else(|p| p.into_inner());
+        if !current.in_use
+            && current.id == model
+            && jcode_env::var_os("JCODE_BEDROCK_MODEL").is_none()
+            && Self::is_default_model_eligible(model, Self::configured_region().as_deref())
+        {
+            current.explicit = false;
+        }
+    }
+
     fn reasoning_effort(&self) -> Option<String> {
         if !Self::is_adaptive_opus(&Self::normalize_model_id(&self.model())) {
             return None;

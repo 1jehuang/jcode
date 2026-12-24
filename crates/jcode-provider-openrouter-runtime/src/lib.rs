@@ -31,7 +31,7 @@ use jcode_base::provider_catalog::{
     resolve_openai_compatible_profile,
 };
 use jcode_message_types::{CacheControl, ContentBlock, Message, Role, StreamEvent, ToolDefinition};
-use jcode_provider_core::{EventStream, Provider};
+use jcode_provider_core::{CatalogDefault, EventStream, Provider};
 pub use jcode_provider_openrouter::{
     EndpointInfo, ModelInfo, ModelPricing, ModelTimestampIndex, ProviderRouting,
     all_model_timestamps, load_endpoints_disk_cache_public, load_model_pricing_disk_cache_public,
@@ -73,7 +73,7 @@ const OPENROUTER_TRANSPORT_STATE_ENV: &str = "JCODE_OPENROUTER_TRANSPORT_STATE";
 /// Default model (Claude Opus via OpenRouter). Once the live catalog loads,
 /// [`OpenRouterProvider::promote_placeholder_default_model`] can replace it
 /// with a newer flagship OpenRouter serves.
-const DEFAULT_MODEL: &str = "anthropic/claude-opus-5.5";
+const DEFAULT_MODEL: &str = jcode_provider_core::models::DEFAULT_OPENROUTER_MODEL;
 
 /// Which model should replace the placeholder default, if any. Pure so it can
 /// be tested without a network catalog.
@@ -774,6 +774,9 @@ type AuthResolver = Arc<dyn Fn() -> anyhow::Result<ProviderAuth> + Send + Sync>;
 pub struct OpenRouterProvider {
     client: Client,
     model: Arc<RwLock<String>>,
+    /// Only an unconfigured, unused built-in model may follow the catalog.
+    /// Clear under the model lock even when the chosen ID equals DEFAULT_MODEL.
+    catalog_default: CatalogDefault,
     reasoning_effort: Arc<RwLock<Option<String>>>,
     api_base: String,
     auth: AuthResolver,
@@ -943,6 +946,27 @@ impl OpenRouterProvider {
             .try_read()
             .map(|model| model.clone())
             .unwrap_or_default()
+    }
+
+    async fn model_for_request(&self, messages: &[Message], resume: Option<&str>) -> String {
+        if !self.catalog_default.pending() {
+            return self.model.read().await.clone();
+        }
+        // A background fetch (or a sibling fork) can have updated the shared
+        // cache since startup. Never wait on the network to start a turn.
+        let mut model = self.model.write().await;
+        if self.catalog_default.take_first_turn(messages, resume)
+            && let Ok(cache) = self.models_cache.try_read()
+            && cache.fetched
+            && let Some(best) = select_promoted_default(
+                self.profile_id.as_deref().unwrap_or("openrouter"),
+                &model,
+                &cache.models,
+            )
+        {
+            *model = best;
+        }
+        model.clone()
     }
 
     fn model_reasoning_config(&self) -> Option<&(Option<bool>, Option<String>)> {
@@ -1403,6 +1427,7 @@ impl OpenRouterProvider {
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
+            catalog_default: CatalogDefault::default(),
             reasoning_effort: Arc::new(RwLock::new(None)),
             api_base,
             auth,
@@ -1612,27 +1637,35 @@ impl OpenRouterProvider {
             jcode_base::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", &profile.id);
         }
 
-        let model = jcode_env::var("JCODE_OPENROUTER_MODEL")
+        let explicit_model = jcode_env::var("JCODE_OPENROUTER_MODEL")
             .ok()
             .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                autodetected_profile
-                    .as_ref()
-                    .and_then(|profile| profile.default_model.clone())
-            })
-            .or_else(|| {
-                // A built-in profile applied through env (e.g. `--provider auto`
-                // enabling a configured DeepSeek key) sets the API base, which
-                // disables autodetection above. Fall back to that profile's own
-                // default model instead of the OpenRouter default, which the
-                // direct endpoint does not serve (#1625).
-                profile_id
-                    .as_deref()
-                    .and_then(openai_compatible_profile_by_id)
-                    .map(resolve_openai_compatible_profile)
-                    .and_then(|profile| profile.default_model)
-            })
+            .filter(|value| !value.is_empty());
+        // Profile activation disables autodetection by setting the API base.
+        // Resolve its own default and endpoint (including key-based overrides)
+        // rather than inheriting a different profile's catalog or model.
+        let profile = autodetected_profile.or_else(|| {
+            profile_id
+                .as_deref()
+                .and_then(openai_compatible_profile_by_id)
+                .map(resolve_openai_compatible_profile)
+        });
+        let auto_select_model = explicit_model.is_none()
+            && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+            && match profile_id.as_deref() {
+                None | Some("openrouter") => {
+                    supports_provider_features && api_base == DEFAULT_API_BASE
+                }
+                Some(id) => {
+                    jcode_base::provider_catalog::profile_uses_catalog_default(id)
+                        && profile.as_ref().is_some_and(|p| {
+                            p.id == id
+                                && normalize_api_base(&p.api_base).as_deref() == Some(&api_base)
+                        })
+                }
+            };
+        let model = explicit_model
+            .or_else(|| profile.and_then(|p| p.default_model))
             .unwrap_or_else(|| DEFAULT_MODEL.to_string());
 
         // Parse provider routing from environment
@@ -1654,6 +1687,7 @@ impl OpenRouterProvider {
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
+            catalog_default: CatalogDefault::new(auto_select_model),
             reasoning_effort: Arc::new(RwLock::new(if builtin_azure {
                 jcode_base::auth::azure::load_reasoning_effort()
                     .as_deref()
@@ -1711,6 +1745,7 @@ impl OpenRouterProvider {
         Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model.to_string())),
+            catalog_default: CatalogDefault::default(),
             reasoning_effort: Arc::new(RwLock::new(None)),
             api_base: jcode_base::auth::grok_build::chat_proxy_base_url(),
             auth: Arc::new(|| {
@@ -1743,6 +1778,17 @@ impl OpenRouterProvider {
         }
     }
 
+    /// Grok's ordinary constructor accepts an explicit model. Only the fresh
+    /// subscription path opts into automatic selection, including warm starts.
+    pub fn new_automatic_grok_build_subscription(fallback: &str) -> Self {
+        let mut provider = Self::new_grok_build_subscription(fallback);
+        provider.catalog_default = CatalogDefault::new(true);
+        if let Some(cache) = provider.load_usable_model_disk_cache_entry() {
+            provider.promote_placeholder_default_model(&cache.models);
+        }
+        provider
+    }
+
     pub fn new_openrouter_api_key_runtime() -> Result<Self> {
         let auth: AuthResolver = Arc::new(|| {
             let api_key = load_api_key_from_env_or_config(DEFAULT_API_KEY_NAME, DEFAULT_ENV_FILE)
@@ -1765,7 +1811,13 @@ impl OpenRouterProvider {
 
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
+            model: Arc::new(RwLock::new(
+                jcode_base::provider_catalog::newest_released_model_for_openai_compatible_profile(
+                    "openrouter",
+                )
+                .unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+            )),
+            catalog_default: CatalogDefault::new(true),
             reasoning_effort: Arc::new(RwLock::new(None)),
             api_base: DEFAULT_API_BASE.to_string(),
             auth,
@@ -1973,6 +2025,7 @@ impl OpenRouterProvider {
             let provider = OpenRouterProvider {
                 client,
                 model: Arc::new(RwLock::new(model_name.clone())),
+                catalog_default: CatalogDefault::default(),
                 reasoning_effort: Arc::new(RwLock::new(None)),
                 api_base,
                 auth,
@@ -2498,27 +2551,23 @@ impl OpenRouterProvider {
         jcode_base::provider_catalog::load_runtime_api_key(&key_name, &env_file)
     }
 
-    /// Replace the stale built-in placeholder (`DEFAULT_MODEL`) with the newest
-    /// flagship the live OpenRouter catalog serves, using the same ranking as
-    /// post-login selection. Only real OpenRouter is affected: custom
-    /// OpenAI-compatible endpoints and profiles keep their own defaults, and a
-    /// model the user, env or session already chose is never touched.
+    /// Rank automatic defaults like post-login selection. A live refresh can
+    /// supersede a cached catalog, but never a pin or a conversation in use.
     pub(crate) fn promote_placeholder_default_model(&self, catalog: &[ModelInfo]) {
-        if !self.supports_provider_features
-            || self.profile_id.is_some()
-            || jcode_env::var_os("JCODE_OPENROUTER_MODEL").is_some()
-        {
+        if !self.catalog_default.pending() {
             return;
         }
-        let ids: Vec<&str> = catalog.iter().map(|model| model.id.as_str()).collect();
-        let Some(best) = select_promoted_default(&self.model_snapshot(), &ids) else {
+        let previous = self.model_snapshot();
+        let profile = self.profile_id.as_deref().unwrap_or("openrouter");
+        let Some(best) = select_promoted_default(profile, &previous, catalog) else {
             return;
         };
         if let Ok(mut current) = self.model.try_write()
-            && current.as_str() == DEFAULT_MODEL
+            && self.catalog_default.pending()
+            && *current == previous
         {
             jcode_base::logging::info(&format!(
-                "OpenRouter default model {DEFAULT_MODEL} -> {best} (newest flagship in live catalog)"
+                "{profile} default model {previous} -> {best} (newest eligible model in catalog)"
             ));
             *current = best;
         }

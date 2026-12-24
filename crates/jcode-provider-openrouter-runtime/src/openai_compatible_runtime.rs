@@ -58,6 +58,9 @@ impl OpenRouterProvider {
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
+            catalog_default: CatalogDefault::new(
+                jcode_base::provider_catalog::profile_uses_catalog_default(&resolved.id),
+            ),
             reasoning_effort: Arc::new(RwLock::new(Self::initial_reasoning_effort(
                 None,
                 Some(&resolved.id),
