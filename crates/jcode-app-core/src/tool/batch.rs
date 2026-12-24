@@ -355,13 +355,22 @@ impl Tool for BatchTool {
                         output.push_str(&out.output);
                     }
                 }
-                Err(e) => {
+                Err(mut e) => {
                     error_count += 1;
-                    if e.is::<super::remote_exec::UnknownToolOutcome>() {
+                    output.push_str(&format!("Error: {e}"));
+                    if let Some(lost) = e.downcast_mut::<super::remote_exec::UnknownToolOutcome>() {
                         uncertain.push(format!("{} ({tool_name})", i + 1));
+                        // Only Code Mode supplies a bounded report of gateway-owned
+                        // handoffs. A worker's partial may name an unreachable device
+                        // task. Keep the script IDs in the failed receipt, not Display.
+                        if tool_name == "codemode"
+                            && let Some(report) = lost.take_partial()
+                        {
+                            output.push('\n');
+                            output.push_str(&report.output);
+                        }
                     }
-                    failed_tools.push(tool_name.clone());
-                    output.push_str(&format!("Error: {}", e));
+                    failed_tools.push(tool_name);
                 }
             }
             output.push_str("\n\n");
