@@ -24,6 +24,10 @@ use std::time::{Duration, Instant, SystemTime};
 /// itself, so queueing more sessions never makes one wait behind others.
 const MIN_PREWARM_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PREWARM_SESSIONS: usize = 64;
+// A count limit alone can retain many GiB of speculative transcripts. Bound
+// the total snapshot bytes, not just the number of concurrently active parsers.
+// Unselected sessions still load normally when a client actually asks for one.
+const MAX_PREWARM_BYTES: u64 = 256 * 1024 * 1024;
 const PREWARM_WORKERS: usize = 2;
 /// Reconnects arrive within a few seconds of startup.
 const ENTRY_TTL: Duration = Duration::from_secs(30);
@@ -121,6 +125,19 @@ pub fn spawn_prewarm(session_ids: Vec<String>) {
     spawn_prewarm_with_min_bytes(session_ids, MIN_PREWARM_BYTES);
 }
 
+fn limit_prewarm_queue(sized: &mut Vec<(u64, String)>) {
+    sized.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut remaining = MAX_PREWARM_BYTES;
+    sized.retain(|(len, _)| {
+        if *len > remaining {
+            return false;
+        }
+        remaining -= len;
+        true
+    });
+    sized.truncate(MAX_PREWARM_SESSIONS);
+}
+
 fn spawn_prewarm_with_min_bytes(session_ids: Vec<String>, min_bytes: u64) {
     let mut sized: Vec<(u64, String)> = session_ids
         .into_iter()
@@ -132,11 +149,10 @@ fn spawn_prewarm_with_min_bytes(session_ids: Vec<String>, min_bytes: u64) {
             (len >= min_bytes).then_some((len, id))
         })
         .collect();
+    limit_prewarm_queue(&mut sized);
     if sized.is_empty() {
         return;
     }
-    sized.sort_by(|a, b| b.0.cmp(&a.0));
-    sized.truncate(MAX_PREWARM_SESSIONS);
     {
         let mut entries = lock_entries();
         for (_, id) in &sized {
@@ -201,6 +217,11 @@ fn prewarm_one(session_id: &str) {
     let result = session_path(session_id).and_then(|path| Session::load_from_path(&path));
     let after = fingerprint(session_id);
     let mut entries = lock_entries();
+    // A timed-out resume already took responsibility for the load. Do not
+    // retain a second transcript for the entire expiry interval.
+    if !matches!(entries.get(session_id), Some(Entry::Parsing)) {
+        return;
+    }
     // A write during the parse would make this copy ambiguous. Drop it.
     match (result, before, after) {
         (Ok(session), Some(before), Some(after)) if before == after => {
@@ -234,7 +255,10 @@ fn expire_stale() {
 /// parse would only race it for the same CPU. A still-queued session is
 /// claimed and left to the caller's own load.
 pub(super) fn take(session_id: &str) -> Option<Session> {
-    let deadline = Instant::now() + MAX_WAIT_FOR_IN_FLIGHT;
+    take_until(session_id, Instant::now() + MAX_WAIT_FOR_IN_FLIGHT)
+}
+
+fn take_until(session_id: &str, deadline: Instant) -> Option<Session> {
     let mut entries = lock_entries();
     loop {
         match entries.get(session_id) {
@@ -246,6 +270,8 @@ pub(super) fn take(session_id: &str) -> Option<Session> {
             Some(Entry::Parsing) => {
                 let now = Instant::now();
                 if now >= deadline {
+                    entries.remove(session_id);
+                    PREWARM.changed.notify_all();
                     return None;
                 }
                 entries = PREWARM
@@ -362,6 +388,21 @@ mod tests {
     }
 
     #[test]
+    fn headless_recovery_consumes_the_same_one_shot_copy_as_resume() {
+        let _home = Home::new();
+        let id = "session_prewarm_headless";
+        saved_session(id, "worker");
+        lock_entries().insert(id.into(), Entry::Queued);
+        prewarm_one(id);
+        assert!(matches!(lock_entries().get(id), Some(Entry::Ready { .. })));
+        assert_eq!(
+            first_text(&Session::load_for_startup_recovery(id).unwrap()),
+            "worker"
+        );
+        assert!(lock_entries().is_empty());
+    }
+
+    #[test]
     fn a_write_after_prewarm_invalidates_the_copy() {
         let _home = Home::new();
         let mut session = saved_session("session_prewarm_stale", "old");
@@ -406,6 +447,33 @@ mod tests {
             assert_eq!(&first_text(&loaded), id);
         }
         assert!(lock_entries().is_empty(), "every entry taken exactly once");
+    }
+
+    #[test]
+    fn speculative_loads_are_budgeted_across_all_workers() {
+        let mut sizes = vec![
+            (10, "small".into()),
+            (MAX_PREWARM_BYTES + 1, "too large".into()),
+            (MAX_PREWARM_BYTES - 10, "largest that fits".into()),
+            (20, "would exceed budget".into()),
+        ];
+        limit_prewarm_queue(&mut sizes);
+        assert_eq!(
+            sizes,
+            [
+                (MAX_PREWARM_BYTES - 10, "largest that fits".into()),
+                (10, "small".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn timed_out_resume_cancels_the_speculative_entry() {
+        let _home = Home::new();
+        let id = "session_prewarm_timeout";
+        lock_entries().insert(id.into(), Entry::Parsing);
+        assert!(take_until(id, Instant::now()).is_none());
+        assert!(!lock_entries().contains_key(id));
     }
 
     #[test]

@@ -32,6 +32,7 @@ mod persistence;
 pub mod prewarm;
 mod reload_handoff;
 mod render;
+mod snapshot_reader;
 mod storage_paths;
 mod usage;
 pub use crash::{

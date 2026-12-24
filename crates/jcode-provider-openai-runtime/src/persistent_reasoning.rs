@@ -317,6 +317,14 @@ impl Fallback {
         };
         match message {
             SWITCH => Some("OpenAI rejected the Persistent reasoning switch"),
+            // The clock configuration_update needs unabridged tool history.
+            // Replay at Max with the function clock and client budgets.
+            "Tool updates require the full tool history."
+            | "Tool updates require the full tool history"
+                if matches!(self, Self::Native { .. }) =>
+            {
+                Some("OpenAI rejected the clock tool update")
+            }
             "Unsupported tool type: clock" if matches!(self, Self::Native { .. }) => {
                 Some("OpenAI rejected clock")
             }
