@@ -153,38 +153,51 @@ fn preview(input: &str, max: usize) -> Option<String> {
 
 // A single gateway-owned metadata file, never a transcript. Startup and
 // live refresh must enforce the same scope and preview redaction rules.
-fn read_record(dir: &Path, name: &str) -> Option<Record> {
+fn read_record_bytes(dir: &Path, name: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::ErrorKind::InvalidData;
+
     const LIMIT: u64 = 64 * 1024;
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags, open, openat};
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let parent = open(dir, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
-        let fd = openat(&parent, name, flags | OFlags::NONBLOCK, Mode::empty()).ok()?;
+        let parent = open(dir, flags | OFlags::DIRECTORY, Mode::empty())?;
+        let fd = openat(&parent, name, flags | OFlags::NONBLOCK, Mode::empty())?;
         fs::File::from(fd)
     };
     #[cfg(not(unix))]
     let file = {
         let path = dir.join(name);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(InvalidData.into());
         }
-        fs::File::open(path).ok()?
+        fs::File::open(path)?
     };
-    let meta = file.metadata().ok()?;
+    let meta = file.metadata()?;
     #[cfg(unix)]
     if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
-        return None;
+        return Err(InvalidData.into());
     }
     if !meta.is_file() || meta.len() > LIMIT {
-        return None;
+        return Err(InvalidData.into());
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
-    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {
-        return None;
+        return Err(InvalidData.into());
     }
-    let mut record: Record = serde_json::from_slice(&bytes).ok()?;
+    Ok(bytes)
+}
+
+fn read_record(dir: &Path, name: &str) -> Option<Record> {
+    // Telemetry is optional. Only a complete, validated record can replace
+    // the in-memory row or confirm an error occurrence for a resolution.
+    let Ok(bytes) = read_record_bytes(dir, name) else {
+        return None;
+    };
+    let Ok(mut record) = serde_json::from_slice::<Record>(&bytes) else {
+        return None;
+    };
     let row = &mut record.row;
     if !valid_session_id(&row.tenant_id)
         || !valid_session_id(&row.session_id)
