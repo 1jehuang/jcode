@@ -728,3 +728,83 @@ async fn acknowledgement_rechecks_the_original_unknown_effect_and_is_single_use(
     assert_eq!(Session::load(SID)?.messages.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn acknowledgement_during_reopen_poll_waits_for_a_fresh_review() -> Result<()> {
+    review_during_poll(false).await
+}
+
+#[tokio::test]
+async fn acknowledgement_during_reopen_poll_rejects_retired_runtime() -> Result<()> {
+    review_during_poll(true).await
+}
+
+async fn review_during_poll(retire: bool) -> Result<()> {
+    use crate::server::client_session::acknowledge_hosted_turn;
+
+    let f = Fixture::new().await?;
+    let unknown = blocked("unknown_outcome", Some(FIRST));
+    let (task, reader, writer) = attach(&f, unknown.clone()).await?;
+    let code = unknown_turn_code(SID).unwrap();
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+
+    // A transient bootstrap failure leaves the original review intact and
+    // arms the real background observer. Hold its GET until review starts.
+    let sessions = SessionAgents::default();
+    let (task, mut reader, writer) =
+        subscribe_in(Hosted::ReadOnly, Clients::default(), sessions.clone()).await;
+    timeout(
+        Duration::from_secs(5),
+        f.respond("/continuity", "503 Unavailable", "{}"),
+    )
+    .await??;
+    assert_eq!(history(&mut reader).await, ["private desktop input"]);
+    let agent = sessions.read().await.get(SID).cloned().unwrap();
+    let (peer, headers) = timeout(Duration::from_secs(8), f.request()).await??;
+    assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}/continuity ")));
+    let wrong = [SID.to_owned(), format!("{code}x")];
+    assert!(
+        acknowledge_hosted_turn(&agent, &sessions, SID, &wrong)
+            .await
+            .is_err()
+    );
+    assert_eq!(unknown_turn_code(SID).as_ref(), Some(&code));
+
+    let args = [SID.to_owned(), code.clone()];
+    let review = acknowledge_hosted_turn(&agent, &sessions, SID, &args);
+    tokio::pin!(review);
+    assert!(
+        futures::poll!(&mut review).is_pending(),
+        "review did not wait for the observer"
+    );
+    if retire {
+        assert!(sessions.remove_if_same(SID, &agent).await);
+    }
+    let body = unknown.to_string();
+    Fixture::reply(peer, "200 OK", &body).await?;
+    let result = timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            early = &mut review => {
+                assert!(retire, "review finished without its own GET: {early:?}");
+                early
+            }
+            served = f.respond("/continuity", "200 OK", &body) => {
+                served.unwrap();
+                review.await
+            }
+        }
+    })
+    .await?;
+    assert_eq!(result.is_ok(), !retire, "{result:?}");
+    assert_eq!(unknown_turn_code(SID), retire.then_some(code));
+    drop((reader, writer));
+    timeout(Duration::from_secs(10), task).await???;
+    assert_eq!(Session::load(SID)?.messages.len(), 1);
+    assert!(
+        timeout(Duration::from_millis(100), f.request())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
