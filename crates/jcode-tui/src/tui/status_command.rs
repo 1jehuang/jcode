@@ -230,6 +230,8 @@ fn spawn(source: &Source) -> anyhow::Result<tokio::process::Child> {
     {
         command.current_dir(cwd);
     }
+    #[cfg(unix)]
+    command.process_group(0); // Out of the foreground: a password prompt must not read the user's keys.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     Ok(command.spawn()?)

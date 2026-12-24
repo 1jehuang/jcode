@@ -19,9 +19,10 @@ effect without a restart.
 
 Each TUI client runs one process for the session it shows, in the session's
 working directory, with `JCODE_STATUS_SESSION_ID` set. Switching sessions stops
-the process and starts a new one. Closing stdin means the program should exit,
-and Jcode also kills it, but not the children it started, so use `exec` in
-wrapper scripts.
+the process and starts a new one. Closing stdin means the program should exit.
+Jcode also kills it, but not when the terminal is closed or Jcode itself is
+killed, and never the children it started, so use `exec` in wrapper scripts. The
+program cannot read from the terminal.
 
 A program can keep running and print a line whenever something changes, or print
 once and exit. The last rows stay up after an exit and the program is started
