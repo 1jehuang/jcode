@@ -722,6 +722,15 @@ impl MultiProvider {
         Self::new_with_auth_status(auth_status)
     }
 
+    /// `--model` is explicit even without `--provider`. Record its resolved
+    /// route on the daemon template only after validation succeeds. Ordinary
+    /// picker changes and config defaults must not pin future sessions.
+    pub fn set_initial_model(&mut self, spec: &str) -> Result<()> {
+        self.set_model(spec)?;
+        self.initial_provider = Some(self.active_provider());
+        Ok(())
+    }
+
     /// Create with explicit initial provider preference
     pub fn with_preference(prefer_openai: bool) -> Self {
         let provider = Self::new();

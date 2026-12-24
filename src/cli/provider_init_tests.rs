@@ -178,6 +178,37 @@ async fn explicit_anthropic_api_choice_pins_api_key_over_available_oauth() {
         Some("claude-api")
     );
 
+    // With --provider auto the server used to report the requested model
+    // during boot but silently rerank it when the first client subscribed.
+    crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
+    let label = crate::auth::claude::active_account_label().unwrap();
+    let named = format!("claude-oauth@{label}:claude-opus-5-5");
+    provider::populate_anthropic_models_for_scope(
+        &oauth,
+        vec!["claude-opus-5-5".into(), "claude-opus-88-1".into()],
+    );
+    for spec in ["claude-opus-5-5", named.as_str()] {
+        let template = init_provider_for_validation(&ProviderChoice::Auto, Some(spec))
+            .await
+            .unwrap();
+        assert_eq!(template.model(), "claude-opus-5-5");
+        for _ in 0..2 {
+            let client = template.fork_for_new_session();
+            assert_eq!(client.model(), "claude-opus-5-5", "{spec}");
+            assert!(!client.catalog_default_pending());
+            if spec == named {
+                assert_eq!(
+                    client.oauth_account_label().as_deref(),
+                    Some(label.as_str())
+                );
+            }
+        }
+    }
+    let automatic = init_provider_for_validation(&ProviderChoice::Auto, None)
+        .await
+        .unwrap();
+    assert_eq!(automatic.fork_for_new_session().model(), "claude-opus-88-1");
+
     provider::models::reset_model_catalog_services_for_tests();
     for (key, value) in saved {
         if let Some(value) = value {

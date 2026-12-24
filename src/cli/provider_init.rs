@@ -1438,7 +1438,7 @@ async fn init_provider_with_model_policy(
     // OpenRouter/OpenAI-compatible factory) and their model-picker routes.
     super::startup::register_external_provider_runtimes();
 
-    let model = model.or_else(|| env_model_for_choice(choice));
+    let mut model = model.or_else(|| env_model_for_choice(choice));
 
     if let Ok(profile_name) = jcode_env::var("JCODE_PROVIDER_PROFILE_NAME")
         && !profile_name.trim().is_empty()
@@ -1461,6 +1461,14 @@ async fn init_provider_with_model_policy(
         if show_init_messages {
             output::stderr_info(message);
         }
+    };
+    let report_model = |name: &str, result: Result<()>| -> Result<()> {
+        match result {
+            Ok(()) => init_notice(&format!("Using model: {name}")),
+            Err(err) if strict_model => anyhow::bail!("Failed to select model '{name}': {err}"),
+            Err(err) => init_notice(&format!("Warning: failed to set model '{name}': {err}")),
+        }
+        Ok(())
     };
 
     let provider: Arc<dyn provider::Provider> = match choice {
@@ -1750,12 +1758,17 @@ async fn init_provider_with_model_policy(
             }
 
             if availability.has_any_provider() {
-                let multi = provider::MultiProvider::from_auth_status(availability.auth_status);
+                let mut multi = provider::MultiProvider::from_auth_status(availability.auth_status);
                 init_notice(&format!(
                     "Using {} (use /model to switch models)",
                     multi.name()
                 ));
                 crate::env::set_var("JCODE_ACTIVE_PROVIDER", multi.name().to_lowercase());
+                // Auto chooses the login. An explicit CLI model is still a pin
+                // when this template forks for the first or a later client.
+                if let Some(spec) = model.take() {
+                    report_model(spec, multi.set_initial_model(spec))?;
+                }
                 Arc::new(multi)
             } else {
                 let non_interactive = jcode_env::var("JCODE_NON_INTERACTIVE").is_ok();
@@ -1811,17 +1824,7 @@ async fn init_provider_with_model_policy(
     }
 
     if let Some(model_name) = model {
-        if let Err(e) = provider.set_model(model_name) {
-            if strict_model {
-                anyhow::bail!("Failed to select model '{model_name}': {e}");
-            }
-            init_notice(&format!(
-                "Warning: failed to set model '{}': {}",
-                model_name, e
-            ));
-        } else {
-            init_notice(&format!("Using model: {}", model_name));
-        }
+        report_model(model_name, provider.set_model(model_name))?;
     }
 
     Ok(provider)
