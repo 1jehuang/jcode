@@ -5,8 +5,8 @@ use super::*;
 use crate::protocol::Request;
 use crate::serverless_client::HOSTED_BUSY;
 use crate::serverless_client::continuity::{
-    Check, Outcome, Recovery, RecoverySlot, StoppedSubmission, UNKNOWN_TOOL_OUTCOME, UNVERIFIED,
-    Warning,
+    Check, Outcome, RECEIPT_BUDGET, Recovery, RecoverySlot, StoppedSubmission,
+    UNKNOWN_TOOL_OUTCOME, UNVERIFIED, Warning,
     notice::{CHECKING, IDLE, VERIFY, describe},
 };
 use anyhow::Context;
@@ -63,7 +63,7 @@ impl IdleWindow {
         Ok(Self {
             runtime,
             latest,
-            deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+            deadline: tokio::time::Instant::now() + RECEIPT_BUDGET,
         })
     }
 
@@ -76,7 +76,8 @@ impl IdleWindow {
         if self.runtime.snapshot() != (self.latest, None) {
             return Err(UNVERIFIED);
         }
-        let owner = tokio::time::timeout_at(self.deadline, agent.lock())
+        let lock_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let owner = tokio::time::timeout_at(self.deadline.min(lock_deadline), agent.lock())
             .await
             .map_err(|_| HOSTED_BUSY)?;
         if tokio::time::Instant::now() >= self.deadline {
@@ -203,7 +204,7 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
     );
     let mut reader = idle_recovery(agent, session).map_err(|_| anyhow::anyhow!(DENIED))?;
     let recovery = reader.as_mut().context(DENIED)?;
-    let check = tokio::time::timeout(Duration::from_secs(8), recovery.check())
+    let check = tokio::time::timeout(RECEIPT_BUDGET, recovery.check())
         .await
         .ok()
         .and_then(Result::ok)

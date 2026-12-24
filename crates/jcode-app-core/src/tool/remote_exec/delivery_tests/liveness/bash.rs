@@ -317,3 +317,99 @@ async fn explicit_background_cap_requires_matching_terminal_receipt() -> Result<
     unregister_session_worker(session).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn background_limit_tracks_accepting_socket() -> Result<()> {
+    let session = "transport::bash-explicit-limit";
+    let ctx = context(session);
+    for supported in [true, false] {
+        let (client, mut peer) = if supported {
+            terminal(session).await
+        } else {
+            attach(session).await
+        };
+        for ms in [Some(754_000u64), Some(600_001), Some(600_000), None] {
+            let mut input = json!({"command":"printf '%s' unchanged", "run_in_background":true});
+            if let Some(ms) = ms {
+                input["timeout"] = ms.into();
+            }
+            let out = execute("bash", input.clone(), &ctx).await;
+            if !supported && ms.is_some_and(|n| n > 600_000) {
+                let err = out.unwrap_err();
+                assert!(!err.is::<UnknownToolOutcome>());
+                assert!(err.to_string().contains("600000"));
+                assert_eq!(client.pending_count(), 0);
+                continue;
+            }
+            let out = out?;
+            assert_eq!(out.output.contains("may lose"), !supported);
+            let task = out.metadata.unwrap()["task_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let frame = read(&mut peer).await;
+            let wire = serde_json::to_value(&frame)?;
+            input["timeout"] = 600_000.into();
+            input["run_in_background"] = false.into();
+            assert_eq!(wire["input"], input);
+            assert_eq!(
+                wire.get("bash_terminal_v1").cloned(),
+                supported.then(|| json!(ms.unwrap_or(3_600_000)))
+            );
+            send(
+                &mut peer,
+                result(frame.request_id().unwrap(), Some(json!({"exit_code":0}))),
+            )
+            .await;
+            let saved = crate::background::global()
+                .wait(&task, LIMIT, false)
+                .await
+                .unwrap()
+                .task;
+            assert_eq!(saved.exit_code, Some(0));
+            clean(&task);
+        }
+    }
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn script_can_handle_legacy_refusal_before_any_command_runs() -> Result<()> {
+    use crate::tool::{Registry, bash::BashTool, codemode::CodemodeTool};
+    let session = "transport::bash-script-refusal";
+    let (_, mut peer) = attach(session).await;
+    let registry = Registry::empty();
+    registry
+        .register("bash".into(), Arc::new(BashTool::new()))
+        .await;
+    registry
+        .register(
+            "codemode".into(),
+            Arc::new(CodemodeTool::new(registry.downgrade())),
+        )
+        .await;
+    let code = r#"
+        try { await tools.bash({command:'never', timeout:754000, run_in_background:true}); }
+        catch (error) { return [error.message, await tools.bash({command:'distinct', timeout:1000})]; }
+    "#;
+    let (report, ()) = tokio::join!(
+        registry.execute("codemode", json!({"code":code}), context(session)),
+        async {
+            let frame = read(&mut peer).await;
+            assert_eq!(
+                serde_json::to_value(&frame).unwrap()["input"]["command"],
+                "distinct"
+            );
+            send(
+                &mut peer,
+                result(frame.request_id().unwrap(), Some(json!({"exit_code":0}))),
+            )
+            .await;
+        }
+    );
+    let report = report?;
+    assert!(report.output.contains("600000"), "{report:?}");
+    unregister_session_worker(session).await;
+    Ok(())
+}

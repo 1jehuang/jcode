@@ -23,6 +23,10 @@ pub(crate) use reopen::{Check, Outcome, Recovery, StoppedSubmission, Warning};
 /// periodic observer with a fresh witnessed check. Empty once settled.
 pub(crate) type RecoverySlot = tokio::sync::Mutex<Option<Recovery>>;
 
+// Grant renewal and an authenticated checkpoint may outlast the short idle
+// lock / bootstrap window. Never hold the agent across this network budget.
+pub(crate) const RECEIPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
 pub const UNKNOWN_TOOL_OUTCOME: &str = "hosted turn outcome unknown: tool outcome unknown: The hosted turn stopped without a tool result. Check its effects in the original workspace before continuing.";
 const REVISION: &str = "X-Jcode-Continuity-Revision";

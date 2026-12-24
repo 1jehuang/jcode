@@ -51,11 +51,12 @@ does not send them, acknowledge an outcome or clear a block. Pressing
 
 ## Acknowledging a tool with an unknown outcome
 
-After a stream disconnects, Jcode checks the original result. If it is
-missing, a matching gateway checkpoint can still identify an unknown
-outcome and show a warning in the same chat. A missing result by itself
-does not authorize an acknowledgement, even for a turn stopped on an
-older version of Jcode.
+Jcode checks the original result after a disconnect. If that result is
+missing, or the gateway directly reports an unknown outcome (409), Jcode
+checks the original turn against the gateway checkpoint. This can take up
+to 15 seconds. A matching checkpoint shows the review warning in the same
+chat. Neither an error message nor a missing result by itself authorizes an
+acknowledgement, even for a turn stopped on an older version of Jcode.
 
 1. Inspect the **original execution environment**. Check the relevant file,
    command log or destination service for the intended change. Reconnecting
@@ -73,6 +74,16 @@ This command **only permits a new message**. It does not verify, repeat,
 finish or undo the old tool. It is not available for active or merely
 unconfirmed turns. No background task, queued command or key repeat submits
 an acknowledgement.
+
+Two refusals happen **before** execution and need no acknowledgement:
+
+* A worker without terminal Bash receipts cannot accept an explicit
+  background timeout above 600,000 ms. Update and reconnect that worker
+  before requesting a longer job. A worker-local background task is not
+  proof the gateway received a final result.
+* If the gateway explicitly refuses the initial upload before accepting
+  the message, Jcode reports that it was not accepted and does not resend
+  it. A generic timeout or a lost connection is not that confirmation.
 
 ## Recovery boundaries
 
