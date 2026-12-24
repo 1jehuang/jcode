@@ -1135,10 +1135,12 @@ fn handle_server_event_inner(
                 && !is_permanent_refresh_rejection)
                 .then(|| event_dispatch::hosted_request_rejection(&message))
                 .flatten();
+            let worker_server_error = event_dispatch::hosted_worker_server_error(&message);
             let reset_duration = if hosted_stop.is_some()
                 || policy_stop
                 || rejected.is_some()
                 || request_rejection.is_some()
+                || worker_server_error.is_some()
                 || missing_login
                 || is_failover_prompt
                 || is_permanent_refresh_rejection
@@ -1217,7 +1219,11 @@ fn handle_server_event_inner(
             if !is_failover_prompt && !unknown_explained {
                 app.push_turn_notice(
                     DisplayMessage::error(rejected.map(str::to_owned).unwrap_or_else(|| {
-                        App::compact_provider_failure(request_rejection.unwrap_or(&message))
+                        App::compact_provider_failure(
+                            request_rejection
+                                .or(worker_server_error)
+                                .unwrap_or(&message),
+                        )
                     })),
                     &message,
                 );
@@ -1251,6 +1257,19 @@ fn handle_server_event_inner(
             if request_rejection.is_some() {
                 app.stop_turn_resend();
                 app.set_status_notice("The request was rejected. Not retrying.");
+                return false;
+            }
+            if worker_server_error.is_some() {
+                // Do not restart the worker's transport budget by resending
+                // the entire turn. Keep the existing manual choice for typed
+                // input, never stage a switch for a background continuation.
+                app.stop_turn_resend();
+                app.set_status_notice("Provider error. Automatic resend stopped.");
+                if let Some(draft) =
+                    failed_fallback_payload.filter(|p| !p.is_system && !p.auto_retry)
+                {
+                    app.offer_fallback_after_error_with_payload(&message, Some(draft));
+                }
                 return false;
             }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
