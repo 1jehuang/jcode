@@ -59,6 +59,8 @@ pub struct DisplayConfig {
     /// it scrolls, like the sticky previous-prompt preview (default: true)
     #[serde(default = "default_true")]
     pub pin_todos: bool,
+    /// Command that supplies rows above the prompt, see docs/STATUS_COMMAND.md (default: none)
+    pub status_command: Option<String>,
     /// Show idle animation before first prompt (default: false)
     pub idle_animation: bool,
     /// Briefly animate user prompt line when it enters viewport (default: true)
@@ -213,6 +215,7 @@ impl Default for DisplayConfig {
             show_diffs: None,
             pin_images: true,
             pin_todos: true,
+            status_command: None,
             queue_mode: false,
             auto_server_reload: true,
             mouse_capture: true,

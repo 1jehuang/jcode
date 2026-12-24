@@ -8,6 +8,7 @@ mod preview_redraw_schedule;
 mod queued_reminders;
 mod release_screenshots;
 mod resume_parity;
+mod status_command_rows;
 use crate::tui::session_picker;
 use crate::tui::ui::tools_ui;
 
@@ -178,6 +179,7 @@ struct TestState {
     swarm_panel_focused: bool,
     pinned_todos_payload: Option<String>,
     justrust_status: Option<crate::tui::justrust_status::StatusRow>,
+    status_command_rows: Vec<crate::tui::status_command::Row>,
     sync_wait_ratio_row: Option<crate::tui::sync_wait_ratio::SyncWaitRow>,
     swarm_panel_full_page: bool,
 }
@@ -185,6 +187,9 @@ struct TestState {
 impl crate::tui::TuiState for TestState {
     fn client_focused(&self) -> bool {
         !self.unfocused
+    }
+    fn status_command_rows(&self) -> &[crate::tui::status_command::Row] {
+        &self.status_command_rows
     }
     fn justrust_status(&self) -> Option<&crate::tui::justrust_status::StatusRow> {
         self.justrust_status.as_ref()

@@ -142,6 +142,7 @@ mod state_ui_maintenance;
 mod state_ui_messages;
 mod state_ui_runtime;
 mod state_ui_storage;
+mod status_command;
 mod subscribe_nudge;
 mod support;
 mod swarm_hint;
@@ -1623,6 +1624,8 @@ pub struct App {
     background_task_rows: Vec<crate::tui::BackgroundTaskRow>,
     /// Asynchronous, bounded queries of justrust's public live-status API.
     justrust_status: crate::tui::justrust_status::Poller,
+    /// The process behind `[display] status_command` and its latest rows.
+    status_command: crate::tui::status_command::Poller,
     /// Tracks synchronous tool waiting vs thinking/editing time for the session.
     sync_wait_ratio: crate::tui::sync_wait_ratio::Tracker,
     last_side_panel_refresh: Option<Instant>,
