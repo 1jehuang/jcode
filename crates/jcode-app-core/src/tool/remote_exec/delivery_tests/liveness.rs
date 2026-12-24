@@ -3,6 +3,7 @@ use serde_json::json;
 use tokio::time::advance;
 
 mod admission;
+mod bash;
 
 fn context(session: &str) -> ToolContext {
     ToolContext {

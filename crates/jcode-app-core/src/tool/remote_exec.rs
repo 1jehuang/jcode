@@ -822,25 +822,46 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
 /// Run one routed tool call in the execution environment.
 pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
     let start_by = if name == "bash" {
-        if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
-            return execute_background(input, ctx).await;
+        // Never make malformed input executable by overwriting its timeout.
+        let requested = input.get("timeout").filter(|t| !t.is_null());
+        anyhow::ensure!(requested.is_none_or(Value::is_u64), "invalid Bash timeout");
+        let background = input.get("run_in_background").filter(|v| !v.is_null());
+        anyhow::ensure!(
+            background.is_none_or(Value::is_boolean),
+            "invalid Bash background flag"
+        );
+        if background.and_then(Value::as_bool) == Some(true) {
+            return execute_background(input, ctx, None).await;
         }
-        let timeout_ms =
-            super::bash::foreground_timeout_ms(input.get("timeout").and_then(Value::as_u64));
+        let timeout_ms = super::bash::foreground_timeout_ms(requested.and_then(Value::as_u64));
         // Both frame writes are outside the worker's own foreground timer.
-        super::codemode::bash_start_deadline(
+        let start_by = super::codemode::bash_start_deadline(
             std::time::Duration::from_millis(timeout_ms) + BASH_WIRE_BUDGET,
-        )?
+        )?;
+        // A script must settle inside its budget. A shared device enforces a
+        // hard stop rather than a handoff. Neither may extend its timeout.
+        if start_by.is_none()
+            && reserved_worker_scope(&ctx.session_id)
+            && !sandbox::managed(&ctx.session_id)
+            && input.is_object()
+            && timeout_ms < BACKGROUND_COMMAND_TIMEOUT_MS
+        {
+            return execute_background(input, ctx, Some(timeout_ms)).await;
+        }
+        start_by
     } else {
         None
     };
     call(name, input, ctx, start_by).await
 }
 
-/// `bash` with `run_in_background`: the command runs in the foreground of the
-/// worker while the runtime's background manager owns the pending call, so
-/// `bg`, completion notices and wakeups all work without leaving the runtime.
-async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
+/// Keep Bash in the foreground on the worker. Only the gateway can hand its
+/// receipt to a task that this session can actually inspect, wait on or cancel.
+async fn execute_background(
+    mut input: Value,
+    ctx: &ToolContext,
+    foreground_ms: Option<u64>,
+) -> Result<ToolOutput> {
     let flag =
         |key: &str, default: bool| input.get(key).and_then(Value::as_bool).unwrap_or(default);
     let wake = flag("wake", false);
@@ -864,7 +885,17 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
         // if there was no worker when the model actually requested Bash.
         let request = submit_call("bash", input, ctx).await?;
         let session = ctx.session_id.clone();
-        tokio::spawn(async move { receive_call(request, &session).await })
+        // Keep ownership until the foreground budget expires. Moving this
+        // *same* future preserves both the issuing socket and the original
+        // reply deadline. Dropping it before adoption still sends Cancel.
+        let mut receipt = Box::pin(async move { receive_call(request, &session).await });
+        if let Some(ms) = foreground_ms
+            && let Ok(result) =
+                tokio::time::timeout(std::time::Duration::from_millis(ms), &mut receipt).await
+        {
+            return result;
+        }
+        tokio::spawn(receipt)
     } else {
         let task_ctx = ctx.clone();
         tokio::spawn(async move { call("bash", input, &task_ctx, None).await })
@@ -886,13 +917,24 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
     } else {
         "Notifications disabled."
     };
+    let reason = match foreground_ms {
+        Some(ms) => format!(
+            "Foreground wait ended after {ms}ms. The original command's result is pending in background. Wait for this task; do not rerun the command."
+        ),
+        None => "Command started in background as requested.".into(),
+    };
     Ok(ToolOutput::new(format!(
-        "Command started in background as requested.\n\nTask ID: {}\nName: {}\n\n{}\n\n{}",
+        "{reason}\n\nTask ID: {}\nName: {display_name}\n\n{delivery}\n\n{}",
         info.task_id,
-        display_name,
-        delivery,
         super::BACKGROUND_WAIT_GUIDANCE
-    )))
+    ))
+    .with_metadata(serde_json::json!({
+        "background": true,
+        "task_id": info.task_id,
+        "display_name": display_name,
+        "timeout_promoted": foreground_ms.is_some(),
+        "foreground_timeout_ms": foreground_ms,
+    })))
 }
 
 async fn call(
@@ -998,6 +1040,24 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     {
         return Err(UnknownToolOutcome::new(
             "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
+        ).with_partial(receipt).into());
+    }
+    // Older Alt+B acknowledgements have no metadata or title, unlike Bash
+    // output (always titled). Never interpret arbitrary command stdout as
+    // an exit code or a completed handoff.
+    if request.bash
+        && (receipt
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m["background"] == true)
+            || (receipt.title.is_none()
+                && receipt.metadata.is_none()
+                && receipt
+                    .output
+                    .starts_with("Tool 'bash' was moved to background by user request (task_id: ")))
+    {
+        return Err(UnknownToolOutcome::new(
+            "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
         ).with_partial(receipt).into());
     }
     Ok(receipt)
