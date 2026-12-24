@@ -60,7 +60,7 @@ impl Server {
                 continue;
             }
             stats.candidates += 1;
-            let session = match crate::session::Session::load(&session_id) {
+            let session = match crate::session::Session::load_for_startup_recovery(&session_id) {
                 Ok(session) => session,
                 Err(error) => {
                     stats.failed_to_load += 1;

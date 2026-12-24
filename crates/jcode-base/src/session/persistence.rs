@@ -541,10 +541,9 @@ impl Session {
         Ok(session)
     }
 
-    /// Like [`Self::load`], but uses the copy parsed in the background at
-    /// server startup when it still matches disk (see `session::prewarm`).
-    /// Only for resume, which consumes the copy exactly once.
-    pub fn load_for_resume(session_id: &str) -> Result<Self> {
+    /// Consume the one-shot startup copy for an actual restore (headed or
+    /// headless). Recovery requires a persisted session, not an empty handoff.
+    pub fn load_for_startup_recovery(session_id: &str) -> Result<Self> {
         if let Some(mut session) = super::prewarm::take(session_id) {
             session.refresh_agent_model_overrides()?;
             crate::logging::info(&format!(
@@ -553,7 +552,12 @@ impl Session {
             ));
             return Ok(session);
         }
-        match Self::load(session_id) {
+        Self::load(session_id)
+    }
+
+    /// Client resumes can also consume an unsaved session's reload handoff.
+    pub fn load_for_resume(session_id: &str) -> Result<Self> {
+        match Self::load_for_startup_recovery(session_id) {
             Ok(session) => Ok(session),
             Err(error) if !super::session_exists(session_id) => {
                 if let Some(session) = super::reload_handoff::load_reload_handoff(session_id)? {
