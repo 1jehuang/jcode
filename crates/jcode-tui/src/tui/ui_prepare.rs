@@ -2018,7 +2018,7 @@ fn prepare_streaming_cached(
     // Streaming replies need the same copy targets as finalized messages.
     // Extract before wrapping, then map the ranges after joining the cached
     // stable head and live tail so targets spanning that boundary stay intact.
-    let copy_targets = markdown::extract_copy_targets_from_rendered_lines(&lines);
+    let copy_targets = markdown::extract_copy_targets_from_markdown(streaming, &lines);
     let mut prepared = if head_md_lines == 0 {
         wrap_lines(lines, &[], &[], &[], width)
     } else {
