@@ -102,6 +102,9 @@ elif '/runs/234/attempts/1/jobs?' in endpoint:
         return dict(name=name, status='completed', conclusion='success', run_id=234,
                     head_sha=config['sha'], run_attempt=1,
                     steps=[dict(name=s, conclusion='success') for s in steps])
+    gate = job('Require exact-commit CI', 'Require successful exact-commit CI for unpatched source')
+    if scenario == 'skipped_gate':
+        gate['steps'][0]['conclusion'] = 'skipped'
     final = job('Finalize release', 'Verify staged assets before publication',
                 'Publish completed release', 'Verify public assets and exact source provenance',
                 'Smoke test public Linux installer in an isolated home')
@@ -118,7 +121,7 @@ elif '/runs/234/attempts/1/jobs?' in endpoint:
         mac[0]['steps'][0]['conclusion'] = 'skipped'
     if scenario in ('undisclosed', 'unsigned'):
         win['steps'][1]['conclusion'] = 'skipped'
-    print(json.dumps([{'jobs': [final, win, *mac]}]))
+    print(json.dumps([{'jobs': [gate, final, win, *mac]}]))
 elif endpoint.endswith('/releases/tags/v1.2.3'):
     print(json.dumps({'body': 'Windows executables are **unsigned**. WINDOWS_SIGNING_REQUIRED=false'
                       if scenario == 'unsigned' else ''}))
@@ -138,6 +141,8 @@ elif "/jobs?" in endpoint:
         jobs.pop()
     elif scenario == "failed_job":
         jobs[-1]["conclusion"] = "failure"
+    elif scenario in ('skipped', 'cancelled', 'neutral'):
+        jobs[-1]['conclusion'] = scenario
     print(json.dumps([{"jobs": jobs}]))
 else:
     marker = Path(os.environ["TEST_CONFIRMATION_MARKER"])
@@ -291,11 +296,10 @@ class QuickReleaseTests(unittest.TestCase):
         result = self.follow_release('need_ci')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('VERIFIED:', result.stdout)
-        self.assertNotIn('CI advisory, not blocking', result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('AUTHORIZED:'), 2)
         self.assertEqual(self.log.read_text().count('["workflow", "run"'), 1)
 
     def test_rejected_dispatch_or_moving_source_never_tags(self):
-        # A red dispatched run is advisory now and is covered by the driver test below.
         for scenario in ('old_head', 'dispatch_error', 'moving_head'):
             with self.subTest(scenario=scenario):
                 self.config.with_suffix('.requested').unlink(missing_ok=True)
@@ -327,18 +331,19 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Windows UNSIGNED', result.stdout)
 
-    def test_release_driver_tags_despite_red_ci(self):
-        # Maintainer policy: red CI is advisory. The driver warns and continues to
-        # tagging. Dirty checkouts are still rejected by check_checkout().
-        for scenario in ('failure', 'failed_job', 'dispatched_red'):
+    def test_release_driver_never_invokes_tag_helper_without_green_ci_and_clean_pin(self):
+        for scenario in ('failure', 'failed_job', 'missing_job', 'skipped', 'cancelled',
+                         'neutral', 'dispatched_red', 'head_changed', 'dirty_during_ci'):
             with self.subTest(scenario=scenario):
                 self.setUp()
                 result = self.follow_release(scenario)
-                self.assertIn('CI advisory, not blocking', result.stdout + result.stderr)
-                self.assertIn(self.sha, self.git('ls-remote', '--tags', 'origin', f'refs/tags/{TAG}^{{}}').stdout)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('Release not verified:', result.stderr)
+                self.assertNotIn('=== Quick Release:', result.stdout)
+                self.assert_no_tag()
 
     def test_release_driver_resumes_existing_tag_and_requires_publication_proofs(self):
-        for scenario in ('release_failed', 'no_smoke', 'no_package', 'undisclosed',
+        for scenario in ('release_failed', 'skipped_gate', 'no_smoke', 'no_package', 'undisclosed',
                          'wrong_attempt', 'attempt_changed', 'bad_download', 'success'):
             with self.subTest(scenario=scenario):
                 result = self.follow_release(scenario)
@@ -348,24 +353,21 @@ class QuickReleaseTests(unittest.TestCase):
                 if scenario != 'release_failed':
                     self.assertIn('No new workflow was triggered', result.stdout)
 
-    def test_ci_outcome_never_blocks_but_repo_errors_do(self):
+    def test_non_green_evidence_and_lookup_errors_never_tag(self):
         for scenario in ("missing", "pending", "failure", "other_sha", "pull_request",
-                         "missing_job", "failed_job", "api_error", "rerun"):
+                         "missing_job", "failed_job", "skipped", "cancelled", "neutral",
+                         "api_error", "rerun", "repo_error"):
             with self.subTest(scenario=scenario):
-                self.setUp()
                 result = self.release(scenario)
-                self.assertEqual(result.returncode, 0, result.stderr)
-        self.setUp()
-        result = self.release("repo_error")
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assert_no_tag()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assert_no_tag()
 
-    def test_failed_ci_still_pushes_existing_local_tag(self):
+    def test_failed_ci_preserves_existing_local_tag_without_push(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         result = self.release("failure")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("CI advisory, not blocking", result.stderr)
-        self.assertNotEqual(self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}").stdout, "")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
+        self.assertEqual(self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}").stdout, "")
 
     def test_wrong_committed_package_version_never_tags(self):
         manifest = self.repo / "Cargo.toml"
@@ -379,19 +381,21 @@ class QuickReleaseTests(unittest.TestCase):
         self.assert_no_tag()
         self.assertFalse(self.log.exists())
 
-    def test_remote_checks_committed_version_not_dirty_manifest(self):
+    def test_remote_requires_clean_manifest(self):
         manifest = self.repo / "Cargo.toml"
         manifest.write_text(manifest.read_text().replace("1.2.3", "9.9.9"))
         result = self.release()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.git("rev-parse", f"refs/tags/{TAG}^{{commit}}").stdout.strip(), self.sha)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('requires a clean working tree', result.stderr)
+        self.assert_no_tag()
 
-    def test_red_ci_is_advisory_for_existing_remote_tag(self):
+    def test_red_ci_rejected_for_existing_remote_tag(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         self.git("push", "origin", f"refs/tags/{TAG}")
+        refs = self.git('ls-remote', '--tags', 'origin').stdout
         result = self.release("failure")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("CI advisory, not blocking", result.stderr)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.git('ls-remote', '--tags', 'origin').stdout, refs)
 
     def test_existing_green_tag_is_idempotent(self):
         self.git("tag", "-a", TAG, "-m", TAG)
@@ -424,31 +428,26 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertIn("HEAD changed during CI preflight", result.stderr)
         self.assert_no_tag()
 
-    def test_explicit_source_tags_verified_ancestor_not_newer_head(self):
+    def test_explicit_source_requires_checkout_at_pin_not_newer_head(self):
         manifest = self.repo / "Cargo.toml"
         manifest.write_text(manifest.read_text().replace("1.2.3", "9.9.9"))
         self.git("add", "Cargo.toml")
         self.git("commit", "-m", "Unrelated next release")
         newer = self.git("rev-parse", "HEAD").stdout.strip()
         result = self.release("success", "--source-commit", self.sha)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('HEAD must match', result.stderr)
         self.assertEqual(self.git("rev-parse", "HEAD").stdout.strip(), newer)
-        self.assertIn(self.sha, self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}^{{}}").stdout)
+        self.assert_no_tag()
 
-    def test_explicit_source_remains_immutable_when_head_moves_during_ci(self):
-        result = self.release("head_changed", "--source-commit", self.sha)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotEqual(self.git("rev-parse", "HEAD").stdout.strip(), self.sha)
-        self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
-
-    def test_explicit_source_ci_is_advisory(self):
-        # Every CI outcome is advisory by maintainer policy: never blocks the tag.
-        for scenario in ("failure", "pending", "other_sha", "pull_request", "failed_job", "rerun"):
+    def test_explicit_source_needs_green_ci_and_unchanged_checkout(self):
+        for scenario in ("failure", "pending", "other_sha", "pull_request", "failed_job", "rerun",
+                         "head_changed", "dirty_during_ci"):
             with self.subTest(scenario=scenario):
                 self.setUp()
                 result = self.release(scenario, "--source-commit", self.sha)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assert_no_tag()
 
     def test_explicit_source_rejects_mutable_short_missing_and_non_commit_inputs(self):
         self.git("tag", "-a", "source-fixture", "-m", "Annotated object")
@@ -470,7 +469,7 @@ class QuickReleaseTests(unittest.TestCase):
         self.git("commit", "-m", "Unrelated source")
         result = self.release("success", "--source-commit", self.sha)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must be an ancestor", result.stderr)
+        self.assertIn("HEAD must match", result.stderr)
         self.assert_no_tag()
 
     def test_explicit_source_rejects_conflicting_existing_tag(self):
