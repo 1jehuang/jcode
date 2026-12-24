@@ -2,6 +2,110 @@ use super::*;
 use jcode_serverless::gateway::ErrorResolution;
 
 #[test]
+fn provider_limits_are_external_even_after_work_but_status_alone_is_not_evidence() {
+    use Attribution::*;
+    for message in [
+        "429: The model provider rate limited the request (HTTP 429).",
+        "502: hosted turn not replayable: The model provider rate limited the request (HTTP 429).",
+        "409: hosted turn not replayable: Rate limited: The usage limit has been reached. Resets in 6h",
+        "429 Too Many Requests: turn execution or persistence failed: Anthropic API error (429 Too Many Requests): rate_limit_error",
+        "429: Gemini streamGenerateContent failed: Gemini request streamGenerateContent failed (HTTP 429 Too Many Requests): {}",
+        "429: selected serverless account has exhausted its usage quota",
+        "409: hosted turn not replayable: Anthropic (masked) is unavailable: OAuth usage exhausted",
+        "429: usage_limit_reached: The usage limit has been reached",
+        "429: insufficient_quota (insufficient_quota): You have no credits",
+        "409: The model provider declined the request. Check your provider balance and spending limits.",
+        "409: This organization blocks Claude OAuth sign-in.",
+        "429: OpenAI-compatible chat request failed endpoint: local model: test auth: key status: 402 Payment Required response: {}",
+    ] {
+        assert_eq!(Attribution::of(message), External, "{message}");
+    }
+    for message in [
+        "429: tenant rate limit exceeded",
+        "429: Too Many Requests",
+        "402: serverless session hours exhausted",
+        "409: The selected serverless account is cooling down. Check /account for limits.",
+        "502: hosted turn outcome unknown: Rate limited: The usage limit has been reached.",
+        "409: hosted turn outcome unknown: tool outcome unknown: execution worker disconnected",
+        "429: OpenAI-compatible chat request failed endpoint: local model: 429 auth: key status: 400 Bad Request response: status: 429 Too Many Requests",
+        "502: transport error quoting usage_limit_reached",
+        "unknown reason",
+    ] {
+        assert_eq!(Attribution::of(message), Unclear, "{message}");
+    }
+    for message in [
+        "500: session history unavailable",
+        "409: hosted turn outcome unknown: hosted turn not replayable: tool outcome unknown: missing batch receipts for Bash",
+        "502: tool outcome unknown: Rate limited: The usage limit has been reached.",
+    ] {
+        assert_eq!(Attribution::of(message), Jcode, "{message}");
+    }
+}
+
+#[test]
+fn fault_colors_are_consistent_without_changing_open_state_or_cli_output() {
+    for (message, label, fg) in [
+        (
+            "429: The model provider rate limited the request (HTTP 429).",
+            "External",
+            GOOD,
+        ),
+        (
+            "502: hosted turn outcome unknown: The device running the model stopped responding.",
+            "Unclear",
+            WARN,
+        ),
+        (
+            "409: tool outcome unknown: task status unknown (no receipt)",
+            "Jcode",
+            BAD,
+        ),
+    ] {
+        let mut raw = demo_snapshot();
+        raw.session_usage[0].last_error.as_mut().unwrap().message = message.into();
+        let event = raw.onboarding[0].events.last_mut().unwrap();
+        event.detail = message.into();
+        assert_eq!(onboarding::event_color(event), fg);
+        assert_eq!(
+            session_columns::closed_status_color(Some(&raw.session_usage[0])),
+            fg
+        );
+        let cli = report(&raw, true);
+        assert!(cli.contains(&format!("Open       {message}")), "{cli}");
+        assert!(!cli.contains('\x1b'));
+        for width in [56, 102, 180] {
+            let rows = session_lines(&raw, width, 5, 0, true, now_unix_s());
+            let cell = rows[1]
+                .spans
+                .iter()
+                .find(|s| s.content.contains(&message[..3]))
+                .unwrap();
+            assert_eq!(cell.style.fg, Some(fg));
+            assert_eq!(rows.last().unwrap().spans[0].style.fg, Some(fg));
+        }
+        let snap = Snapshot::prepare(raw);
+        for width in [32, 48, 60, 102, 180] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
+            terminal
+                .draw(|frame| render(frame, frame.area(), &snap, 0, true))
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let row = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            assert!(row(0).starts_with("24h 1 open · 0 resolved"));
+            let text = row(1);
+            assert!(text.starts_with("Open"));
+            assert_eq!(text.contains(label), width >= 48, "{text}");
+            let start = text.find(&message[..3]).unwrap();
+            let col = text[..start].chars().count() as u16;
+            assert_eq!(buf[(0, 1)].fg, fg);
+            assert_eq!(buf[(col, 1)].fg, fg);
+            assert_eq!(buf[(col, 1)].bg, SELECTION);
+            assert_eq!(buf[(0, 2)].fg, fg);
+        }
+    }
+}
+
+#[test]
 fn unreadable_preflight_and_lost_acknowledgement_have_distinct_guidance() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;

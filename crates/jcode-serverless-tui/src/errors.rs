@@ -5,7 +5,9 @@ use anyhow::ensure;
 use jcode_serverless::gateway::{SessionErrorSnapshot, SessionUsageSnapshot};
 use ratatui::style::Color;
 use serde_json::json;
+mod attribution;
 mod panel;
+pub(crate) use attribution::Attribution;
 pub(super) use panel::{Editor, render};
 pub(super) const TAB: usize = 7;
 
@@ -65,15 +67,30 @@ impl State {
             Self::Untracked => "Untracked",
         }
     }
+}
 
-    pub(super) fn color(self) -> Color {
-        match self {
-            Self::Open => BAD,
-            Self::Resolved => GOOD,
-            Self::Cancelled => MUTED,
-            Self::Untracked => WARN,
+/// Keep attribution independent from the lifecycle used for counts, CLI
+/// filtering and operator actions. The Errors list also names the color cue.
+fn badge(error: &SessionErrorSnapshot) -> (&'static str, Color) {
+    let state = State::of(error);
+    match state {
+        State::Open => {
+            let attribution = Attribution::of(&error.message);
+            let text = match attribution {
+                Attribution::Jcode => "Open · Jcode",
+                Attribution::Unclear => "Open · Unclear",
+                Attribution::External => "Open · External",
+            };
+            (text, attribution.color())
         }
+        State::Resolved => (state.label(), GOOD),
+        State::Cancelled => (state.label(), MUTED),
+        State::Untracked => (state.label(), WARN),
     }
+}
+
+pub(super) fn color(error: &SessionErrorSnapshot) -> Color {
+    badge(error).1
 }
 
 pub(super) fn cell(error: &SessionErrorSnapshot, now: u64, width: usize) -> String {
@@ -113,7 +130,7 @@ pub(super) fn detail(error: &SessionErrorSnapshot, now: u64, width: usize) -> Li
     } else {
         format!("{label} · {id} · {age} ago: {}", error.message)
     };
-    Line::from(s(clip_str(&text, width), state.color()))
+    Line::from(s(clip_str(&text, width), color(error)))
 }
 
 const COMMANDS: [&str; 4] = [
