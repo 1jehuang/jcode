@@ -99,12 +99,10 @@ pub(super) async fn fixture() -> Result<Box<dyn Stream>> {
 }
 
 #[test]
-fn broker_requires_one_public_endpoint_and_exact_ed25519_pin() {
-    let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519)
-        .unwrap()
+fn broker_requires_one_public_endpoint_and_exact_ed25519_pin() -> Result<()> {
+    let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519)?
         .public_key()
-        .to_openssh()
-        .unwrap();
+        .to_openssh()?;
     let valid = json!({"address":"1.2.3.4", "user":"jcode", "port":22, "host_keys":[key]});
     let accepts = |v: Value| serde_json::from_value::<Ready>(v).is_ok_and(|r| r.validate().is_ok());
     assert!(accepts(valid.clone()));
@@ -135,7 +133,9 @@ fn broker_requires_one_public_endpoint_and_exact_ed25519_pin() {
         response[field] = value;
         assert!(!accepts(response));
     }
+    Ok(())
 }
+
 #[async_trait]
 impl Connector for Guest {
     async fn open(

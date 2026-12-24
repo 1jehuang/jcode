@@ -16,6 +16,15 @@ pub(super) enum Health {
 }
 
 impl Health {
+    #[cfg(test)]
+    fn lock_memory(
+        state: &std::sync::Mutex<RoutingState>,
+    ) -> anyhow::Result<std::sync::MutexGuard<'_, RoutingState>> {
+        state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("in-memory routing health lock poisoned"))
+    }
+
     pub(super) async fn read(&self) -> anyhow::Result<RoutingState> {
         match self {
             Self::Shared(store) => {
@@ -24,7 +33,7 @@ impl Health {
                     .await
             }
             #[cfg(test)]
-            Self::Memory(state) => Ok(state.lock().unwrap().clone()),
+            Self::Memory(state) => Ok(Self::lock_memory(state)?.clone()),
         }
     }
 
@@ -47,7 +56,7 @@ impl Health {
             }
             #[cfg(test)]
             Self::Memory(state) => {
-                let mut current = state.lock().unwrap();
+                let mut current = Self::lock_memory(state)?;
                 apply(&mut current);
                 Ok(current.clone())
             }
