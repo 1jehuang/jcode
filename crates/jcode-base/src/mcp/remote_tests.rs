@@ -41,7 +41,7 @@ impl Default for Plan {
             initialize_status: None,
             redirect: None,
             notification_status: 202,
-            protocol_version: "2025-06-18".to_string(),
+            protocol_version: "2025-11-25".to_string(),
             get_content_type: "text/event-stream".to_string(),
         }
     }
@@ -447,6 +447,10 @@ async fn public_json_connect_list_call_refresh_and_shutdown() {
     assert!(handle.call_tool("echo", json!({})).await.is_err());
     let requests = fixture.requests();
     assert_eq!(requests[0].body["method"], "initialize");
+    assert_eq!(
+        requests[0].body["params"]["protocolVersion"],
+        "2025-11-25"
+    );
     assert!(!requests[0].headers.contains_key(SESSION_HEADER));
     for request in requests.iter().skip(1) {
         assert_eq!(
@@ -455,7 +459,7 @@ async fn public_json_connect_list_call_refresh_and_shutdown() {
         );
         assert_eq!(
             request.headers.get(PROTOCOL_HEADER).map(String::as_str),
-            Some("2025-06-18")
+            Some("2025-11-25")
         );
         assert_eq!(
             request.headers.get("authorization").map(String::as_str),
