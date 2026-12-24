@@ -219,26 +219,32 @@ def inline_scopes(lines: list[str]) -> list[tuple[str, ...]]:
     depth = 0
     pending: str | None = None
     for line in strip_literals_and_comments(lines):
-        before = depth
-        depth += line.count("{") - line.count("}")
-        for opened in MOD_OPEN.finditer(line):
-            # The scope runs until depth falls back to its value just before
-            # the mod's own `{`, so a same-line `impl F { } mod tests {`
-            # records depth 0 and `mod a { mod b {` nests correctly.
-            prefix = line.count("{", 0, opened.end()) - line.count("}", 0, opened.end())
-            stack.append((opened.group(1), before + prefix - 1))
+        # The scope of a `mod` runs until depth falls back to its value just
+        # before that mod's own `{`, so a same-line `impl F { } mod tests {`
+        # opens at depth 0 and `mod a { mod b {` nests correctly. The stack is
+        # updated at each brace rather than once per line: a sibling that opens
+        # and closes earlier on the line has already been popped by the time the
+        # next `mod` opens, so `mod empty {} mod tests {` records `tests` alone.
+        openers = {match.end() - 1: match.group(1) for match in MOD_OPEN.finditer(line)}
         bare = line.strip()
         if pending is not None:
             if bare.startswith("{"):
-                stack.append((pending, before))
+                openers.setdefault(line.index("{"), pending)
                 pending = None
             elif bare:
                 pending = None
+        for index, char in enumerate(line):
+            if char == "{":
+                depth += 1
+                if index in openers:
+                    stack.append((openers[index], depth - 1))
+            elif char == "}":
+                depth -= 1
+                while stack and depth <= stack[-1][1]:
+                    stack.pop()
         delayed = MOD_OPEN_DELAYED.fullmatch(bare)
         if delayed:
             pending = delayed.group(1)
-        while stack and depth <= stack[-1][1]:
-            stack.pop()
         scopes.append(tuple(name for name, _ in stack))
     return scopes
 
