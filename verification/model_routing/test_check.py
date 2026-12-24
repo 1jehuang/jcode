@@ -36,7 +36,7 @@ class ExtractionTests(unittest.TestCase):
 
 
 class FailureContractTests(unittest.TestCase):
-    production = 'PASS: 156697 ordered catalog/tier checks against production ranking\n'
+    production = 'PASS: 157921 ordered catalog/tier checks against production ranking\n'
     legacy = ("thread 'exhaustive_production_policy' panicked at src/main.rs:1:1:\n"
               'NAMED_PROFILE_REGRESSION\ntest result: FAILED.\n')
 

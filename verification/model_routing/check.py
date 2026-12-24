@@ -50,7 +50,7 @@ pub mod model_id {{
 {model_id.read_text()}
 }} }}
 use jcode_provider_core::model_id;
-use model_routing_policy::normalize_model_for_preference;
+use model_routing_policy::{{normalize_model_for_preference, NON_FLAGSHIP_TIER_WORDS}};
 {function(builders, 'model_name_is_likely_non_chat')}
 {function(builders, 'is_listable_model_name')}
 mod copilot {{

@@ -669,27 +669,12 @@ struct FrontierModel {
     version: Vec<u64>,
 }
 
-/// Tier/specialization words that disqualify an id from frontier auto-promotion
-/// for the default (Claude/OpenAI-style) families. These mark cheaper or
-/// non-default variants that must never outrank a clean flagship id purely
-/// because they share a (possibly higher) version number.
-///
-/// NOTE: this list is used for families whose flagship id is *bare* (no tier
-/// word), e.g. `claude-opus-4-8`, `gpt-5.5`. Named GPT profiles have a separate
-/// production eligibility policy in `model_routing_policy`. Families like Gemini,
-/// whose flagship id contains a tier word (`gemini-3-pro`), use a family-specific rule instead
-/// (see [`frontier_families`]).
-const NON_FLAGSHIP_TIER_WORDS: &[&str] = &[
-    "mini", "nano", "haiku", "flash", "lite", "small", "tiny", "instant", "codex", "pro", "chat",
-    "audio", "realtime", "image", "tts", "embed", "search", "guard", "deep", "thinking",
-];
-
 /// One frontier-eligible family: the canonical id prefix to match (after
 /// [`normalize_model_for_preference`]) and, optionally, a required flagship tier
 /// token that must be present (e.g. Gemini's `pro`). When `flagship_token` is
 /// `Some`, version parsing ignores that token and rejects any *other* trailing
-/// word; when `None`, the id must be bare (Claude/OpenAI style) and is rejected
-/// if it contains any [`NON_FLAGSHIP_TIER_WORDS`].
+/// word. The other families require numeric releases, except for general GPT
+/// profiles recognized by the shared routing policy.
 #[derive(Clone, Copy)]
 struct FrontierFamily {
     prefix: &'static str,
@@ -765,16 +750,9 @@ fn parse_frontier_version_for_family(
 
     match family.flagship_token {
         None => {
-            // Bare-flagship family (Claude/OpenAI): reject any tier word, then
-            // require a pure-numeric remainder after the prefix.
-            if !allow_suffix
-                && NON_FLAGSHIP_TIER_WORDS
-                    .iter()
-                    .any(|word| normalized_model.contains(word))
-            {
-                return None;
-            }
-            let remainder = normalized_model[family.prefix.len()..].trim_matches(['-', '.', ' ']);
+            // A numeric remainder rules out every tier suffix for bare
+            // families without scanning a list of known specializations.
+            let remainder = normalized_model[family.prefix.len()..].strip_prefix(['-', '.'])?;
             if !allow_suffix {
                 return parse_version_components(remainder);
             }
@@ -831,8 +809,8 @@ fn parse_version_components(remainder: &str) -> Option<Vec<u64>> {
     }
     let mut version = Vec::new();
     for part in remainder.split(['.', '-']) {
-        if part.is_empty() {
-            continue;
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
         }
         version.push(part.parse::<u64>().ok()?);
     }

@@ -454,6 +454,7 @@ mod generation_tests {
         for model in [
             "gpt-latest",
             "gpt-6.x",
+            "gpt-+9.8",
             "gpt-184467440737095516160.1",
             "gpt-6.1000",
         ] {
@@ -780,6 +781,10 @@ mod unified_rank_tests {
             "gpt-99-pro",
             "gpt-99-healthcare",
             "gpt-99-astra-healthcare",
+            "gpt-99-code",
+            "gpt-99-coder",
+            "gpt-99-moderation",
+            "gpt-99-rerank",
             "gpt-99-codex",
             "gpt-99-codex-spark",
             "gpt-99-audio",

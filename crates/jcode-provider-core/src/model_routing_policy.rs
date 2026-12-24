@@ -4,12 +4,78 @@
 //! suffixes are not: a newer mini, Codex, or Pro route must not silently replace
 //! the user's general model. Callers normalize provider/date/context wrappers.
 
+/// Tier, modality and specialization labels are not release codenames. Use
+/// the same exclusions for local selection, relay bootstrap and failover.
+/// Gemini's required `pro` token is handled by its family-specific parser.
+pub const NON_FLAGSHIP_TIER_WORDS: &[&str] = &[
+    "mini",
+    "nano",
+    "spark",
+    "haiku",
+    "flash",
+    "lite",
+    "small",
+    "tiny",
+    "instant",
+    "codex",
+    "code",
+    "coder",
+    "coding",
+    "codegen",
+    "review",
+    "pro",
+    "chat",
+    "web",
+    "audio",
+    "realtime",
+    "image",
+    "tts",
+    "stt",
+    "speech",
+    "embed",
+    "embedding",
+    "embeddings",
+    "rerank",
+    "reranker",
+    "instruct",
+    "research",
+    "healthcare",
+    "fast",
+    "video",
+    "vision",
+    "transcribe",
+    "transcription",
+    "diarize",
+    "translate",
+    "translation",
+    "ocr",
+    "search",
+    "guard",
+    "moderation",
+    "safety",
+    "reward",
+    "deep",
+    "thinking",
+    "reasoning",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
+
 pub fn parse_gpt_frontier_version(model: &str) -> Option<Vec<u64>> {
     let remainder = model.strip_prefix("gpt-")?;
     let mut parts = remainder.split('-');
     let release = parts.next()?;
     // Non-numeric or overflowing versions are not frontier candidates. A catalogue
     // may freely contain such model IDs: failing this predicate is not an error.
+    if !release
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
     let Ok(mut version) = release
         .split('.')
         .map(str::parse::<u64>)
@@ -34,46 +100,7 @@ pub fn parse_gpt_frontier_version(model: &str) -> Option<Vec<u64>> {
         if named_profile || !part.bytes().all(|byte| byte.is_ascii_lowercase()) {
             return None;
         }
-        if [
-            "mini",
-            "nano",
-            "spark",
-            "haiku",
-            "flash",
-            "lite",
-            "small",
-            "tiny",
-            "instant",
-            "codex",
-            "pro",
-            "chat",
-            "audio",
-            "realtime",
-            "image",
-            "tts",
-            "embed",
-            "embedding",
-            "instruct",
-            "research",
-            "healthcare",
-            "fast",
-            "video",
-            "vision",
-            "transcribe",
-            "transcription",
-            "diarize",
-            "search",
-            "guard",
-            "deep",
-            "thinking",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-        ]
-        .contains(&part)
-        {
+        if NON_FLAGSHIP_TIER_WORDS.contains(&part) {
             return None;
         }
         named_profile = true;

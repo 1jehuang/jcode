@@ -616,6 +616,31 @@ fn post_auth_frontier_promotion_covers_bedrock_and_gemini() {
 }
 
 #[test]
+fn specialized_gpt_suffixes_are_not_new_general_release_profiles() {
+    let candidates = [
+        "gpt-99-code",
+        "gpt-100-coder",
+        "gpt-101-embedding",
+        "gpt-102-moderation",
+        "gpt-72.2-aurora",
+        "gpt-6.3-astra",
+    ];
+    for provider in [
+        "openai",
+        "openai-api",
+        "azure-openai",
+        "copilot",
+        "openrouter",
+    ] {
+        assert_eq!(
+            preferred_model_for_provider(provider, &candidates).as_deref(),
+            Some("gpt-72.2-aurora"),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
 fn frontier_version_parsing_and_compare() {
     let fams = &[
         FrontierFamily {
@@ -629,10 +654,17 @@ fn frontier_version_parsing_and_compare() {
     ];
     for malformed in [
         "gpt-invalid",
+        "gpt-+42",
         "gpt-18446744073709551616",
         "gpt-5-18446744073709551616",
     ] {
         assert!(model_routing_policy::parse_gpt_frontier_version(malformed).is_none());
+    }
+    for malformed in ["claude-opus99", "claude-opus-+99", "claude-opus-99--2"] {
+        assert!(
+            parse_frontier_model(malformed, fams).is_none(),
+            "{malformed}"
+        );
     }
     // Clean flagship ids parse with a version vector.
     let opus = parse_frontier_model("claude-opus-4-8", fams).expect("opus parses");

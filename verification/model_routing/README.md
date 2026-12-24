@@ -22,7 +22,7 @@ No daemon, model API or user session is involved. Ignoring `.staging` in Git wou
 prevent hosted mirroring, so that directory is deliberately not ignored and is
 empty after a completed run.
 
-The standalone run on 2026-12-24 passed **156,697 ordered catalog/tier checks**
+The standalone run on 2026-12-24 passed **157,921 ordered catalog/tier checks**
 and five production model-id normalization tests. The legacy-parser negative
 control failed at the required semantic assertion. All 13 Python extraction and
 runner tests passed. The separate hosted Kani run on 2026-12-05 verified the
@@ -87,7 +87,8 @@ and `claude-opus-99-mini`.
 For every catalog containing at least one generated eligible release, assert that
 the production selector returns an entry at the **highest generated release**.
 No assertion is made for catalogs with only distractors. Ties permit any entry at
-the highest release. Each production `NON_FLAGSHIP_TIER_WORDS` entry is also tested
+the highest release. Each shared `NON_FLAGSHIP_TIER_WORDS` entry, including
+coding, moderation and media specializations, is also tested
 as both a direct suffix and after a named profile at release 99, in both orders
 against an eligible release 70, for every corresponding provider. That check
 asserts the tier does not displace the eligible flagship.
