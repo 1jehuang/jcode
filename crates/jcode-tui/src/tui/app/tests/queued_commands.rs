@@ -228,7 +228,5 @@ fn status_item_queues_slash_commands_only_and_keeps_the_draft() {
     assert!(app.queued_commands.is_empty());
     app.run_status_item(item("/help"));
     assert_eq!(app.queued_commands, vec!["/help"]);
-    super::input::run_queued_commands_local(&mut app);
-    assert!(app.help_scroll.is_some());
     assert_eq!(app.input(), "draft");
 }

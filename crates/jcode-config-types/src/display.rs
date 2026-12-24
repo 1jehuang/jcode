@@ -59,8 +59,7 @@ pub struct DisplayConfig {
     /// it scrolls, like the sticky previous-prompt preview (default: true)
     #[serde(default = "default_true")]
     pub pin_todos: bool,
-    /// Command that supplies rows above the prompt (default: none). It keeps
-    /// running and prints JSON lines, see docs/STATUS_COMMAND.md.
+    /// Command that supplies rows above the prompt, see docs/STATUS_COMMAND.md (default: none)
     pub status_command: Option<String>,
     /// Show idle animation before first prompt (default: false)
     pub idle_animation: bool,

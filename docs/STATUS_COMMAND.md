@@ -20,7 +20,8 @@ effect without a restart.
 Each TUI client runs one process for the session it shows, in the session's
 working directory, with `JCODE_STATUS_SESSION_ID` set. Switching sessions stops
 the process and starts a new one. Closing stdin means the program should exit,
-and Jcode also kills it.
+and Jcode also kills it, but not the children it started, so use `exec` in
+wrapper scripts.
 
 A program can keep running and print a line whenever something changes, or print
 once and exit. The last rows stay up after an exit and the program is started
@@ -32,7 +33,8 @@ describe the local machine instead of the session's host.
 
 ## Output
 
-One JSON object per line, at most 64 KiB. Each line replaces all rows.
+One JSON object per line, at most 64 KiB. Each line replaces all rows, so
+`{"rows": []}` hides them.
 
 ```json
 {"rows": [[
@@ -56,8 +58,6 @@ One JSON object per line, at most 64 KiB. Each line replaces all rows.
 Rows never wrap. In a narrow window the left side is shortened with an ellipsis
 first, so buttons after a `fill` stay reachable. Rows are hidden in windows
 under 12 lines. Clicks need `[display] mouse_capture = true`, the default.
-
-`{"rows": []}` hides the rows.
 
 ## Example
 

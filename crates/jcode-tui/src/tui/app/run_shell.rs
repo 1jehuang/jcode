@@ -353,6 +353,7 @@ pub(super) struct StatusSpinnerRenderer {
     /// was presented and its bounds, since a resize resets both buffers.
     last_frame_area: Option<Rect>,
     last_theme: jcode_tui_style::ThemeMode,
+    last_status_rows: Vec<crate::tui::status_command::Row>,
     last_full_frame_at: Option<Instant>,
     /// Animated rectangle whose surrounding cells are currently seeded into
     /// ratatui's working buffer.
@@ -452,7 +453,9 @@ impl StatusSpinnerRenderer {
     }
 
     pub(super) fn idle_animation_only_available(&self, app: &App) -> bool {
-        if self.last_theme != jcode_tui_style::theme_mode() {
+        if self.last_theme != jcode_tui_style::theme_mode()
+            || self.last_status_rows != app.status_command.rows()
+        {
             return false;
         }
         let blocked = idle_animation_fast_path_blocked_reason(&IdleAnimationFastPathInputs {
@@ -618,6 +621,7 @@ impl StatusSpinnerRenderer {
             crate::tui::ui::note_idle_animation_full_repaint();
         }
         self.last_theme = jcode_tui_style::theme_mode();
+        self.last_status_rows = app.status_command.rows().to_vec();
         app.finish_idle_hibernation_frame();
         self.last_full_frame_at = Some(Instant::now());
         // A full frame swapped and reset the working buffer.

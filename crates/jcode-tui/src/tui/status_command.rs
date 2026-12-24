@@ -20,23 +20,14 @@ const GAP: usize = 2;
 #[serde(default)]
 pub struct Item {
     pub text: String,
-    /// `dim`, `accent`, `success`, `warning` or `error`. Anything else is plain.
     pub tone: String,
-    /// Slash command to run when clicked.
     pub submit: Option<String>,
-    /// Text to put on the clipboard when clicked.
     pub copy: Option<String>,
-    /// Id written back to the process when clicked.
     pub click: Option<String>,
-    /// Pushes the items after it to the right edge. Its other fields are unused.
     pub fill: bool,
 }
 
 impl Item {
-    fn is_clickable(&self) -> bool {
-        self.submit.is_some() || self.copy.is_some() || self.click.is_some()
-    }
-
     fn style(&self) -> Style {
         let style = Style::default();
         match self.tone.as_str() {
@@ -67,97 +58,80 @@ fn parse_update(line: &[u8]) -> serde_json::Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// Items of one row with the column and text each gets at `width`. Items after
-/// a `fill` keep their space, so buttons on the right survive a narrow window.
-fn place(row: &[Item], width: usize) -> Vec<(usize, String, &Item)> {
-    let split = row.iter().position(|i| i.fill).unwrap_or(row.len());
-    let (left, right) = row.split_at(split);
-    let widths: Vec<usize> = right
-        .iter()
-        .filter(|i| !i.fill)
-        .map(|i| i.text.width())
-        .collect();
-    let right_width = widths.iter().sum::<usize>() + GAP * widths.len().saturating_sub(1);
-    let right_start = width.saturating_sub(right_width);
-    let left_end = if widths.is_empty() {
-        width
-    } else {
-        right_start.saturating_sub(GAP)
-    };
+static BUTTONS: std::sync::Mutex<Vec<(Rect, Item)>> = std::sync::Mutex::new(Vec::new());
 
-    let mut placed = Vec::new();
-    for (items, mut x, end) in [(left, 0, left_end), (right, right_start, width)] {
-        for item in items.iter().filter(|i| !i.fill) {
-            if x >= end {
-                break;
+/// Draws one row per line of `area` and returns the clickable items with the
+/// cells they cover. Items after a `fill` keep their space, so buttons on the
+/// right survive a narrow window.
+pub(crate) fn draw(frame: &mut Frame, rows: &[Row], area: Rect) -> Vec<(Rect, Item)> {
+    let mut buttons = Vec::new();
+    let width = area.width as usize;
+    for (y, row) in (area.y..area.bottom()).zip(rows) {
+        let split = row.iter().position(|i| i.fill).unwrap_or(row.len());
+        let (left, right) = row.split_at(split);
+        // Each right item with the gap before it.
+        let reserved: usize = right
+            .iter()
+            .filter(|i| !i.fill)
+            .map(|i| GAP + i.text.width())
+            .sum();
+        for (items, mut x, end) in [
+            (left, 0, width.saturating_sub(reserved)),
+            (right, (width + GAP).saturating_sub(reserved), width),
+        ] {
+            for item in items.iter().filter(|i| !i.fill) {
+                if x >= end {
+                    break;
+                }
+                let line = Line::styled(item.text.clone(), item.style());
+                let line = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, end - x);
+                let shown = line.width().min(end - x);
+                let cells = Rect::new(area.x + x as u16, y, shown as u16, 1);
+                x += shown + GAP;
+                frame.render_widget(line, cells);
+                if item.submit.is_some() || item.copy.is_some() || item.click.is_some() {
+                    buttons.push((cells, item.clone()));
+                }
             }
-            let line = Line::from(item.text.clone());
-            let text =
-                jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, end - x).to_string();
-            let next = x + text.width() + GAP;
-            placed.push((x, text, item));
-            x = next;
         }
     }
-    placed
+    buttons
 }
 
-pub(crate) fn lines(rows: &[Row], width: u16) -> Vec<Line<'static>> {
-    rows.iter()
-        .map(|row| {
-            let mut spans = Vec::new();
-            let mut at = 0;
-            for (x, text, item) in place(row, width as usize) {
-                spans.push(Span::raw(" ".repeat(x - at)));
-                at = x + text.width();
-                spans.push(Span::styled(text, item.style()));
-            }
-            Line::from(spans)
-        })
-        .collect()
-}
-
-/// The clickable item at a cell relative to the top left of the drawn rows.
-fn item_at(rows: &[Row], width: u16, column: u16, row: u16) -> Option<&Item> {
-    let column = column as usize;
-    place(rows.get(row as usize)?, width as usize)
-        .into_iter()
-        .find(|(x, text, _)| (*x..x + text.width()).contains(&column))
-        .map(|(_, _, item)| item)
-        .filter(|item| item.is_clickable())
-}
-
-static AREA: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
-
-pub(crate) fn record_area(area: Rect) {
+pub(crate) fn record_buttons(buttons: Vec<(Rect, Item)>) {
     if !super::ui::secondary_render_active()
-        && let Ok(mut current) = AREA.lock()
+        && let Ok(mut current) = BUTTONS.lock()
     {
-        *current = (area.height > 0).then_some(area);
+        *current = buttons;
     }
 }
 
-pub(crate) fn clicked(rows: &[Row], column: u16, row: u16) -> Option<Item> {
-    let Ok(area) = AREA.lock() else {
+pub(crate) fn clicked(column: u16, row: u16) -> Option<Item> {
+    let Ok(buttons) = BUTTONS.lock() else {
         return None;
     };
-    let area = (*area)?;
-    area.contains(Position::new(column, row))
-        .then(|| item_at(rows, area.width, column - area.x, row - area.y))
-        .flatten()
-        .cloned()
+    let (_, item) = buttons
+        .iter()
+        .find(|(cells, _)| cells.contains(Position::new(column, row)))?;
+    Some(item.clone())
 }
 
-struct Process {
+/// What the rows belong to. Outlives a process that printed once and exited.
+#[derive(PartialEq)]
+struct Source {
     command: String,
     session: String,
     cwd: Option<String>,
+}
+
+struct Process {
     rows: watch::Receiver<Vec<Row>>,
     clicks: mpsc::UnboundedSender<String>,
 }
 
 #[derive(Default)]
 pub(crate) struct Poller {
+    source: Option<Source>,
     process: Option<Process>,
     rows: Vec<Row>,
     next_start: Option<Instant>,
@@ -186,58 +160,50 @@ impl Poller {
         cwd: Option<&str>,
     ) -> bool {
         let command = command.map(str::trim).filter(|command| !command.is_empty());
-        let (Some(command), Some(session)) = (command, session) else {
-            self.process = None;
-            self.next_start = None;
-            return !std::mem::take(&mut self.rows).is_empty();
-        };
+        let source = command.zip(session).map(|(command, session)| Source {
+            command: command.to_owned(),
+            session: session.to_owned(),
+            cwd: cwd.map(str::to_owned),
+        });
         let mut changed = false;
+        if self.source != source {
+            // Another session's numbers must not linger while the new process starts.
+            changed = !self.rows.is_empty();
+            *self = Self {
+                source,
+                ..Self::default()
+            };
+        }
         if let Some(process) = &mut self.process {
-            if process.command != command
-                || process.session != session
-                || process.cwd.as_deref() != cwd
-            {
-                // Another session's numbers must not linger while the new process starts.
-                changed = !std::mem::take(&mut self.rows).is_empty();
+            let ended = process.rows.has_changed().is_err();
+            if ended || process.rows.has_changed().unwrap_or(false) {
+                // What a process printed last stays up after it exits, so
+                // a one-shot script works. One that printed nothing hides.
+                let rows = process.rows.borrow_and_update().clone();
+                changed = rows != self.rows;
+                self.rows = rows;
+            }
+            if ended {
                 self.process = None;
-                self.next_start = None;
-            } else {
-                let ended = process.rows.has_changed().is_err();
-                if ended || process.rows.has_changed().unwrap_or(false) {
-                    // What a process printed last stays up after it exits, so
-                    // a one-shot script works. One that printed nothing hides.
-                    let rows = process.rows.borrow_and_update().clone();
-                    changed = rows != self.rows;
-                    self.rows = rows;
-                }
-                if ended {
-                    self.process = None;
-                }
             }
         }
         let now = Instant::now();
-        if self.process.is_none()
+        if let Some(source) = &self.source
+            && self.process.is_none()
             && self.next_start.is_none_or(|next| now >= next)
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             self.next_start = Some(now + RETRY_INTERVAL);
             let (sender, rows) = watch::channel(Vec::new());
             let (clicks, clicked) = mpsc::unbounded_channel();
-            let process = Process {
-                command: command.to_owned(),
-                session: session.to_owned(),
-                cwd: cwd.map(str::to_owned),
-                rows,
-                clicks,
-            };
-            match spawn(&process) {
+            match spawn(source) {
                 Ok(child) => {
                     runtime.spawn(async move {
                         if let Err(error) = stream(child, sender, clicked).await {
                             crate::logging::warn(&format!("Status command failed: {error:#}"));
                         }
                     });
-                    self.process = Some(process);
+                    self.process = Some(Process { rows, clicks });
                 }
                 Err(error) => {
                     crate::logging::warn(&format!("Status command did not start: {error:#}"));
@@ -248,18 +214,18 @@ impl Poller {
     }
 }
 
-fn spawn(process: &Process) -> anyhow::Result<tokio::process::Child> {
+fn spawn(source: &Source) -> anyhow::Result<tokio::process::Child> {
     use crate::terminal_launch::{expand_home, parse_hook_command};
-    let parts = parse_hook_command(&process.command)?;
+    let parts = parse_hook_command(&source.command)?;
     let mut command = jcode_env::tokio_command(expand_home(&parts[0]));
     command
         .args(&parts[1..])
-        .env("JCODE_STATUS_SESSION_ID", &process.session)
+        .env("JCODE_STATUS_SESSION_ID", &source.session)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    if let Some(cwd) = process.cwd.as_deref()
+    if let Some(cwd) = source.cwd.as_deref()
         && std::path::Path::new(cwd).is_dir()
     {
         command.current_dir(cwd);

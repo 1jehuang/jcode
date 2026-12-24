@@ -2596,6 +2596,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         reset_frame_perf_stats();
         begin_frame_resource_sample();
         clear_copy_viewport_snapshot();
+        super::status_command::record_buttons(Vec::new());
     }
 
     // Clear full frame to prevent stale cells from prior layouts.
@@ -3183,7 +3184,6 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         queue_row_height + u16::from(shared_row),
     );
     record_status_area(chunks[3]);
-    super::status_command::record_area(chunks[2]);
 
     // Capture layout info for visual debug
     if let Some(ref mut capture) = debug_capture {
@@ -3402,10 +3402,8 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("draw_status".to_string());
     }
-    if status_rows_height > 0 {
-        let rows = super::status_command::lines(app.status_command_rows(), chunks[2].width);
-        frame.render_widget(Paragraph::new(rows), chunks[2]);
-    }
+    let buttons = super::status_command::draw(frame, app.status_command_rows(), chunks[2]);
+    super::status_command::record_buttons(buttons);
     input_ui::draw_status(frame, app, chunks[3], pending_count);
     if notification_height > 0 {
         input_ui::draw_notification(frame, app, chunks[4]);

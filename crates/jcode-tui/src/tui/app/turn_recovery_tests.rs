@@ -865,3 +865,24 @@ async fn native_bridge_must_be_live_and_can_never_replay_or_repeat() {
         assert!(rx.try_recv().is_err());
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn drawing_a_turn_refreshes_the_status_command() -> Result<()> {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    std::fs::write(
+        sandbox.root().join("config.toml"),
+        r#"display.status_command = """echo '{"rows":[[{"text":"live"}]]}'""""#,
+    )?;
+    crate::config::invalidate_config_cache();
+    let (mut app, _) = fixture(&Script::new(Mode::Raw, vec![])).await;
+    let mut view = wait::InlineView::default();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.status_command.rows().is_empty() {
+            view.draw(&mut app)?;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    })
+    .await?
+}

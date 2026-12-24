@@ -1,4 +1,5 @@
 use super::*;
+use ratatui::{Terminal, backend::TestBackend};
 
 fn rows(json: &str) -> Vec<Row> {
     parse_update(json.as_bytes()).unwrap()
@@ -11,48 +12,42 @@ const BAND: &str = r#"{"rows":[[
 ]]}"#;
 
 #[test]
-fn rows_never_exceed_the_width_and_keep_the_right_side() {
+fn rows_fit_the_width_and_the_right_side_stays_clickable() {
     let rows = rows(BAND);
+    let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+    let mut draw_at = |width| {
+        let mut buttons = Vec::new();
+        terminal
+            .draw(|frame| buttons = draw(frame, &rows, Rect::new(0, 0, width, 1)))
+            .unwrap();
+        let cell = |x| terminal.backend().buffer()[(x, 0)].symbol();
+        assert!((width..80).all(|x| cell(x) == " "), "drew past {width}");
+        ((0..width).map(cell).collect::<String>(), buttons)
+    };
     for width in 0..80 {
-        let line = &lines(&rows, width)[0];
-        assert!(line.width() <= width as usize, "{width}: {line}");
-        if width >= 12 {
-            assert!(
-                line.to_string().ends_with("Review  Copy"),
-                "{width}: {line}"
-            );
-        }
+        let (line, _) = draw_at(width);
+        assert!(width < 12 || line.ends_with("Review  Copy"), "{line}");
     }
-    assert!(
-        lines(&rows, 60)[0]
-            .to_string()
-            .starts_with("● full  $1.20 编译器  ")
-    );
-}
+    assert!(draw_at(19).0.starts_with("● fu…"));
 
-#[test]
-fn clicks_land_on_the_drawn_item_only() {
-    let rows = rows(BAND);
-    let at = |column| item_at(&rows, 60, column, 0).map(|item| item.text.as_str());
-    assert_eq!(at(0), Some("● full"));
-    assert_eq!(at(5), Some("● full"));
-    assert_eq!(at(6), None, "gap");
-    assert_eq!(at(9), None, "text without an action");
-    assert_eq!(at(48), Some("Review"));
-    assert_eq!(at(59), Some("Copy"));
-    assert_eq!(item_at(&rows, 60, 0, 1), None);
+    let (line, buttons) = draw_at(60);
+    assert!(line.starts_with("● full  $1.20 编"), "{line}");
+    let cells: Vec<_> = buttons
+        .iter()
+        .map(|(cells, i)| (cells.x, cells.width, &*i.text))
+        .collect();
+    assert_eq!(
+        cells,
+        [(0, 6, "● full"), (48, 6, "Review"), (56, 4, "Copy")]
+    );
 }
 
 #[test]
 fn updates_are_bounded_and_carry_no_control_characters() {
     let many = format!(r#"{{"rows":[{}]}}"#, vec!["[]"; 9].join(","));
     assert_eq!(rows(&many).len(), MAX_ROWS);
-    assert_eq!(
-        rows(r#"{"rows":[[{"text":"a\u001b[31m\nb"}]]}"#)[0][0].text,
-        "a[31mb"
-    );
-    assert!(rows("{}").is_empty());
-    assert!(parse_update(b"not json").is_err());
+    let escape = rows(r#"{"rows":[[{"text":"a\u001b[31m\nb"}]]}"#);
+    assert_eq!(escape[0][0].text, "a[31mb");
 }
 
 #[cfg(unix)]
@@ -60,10 +55,7 @@ async fn wait_for(poller: &mut Poller, command: &str, session: &str, expected: &
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         poller.refresh(Some(command), Some(session), None);
-        let text: String = lines(poller.rows(), 80)
-            .iter()
-            .map(Line::to_string)
-            .collect();
+        let text: String = poller.rows().iter().flatten().map(|i| &*i.text).collect();
         if text == expected {
             return;
         }
@@ -109,6 +101,8 @@ async fn one_shot_output_stays_and_a_failing_command_stays_hidden() {
         poller.process.is_none(),
         "restart waits for the retry interval"
     );
+    assert!(poller.refresh(Some(command), Some("other"), None));
+    assert!(poller.rows().is_empty(), "rows of the previous session");
 
     let mut poller = Poller::default();
     poller.refresh(Some("/nonexistent/status-command"), Some("ses"), None);

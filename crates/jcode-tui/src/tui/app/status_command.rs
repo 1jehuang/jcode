@@ -28,9 +28,6 @@ impl App {
         // Slash commands only: the queue also runs `!shell` input. The queue
         // keeps the draft in the composer and waits for a running turn.
         if let Some(command) = item.submit.filter(|command| command.starts_with('/')) {
-            if self.is_processing {
-                self.set_status_notice(format!("Queued {command} to run after this turn"));
-            }
             self.queued_commands.push(command);
             self.queued_command_attachments.push(Vec::new());
         }
