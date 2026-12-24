@@ -255,6 +255,8 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
 
     // The first two requests have crossed the wire. Make their replies readable
     // *during* the third write, so this race is independent of select! ordering.
+    // This one complete frame takes more than a cooperative budget of 8 KiB reads.
+    const DELTA_BYTES: usize = 2 * 1024 * 1024;
     struct PeerWriter(DuplexStream, u64);
     impl AsyncWrite for PeerWriter {
         fn poll_write(
@@ -267,7 +269,7 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
             assert_eq!(frame.request_id(), Some(self.1));
             if self.1 == 1 {
                 self.0
-                    .write_all(b"{\"type\":\"infer_")
+                    .write_all(br#"{"type":"infer_event","id":1,"event":{"TextDelta":""#)
                     .now_or_never()
                     .unwrap()
                     .unwrap();
@@ -275,10 +277,15 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
             if self.1 < 3 {
                 return Poll::Ready(Ok(bytes.len()));
             }
-            let replies = b"end\",\"id\":1}\n\
-                            {\"type\":\"result\",\"id\":2,\"output\":\"done\"}\n\
-                            {\"type\":\"result\",\"id\":3,\"output\":\"partial\"}";
-            self.0.write_all(replies).now_or_never().unwrap().unwrap();
+            let mut replies = vec![b'x'; DELTA_BYTES];
+            replies.extend_from_slice(
+                b"\"}}\n\
+                  {\"type\":\"infer_event\",\"id\":1,\"event\":{\"MessageEnd\":{\"stop_reason\":null}}}\n\
+                  {\"type\":\"infer_end\",\"id\":1}\n\
+                  {\"type\":\"result\",\"id\":2,\"output\":\"done\"}\n\
+                  {\"type\":\"result\",\"id\":3,\"output\":\"partial\"}",
+            );
+            self.0.write_all(&replies).now_or_never().unwrap().unwrap();
             Poll::Ready(Err(ErrorKind::BrokenPipe.into()))
         }
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<IoResult<()>> {
@@ -290,7 +297,7 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
     }
 
     let session = "transport::receipt-race";
-    let (reader, replies) = duplex(1024);
+    let (reader, replies) = duplex(DELTA_BYTES + 1024);
     let closed = attach_named_session_worker_stream(
         session,
         None,
@@ -333,6 +340,15 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
     ));
     let unknown = call(3);
     assert!(timeout(LIMIT, closed).await.unwrap().is_err());
+    assert!(matches!(
+        inference.recv(LIMIT).await.unwrap(),
+        Frame::InferEvent { id: 1, event, .. }
+            if matches!(*event, StreamEvent::TextDelta(ref text) if text.len() == DELTA_BYTES)
+    ));
+    assert!(matches!(
+        inference.recv(LIMIT).await.unwrap(),
+        Frame::InferEvent { id: 1, event, .. } if matches!(*event, StreamEvent::MessageEnd { .. })
+    ));
     assert!(matches!(
         inference.recv(LIMIT).await.unwrap(),
         Frame::InferEnd { id: 1, error: None }

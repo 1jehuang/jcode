@@ -10,6 +10,10 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
+// Retirement is best-effort, not a second I/O deadline. Bound both large
+// frames spanning many socket reads and many tiny replies in one buffer.
+const FINAL_READ_POLLS: usize = 4;
+const FINAL_READ_FRAMES: usize = 4096;
 pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 // A fresh upgrade or valid reply is sufficient for a burst of tools. Only
 // an idle native device needs an extra round trip before a new dispatch.
@@ -443,11 +447,18 @@ where
         let _child = child;
         let read = async {
             let mut reader = BufReader::new(reader);
+            let mut trailing = 0;
             while let Some(frame) = read_frame(&mut reader).await? {
                 let Some(client) = weak.upgrade() else {
                     break;
                 };
                 client.deliver(frame)?;
+                if client.frames.is_closed() {
+                    trailing += 1;
+                    if trailing == FINAL_READ_FRAMES || released.is_cancelled() {
+                        break;
+                    }
+                }
             }
             Ok::<_, anyhow::Error>(())
         };
@@ -461,10 +472,21 @@ where
                     && let Some(client) = weak.upgrade()
                 {
                     client.stop_writing();
-                    // A later write can fail as earlier receipts arrive. Poll
-                    // the same decoder once, preserving partial-frame state and
-                    // all ID/kind checks. Never wait for more bytes or resend.
-                    drop(read.now_or_never());
+                    // An earlier receipt can be fully readable but yield partway
+                    // through decoding when Tokio runs out of cooperative budget.
+                    // Renew only that budget. Stop at an ordinary Pending, EOF,
+                    // protocol error or release. Never wait for input or resend.
+                    for poll in 0..FINAL_READ_POLLS {
+                        if poll != 0 {
+                            tokio::task::yield_now().await;
+                        }
+                        if released.is_cancelled()
+                            || read.as_mut().now_or_never().is_some()
+                            || tokio::task::coop::has_budget_remaining()
+                        {
+                            break;
+                        }
+                    }
                 }
                 result
             },

@@ -607,6 +607,35 @@ fn lost_worker_is_not_a_retryable_transport_failure_or_a_login_failure() {
     }
 }
 
+#[tokio::test]
+async fn silent_worker_keeps_the_unknown_marker_and_recovery_advice() {
+    use anyhow::Context;
+    use jcode_provider_core::recovery::HOSTED_UNKNOWN;
+    for (committed, wrapped) in [(false, false), (true, false), (false, true), (true, true)] {
+        // Keep the Tokio source, just as Request::recv and infer do.
+        let lost = tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>())
+            .await
+            .context("worker reply deadline expired")
+            .context("hosted turn outcome unknown: inference worker disconnected or silent")
+            .unwrap_err();
+        let lost = if wrapped {
+            lost.context("hosted turn outcome unknown: worker failed after dispatch")
+        } else {
+            lost
+        };
+        let (_, error) = execution_failure(lost, committed);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+        assert_eq!(body.matches(HOSTED_UNKNOWN).count(), 1);
+        assert!(
+            body.contains("may have run") && body.contains("Reconnect"),
+            "{body}"
+        );
+        assert!(body.contains("reply deadline expired"));
+        assert!(!body.contains("deadline has elapsed"));
+    }
+}
+
 #[test]
 fn transport_errors_and_unrecognized_worker_failures_do_not_expose_keys() {
     for detail in [
