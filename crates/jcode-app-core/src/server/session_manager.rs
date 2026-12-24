@@ -321,14 +321,15 @@ impl SessionReservation<'_> {
             digest == expected && session.is_canary == selfdev,
             UNVERIFIED
         );
-        tokio::time::timeout(
+        let Ok(Ok(_)) = tokio::time::timeout(
             std::time::Duration::from_secs(12),
             reader.authenticate_reload(&session),
         )
         .await
-        .ok()
-        .and_then(Result::ok)
-        .context(UNVERIFIED)?;
+        else {
+            // Neither a timeout nor a failed challenge authorizes restoration.
+            anyhow::bail!(UNVERIFIED);
+        };
         let previous =
             super::run_blocking_io(|| owner.restore_relay_snapshot(session, &mut reader))?;
         Ok((Arc::new(Mutex::new(owner)), previous, selfdev, lease))
