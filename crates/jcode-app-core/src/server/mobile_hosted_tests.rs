@@ -198,7 +198,12 @@ async fn only_desktop_review_can_release_a_confirmed_unknown_tool_outcome() -> R
     timeout(Duration::from_secs(3), async {
         tokio::try_join!(
             gateway.respond("/continuity", "200 OK", &body),
-            crate::server::client_session::acknowledge_hosted_turn(&f.agent, SID, &args),
+            crate::server::client_session::acknowledge_hosted_turn(
+                &f.agent,
+                &f.host.sessions,
+                SID,
+                &args
+            ),
         )
     })
     .await??;
