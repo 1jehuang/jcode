@@ -601,7 +601,11 @@ impl Drop for RequestGroup {
                 && error.raw_os_error() != Some(libc::ESRCH)
             {
                 crate::logging::warn("Could not terminate remote process group");
-                let _ = child.start_kill();
+                if let Err(error) = child.start_kill()
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    crate::logging::warn("Could not terminate remote process leader");
+                }
             }
             // Aborting the request drops its future. Keep an explicit waiter:
             // Tokio orphan cleanup need not run while a peer hook stays live.

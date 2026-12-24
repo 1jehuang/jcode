@@ -225,10 +225,13 @@ impl Client {
     ) -> Option<jcode_serverless::gateway::ExecutionWork> {
         use jcode_serverless::gateway::EnvironmentActivity;
         let target = self.activity_target()?;
-        let parent = session
-            .starts_with(SWARM_CHILD_PREFIX)
-            .then(|| swarm_target(session).ok())
-            .flatten();
+        // A binding can end after submission. Only attribute activity to
+        // the parent while the binding is still present.
+        let parent = if session.starts_with(SWARM_CHILD_PREFIX) {
+            bound_swarm_target(session)
+        } else {
+            None
+        };
         let scope = parent.as_ref().map_or(session, |p| p.parent.as_str());
         EnvironmentActivity::observe(scope, target, &self.alive, busy)
     }

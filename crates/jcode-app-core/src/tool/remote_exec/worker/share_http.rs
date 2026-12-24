@@ -109,8 +109,9 @@ fn checked_grant(body: &[u8], tenant: &str, now: u64) -> Result<HeaderValue, Fai
     let expires = payload
         .strip_prefix(tenant)
         .and_then(|s| s.strip_prefix(":worker:"))
-        .and_then(|s| s.parse::<u64>().ok())
-        .ok_or(BAD_GRANT)?;
+        .ok_or(BAD_GRANT)?
+        .parse::<u64>()
+        .map_err(|_| BAD_GRANT)?;
     if ex.tenant_id != tenant
         || ex.provider != "worker"
         || ex.imported_providers != 0
