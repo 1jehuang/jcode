@@ -326,23 +326,51 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             let provider_profile = args.provider_profile.clone();
             let startup = async move {
                 let started = std::time::Instant::now();
-                let exchange = tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {
-                    let provider = provider.as_arg_value();
-                    if mobile_relay {
-                        crate::serverless_client::bootstrap_mobile_relay(&gateway_url, provider)
+                let attempt = || async {
+                    tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {
+                        let provider = provider.as_arg_value();
+                        if mobile_relay {
+                            crate::serverless_client::bootstrap_mobile_relay(&gateway_url, provider)
+                                .await
+                        } else {
+                            crate::serverless_client::bootstrap_serverless_tui_env(
+                                &gateway_url,
+                                provider,
+                            )
                             .await
-                    } else {
-                        crate::serverless_client::bootstrap_serverless_tui_env(
-                            &gateway_url,
-                            provider,
-                        )
-                        .await
+                        }
+                    })
+                    .await
+                    .map_err(|_| anyhow::anyhow!("timed out reaching {gateway_url}"))
+                    .and_then(|result| result)
+                    .context("serverless grant exchange failed")
+                };
+                // Spotty networks: wait (event-based) for connectivity and
+                // retry briefly before falling back to a local runtime.
+                let deadline = started + SERVERLESS_EXCHANGE_NETWORK_WAIT;
+                let mut exchange = attempt().await;
+                while let Err(error) = &exchange {
+                    if !serverless_exchange_network_error(error)
+                        || std::time::Instant::now() >= deadline
+                    {
+                        break;
                     }
-                })
-                .await
-                .map_err(|_| anyhow::anyhow!("timed out reaching {gateway_url}"))
-                .and_then(|result| result)
-                .context("serverless grant exchange failed");
+                    crate::logging::warn(&format!(
+                        "serverless exchange hit a network error, waiting for connectivity: {error:#}"
+                    ));
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let wait = async {
+                        if crate::network_retry::is_probably_online().await {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        } else {
+                            crate::network_retry::wait_until_probably_online().await;
+                        }
+                    };
+                    if tokio::time::timeout(remaining, wait).await.is_err() {
+                        break;
+                    }
+                    exchange = attempt().await;
+                }
                 if let Err(error) = exchange {
                     if !interactive_background_boot {
                         return Err(error);
@@ -354,6 +382,15 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                         "serverless unavailable, falling back to local runtime: {error:#}"
                     ));
                     crate::serverless_client::clear_serverless_env();
+                    crate::env::remove_var("JCODE_MOBILE_GRANT_B64");
+                    crate::env::set_var(
+                        "JCODE_SERVERLESS_FALLBACK_NOTICE",
+                        if serverless_exchange_network_error(&error) {
+                            "⚠ Could not reach Jcode serverless (network unavailable). This session is running locally."
+                        } else {
+                            "⚠ Jcode serverless is unavailable right now. This session is running locally."
+                        },
+                    );
                     spawn_owned_server_with_announce(
                         &provider,
                         model.as_deref(),
@@ -1466,6 +1503,19 @@ pub(crate) use crate::session_policy::should_default_to_serverless;
 /// How long an interactive launch waits on the gateway before falling back to
 /// a local runtime. Kept well under the overall startup timeout.
 const SERVERLESS_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// Total time to wait out a network outage before falling back locally.
+const SERVERLESS_EXCHANGE_NETWORK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Transport-level failure (timeout, DNS, connect, reset), not a gateway answer.
+fn serverless_exchange_network_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.to_string().starts_with("timed out reaching ")
+            || cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.status().is_none() && !e.is_builder())
+            || crate::network_retry::classify_network_interruption(cause).is_some()
+    })
+}
 
 fn serverless_default_enabled() -> bool {
     match optional_env("JCODE_SERVERLESS") {
@@ -1477,5 +1527,20 @@ fn serverless_default_enabled() -> bool {
             .features
             .serverless
             .unwrap_or(false),
+    }
+}
+
+#[cfg(test)]
+mod serverless_exchange_network_tests {
+    use super::serverless_exchange_network_error;
+
+    #[test]
+    fn timeouts_are_network_errors_but_gateway_answers_are_not() {
+        let timeout = anyhow::anyhow!("timed out reaching https://runtime.jcode.sh")
+            .context("serverless grant exchange failed");
+        assert!(serverless_exchange_network_error(&timeout));
+        let denied = anyhow::anyhow!("401 Unauthorized: invalid token")
+            .context("serverless grant exchange failed");
+        assert!(!serverless_exchange_network_error(&denied));
     }
 }

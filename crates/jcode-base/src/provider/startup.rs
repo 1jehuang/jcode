@@ -318,7 +318,14 @@ impl MultiProvider {
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
             active: RwLock::new(active),
-            startup_notices: RwLock::new(Vec::new()),
+            startup_notices: RwLock::new(
+                // Set when a serverless launch fell back to a local runtime.
+                jcode_env::var("JCODE_SERVERLESS_FALLBACK_NOTICE")
+                    .ok()
+                    .filter(|notice| !notice.is_empty())
+                    .into_iter()
+                    .collect(),
+            ),
             initial_provider,
             catalog_scope: next_catalog_scope(),
             routes_memo: Mutex::new(None),
