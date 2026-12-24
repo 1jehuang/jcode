@@ -836,21 +836,20 @@ pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Resu
             "invalid Bash background flag"
         );
         if background.and_then(Value::as_bool) == Some(true) {
-            return execute_background(input, ctx, None).await;
+            return execute_background(input, ctx, None, None).await;
         }
         let timeout_ms = super::bash::foreground_timeout_ms(requested.and_then(Value::as_u64));
         // Both frame writes are outside the worker's own foreground timer.
         let start_by = super::codemode::bash_start_deadline(
             std::time::Duration::from_millis(timeout_ms) + BASH_WIRE_BUDGET,
         )?;
-        // A script must settle inside its budget. A shared device enforces a
-        // hard stop rather than a handoff. Neither may extend its timeout.
-        if start_by.is_none()
-            && reserved_worker_scope(&ctx.session_id)
+        // A script's admission deadline still applies, but the gateway can
+        // own its receipt after the soft wait. Shared devices have hard stops.
+        if reserved_worker_scope(&ctx.session_id)
             && !sandbox::managed(&ctx.session_id)
             && input.is_object()
         {
-            return execute_background(input, ctx, Some(timeout_ms)).await;
+            return execute_background(input, ctx, Some(timeout_ms), start_by).await;
         }
         start_by
     } else {
@@ -865,6 +864,7 @@ async fn execute_background(
     mut input: Value,
     ctx: &ToolContext,
     foreground_ms: Option<u64>,
+    start_by: Option<tokio::time::Instant>,
 ) -> Result<ToolOutput> {
     let flag =
         |key: &str, default: bool| input.get(key).and_then(Value::as_bool).unwrap_or(default);
@@ -883,8 +883,6 @@ async fn execute_background(
     // A foreground timeout is a soft wait. An explicit background timeout
     // is a runtime limit. Only a worker offering terminal receipts can use
     // the latter without silently handing the job to its own manager.
-    // A script reaches this path only for explicit background work. Its
-    // receipt is admission to the gateway manager, not the eventual exit.
     let terminal_ms = (!sandbox::managed(&ctx.session_id)).then(|| {
         let max = super::bash::MAX_TERMINAL_TIMEOUT_MS;
         match foreground_ms {
@@ -903,7 +901,11 @@ async fn execute_background(
     let handle = if reserved_worker_scope(&ctx.session_id) {
         // Never report a background task, or let it follow a later binding,
         // if there was no worker when the model actually requested Bash.
-        let request = submit_with_budget("bash", input, ctx, terminal_ms).await?;
+        let request = admit(
+            submit_with_budget("bash", input, ctx, terminal_ms),
+            start_by,
+        )
+        .await?;
         if foreground_ms == Some(BACKGROUND_COMMAND_TIMEOUT_MS) && request.terminal_ms.is_none() {
             // No extra time is available on this worker. Wait out the wire
             // reserve for a real result, not a task with no remaining budget.
@@ -935,6 +937,10 @@ async fn execute_background(
             handle,
         )
         .await;
+    if start_by.is_some() {
+        // Report the trusted manager ID, not text supplied by JS or a worker.
+        super::codemode::record_bash_handoff(&info.task_id);
+    }
     let delivery = if wake {
         "The agent will be woken when the task completes."
     } else if notify {
@@ -968,19 +974,24 @@ async fn call(
     ctx: &ToolContext,
     start_by: Option<tokio::time::Instant>,
 ) -> Result<ToolOutput> {
-    let submit = submit_call(name, input, ctx);
-    let request = if let Some(deadline) = start_by {
-        // Admission can await a probe or reconnect. There is no await after
-        // enqueue in submit_call. Never race a submitted call's receipt.
-        tokio::select! {
-            biased;
-            _ = tokio::time::sleep_until(deadline) => anyhow::bail!(super::codemode::BASH_NOT_RUN),
-            result = submit => result?,
-        }
-    } else {
-        submit.await?
-    };
+    let request = admit(submit_call(name, input, ctx), start_by).await?;
     receive_call(request, &ctx.session_id).await
+}
+
+// Admission can await a probe or reconnect. There is no await after enqueue
+// in submit_with_budget. Never race an already submitted call's receipt.
+async fn admit(
+    submit: impl Future<Output = Result<transport::Request>>,
+    start_by: Option<tokio::time::Instant>,
+) -> Result<transport::Request> {
+    let Some(deadline) = start_by else {
+        return submit.await;
+    };
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => anyhow::bail!(super::codemode::BASH_NOT_RUN),
+        result = submit => result,
+    }
 }
 
 async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<transport::Request> {

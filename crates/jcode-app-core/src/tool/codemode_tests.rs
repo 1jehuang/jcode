@@ -255,7 +255,8 @@ mod bash_budget {
     }
 
     async fn reply(peer: &mut Peer, call: &Value, output: &str) -> Result<()> {
-        let result = json!({"type":"result", "id":call["id"], "output":output});
+        let result =
+            json!({"type":"result", "id":call["id"], "output":output, "metadata":{"exit_code":0}});
         peer.get_mut()
             .write_all(format!("{result}\n").as_bytes())
             .await?;
@@ -285,13 +286,14 @@ mod bash_budget {
             tokio::try_join!(
                 registry.execute("codemode", json!({"code":code}), ctx(session)),
                 async {
-                    for input in [
-                        json!({"command":"default"}),
-                        json!({"command":"short", "timeout":1000}),
-                    ] {
+                    for command in ["default", "short"] {
                         let call = next(&mut peer).await?;
                         assert_eq!(call["type"], "call");
-                        assert_eq!(call["input"], input);
+                        assert_eq!(
+                            call["input"],
+                            json!({"command":command, "timeout":600_000, "run_in_background":false})
+                        );
+                        assert_eq!(call["bash_terminal_v1"], 3_600_000);
                         reply(&mut peer, &call, "received").await?;
                     }
                     Ok::<_, anyhow::Error>(())
@@ -354,18 +356,148 @@ mod bash_budget {
             .unwrap_err();
         assert_eq!(error.to_string(), BASH_NOT_RUN);
         let input = json!({"command":"short", "timeout":1000});
-        let (output, ()) = tokio::try_join!(
-            WAIT_DEADLINE.scope(deadline, remote_exec::execute("bash", input, &context)),
-            async {
-                let call = next(&mut peer).await?;
-                assert_eq!(call["input"]["command"], "short");
-                assert_eq!(call["input"]["timeout"], 1000);
-                assert!(call.get("bash_terminal_v1").is_none());
-                advance(Duration::from_secs(3)).await;
-                reply(&mut peer, &call, "original receipt").await
-            }
-        )?;
-        assert_eq!(output.output, "original receipt");
+        let mut work = std::pin::pin!(
+            WAIT_DEADLINE.scope(deadline, remote_exec::execute("bash", input, &context))
+        );
+        let call = tokio::select! {
+            result = &mut work => panic!("missing dispatch: {result:?}"),
+            frame = next(&mut peer) => frame?,
+        };
+        assert_eq!(call["input"]["command"], "short");
+        assert_eq!(call["input"]["timeout"], 600_000);
+        assert_eq!(call["bash_terminal_v1"], 3_600_000);
+        advance(Duration::from_secs(3)).await;
+        tokio::time::resume();
+        let metadata = timeout(Duration::from_secs(3), work)
+            .await??
+            .metadata
+            .unwrap();
+        assert_eq!(metadata["foreground_timeout_ms"], 1000);
+        let id = metadata["task_id"].as_str().unwrap();
+        reply(&mut peer, &call, "original receipt").await?;
+        let manager = crate::background::global();
+        let task = manager
+            .wait(id, Duration::from_secs(3), false)
+            .await
+            .unwrap()
+            .task;
+        assert_eq!(task.exit_code, Some(0));
+        assert_eq!(
+            manager.output(id).await.as_deref(),
+            Some("original receipt")
+        );
+        std::fs::remove_file(manager.status_path_for(id))?;
+        std::fs::remove_file(manager.output_path_for(id))?;
+        remote_exec::unregister_session_worker(session).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn script_handoff_survives_a_catch_without_starting_dependent_work() -> Result<()> {
+        let session = "codemode::bash-handoff";
+        let registry = registry().await;
+        registry
+            .register("bash".into(), Arc::new(bash::BashTool::new()))
+            .await;
+        let mut peer = attach(session, false).await;
+        let code = r#"
+            try { await tools.bash({command:'once', timeout:30}); }
+            catch (_) { try { await tools.bash({command:'never', timeout:30}); } catch (_) {} }
+            return 'false success';
+        "#;
+        let (report, request) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(
+                registry.execute("codemode", json!({"code":code}), ctx(session)),
+                async {
+                    let request = next(&mut peer).await?;
+                    assert_eq!(request["input"]["command"], "once");
+                    assert_eq!(request["input"]["timeout"], 600_000);
+                    assert_eq!(request["bash_terminal_v1"], 3_600_000);
+                    Ok::<_, anyhow::Error>(request)
+                }
+            )
+        })
+        .await??;
+        assert!(!report.output.contains("false success"));
+        assert!(report.output.contains("do not rerun"), "{report:?}");
+        let id = report
+            .output
+            .split_once("Task ID: ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let manager = crate::background::global();
+        assert!(manager.owned_by(session, id).await);
+        assert_eq!(manager.list_owned(session).await.len(), 1);
+        let result = json!({"type":"result", "id":request["id"], "output":"original",
+            "metadata":{"exit_code":7}});
+        peer.get_mut()
+            .write_all(format!("{result}\n").as_bytes())
+            .await?;
+        let task = manager
+            .wait(id, Duration::from_secs(3), false)
+            .await
+            .unwrap()
+            .task;
+        assert_eq!(task.exit_code, Some(7));
+        assert_eq!(manager.output(id).await.as_deref(), Some("original"));
+        assert!(!task.outcome_unknown());
+        remote_exec::unregister_session_worker(session).await;
+        std::fs::remove_file(manager.status_path_for(id))?;
+        std::fs::remove_file(manager.output_path_for(id))?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn script_preserves_task_ids_but_stops_if_a_parallel_receipt_is_lost() -> Result<()> {
+        let session = "codemode::bash-partial";
+        let registry = registry().await;
+        registry
+            .register("bash".into(), Arc::new(bash::BashTool::new()))
+            .await;
+        let mut peer = attach(session, false).await;
+        let code = r#"return await Promise.all([
+            tools.bash({command:'one', timeout:150}),
+            tools.bash({command:'two', timeout:150}),
+            tools.bash({command:'lost', timeout:5000})
+        ])"#;
+        let manager = crate::background::global();
+        let mut script =
+            std::pin::pin!(registry.execute("codemode", json!({"code":code}), ctx(session)));
+        let (ids, lost) = tokio::select! {
+            result = &mut script => panic!("script didn't drain: {result:?}"),
+            calls = timeout(Duration::from_secs(3), async {
+                let calls = [next(&mut peer).await?, next(&mut peer).await?, next(&mut peer).await?];
+                let lost = calls.iter().find(|c| c["input"]["command"] == "lost").unwrap();
+                loop {
+                    let tasks = manager.list_owned(session).await;
+                    if tasks.len() == 2 { break Ok::<_, anyhow::Error>((tasks, lost["id"].clone())); }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => calls??,
+        };
+        // Missing metadata on a negotiated response is not an exit receipt.
+        let result = json!({"type":"result", "id":lost, "output":"not an exit"});
+        peer.get_mut()
+            .write_all(format!("{result}\n").as_bytes())
+            .await?;
+        let mut error = timeout(Duration::from_secs(3), script).await?.unwrap_err();
+        let partial = error
+            .downcast_mut::<remote_exec::UnknownToolOutcome>()
+            .unwrap()
+            .take_partial()
+            .unwrap();
+        assert_eq!(partial.output.matches("Task ID:").count(), 2);
+        for task in ids {
+            let id = task.task_id;
+            assert!(partial.output.contains(&id));
+            assert!(!format!("{error:#}").contains(&id));
+            assert!(manager.cancel(&id).await?);
+            std::fs::remove_file(manager.status_path_for(&id))?;
+            std::fs::remove_file(manager.output_path_for(&id))?;
+        }
         remote_exec::unregister_session_worker(session).await;
         Ok(())
     }
