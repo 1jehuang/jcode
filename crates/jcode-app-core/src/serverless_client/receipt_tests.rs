@@ -364,6 +364,30 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
                 .await;
             } else if disconnect != Disconnect::BeforeHeaders {
                 missing_result(&listener, socket, &sid, grant, &turns, disconnect).await?;
+            } else {
+                // The POST was fully read but no headers came back. The client
+                // checks the original turn with a read-only GET, never a resend.
+                drop(socket);
+                let path = format!("/v1/sessions/{sid}/turns/{}/result", turns[2]);
+                let mut lookup = receipt_get(&listener, &path, grant).await?;
+                lookup
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await?;
+                drop(lookup);
+                let mut check =
+                    receipt_get(&listener, &format!("/v1/sessions/{sid}/continuity"), grant)
+                        .await?;
+                let body = json!({
+                    "tenant_id":"fixture", "session_id":sid, "provider":"openai",
+                    "state":"blocked", "reason":"unknown_outcome", "failed_turn_id":turns[0],
+                    "revision":turns[1], "committed":[
+                        {"turn_id":turns[1],"mobile":false,"prompt":"prompt 1","response":"same answer"}
+                    ]
+                });
+                reply(&mut check, "application/json", &body.to_string()).await;
             }
             // Otherwise the last POST is fully read, with no response headers.
         }

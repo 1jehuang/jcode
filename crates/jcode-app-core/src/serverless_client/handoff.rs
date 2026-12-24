@@ -689,16 +689,31 @@ impl Submission<'_> {
             }
         } else {
             send.await
-        }
-        .map_err(|error| {
-            if !observed && (error.is_connect() || error.is_builder()) {
+        };
+        let resp = match resp {
+            Ok(resp) => resp,
+            Err(error) if !observed && (error.is_connect() || error.is_builder()) => {
                 // The pending body guard handles a pre-delivery failure.
-                anyhow::Error::new(error).context(format!("failed to connect to {url}"))
-            } else {
-                anyhow::Error::new(error)
-                    .context("hosted turn outcome unknown: lost submission response")
+                return Err(
+                    anyhow::Error::new(error).context(format!("failed to connect to {url}"))
+                );
             }
-        })?;
+            // The body may have been delivered before the network dropped.
+            // Ask for the original turn's result (a read-only GET that waits
+            // for connectivity) instead of failing or replaying the prompt.
+            Err(error) if self.revision_supported && error.status().is_none() => {
+                crate::logging::warn(&format!(
+                    "Hosted submission response lost ({error}); checking the original turn"
+                ));
+                return self
+                    .lookup_result(client, progress, repair, ProgressOffset::default())
+                    .await;
+            }
+            Err(error) => {
+                return Err(anyhow::Error::new(error)
+                    .context("hosted turn outcome unknown: lost submission response"));
+            }
+        };
         let status = resp.status();
         let body_refusal = self.revision_supported
             && local.is_some()
@@ -773,7 +788,7 @@ impl Submission<'_> {
                 // rejected rechecks the scoped, exact pending cursor before restoring it.
                 input.rejected(self.turn_id, false);
                 anyhow::bail!(
-                    "{} 408 Request Timeout: body read timeout. The gateway did not accept your message. It was not resent.",
+                    "{} 408 Request Timeout: body read timeout. Your message did not fully reach the gateway, likely because the network connection dropped. It was not resent, so send it again once you are back online.",
                     jcode_provider_core::recovery::HOSTED_NO_REPLAY
                 );
             }
