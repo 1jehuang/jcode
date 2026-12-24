@@ -132,9 +132,14 @@ impl App {
                 self.cursor_pos = self.input.len();
             }
         }
-        let mut attachments = std::mem::take(&mut self.queued_command_attachments).into_iter();
-        for command in std::mem::take(&mut self.queued_commands) {
-            self.hold_hosted_input(command, attachments.next().unwrap_or_default());
+        // Preserve trailing text-only commands even when there are fewer
+        // attachment entries than commands in a restored queue.
+        let attachments = std::mem::take(&mut self.queued_command_attachments)
+            .into_iter()
+            .chain(std::iter::repeat_with(Vec::new));
+        let commands = std::mem::take(&mut self.queued_commands);
+        for (command, images) in commands.into_iter().zip(attachments) {
+            self.hold_hosted_input(command, images);
         }
         if let Some(text) = self.interleave_message.take() {
             let images = std::mem::take(&mut self.interleave_images);
@@ -168,17 +173,16 @@ impl App {
         // ACK is not injection. Keep sent interrupts separate, keyed by the
         // original request id, even when two attachments have identical text.
         for (slot, text) in self.pending_soft_interrupts.iter().enumerate() {
-            let id = self
+            let images = self
                 .sent_soft_interrupts
                 .get(slot)
                 .filter(|(_, sent)| sent == text)
-                .map(|(id, _)| *id);
-            let images = self
-                .pending_soft_interrupt_images
-                .iter()
-                .find(|(request, _)| Some(*request) == id)
-                .map(|(_, images)| images.clone())
-                .unwrap_or_default();
+                .and_then(|(id, _)| {
+                    self.pending_soft_interrupt_images
+                        .iter()
+                        .find(|(request, _)| request == id)
+                })
+                .map_or_else(Vec::new, |(_, images)| images.clone());
             drafts.push(Draft {
                 session: session.to_owned(),
                 text: text.clone(),
