@@ -965,13 +965,20 @@ async fn handle_request(
             .admin_token
             .as_ref()
             .is_some_and(|t| !t.expose().is_empty());
-        let mut snap = metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot(authenticated);
-        if authenticated {
-            session_usage::resolutions::annotate(storage_root.clone(), &mut snap.session_usage)
-                .await?;
+        let (mut snap, projection) = {
+            let mut metrics = metrics.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                metrics.snapshot(authenticated),
+                authenticated.then(|| metrics.session_usage.projection.clone()),
+            )
+        };
+        if let Some(projection) = projection {
+            session_usage::resolutions::annotate(
+                storage_root.clone(),
+                projection,
+                &mut snap.session_usage,
+            )
+            .await?;
         }
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
