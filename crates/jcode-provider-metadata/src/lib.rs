@@ -141,6 +141,8 @@ pub struct ResolvedOpenAiCompatibleProfile {
     pub setup_url: String,
     pub default_model: Option<String>,
     pub requires_api_key: bool,
+    /// When set, send the API key in this header instead of `Authorization: Bearer`.
+    pub auth_header: Option<String>,
 }
 
 mod api_key_detect;

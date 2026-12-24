@@ -21,10 +21,11 @@
 use crate::live_provider_probes::{
     antigravity_native_reasoning_smoke, antigravity_native_smoke, antigravity_native_stream_smoke,
     antigravity_native_tool_smoke, claude_native_reasoning_smoke, claude_native_smoke,
-    claude_native_stream_smoke, claude_native_tool_smoke, fetch_live_openai_compatible_models,
-    native_provider_reasoning_smoke, native_provider_smoke, native_provider_stream_smoke,
-    native_provider_tool_smoke, openai_compatible_smoke, openai_compatible_stream_smoke,
-    openai_compatible_tool_smoke,
+    claude_native_stream_smoke, claude_native_tool_smoke,
+    fetch_live_openai_compatible_models_resolved, native_provider_reasoning_smoke,
+    native_provider_smoke, native_provider_stream_smoke, native_provider_tool_smoke,
+    openai_compatible_smoke_resolved, openai_compatible_stream_smoke_resolved,
+    openai_compatible_tool_smoke_resolved,
 };
 use jcode_base::auth::lifecycle::{
     AuthActivationRequest, activate_auth_change, validate_catalog_invariants,
@@ -35,7 +36,7 @@ use jcode_base::live_tests::{
 };
 use jcode_base::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
 use jcode_base::provider::ModelRoute;
-use jcode_base::provider_catalog::OpenAiCompatibleProfile;
+use jcode_base::provider_catalog::ResolvedOpenAiCompatibleProfile;
 
 /// How much of the strict pipeline to exercise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,19 +297,22 @@ const API_DEPENDENT_CHECKPOINTS: &[&str] = &[
 
 /// Run the strict provider/model diagnostic.
 ///
-/// `api_key` may be `None` only when `tier == DoctorTier::Offline`.
+/// `api_key` may be `None` when `tier == DoctorTier::Offline` or when the
+/// resolved profile does not require credentials.
 pub async fn run_provider_e2e(
-    profile: OpenAiCompatibleProfile,
+    profile: ResolvedOpenAiCompatibleProfile,
     api_key: Option<&str>,
     requested_model: Option<&str>,
     tier: DoctorTier,
 ) -> anyhow::Result<DoctorReport> {
-    let resolved = jcode_base::provider_catalog::resolve_openai_compatible_profile(profile);
-    let provider_id = profile.id.to_string();
-    let provider_label = profile.display_name.to_string();
+    let provider_id = profile.id.clone();
+    let provider_label = profile.display_name.clone();
     let mut checks: Vec<DoctorCheck> = Vec::new();
 
-    if tier.requires_api_key() && api_key.map(str::trim).unwrap_or("").is_empty() {
+    if tier.requires_api_key()
+        && profile.requires_api_key
+        && api_key.map(str::trim).unwrap_or("").is_empty()
+    {
         anyhow::bail!(
             "tier `{}` requires an API key for provider `{}` but none was supplied",
             tier.as_str(),
@@ -321,7 +325,12 @@ pub async fn run_provider_e2e(
         Some(_) => checks.push(DoctorCheck::passed(
             checkpoints::AUTH_CREDENTIAL_LOADED,
             label_for(checkpoints::AUTH_CREDENTIAL_LOADED),
-            format!("Loaded credential from {}", resolved.api_key_env),
+            format!("Loaded credential from {}", profile.api_key_env),
+        )),
+        None if !profile.requires_api_key => checks.push(DoctorCheck::skipped(
+            checkpoints::AUTH_CREDENTIAL_LOADED,
+            label_for(checkpoints::AUTH_CREDENTIAL_LOADED),
+            "profile does not require a credential".to_string(),
         )),
         None => checks.push(DoctorCheck::skipped(
             checkpoints::AUTH_CREDENTIAL_LOADED,
@@ -337,7 +346,9 @@ pub async fn run_provider_e2e(
         // `auto` router, which the billable chat/stream/tool probes below verify
         // against the live service. Do not fail before reaching those probes by
         // requesting an endpoint the provider does not implement.
-        let models = jcode_base::provider_catalog::openai_compatible_profile_static_models(profile);
+        let models = jcode_base::provider_catalog::openai_compatible_profile_by_id("belvedir")
+            .map(jcode_base::provider_catalog::openai_compatible_profile_static_models)
+            .unwrap_or_default();
         checks.push(DoctorCheck::passed(
             checkpoints::MODEL_CATALOG_LIVE_ENDPOINT,
             label_for(checkpoints::MODEL_CATALOG_LIVE_ENDPOINT),
@@ -345,7 +356,9 @@ pub async fn run_provider_e2e(
         ));
         models
     } else if tier.requires_api_key() {
-        match fetch_live_openai_compatible_models(profile, api_key.unwrap_or_default()).await {
+        match fetch_live_openai_compatible_models_resolved(&profile, api_key.unwrap_or_default())
+            .await
+        {
             Ok(models) => {
                 checks.push(DoctorCheck::passed(
                     checkpoints::MODEL_CATALOG_LIVE_ENDPOINT,
@@ -367,7 +380,7 @@ pub async fn run_provider_e2e(
                     tier,
                     checks,
                     DoctorSpend::default(),
-                    compat_auth(api_key, &resolved.api_key_env, &resolved.env_file),
+                    compat_auth(api_key, &profile.api_key_env, &profile.env_file),
                 ));
             }
         }
@@ -378,7 +391,7 @@ pub async fn run_provider_e2e(
             label_for(checkpoints::MODEL_CATALOG_LIVE_ENDPOINT),
             "offline tier: using synthetic catalog (no network)".to_string(),
         ));
-        let default_model = profile.default_model.unwrap_or("fixture-model");
+        let default_model = profile.default_model.as_deref().unwrap_or("fixture-model");
         vec![
             default_model.to_string(),
             format!("{}-alternate-fixture-model", profile.id),
@@ -405,13 +418,14 @@ pub async fn run_provider_e2e(
                     tier,
                     checks,
                     DoctorSpend::default(),
-                    compat_auth(api_key, &resolved.api_key_env, &resolved.env_file),
+                    compat_auth(api_key, &profile.api_key_env, &profile.env_file),
                 ));
             }
             model.to_string()
         }
         None => profile
             .default_model
+            .as_deref()
             .filter(|default| catalog_models.iter().any(|m| m == default))
             .map(ToString::to_string)
             .or_else(|| catalog_models.first().cloned())
@@ -419,13 +433,13 @@ pub async fn run_provider_e2e(
     };
 
     // --- Stage 3: auth-lifecycle wiring (catalog reload, picker, fallback, switch) ---
-    run_wiring_checks(profile, &selected, &catalog_models, &mut checks);
+    run_wiring_checks(&profile, &selected, &catalog_models, &mut checks);
 
     // --- Stage 4: API-dependent checkpoints ---
     let mut spend = DoctorSpend::default();
     if tier == DoctorTier::Full {
         run_full_api_checks(
-            profile,
+            &profile,
             api_key.unwrap_or_default(),
             &selected,
             &mut checks,
@@ -452,7 +466,7 @@ pub async fn run_provider_e2e(
         tier,
         checks,
         spend,
-        compat_auth(api_key, &resolved.api_key_env, &resolved.env_file),
+        compat_auth(api_key, &profile.api_key_env, &profile.env_file),
     ))
 }
 
@@ -1854,8 +1868,8 @@ struct WiringContract {
     switch_prefix: String,
 }
 
-fn wiring_contract(profile: OpenAiCompatibleProfile) -> WiringContract {
-    match jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(profile.id)) {
+fn wiring_contract(profile: &ResolvedOpenAiCompatibleProfile) -> WiringContract {
+    match jcode_base::auth::lifecycle::normalized_auth_provider_id(Some(&profile.id)) {
         Some("claude-api") => WiringContract {
             api_method: "claude-api".to_string(),
             route_provider: "Anthropic".to_string(),
@@ -1872,22 +1886,22 @@ fn wiring_contract(profile: OpenAiCompatibleProfile) -> WiringContract {
         },
         _ => WiringContract {
             api_method: format!("openai-compatible:{}", profile.id),
-            route_provider: profile.display_name.to_string(),
+            route_provider: profile.display_name.clone(),
             expected_runtime: "openai-compatible",
-            expected_namespace: Some(profile.id.to_string()),
+            expected_namespace: Some(profile.id.clone()),
             switch_prefix: format!("{}:", profile.id),
         },
     }
 }
 
 fn run_wiring_checks(
-    profile: OpenAiCompatibleProfile,
+    profile: &ResolvedOpenAiCompatibleProfile,
     selected: &str,
     catalog_models: &[String],
     checks: &mut Vec<DoctorCheck>,
 ) {
     run_wiring_checks_for_contract(
-        profile.id,
+        &profile.id,
         &wiring_contract(profile),
         selected,
         catalog_models,
@@ -2065,14 +2079,14 @@ fn run_wiring_checks_for_contract(
 }
 
 async fn run_full_api_checks(
-    profile: OpenAiCompatibleProfile,
+    profile: &ResolvedOpenAiCompatibleProfile,
     api_key: &str,
     selected: &str,
     checks: &mut Vec<DoctorCheck>,
     spend: &mut DoctorSpend,
 ) {
     // Non-streaming completion.
-    match openai_compatible_smoke(spend.probe(), profile, api_key, selected).await {
+    match openai_compatible_smoke_resolved(spend.probe(), profile, api_key, selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::NON_STREAMING_CHAT_COMPLETION,
@@ -2088,7 +2102,7 @@ async fn run_full_api_checks(
     }
 
     // Streaming completion.
-    match openai_compatible_stream_smoke(spend.probe(), profile, api_key, selected).await {
+    match openai_compatible_stream_smoke_resolved(spend.probe(), profile, api_key, selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::STREAMING_CHAT_COMPLETION,
@@ -2104,7 +2118,7 @@ async fn run_full_api_checks(
     }
 
     // Tool call + derived execution/result/smoke checkpoints (one round-trip).
-    match openai_compatible_tool_smoke(spend.probe(), profile, api_key, selected).await {
+    match openai_compatible_tool_smoke_resolved(spend.probe(), profile, api_key, selected).await {
         Ok(_) => {
             for checkpoint in [
                 checkpoints::TOOL_CALL_PARSE,
@@ -2184,11 +2198,14 @@ fn finish_report(
 /// resolved env-var key (or mark it offline when no key is present).
 fn compat_auth(api_key: Option<&str>, api_key_env: &str, env_file: &str) -> LiveVerificationAuth {
     match api_key {
-        Some(key) if !key.trim().is_empty() => LiveVerificationAuth::from_secret(
-            format!("{api_key_env} via {env_file}"),
-            Some(api_key_env),
-            key,
-        ),
+        Some(key) if !key.trim().is_empty() => {
+            let source = if env_file.trim().is_empty() {
+                api_key_env.to_string()
+            } else {
+                format!("{api_key_env} via {env_file}")
+            };
+            LiveVerificationAuth::from_secret(source, Some(api_key_env), key)
+        }
         _ => LiveVerificationAuth::non_secret("provider-doctor (offline)", Some(api_key_env)),
     }
 }

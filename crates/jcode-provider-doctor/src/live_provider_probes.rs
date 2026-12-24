@@ -50,6 +50,13 @@ fn apply_provider_auth(
     resolved: &ResolvedOpenAiCompatibleProfile,
     api_key: &str,
 ) -> reqwest::RequestBuilder {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return request;
+    }
+    if let Some(header) = resolved.auth_header.as_deref() {
+        return request.header(header, api_key);
+    }
     jcode_base::provider_catalog::apply_openai_compatible_catalog_auth(
         request,
         &resolved.api_base,
@@ -95,9 +102,16 @@ pub async fn fetch_live_openai_compatible_models(
     api_key: &str,
 ) -> anyhow::Result<Vec<String>> {
     let resolved = jcode_base::provider_catalog::resolve_openai_compatible_profile(profile);
+    fetch_live_openai_compatible_models_resolved(&resolved, api_key).await
+}
+
+pub(crate) async fn fetch_live_openai_compatible_models_resolved(
+    resolved: &ResolvedOpenAiCompatibleProfile,
+    api_key: &str,
+) -> anyhow::Result<Vec<String>> {
     let url = format!("{}/models", resolved.api_base.trim_end_matches('/'));
     let request = jcode_base::provider::shared_http_client().get(&url);
-    let request = apply_provider_auth(request, &resolved, api_key);
+    let request = apply_provider_auth(request, resolved, api_key);
     let response = tokio::time::timeout(std::time::Duration::from_secs(20), request.send())
         .await
         .context("timed out fetching live model catalog")?
@@ -122,7 +136,7 @@ pub async fn fetch_live_openai_compatible_models(
     let models = parsed
         .data
         .into_iter()
-        .map(|model| normalize_openai_compatible_model_id(&resolved, model.id.trim()))
+        .map(|model| normalize_openai_compatible_model_id(resolved, model.id.trim()))
         .filter(|model| {
             !model.is_empty()
                 && jcode_base::provider_catalog::openai_compatible_profile_model_supports_chat(
@@ -161,13 +175,22 @@ fn normalize_openai_compatible_model_id(
 }
 
 pub(crate) async fn openai_compatible_smoke(
-    mut probe: Probe<'_>,
+    probe: Probe<'_>,
     profile: OpenAiCompatibleProfile,
     api_key: &str,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
-    let started = std::time::Instant::now();
     let resolved = jcode_base::provider_catalog::resolve_openai_compatible_profile(profile);
+    openai_compatible_smoke_resolved(probe, &resolved, api_key, model).await
+}
+
+pub(crate) async fn openai_compatible_smoke_resolved(
+    mut probe: Probe<'_>,
+    resolved: &ResolvedOpenAiCompatibleProfile,
+    api_key: &str,
+    model: &str,
+) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
+    let started = std::time::Instant::now();
     let url = format!(
         "{}/chat/completions",
         resolved.api_base.trim_end_matches('/')
@@ -182,7 +205,7 @@ pub(crate) async fn openai_compatible_smoke(
     let request = jcode_base::provider::shared_http_client()
         .post(&url)
         .json(&body);
-    let request = apply_provider_auth(request, &resolved, api_key);
+    let request = apply_provider_auth(request, resolved, api_key);
     let response = tokio::time::timeout(smoke_timeout(30), request.send())
         .await
         .context("timed out running live smoke completion")?
@@ -201,7 +224,7 @@ pub(crate) async fn openai_compatible_smoke(
     let mut completion = direct_usage::Completion::default();
     completion.observe(&parsed);
     completion
-        .record(&mut probe, &resolved, api_key, model)
+        .record(&mut probe, resolved, api_key, model)
         .await;
     let content = parsed
         .get("choices")
@@ -235,13 +258,22 @@ pub(crate) async fn openai_compatible_smoke(
 mod tests;
 
 pub(crate) async fn openai_compatible_stream_smoke(
-    mut probe: Probe<'_>,
+    probe: Probe<'_>,
     profile: OpenAiCompatibleProfile,
     api_key: &str,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
-    let started = std::time::Instant::now();
     let resolved = jcode_base::provider_catalog::resolve_openai_compatible_profile(profile);
+    openai_compatible_stream_smoke_resolved(probe, &resolved, api_key, model).await
+}
+
+pub(crate) async fn openai_compatible_stream_smoke_resolved(
+    mut probe: Probe<'_>,
+    resolved: &ResolvedOpenAiCompatibleProfile,
+    api_key: &str,
+    model: &str,
+) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
+    let started = std::time::Instant::now();
     let url = format!(
         "{}/chat/completions",
         resolved.api_base.trim_end_matches('/')
@@ -257,7 +289,7 @@ pub(crate) async fn openai_compatible_stream_smoke(
     let request = jcode_base::provider::shared_http_client()
         .post(&url)
         .json(&body);
-    let request = apply_provider_auth(request, &resolved, api_key);
+    let request = apply_provider_auth(request, resolved, api_key);
     let response = tokio::time::timeout(smoke_timeout(45), request.send())
         .await
         .context("timed out running live stream smoke completion")?
@@ -276,7 +308,7 @@ pub(crate) async fn openai_compatible_stream_smoke(
     let parsed = stream.parse(&text);
     stream
         .completion
-        .record(&mut probe, &resolved, api_key, model)
+        .record(&mut probe, resolved, api_key, model)
         .await;
     parsed.with_context(|| format!("parse live {} stream chunk", resolved.display_name))?;
     ensure!(
@@ -297,13 +329,22 @@ pub(crate) async fn openai_compatible_stream_smoke(
 }
 
 pub(crate) async fn openai_compatible_tool_smoke(
-    mut probe: Probe<'_>,
+    probe: Probe<'_>,
     profile: OpenAiCompatibleProfile,
     api_key: &str,
     model: &str,
 ) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
-    let started = std::time::Instant::now();
     let resolved = jcode_base::provider_catalog::resolve_openai_compatible_profile(profile);
+    openai_compatible_tool_smoke_resolved(probe, &resolved, api_key, model).await
+}
+
+pub(crate) async fn openai_compatible_tool_smoke_resolved(
+    mut probe: Probe<'_>,
+    resolved: &ResolvedOpenAiCompatibleProfile,
+    api_key: &str,
+    model: &str,
+) -> anyhow::Result<jcode_base::live_tests::LiveVerificationStage> {
+    let started = std::time::Instant::now();
     let url = format!(
         "{}/chat/completions",
         resolved.api_base.trim_end_matches('/')
@@ -332,14 +373,14 @@ pub(crate) async fn openai_compatible_tool_smoke(
     });
     // Reasoning models can consume hundreds of hidden tokens before emitting a
     // tool call. Leave enough room to test the tool path rather than truncation.
-    set_output_token_cap(&mut body, &resolved, 1_024);
+    set_output_token_cap(&mut body, resolved, 1_024);
     if !resolved.api_base.contains("fptcloud.com") {
         body["tool_choice"] = serde_json::json!("auto");
     }
     let request = jcode_base::provider::shared_http_client()
         .post(&url)
         .json(&body);
-    let request = apply_provider_auth(request, &resolved, api_key);
+    let request = apply_provider_auth(request, resolved, api_key);
     let response = tokio::time::timeout(smoke_timeout(45), request.send())
         .await
         .context("timed out running live tool-call smoke completion")?
@@ -362,7 +403,7 @@ pub(crate) async fn openai_compatible_tool_smoke(
     let mut completion = direct_usage::Completion::default();
     completion.observe(&parsed);
     completion
-        .record(&mut probe, &resolved, api_key, model)
+        .record(&mut probe, resolved, api_key, model)
         .await;
     let tool_calls = parsed
         .get("choices")

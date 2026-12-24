@@ -78,6 +78,7 @@ fn resolve_openai_compatible_profile_endpoint(
         setup_url: profile.setup_url.to_string(),
         default_model: profile.default_model.map(ToString::to_string),
         requires_api_key: profile.requires_api_key,
+        auth_header: None,
     };
 
     // MiniMax historically used OPENAI_API_KEY because it exposes an
@@ -294,6 +295,145 @@ pub fn openai_compatible_profile_by_id(id: &str) -> Option<OpenAiCompatibleProfi
         .iter()
         .copied()
         .find(|profile| profile.id == normalized)
+}
+
+fn named_provider_key_env_name(
+    profile_name: &str,
+    profile: &crate::config::NamedProviderConfig,
+) -> String {
+    profile
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| inline_key_env_name(profile_name))
+}
+
+/// Resolve a configured `[providers.<name>]` profile into the owned profile
+/// shape used by the OpenAI-compatible doctor and probes.
+///
+/// Anthropic-compatible profiles speak the Messages API and are not drivable by
+/// the OpenAI-compatible doctor yet, so they resolve to `None`.
+pub fn resolve_named_provider_openai_compatible_profile(
+    profile_name: &str,
+    profile: &crate::config::NamedProviderConfig,
+) -> Option<ResolvedOpenAiCompatibleProfile> {
+    if matches!(
+        profile.provider_type,
+        crate::config::NamedProviderType::AnthropicCompatible
+    ) {
+        return None;
+    }
+    let api_base = normalize_api_base(&profile.base_url)?;
+    let requires_api_key = match profile.auth {
+        crate::config::NamedProviderAuth::None => false,
+        _ => profile
+            .requires_api_key
+            .unwrap_or(!api_base_uses_localhost(&api_base)),
+    };
+    let auth_header = match profile.auth {
+        crate::config::NamedProviderAuth::Header => Some(
+            profile
+                .auth_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("api-key")
+                .to_string(),
+        ),
+        _ => None,
+    };
+    let default_model = profile
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            profile
+                .models
+                .iter()
+                .find(|model| {
+                    model.input.is_empty() || model.input.iter().any(|input| input == "text")
+                })
+                .map(|model| model.id.trim())
+                .filter(|id| !id.is_empty())
+                .map(ToString::to_string)
+        });
+    let env_file = profile
+        .env_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_string();
+    Some(ResolvedOpenAiCompatibleProfile {
+        id: profile_name.to_string(),
+        display_name: profile_name.to_string(),
+        api_base,
+        api_key_env: named_provider_key_env_name(profile_name, profile),
+        env_file,
+        setup_url: String::new(),
+        default_model,
+        requires_api_key,
+        auth_header,
+    })
+}
+
+/// Resolve a `provider-doctor` target from either the built-in
+/// OpenAI-compatible catalog or a configured `[providers.<name>]` profile.
+pub fn resolve_doctor_openai_compatible_profile(
+    provider_id: &str,
+) -> Option<ResolvedOpenAiCompatibleProfile> {
+    let provider_id = provider_id.trim();
+    if provider_id.is_empty() {
+        return None;
+    }
+    if let Some(profile) = openai_compatible_profile_by_id(provider_id) {
+        return Some(resolve_openai_compatible_profile(profile));
+    }
+    let config = crate::config::config();
+    let profile = config.providers.get(provider_id)?;
+    resolve_named_provider_openai_compatible_profile(provider_id, profile)
+}
+
+/// Load the API key for a resolved doctor target, including inline keys from a
+/// configured `[providers.<name>]` profile.
+pub fn load_doctor_openai_compatible_api_key(
+    provider_id: &str,
+    resolved: &ResolvedOpenAiCompatibleProfile,
+) -> Option<String> {
+    let provider_id = provider_id.trim();
+    if openai_compatible_profile_by_id(provider_id).is_some() {
+        return load_api_key_from_env_or_config(&resolved.api_key_env, &resolved.env_file);
+    }
+    let config = crate::config::config();
+    let profile = config.providers.get(provider_id)?;
+    if matches!(profile.auth, crate::config::NamedProviderAuth::None) {
+        return None;
+    }
+    let key_env = named_provider_key_env_name(provider_id, profile);
+    let env_file = profile
+        .env_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let key = match env_file {
+        Some(file) => load_api_key_from_env_or_config(&key_env, file),
+        None => jcode_env::var(&key_env)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+    };
+    key.or_else(|| {
+        profile
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string)
+    })
 }
 
 pub fn openai_compatible_profile_id_for_api_base(api_base: &str) -> Option<&'static str> {

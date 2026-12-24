@@ -26,7 +26,14 @@ impl AuthActivationRequest {
             .map(|auth| auth.provider.as_str().to_string())
             .or_else(|| self.legacy_provider_hint.clone())
             .and_then(|provider| {
-                normalized_auth_provider_id(Some(provider.as_str())).map(str::to_string)
+                normalized_auth_provider_id(Some(provider.as_str()))
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let trimmed = provider.trim();
+                        (!trimmed.is_empty()
+                            && crate::config::config().providers.contains_key(trimmed))
+                        .then(|| trimmed.to_string())
+                    })
             })
     }
 
@@ -1150,7 +1157,8 @@ pub fn model_switch_request_for_provider_id(
     _provider_name: &str,
     model: &str,
 ) -> String {
-    match normalized_auth_provider_id(provider_id) {
+    let trimmed_provider_id = provider_id.map(str::trim).filter(|id| !id.is_empty());
+    match normalized_auth_provider_id(trimmed_provider_id) {
         Some("azure-openai") => format!("openrouter:{}", model),
         Some(profile_id)
             if profile_id != "azure-openai"
@@ -1171,7 +1179,14 @@ pub fn model_switch_request_for_provider_id(
         Some("copilot") => format!("copilot:{}", model),
         Some("gemini") => format!("gemini:{}", model),
         Some("antigravity") => format!("antigravity:{}", model),
-        _ => model.to_string(),
+        _ => {
+            if let Some(profile_id) = trimmed_provider_id
+                && crate::config::config().providers.contains_key(profile_id)
+            {
+                return format!("{}:{}", profile_id, model);
+            }
+            model.to_string()
+        }
     }
 }
 

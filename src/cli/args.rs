@@ -645,7 +645,7 @@ pub(crate) enum Command {
     /// strict end-to-end checkpoints (catalog, picker, model-switch, chat, streaming, tools).
     #[command(name = "provider-doctor", alias = "provider-strict-e2e")]
     ProviderDoctor {
-        /// OpenAI-compatible provider id to diagnose (e.g. cerebras, fpt, nvidia-nim)
+        /// OpenAI-compatible provider id or configured `[providers.<name>]` profile to diagnose (e.g. cerebras, mlx-serve)
         #[arg(id = "doctor_provider", value_name = "PROVIDER")]
         provider: String,
 
