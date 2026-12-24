@@ -20,6 +20,14 @@ const MIN_BYTES: u64 = (2 * WINDOW) as u64;
 const ARRAY: &[u8] = br#","messages":["#;
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path, len: u64) -> Option<(T, Vec<StoredMessage>)> {
+    load_with(path, len, |_| {})
+}
+
+pub(super) fn load_with<T: DeserializeOwned>(
+    path: &Path,
+    len: u64,
+    mut on_batch: impl FnMut(&mut [StoredMessage]),
+) -> Option<(T, Vec<StoredMessage>)> {
     if len < MIN_BYTES {
         return None;
     }
@@ -28,6 +36,7 @@ pub(super) fn load<T: DeserializeOwned>(path: &Path, len: u64) -> Option<(T, Vec
     let mut messages = Vec::new();
     let metadata = read(file, WINDOW, |records| {
         messages.extend(decoder.parse(records).ok()?);
+        on_batch(&mut messages);
         Some(())
     })?;
     Some((metadata, messages))
