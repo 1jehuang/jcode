@@ -163,10 +163,18 @@ async fn upgraded_idle_connection_closes_and_leaves_transcript_untouched() {
             None,
         ),
     ] {
-        check_idle_handshake(headers, expected, "", false).await;
+        check_idle_handshake(headers, expected, "", false, false).await;
     }
-    check_idle_handshake(String::new(), None, ", probe_env.v1 ", true).await;
-    check_idle_handshake(String::new(), None, ",probe_env.v10", false).await;
+    check_idle_handshake(String::new(), None, ", probe_env.v1 ", true, false).await;
+    check_idle_handshake(
+        String::new(),
+        None,
+        ",probe_env.v10,bash.terminal.v10",
+        false,
+        false,
+    )
+    .await;
+    check_idle_handshake(String::new(), None, ", bash.terminal.v1 ", false, true).await;
 }
 
 #[cfg(test)]
@@ -175,6 +183,7 @@ async fn check_idle_handshake(
     expected: Option<&'static str>,
     extra_caps: &str,
     expect_probe: bool,
+    expect_terminal: bool,
 ) {
     let root = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("idle-test"));
@@ -195,15 +204,14 @@ async fn check_idle_handshake(
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let handlers = GatewayHandlers {
-            worker_attach: Some(Arc::new(
-                move |_, _, mut stream, _, _, client_env, probe| {
-                    assert_eq!(client_env.as_deref(), expected);
-                    assert_eq!(probe, expect_probe);
-                    Box::pin(async move {
-                        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
-                    })
-                },
-            )),
+            worker_attach: Some(Arc::new(move |_, _, mut stream, _, _, client_env, caps| {
+                assert_eq!(client_env.as_deref(), expected);
+                assert_eq!(caps.probe, expect_probe);
+                assert_eq!(caps.bash_terminal, expect_terminal);
+                Box::pin(async move {
+                    assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+                })
+            })),
             ..Default::default()
         };
         handle_request(

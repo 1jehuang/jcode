@@ -22,6 +22,15 @@ impl ReturnPaths {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A retiring socket may outlive its callback budget for terminal Bash.
+    /// Dropping the senders fails the original waits, never fabricates results.
+    pub(super) fn expire(&self) -> HashMap<u64, String> {
+        self.lock()
+            .drain()
+            .map(|(id, (request, _))| (id, request))
+            .collect()
+    }
+
     pub(super) fn deliver(
         &self,
         id: u64,

@@ -239,7 +239,10 @@ mod bash_budget {
             read,
             write,
             None,
-            probes,
+            jcode_serverless::gateway::WorkerCapabilities {
+                probe: probes,
+                bash_terminal: true,
+            },
         )
         .await;
         BufReader::new(device)
@@ -356,6 +359,8 @@ mod bash_budget {
             async {
                 let call = next(&mut peer).await?;
                 assert_eq!(call["input"]["command"], "short");
+                assert_eq!(call["input"]["timeout"], 1000);
+                assert!(call.get("bash_terminal_v1").is_none());
                 advance(Duration::from_secs(3)).await;
                 reply(&mut peer, &call, "original receipt").await
             }
