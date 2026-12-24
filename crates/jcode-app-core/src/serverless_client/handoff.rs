@@ -345,6 +345,89 @@ fn turn_post(
     Ok((client, post, url))
 }
 
+// gateway::handle_request emits this fixed response before dispatch. Never
+// interpret a nested SSE terminal, a provider error or an EOF-delimited prefix.
+const BODY_REFUSAL: &str = "body read timeout";
+
+fn body_refusal_headers(
+    gateway: &str,
+    kind: PostKind,
+    status: StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> bool {
+    use reqwest::header::*;
+    let exact = |name: HeaderName, value: &str| {
+        let mut values = headers.get_all(name).iter();
+        values.next().is_some_and(|v| v == value) && values.next().is_none()
+    };
+    gateway == DEFAULT_SERVERLESS_URL
+        && kind == PostKind::Initial
+        && status == StatusCode::REQUEST_TIMEOUT
+        && exact(CONTENT_TYPE, "text/plain")
+        && exact(CONTENT_LENGTH, &BODY_REFUSAL.len().to_string())
+        && !headers.contains_key(TRANSFER_ENCODING)
+        && !headers.contains_key(CONTENT_ENCODING)
+        && !headers.contains_key(CONTENT_RANGE)
+}
+
+fn confirmed_body_refusal(headers_match: bool, observed: bool, body: &str) -> bool {
+    headers_match && !observed && body == BODY_REFUSAL
+}
+
+#[test]
+fn preflight_body_refusal_requires_exact_first_post_receipt() {
+    use reqwest::header::*;
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    headers.insert(CONTENT_LENGTH, HeaderValue::from_static("17"));
+    let gateway = DEFAULT_SERVERLESS_URL;
+    let initial = PostKind::Initial;
+    let status = StatusCode::REQUEST_TIMEOUT;
+    let matches = body_refusal_headers(gateway, initial, status, &headers);
+    assert!(confirmed_body_refusal(matches, false, "body read timeout"));
+    assert!(!confirmed_body_refusal(matches, true, BODY_REFUSAL));
+    assert!(!confirmed_body_refusal(false, false, BODY_REFUSAL));
+    for body in [
+        "",
+        "body read timeou",
+        "body read timeout\n",
+        "error: body read timeout",
+        "read body timeout",
+    ] {
+        assert!(!confirmed_body_refusal(matches, false, body));
+    }
+    for kind in [PostKind::Resume, PostKind::WithoutDevice] {
+        assert!(!body_refusal_headers(gateway, kind, status, &headers));
+    }
+    assert!(!body_refusal_headers(
+        "https://example.org",
+        initial,
+        status,
+        &headers
+    ));
+    assert!(!body_refusal_headers(
+        gateway,
+        initial,
+        StatusCode::OK,
+        &headers
+    ));
+    for (name, value) in [
+        (CONTENT_TYPE, "text/event-stream"),
+        (CONTENT_LENGTH, "18"),
+        (TRANSFER_ENCODING, "chunked"),
+        (CONTENT_ENCODING, "gzip"),
+        (CONTENT_RANGE, "bytes 0-16/20"),
+    ] {
+        let mut bad = headers.clone();
+        bad.insert(name, HeaderValue::from_static(value));
+        assert!(!body_refusal_headers(gateway, initial, status, &bad));
+    }
+    headers.append(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    assert!(!body_refusal_headers(gateway, initial, status, &headers));
+    headers.remove(CONTENT_LENGTH);
+    assert!(!body_refusal_headers(gateway, initial, status, &headers));
+}
+
 const STALE_REVISION: &str = "session revision changed; reopen to sync the original chat";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -617,6 +700,11 @@ impl Submission<'_> {
             }
         })?;
         let status = resp.status();
+        let body_refusal = self.revision_supported
+            && local.is_some()
+            && jcode_serverless::gateway::valid_session_id(self.session_id)
+            && resp.url().as_str() == url
+            && body_refusal_headers(self.gateway_url, kind, status, resp.headers());
         let streamed = status == StatusCode::OK
             && resp
                 .headers()
@@ -678,6 +766,17 @@ impl Submission<'_> {
                 .context("hosted turn outcome unknown: unreadable turn response")?;
             let body = std::str::from_utf8(&bytes)
                 .context("hosted turn outcome unknown: invalid turn response encoding")?;
+            if confirmed_body_refusal(body_refusal, observed, body)
+                && let Some(input) = local
+            {
+                self.check_cancelled()?;
+                // rejected rechecks the scoped, exact pending cursor before restoring it.
+                input.rejected(self.turn_id, false);
+                anyhow::bail!(
+                    "{} 408 Request Timeout: body read timeout. The gateway did not accept your message. It was not resent.",
+                    jcode_provider_core::recovery::HOSTED_NO_REPLAY
+                );
+            }
             (status, body.to_owned())
         };
         let native_vault = streamed
@@ -695,6 +794,16 @@ impl Submission<'_> {
             && let Some(kind) = refused
         {
             input.rejected(self.turn_id, kind == Rejection::SyncRequired);
+        }
+        if self.revision_supported
+            && status == StatusCode::CONFLICT
+            && body
+                .strip_prefix("turn execution or persistence failed: ")
+                .is_some_and(|error| {
+                    error.starts_with(jcode_provider_core::recovery::HOSTED_UNKNOWN)
+                })
+        {
+            self.confirm_terminal_loss().await?;
         }
         if status == StatusCode::CONFLICT && body.trim() == STALE_REVISION {
             anyhow::bail!(

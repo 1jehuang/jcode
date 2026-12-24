@@ -7,6 +7,7 @@ use super::{
 };
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
+use crate::serverless_client::continuity::{RECEIPT_BUDGET, Recovery};
 use anyhow::{Context, Result, ensure};
 use jcode_provider_core::recovery::{CANCELLED, HOSTED_UNKNOWN};
 use jcode_serverless::gateway::PROGRESS_FROM_HEADER;
@@ -285,6 +286,41 @@ fn lookup_error(error: anyhow::Error) -> anyhow::Error {
 }
 
 impl Submission<'_> {
+    /// The failure frame is a hint, never evidence. A receipt can arrive
+    /// after the submission grant expired or while the gateway finishes its
+    /// checkpoint. Only repeat the GET, never the turn or the tool call.
+    pub(super) async fn confirm_terminal_loss(&self) -> Result<()> {
+        let Some(input) = self.native.and_then(|n| n.local_input) else {
+            return Ok(());
+        };
+        let check = async {
+            let grant = self.lookup_grant().await?;
+            let read = || {
+                input.confirm_tool_loss(
+                    self.gateway_url,
+                    &grant,
+                    self.turn_id,
+                    &self.request.provider,
+                )
+            };
+            match read().await {
+                Err(error) if Recovery::transient(&error) => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    read().await
+                }
+                result => result,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancel.stopped() => anyhow::bail!(CANCELLED),
+            result = tokio::time::timeout(RECEIPT_BUDGET, check) => match result {
+                Ok(Ok(())) => anyhow::bail!(super::UNKNOWN_TOOL_OUTCOME),
+                _ => anyhow::bail!(super::UNVERIFIED),
+            }
+        }
+    }
+
     pub(super) fn worker_repair(&self) -> Option<WorkerRepair<'_>> {
         let native = self.native?;
         let worker = native.execution.pending_worker(
