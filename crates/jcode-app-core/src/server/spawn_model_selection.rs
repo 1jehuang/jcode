@@ -159,6 +159,33 @@ pub(super) fn selection_for_concrete_model(
     model: String,
     coordinator: &CoordinatorSpawnIdentity,
 ) -> SwarmSpawnSelection {
+    if let Some((method, bare)) = model.trim().split_once(':')
+        && let Some(label) = jcode_provider_core::oauth_account_label(method)
+        && !bare.trim().is_empty()
+    {
+        let method_base = method
+            .split_once('@')
+            .map(|(base, _)| base)
+            .unwrap_or(method);
+        let resolved = crate::provider::MultiProvider::resolve_spawn_account_pin(
+            &model,
+            coordinator.route_api_method.as_deref(),
+        );
+        let resolved_label = resolved
+            .split_once(':')
+            .and_then(|(resolved_method, _)| {
+                jcode_provider_core::oauth_account_label(resolved_method)
+            })
+            .map(str::to_string)
+            .unwrap_or_else(|| label.to_string());
+        return SwarmSpawnSelection {
+            model: Some(resolved),
+            provider_key: Some(method_base.to_string()),
+            route_api_method: Some(format!("{method_base}@{resolved_label}")),
+            allow_account_failover: false,
+        };
+    }
+
     // A model may pin an explicit provider + auth route via a prefix
     // (e.g. "openai-api:gpt-5.5"). Honor it directly so spawned agents do
     // NOT inherit the coordinator's model/auth and instead use the
