@@ -250,7 +250,7 @@ impl Display {
                 pointer.mask == KeyButMask::default(),
                 "unexpected held input"
             );
-            if matches!(input, Input::Vault | Input::Card) {
+            if matches!(input, Input::Vault | Input::Card | Input::AssignCard) {
                 ensure!(
                     focus == self.browser && windows.len() == 1,
                     "ambiguous shortcut target"
@@ -287,7 +287,9 @@ impl Display {
                     _ => anyhow::bail!("invalid key"),
                 }),
                 Input::Vault => self.chord(&[key::Control_L, key::Shift_L, key::y]),
-                Input::Card => self.chord(&[key::Control_L, key::Shift_L, key::_7]),
+                Input::Card | Input::AssignCard => {
+                    self.chord(&[key::Control_L, key::Shift_L, key::_7])
+                }
             }?;
             Ok(true)
         })

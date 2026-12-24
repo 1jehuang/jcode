@@ -25,8 +25,14 @@ const ACTIVE: u32 = 1 << 1;
 const FOCUSED: u32 = 1 << 12;
 
 #[derive(PartialEq, Eq)]
+pub enum Site {
+    Https(String),
+    Addons,
+}
+
+#[derive(PartialEq, Eq)]
 pub struct Document {
-    pub host: String,
+    pub site: Site,
     id: OwnedObjectPath,
     location: [u8; 32], // detect even a same-host route change, never retain the URL
     pub focused: bool,
@@ -214,20 +220,28 @@ impl Inspector {
             *self.url(&app, &window)? == "chrome://browser/content/browser.xhtml",
             "not a Firefox browser"
         );
-        self.secure_indicator(&app, &window)?;
-        let mut node = window;
+        let mut node = window.clone();
         for role in [PANEL, SCROLL_PANE, INTERNAL_FRAME] {
             node = self.child(&app, node.as_str(), role)?.0;
         }
         let (id, bits) = self.child(&app, node.as_str(), DOCUMENT_WEB)?;
         let raw = self.url(&app, &id)?;
+        // Only Firefox's exact internal Add-ons Manager may record the
+        // shortcut. It never supplies a site or a fill capability.
+        if raw.as_str() != wire::ADDONS {
+            self.secure_indicator(&app, &window)?;
+        }
         Ok((id, bits, raw))
     }
     pub fn current(&self) -> Result<Document> {
         let (id, state, raw) = self.visible_document()?;
-        let host = https_host(&raw)?;
+        let site = if raw.as_str() == wire::ADDONS {
+            Site::Addons
+        } else {
+            Site::Https(https_host(&raw)?)
+        };
         Ok(Document {
-            host,
+            site,
             id,
             location: transport::digest(raw.as_bytes()),
             focused: state & FOCUSED != 0,

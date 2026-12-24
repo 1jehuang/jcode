@@ -128,6 +128,10 @@ pub enum Purpose<'a> {
     Session {
         phone: &'a [u8],
     },
+    AssignCard {
+        phone: &'a [u8],
+        seq: u32,
+    },
     Card {
         phone: &'a [u8],
         seq: u32,
@@ -140,14 +144,20 @@ impl Purpose<'_> {
             Self::Pair { .. } => b'P',
             Self::Session { .. } => b'S',
             Self::Card { .. } => b'C',
+            Self::AssignCard { .. } => b'B',
         }
     }
     fn challenge(&self) -> Result<Vec<u8>> {
         let mut msg = vec![self.kind()];
         msg.extend(random::<32>()?);
-        if let Self::Card { seq, host, .. } = self {
+        let target = match self {
+            Self::Card { seq, host, .. } => Some((seq, *host)),
+            Self::AssignCard { seq, .. } => Some((seq, wire::ADDONS)),
+            _ => None,
+        };
+        if let Some((seq, site)) = target {
             msg.extend(seq.to_be_bytes());
-            msg.extend(host.as_bytes());
+            msg.extend(site.as_bytes());
         }
         Ok(msg)
     }
@@ -168,7 +178,9 @@ impl Purpose<'_> {
                 ensure!(bool::from(ticket.ct_eq(&enrollment[..32])), "wrong ticket");
                 (&enrollment[32..], &enrollment[..], sig)
             }
-            Self::Session { phone } | Self::Card { phone, .. } => (*phone, &[][..], body),
+            Self::Session { phone } | Self::Card { phone, .. } | Self::AssignCard { phone, .. } => {
+                (*phone, &[][..], body)
+            }
         };
         ensure!(phone.len() == 65 && phone[0] == 4, "invalid phone key");
         let signed = Zeroizing::new([DOMAIN, challenge, extra].concat());
@@ -224,6 +236,13 @@ mod tests {
         let mut c = card.challenge()?;
         assert_eq!(&c[33..], b"\0\0\0*pay.example");
         let signature = proof(&c, &[]);
+        let binding = Purpose::AssignCard { phone, seq: 42 };
+        let b = binding.challenge()?;
+        assert_eq!(&b[33..], b"\0\0\0*about:addons");
+        let assignment = proof(&b, &[]);
+        assert_eq!(binding.verify(&b, &assignment)?, phone);
+        assert!(binding.verify(&b, &signature).is_err());
+        assert!(card.verify(&c, &assignment).is_err());
         assert!(card.verify(&c, &authentication).is_err());
         assert_eq!(card.verify(&c, &signature)?, phone);
         for i in [0, 5, 36, 37] {

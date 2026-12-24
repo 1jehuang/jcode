@@ -379,14 +379,18 @@ class Phone:
         self.image = data[8 + size :]
         assert Image.open(io.BytesIO(self.image)).size == (800, 1040)
 
-    def stable(self, host):
+    def stable(self, host, flags=None):
         end = time.monotonic() + 12
         previous = None
         unchanged = 0
         while time.monotonic() < end:
             self.frame()
             unchanged = (
-                unchanged + 1 if self.host == host and self.image == previous else 0
+                unchanged + 1
+                if self.host == host
+                and self.image == previous
+                and flags in (None, self.flags)
+                else 0
             )
             if unchanged >= 4:
                 return
@@ -399,10 +403,7 @@ class Phone:
         send(self.conn, b"C" + struct.pack(">I", self.seq))
         challenge = packet(self.conn)
         assert challenge[0:1] == b"C", ("challenge refused", challenge[5:7])
-        assert (
-            challenge[0:1] == b"C"
-            and challenge[33:] == struct.pack(">I", self.seq) + b"pay.example"
-        )
+        assert challenge[33:] == struct.pack(">I", self.seq) + b"pay.example"
         return challenge
 
 
@@ -411,6 +412,59 @@ def wait_event(event):
     while event not in Page.events and time.monotonic() < end:
         time.sleep(0.1)
     assert event in Page.events, ("missing fixture event", event)
+
+
+def browser_running():
+    # Only the PID namespace created below is visible in this /proc.
+    for path in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            if path.read_text().strip().lower() in ("firefox", "firefox-bin"):
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return False
+
+
+def wait_browser_closed():
+    end = time.monotonic() + 6
+    while browser_running() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not browser_running(), "Firefox survived the lease"
+
+
+def test_setup(key, pin):
+    # No command before a frame except N/0 or F, and no launch on authentication alone.
+    with connect(pin) as conn:
+        Phone(conn, key)
+        assert not browser_running()
+        send(conn, b"K" + bytes(4) + b"\x02")
+        closed(conn)
+    with connect(pin) as conn:
+        phone = Phone(conn, key)
+        phone.frame()
+        phone.stable("", flags=1)
+        assert browser_running()
+        phone.frame(b"B", status=2)
+        # A human can bind the non-default shortcut within this isolated
+        # profile, without sharing X11 or allowing arbitrary key combinations.
+        phone.frame(b"K", b"\x06")
+        phone.stable("")
+        phone.frame(b"I", b"about:addons")
+        phone.stable("")
+        phone.frame(b"K", b"\x02")
+        phone.stable("", flags=5)
+        phone.frame(b"C", status=2)
+        send(conn, b"B" + struct.pack(">I", phone.seq))
+        challenge = packet(conn)
+        assert (
+            challenge[:1] == b"B"
+            and challenge[33:] == struct.pack(">I", phone.seq) + b"about:addons"
+        )
+        send(conn, proof(key, challenge))
+        phone.frame(None, status=3)
+        assert not Page.events
+        # No X packet: dropping the transport itself must terminate Firefox.
+    wait_browser_closed()
 
 
 def test_session(key, pin):
@@ -426,6 +480,8 @@ def test_session(key, pin):
         phone.frame(b"N", b"pay.example")
         wait_event("ready")
         phone.stable("pay.example")
+        assert phone.flags == 3
+        phone.frame(b"B", status=2)
         phone.frame(b"K", b"\x02", seq=0, status=1)
         req = phone.challenge()
         send(conn, phone.login)
@@ -483,8 +539,9 @@ def test_session(key, pin):
         phone = Phone(conn, key)
         phone.frame(b"N", b"other.example")
         phone.stable("other.example")
-        assert not phone.flags & 2
+        assert phone.flags == 1
         phone.frame(b"C", status=2)
+        phone.frame(b"B", status=2)
         send(conn, b"X")
         closed(conn)
     with connect(pin) as conn:
@@ -492,8 +549,9 @@ def test_session(key, pin):
         # bad.example is allowlisted but not present on the fixture cert.
         phone.frame(b"N", b"bad.example")
         phone.stable("")
-        assert not phone.flags & 2
+        assert phone.flags == 1
         phone.frame(b"C", status=2)
+        phone.frame(b"B", status=2)
         send(conn, b"X")
         closed(conn)
     assert "submitted" not in Page.events and Page.events.count("shortcut") == 1
@@ -554,13 +612,15 @@ def main():
             ) as server,
         ):
             try:
+                test_setup(key, pin)
                 test_session(key, pin)
+                wait_browser_closed()
             finally:
                 server.terminate()
                 out, err = server.communicate(timeout=10)
                 assert b"demo-input" not in out + err and b"demo-only" not in out + err
         print(
-            "PASS: offline enrollment, TLS, device consent, stale/replay denial, real Firefox, domain-restricted shortcut, manual control. No payment submitted."
+            "PASS: offline enrollment, TLS, device consent, stale/replay denial, real Firefox, domain-restricted shortcut, manual control, isolated shortcut setup and disconnect. No payment submitted."
         )
 
 

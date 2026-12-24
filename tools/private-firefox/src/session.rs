@@ -1,10 +1,10 @@
 use crate::{
     Input,
     isolation::Browser,
-    origin::Document,
+    origin::{Document, Site},
     pairing::Pairing,
     transport::{Channel, Purpose},
-    wire::{self, Request, Status},
+    wire::{self, Request, Shortcut, Status},
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -23,7 +23,7 @@ pub struct Options {
     /// Enable the user's Ctrl+Shift+Y extension menu shortcut (not fill).
     #[arg(long)]
     pub vault_menu: bool,
-    /// Enable the user-configured Ctrl+Shift+7 last-card shortcut only on this exact HTTPS hostname. Repeat for multiple sites.
+    /// Enable Ctrl+Shift+7 setup on about:addons and last-card fill on this exact HTTPS hostname. Repeat for multiple sites.
     #[arg(long, value_parser=crate::parse_host, value_name="HOST")]
     pub last_card_on: Vec<String>,
 }
@@ -94,12 +94,20 @@ impl Target {
         Ok(Self { window, document })
     }
     fn host(&self) -> Option<&str> {
-        self.document.as_ref().map(|doc| doc.host.as_str())
+        match &self.document.as_ref()?.site {
+            Site::Https(host) => Some(host),
+            Site::Addons => None,
+        }
     }
-    fn can_fill(&self, options: &Options) -> bool {
-        self.document
-            .as_ref()
-            .is_some_and(|doc| doc.focused && options.last_card_on.contains(&doc.host))
+    fn shortcut(&self, options: &Options) -> Shortcut {
+        let Some(doc) = self.document.as_ref().filter(|doc| doc.focused) else {
+            return Shortcut::Off;
+        };
+        match &doc.site {
+            Site::Https(host) if options.last_card_on.contains(host) => Shortcut::Card,
+            Site::Addons if !options.last_card_on.is_empty() => Shortcut::AssignCard,
+            _ => Shortcut::Off,
+        }
     }
 }
 
@@ -112,33 +120,32 @@ struct View {
 impl View {
     fn input(&self, cmd: Input<'_>, session: &mut Session<'_>, end: Instant) -> Result<Status> {
         let browser = session.browser;
-        let ttl = if cmd == Input::Card {
-            Duration::from_secs(30)
-        } else {
-            LAST_VIEW
-        };
-        if self.sent.elapsed() > ttl || Target::sample(browser)? != self.target {
+        if self.sent.elapsed() > LAST_VIEW || Target::sample(browser)? != self.target {
             return Ok(Status::Stale);
         }
+        let mut end = end;
         match cmd {
-            Input::Card => {
-                if !self.target.can_fill(session.options) {
-                    return Ok(Status::Unavailable);
-                }
-                let Some(host) = self.target.host() else {
-                    return Ok(Status::Unavailable);
+            Input::Card | Input::AssignCard => {
+                let phone = session.phone;
+                let seq = self.seq;
+                let proof = match (
+                    cmd,
+                    self.target.shortcut(session.options),
+                    self.target.host(),
+                ) {
+                    (Input::Card, Shortcut::Card, Some(host)) => Purpose::Card { phone, seq, host },
+                    (Input::AssignCard, Shortcut::AssignCard, None) => {
+                        Purpose::AssignCard { phone, seq }
+                    }
+                    _ => return Ok(Status::Unavailable),
                 };
                 if !browser.display.matches(self.target.window, self.pixels)? {
                     return Ok(Status::Stale);
                 }
-                session.conn.authorize(
-                    Purpose::Card {
-                        phone: session.phone,
-                        seq: self.seq,
-                        host,
-                    },
-                    end,
-                )?;
+                // A biometric interrupt may suspend the UI, not extend the
+                // lifetime of a review or change its purpose or destination.
+                end = end.min(self.sent + Duration::from_secs(30));
+                session.conn.authorize(proof, end)?;
                 if Target::sample(browser)? != self.target {
                     return Ok(Status::Stale);
                 }
@@ -153,11 +160,13 @@ impl View {
         {
             return Ok(Status::Stale);
         }
-        Ok(if matches!(cmd, Input::Card | Input::Vault) {
-            Status::Sent
-        } else {
-            Status::Ready
-        })
+        Ok(
+            if matches!(cmd, Input::Card | Input::AssignCard | Input::Vault) {
+                Status::Sent
+            } else {
+                Status::Ready
+            },
+        )
     }
 }
 struct Session<'a> {
@@ -201,7 +210,7 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
                 seq,
                 status,
                 options.vault_menu,
-                target.can_fill(options),
+                target.shortcut(options),
                 target.host(),
                 &snapshot.jpeg,
             )?;

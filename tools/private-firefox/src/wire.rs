@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 
 pub const WIDTH: u16 = 800;
 pub const HEIGHT: u16 = 1040;
+pub const ADDONS: &str = "about:addons";
 const MAX_CLIENT_PACKET: usize = 256;
 const MAX_SERVER_PACKET: usize = 2 * 1024 * 1024;
 
@@ -66,6 +67,7 @@ pub enum Input<'a> {
     Key(u8),
     Vault,
     Card,
+    AssignCard,
 }
 
 pub enum Request<'a> {
@@ -114,6 +116,7 @@ pub fn request(packet: &[u8]) -> Result<Request<'_>> {
         }
         (b'V', []) => Input::Vault,
         (b'C', []) => Input::Card,
+        (b'B', []) => Input::AssignCard,
         _ => bail!("unsupported request"),
     };
     Ok(Request::OnFrame(u32::from_be_bytes(*seq), input))
@@ -128,16 +131,29 @@ pub enum Status {
     Sent,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Shortcut {
+    Off = 0,
+    Card = 2,
+    AssignCard = 4,
+}
+
 pub fn frame(
     seq: u32,
     status: Status,
     vault: bool,
-    card: bool,
+    shortcut: Shortcut,
     host: Option<&str>,
     jpeg: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(
-        host.is_none_or(valid_host) && (!card || host.is_some()),
+        host.is_none_or(valid_host)
+            && match shortcut {
+                Shortcut::Card => host.is_some(),
+                Shortcut::AssignCard => host.is_none(),
+                Shortcut::Off => true,
+            },
         "invalid capabilities"
     );
     let host = host.unwrap_or_default();
@@ -146,7 +162,7 @@ pub fn frame(
     bytes.extend(seq.to_be_bytes());
     bytes.extend([
         status as u8,
-        (vault as u8) | ((card as u8) << 1),
+        (vault as u8) | (shortcut as u8),
         host.len() as u8,
     ]);
     bytes.extend_from_slice(host.as_bytes());
@@ -226,6 +242,7 @@ mod tests {
             b"X\0",
             b"V1234x",
             b"C1234x",
+            b"B1234x",
             b"T1234\x03\x20\0\0",
             b"T1234\0\0\x04\x10",
             b"K1234\0",
@@ -252,8 +269,33 @@ mod tests {
             request(b"N\0\0\0\0shop.example"),
             Ok(Request::Open("shop.example"))
         ));
-        assert!(frame(1, Status::Sent, false, true, None, b"fake").is_err());
-        let data = frame(256, Status::Stale, true, false, Some("a.example"), b"jpeg").unwrap();
+        assert!(frame(1, Status::Sent, false, Shortcut::Card, None, b"fake").is_err());
+        assert!(
+            frame(
+                1,
+                Status::Sent,
+                false,
+                Shortcut::AssignCard,
+                Some("a.example"),
+                b"fake"
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            request(b"B\0\0\0\x04"),
+            Ok(Request::OnFrame(4, Input::AssignCard))
+        ));
+        let setup = frame(1, Status::Ready, true, Shortcut::AssignCard, None, b"jpeg").unwrap();
+        assert_eq!(&*setup, b"J\0\0\0\x01\0\x05\0jpeg");
+        let data = frame(
+            256,
+            Status::Stale,
+            true,
+            Shortcut::Off,
+            Some("a.example"),
+            b"jpeg",
+        )
+        .unwrap();
         assert_eq!(&*data, b"J\0\0\x01\0\x01\x01\x09a.examplejpeg");
     }
 }
