@@ -269,7 +269,8 @@ pub(super) fn run(args: &[String], gateway: &str, token: Option<&str>, demo: boo
             token.is_some_and(|t| !t.trim().is_empty()),
             "admin token required"
         );
-        admin::fetch_status(&url, token, &mut Vec::new())?
+        admin::fetch_status(&url, token, &mut Vec::new())
+            .context("could not read gateway status, no update sent")?
     };
     let Some((id, fix)) = change else {
         print!("{}", report(&snap, cmd[0] == "--open-errors"));

@@ -2,6 +2,62 @@ use super::*;
 use jcode_serverless::gateway::ErrorResolution;
 
 #[test]
+fn unreadable_preflight_and_lost_acknowledgement_have_distinct_guidance() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        for (method, reply) in [("GET", "{}"), ("POST", "{")] {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+            }
+            assert!(headers.starts_with(method));
+            if method == "POST" {
+                let len = headers
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                let mut data = vec![0; len];
+                reader.read_exact(&mut data).unwrap();
+                assert!(String::from_utf8(data).unwrap().contains("verified note"));
+            }
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+    });
+    let args = ["--resolve-error", "0123456789ab", "--fix", "verified note"].map(String::from);
+    let err = run(&args, &host, Some("fixture"), false).unwrap_err();
+    assert!(err.to_string().contains("no update sent"));
+    let snapshot = demo_snapshot();
+    let row = &snapshot.session_usage[0];
+    let err = save(
+        &endpoint(&host).unwrap(),
+        "fixture",
+        row,
+        row.last_error.as_ref().unwrap(),
+        Some("verified note"),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("check --errors"), "{err:#}");
+    server.join().unwrap();
+}
+
+#[test]
 fn ambiguous_targets_and_missing_note_never_reach_network() {
     for s in [
         "--errors --gateway a --gateway b",
