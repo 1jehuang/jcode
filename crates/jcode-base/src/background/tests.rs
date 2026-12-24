@@ -1316,3 +1316,37 @@ async fn reload_grace_does_not_wait_for_selfdev_tasks() -> Result<()> {
     assert!(started.elapsed() < Duration::from_secs(10));
     Ok(())
 }
+
+#[tokio::test]
+async fn output_read_is_bounded_to_tail_and_preserves_utf8_and_exit_marker() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    let task_id = "bounded_tail_test";
+    let output_path = manager.output_path_for(task_id);
+
+    // Write > 2 MiB of multi-byte UTF-8 ('ü' = 2 bytes) so a tail seek lands mid-char or mid-stream,
+    // followed by a recognizable tail and exit marker.
+    let mut data = "ü".repeat(1024 * 1024 + 3);
+    data.push_str(&format!("\ntail-marker-ok\n{EXIT_MARKER_PREFIX}0 ---\n"));
+    tokio::fs::write(&output_path, &data).await?;
+
+    let output = manager
+        .output(task_id)
+        .await
+        .ok_or_else(|| anyhow!("output should exist"))?;
+    assert!(
+        output.len() <= 512 * 1024,
+        "output read must be bounded (got {} bytes)",
+        output.len()
+    );
+    assert!(output.contains("tail-marker-ok"));
+    assert_eq!(
+        BackgroundTaskManager::parse_exit_code_from_output(&output),
+        Some(0)
+    );
+    assert!(
+        !output.starts_with('\u{FFFD}'),
+        "bounded tail seek must not leave a leading UTF-8 replacement char"
+    );
+    Ok(())
+}

@@ -588,11 +588,101 @@ where
 /// is `Running`, parsing complete lines from where it left off. It performs one
 /// final drain after the task leaves `Running` and then exits.
 #[cfg(unix)]
+const DETACHED_FOLLOWER_CHUNK_BYTES: usize = 64 * 1024;
+#[cfg(unix)]
+const DETACHED_FOLLOWER_MAX_LAG_BYTES: u64 = 1024 * 1024;
+#[cfg(unix)]
+const DETACHED_FOLLOWER_MAX_LINE_BYTES: usize = 64 * 1024;
+
+#[cfg(unix)]
+async fn drain_detached_progress_lines(
+    output_file: &std::path::Path,
+    pos: &mut u64,
+    partial: &mut Vec<u8>,
+    discarding_long_line: &mut bool,
+) -> Vec<String> {
+    use tokio::io::AsyncSeekExt;
+
+    let mut lines = Vec::new();
+    let Ok(mut file) = tokio::fs::File::open(output_file).await else {
+        return lines;
+    };
+    let Ok(meta) = file.metadata().await else {
+        return lines;
+    };
+    let file_len = meta.len();
+    if file_len < *pos {
+        *pos = 0;
+        partial.clear();
+        *discarding_long_line = false;
+    } else if file_len.saturating_sub(*pos) > DETACHED_FOLLOWER_MAX_LAG_BYTES {
+        *pos = file_len - DETACHED_FOLLOWER_MAX_LAG_BYTES;
+        partial.clear();
+        *discarding_long_line = true;
+    }
+    if file_len == *pos || file.seek(std::io::SeekFrom::Start(*pos)).await.is_err() {
+        return lines;
+    }
+
+    let mut buf = vec![0u8; DETACHED_FOLLOWER_CHUNK_BYTES];
+    let mut remaining = DETACHED_FOLLOWER_MAX_LAG_BYTES as usize;
+    while remaining > 0 {
+        let to_read = buf.len().min(remaining);
+        let Ok(n) = file.read(&mut buf[..to_read]).await else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        *pos += n as u64;
+        remaining -= n;
+
+        let mut slice = &buf[..n];
+        while !slice.is_empty() {
+            if *discarding_long_line {
+                if let Some(nl) = slice.iter().position(|&b| b == b'\n') {
+                    slice = &slice[nl + 1..];
+                    *discarding_long_line = false;
+                } else {
+                    break;
+                }
+            }
+            if let Some(nl) = slice.iter().position(|&b| b == b'\n') {
+                if partial.len() + nl <= DETACHED_FOLLOWER_MAX_LINE_BYTES {
+                    partial.extend_from_slice(&slice[..nl]);
+                    lines.push(String::from_utf8_lossy(partial).into_owned());
+                }
+                partial.clear();
+                slice = &slice[nl + 1..];
+            } else {
+                if partial.len() + slice.len() > DETACHED_FOLLOWER_MAX_LINE_BYTES {
+                    partial.clear();
+                    *discarding_long_line = true;
+                } else {
+                    partial.extend_from_slice(slice);
+                }
+                break;
+            }
+        }
+    }
+    lines
+}
+
+#[cfg(unix)]
+async fn read_bounded_head(path: &std::path::Path, max_bytes: usize) -> std::io::Result<String> {
+    let file = tokio::fs::File::open(path).await?;
+    let mut buf = Vec::with_capacity(max_bytes.min(64 * 1024));
+    file.take(max_bytes as u64).read_to_end(&mut buf).await?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[cfg(unix)]
 fn spawn_detached_progress_follower(task_id: String, output_file: std::path::PathBuf) {
     tokio::spawn(async move {
         let manager = crate::background::global();
         let mut pos: u64 = 0;
         let mut partial: Vec<u8> = Vec::new();
+        let mut discarding_long_line = false;
         loop {
             let running = manager
                 .status(&task_id)
@@ -600,21 +690,16 @@ fn spawn_detached_progress_follower(task_id: String, output_file: std::path::Pat
                 .map(|status| status.status == crate::bus::BackgroundTaskStatus::Running)
                 .unwrap_or(false);
 
-            if let Ok(mut file) = tokio::fs::File::open(&output_file).await {
-                use tokio::io::AsyncSeekExt;
-                if file.seek(std::io::SeekFrom::Start(pos)).await.is_ok() {
-                    let mut chunk = Vec::new();
-                    if file.read_to_end(&mut chunk).await.is_ok() && !chunk.is_empty() {
-                        pos += chunk.len() as u64;
-                        partial.extend_from_slice(&chunk);
-                        while let Some(newline) = partial.iter().position(|byte| *byte == b'\n') {
-                            let line: Vec<u8> = partial.drain(..=newline).collect();
-                            let line = String::from_utf8_lossy(&line);
-                            if let Ok(Some(update)) = parse_progress_line(line.trim_end()) {
-                                apply_progress_update(&task_id, update).await;
-                            }
-                        }
-                    }
+            for line in drain_detached_progress_lines(
+                &output_file,
+                &mut pos,
+                &mut partial,
+                &mut discarding_long_line,
+            )
+            .await
+            {
+                if let Ok(Some(update)) = parse_progress_line(line.trim_end()) {
+                    apply_progress_update(&task_id, update).await;
                 }
             }
 
@@ -1180,7 +1265,7 @@ impl BashTool {
 
         loop {
             if let Some(status) = child.try_wait()? {
-                let output = tokio::fs::read_to_string(&info.output_file)
+                let output = read_bounded_head(&info.output_file, MAX_OUTPUT_LEN + 64)
                     .await
                     .unwrap_or_default();
                 let _ = tokio::fs::remove_file(&info.output_file).await;
@@ -1495,3 +1580,68 @@ impl BashTool {
 #[cfg(all(test, not(windows)))]
 #[path = "bash_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod detached_output_bounds_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn detached_follower_fast_forwards_large_files_and_parses_tail_progress() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("huge.output");
+        let mut data = "x".repeat(3 * 1024 * 1024);
+        data.push_str("\nJCODE_PROGRESS: 75% building\n");
+        tokio::fs::write(&path, &data).await.expect("write");
+
+        let mut pos = 0u64;
+        let mut partial = Vec::new();
+        let mut discarding = false;
+        let lines =
+            drain_detached_progress_lines(&path, &mut pos, &mut partial, &mut discarding).await;
+
+        assert_eq!(pos, data.len() as u64);
+        assert!(partial.is_empty());
+        assert!(!discarding);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("JCODE_PROGRESS: 75% building")),
+            "expected trailing progress line after fast-forward, got {:?}",
+            lines
+        );
+    }
+
+    #[tokio::test]
+    async fn detached_follower_caps_unterminated_long_line_and_recovers_next_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("longline.output");
+        let mut data = "a".repeat(200 * 1024);
+        data.push_str("\nJCODE_PROGRESS: 100% done\n");
+        tokio::fs::write(&path, &data).await.expect("write");
+
+        let mut pos = 0u64;
+        let mut partial = Vec::new();
+        let mut discarding = false;
+        let lines =
+            drain_detached_progress_lines(&path, &mut pos, &mut partial, &mut discarding).await;
+
+        assert_eq!(lines, vec!["JCODE_PROGRESS: 100% done".to_string()]);
+        assert!(partial.is_empty());
+        assert!(!discarding);
+    }
+
+    #[tokio::test]
+    async fn foreground_bounded_head_caps_large_output_and_triggers_truncation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("fg_huge.output");
+        let data = "z".repeat(2 * 1024 * 1024);
+        tokio::fs::write(&path, &data).await.expect("write");
+
+        let output = read_bounded_head(&path, MAX_OUTPUT_LEN + 64)
+            .await
+            .expect("read_bounded_head");
+        assert_eq!(output.len(), MAX_OUTPUT_LEN + 64);
+        let formatted = format_command_output(output, Some(0));
+        assert!(formatted.ends_with("\n... (output truncated)"));
+    }
+}
