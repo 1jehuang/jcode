@@ -5,6 +5,7 @@ use anyhow::ensure;
 use jcode_serverless::gateway::{SessionErrorSnapshot, SessionUsageSnapshot};
 use ratatui::style::Color;
 use serde_json::json;
+mod attribution;
 mod panel;
 pub(super) use panel::{Editor, render};
 pub(super) const TAB: usize = 7;
@@ -77,13 +78,18 @@ impl State {
 }
 
 pub(super) fn cell(error: &SessionErrorSnapshot, now: u64, width: usize) -> String {
+    use attribution::Preview;
+    use unicode_width::UnicodeWidthStr;
+
     let age = session_columns::short_age(now, error.at_unix_s);
     let state = State::of(error);
     if state == State::Cancelled {
         return format!("Stop {age}");
     }
-    if width >= 24 {
-        format!("{} {age} ago {}", state.label(), error.message)
+    let preview = Preview::of(&error.message);
+    let prefix = if width >= 24 {
+        let ago = if preview.is_some() { "" } else { " ago" };
+        format!("{} {age}{ago}", state.label())
     } else {
         let symbol = match state {
             State::Open => "!",
@@ -91,8 +97,31 @@ pub(super) fn cell(error: &SessionErrorSnapshot, now: u64, width: usize) -> Stri
             State::Untracked => "?",
             State::Cancelled => unreachable!(),
         };
-        format!("{symbol}{age} {}", error.message)
+        format!("{symbol}{age}")
+    };
+    let Some((code, preview)) = preview else {
+        return format!("{prefix} {}", error.message);
+    };
+
+    // Common layouts leave just 3–8 cells after state, age and HTTP code.
+    // Fit a whole cause and its safety cue rather than clipping off the cue.
+    let prefix = format!("{prefix} {code}:");
+    let room = width.saturating_sub(prefix.width());
+    let (labels, suffixes): (_, &[&str]) = match preview {
+        Preview::Unknown(labels) => (labels, &[" · unknown/no replay", "? no replay", "?"]),
+        Preview::Committed(labels) => (labels, &[" · no replay", "×"]),
+        Preview::Known(labels) => (labels, &[""]),
+    };
+    for label in labels {
+        for suffix in suffixes {
+            let needed = label.width() + suffix.width();
+            if needed <= room {
+                let gap = if needed < room { " " } else { "" };
+                return format!("{prefix}{gap}{label}{suffix}");
+            }
+        }
     }
+    format!("{prefix}{}", suffixes.last().unwrap())
 }
 
 fn short_id(error: &SessionErrorSnapshot) -> &str {

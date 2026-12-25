@@ -170,6 +170,94 @@ fn fixed() -> ErrorResolution {
 }
 
 #[test]
+fn sessions_show_the_cause_before_the_hosted_turn_wrappers() {
+    let tool =
+        "409: hosted turn outcome unknown: hosted turn not replayable: tool outcome unknown:";
+    let mut snap = demo_snapshot();
+    for (message, compact, full, mark) in [
+        (
+            format!("{tool} Task: [redacted] Status: unknown (no receipt). The command may have completed. Check the workspace and logs. Do not rerun it automatically."),
+            "no ack", "no receipt", '?',
+        ),
+        (
+            format!("{tool} Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command."),
+            "timeout", "Bash timeout", '?',
+        ),
+        (
+            format!("{tool} execution worker disconnected. A dispatched tool may have run. Do not replay it."),
+            "worker", "worker lost", '?',
+        ),
+        (
+            "502: hosted turn outcome unknown: The device running the model stopped responding. Reconnect it and check the conversation and workspace before resending. The request may have run.".into(),
+            "device", "device silent", '?',
+        ),
+        (
+            "409: hosted turn not replayable: The model provider rate limited the request (HTTP 429).".into(),
+            "limit", "rate limit", '×',
+        ),
+        (
+            "502: hosted turn not replayable: selected serverless account has exhausted its usage quota".into(),
+            "limit", "provider limit", '×',
+        ),
+        (
+            "409: hosted turn not replayable: The model provider rejected your API key.".into(),
+            "login", "login rejected", '×',
+        ),
+        (
+            "409: hosted turn not replayable: This turn lost access to the model on your device.".into(),
+            "model", "model unbound", '×',
+        ),
+    ] {
+        let e = snap.session_usage[0].last_error.as_mut().unwrap();
+        e.message = message.clone();
+        e.at_unix_s = 100;
+        for width in [56, 100, 200, 360] {
+            let rows = session_lines(&snap, width, 5, 0, true, 225);
+            assert!(rows.iter().all(|r| r.width() <= width));
+            let row = rows[1].to_string();
+            let preview = row.rsplit_once(&message[..3]).unwrap().1.trim_end();
+            assert!(!preview.contains("hosted") && !preview.contains('…'), "{row}");
+            if width == 360 {
+                assert!(preview.contains(full) && preview.contains("no replay"), "{row}");
+                assert_eq!(preview.contains("unknown"), mark == '?', "{row}");
+                assert!(rows.last().unwrap().to_string().contains(&message));
+            } else {
+                assert!(preview.contains(mark), "{row}");
+                if width == 100 {
+                    assert!(preview.contains(compact), "{row}");
+                }
+            }
+        }
+        assert!(report(&snap, true).contains(&message));
+    }
+}
+
+#[test]
+fn preview_never_turns_uncertain_work_into_a_provider_rejection() {
+    let mut error = SessionErrorSnapshot {
+        at_unix_s: 100,
+        resolution: Some(fixed()),
+        ..Default::default()
+    };
+    for marker in ["hosted turn outcome unknown:", "tool outcome unknown:"] {
+        error.message = format!("429: {marker} Rate limited: private detail");
+        let text = cell(&error, 225, 16);
+        assert!(
+            text.starts_with("✓2m 429:") && text.ends_with('?'),
+            "{text}"
+        );
+        assert!(!text.contains("limit") && !text.contains("private"));
+    }
+    error.message = "429: hosted turn not replayable: private detail".into();
+    assert_eq!(cell(&error, 225, 46), "Resolved 2m 429: no replay");
+    error.message = "429: tenant rate limit exceeded".into();
+    assert_eq!(
+        cell(&error, 225, 46),
+        "Resolved 2m ago 429: tenant rate limit exceeded"
+    );
+}
+
+#[test]
 fn fixes_and_recurrence_render_in_the_same_narrow_column() {
     use unicode_width::UnicodeWidthStr;
     let mut snap = demo_snapshot();

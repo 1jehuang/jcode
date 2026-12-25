@@ -34,6 +34,12 @@ explicit cancellation, **?** untracked (old gateway or unavailable resolution
 store). A dash means no recorded error. Select a row for the occurrence ID
 and, if resolved, the fix reference and when it was recorded.
 
+For hosted failures the preview names the cause before the repeated turn
+markers. A suffix `?` means the result is unknown, and `×` means the turn
+must not be replayed. For example, `worker?` means the connection was lost
+before the worker returned a result. Check the original workspace before
+continuing. Select the row or use `--errors` to read the recorded reason.
+
 After verifying a fix in production, select the occurrence in Errors, press
 **R**, enter a short commit or verification note and press **Ctrl+S**. Escape
 cancels. To undo it press **R**, type `reopen`, then **Ctrl+S**. Do not paste
