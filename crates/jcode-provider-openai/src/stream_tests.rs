@@ -467,6 +467,27 @@ fn parse_openai_response_event_ignores_malformed_json_chunks() {
 }
 
 #[test]
+fn last_event_without_a_blank_line_is_parsed_at_eof() {
+    use futures::StreamExt;
+    let events_of = |body: &'static str| -> Vec<StreamEvent> {
+        let input = futures::stream::iter([Ok(Bytes::from(body))]);
+        futures::executor::block_on_stream(OpenAIResponsesStream::new(input).map(Result::unwrap))
+            .collect()
+    };
+    for body in [
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\r\n",
+        "data: [DONE]\r\n",
+    ] {
+        assert!(
+            matches!(events_of(body).last(), Some(StreamEvent::MessageEnd { .. })),
+            "{body}"
+        );
+    }
+    assert!(events_of("data: {\"type\":\"response.comp").is_empty());
+}
+
+#[test]
 fn response_completed_emits_message_end_even_when_payload_mentions_fallback() {
     // Regression: when the model edits source that mentions the websocket
     // fallback phrase, that text rides along inside structured events. A
