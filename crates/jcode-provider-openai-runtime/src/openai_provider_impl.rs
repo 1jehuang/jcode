@@ -34,6 +34,8 @@ impl Provider for OpenAIProvider {
         if *current != session_id {
             *current = session_id.to_owned();
             drop(current);
+            self.auto_compaction_suspended
+                .store(false, AtomicOrdering::Relaxed);
             self.prewarm.clear();
             self.clear_persistent_ws_try("OpenAI session changed");
         }
@@ -1125,6 +1127,7 @@ impl Provider for OpenAIProvider {
     fn uses_jcode_compaction(&self) -> bool {
         is_chatgpt_web_model(&self.model())
             || self.native_compaction_mode != OpenAINativeCompactionMode::Auto
+            || self.auto_compaction_suspended.load(AtomicOrdering::Relaxed)
     }
 
     async fn native_compact(
@@ -1214,6 +1217,7 @@ impl Provider for OpenAIProvider {
             )),
             native_compaction_mode: self.native_compaction_mode,
             native_compaction_threshold_tokens: self.native_compaction_threshold_tokens,
+            auto_compaction_suspended: AtomicBool::new(false),
             transport_mode: Arc::clone(&self.transport_mode),
             websocket_cooldowns: Arc::clone(&self.websocket_cooldowns),
             websocket_failure_streaks: Arc::clone(&self.websocket_failure_streaks),
