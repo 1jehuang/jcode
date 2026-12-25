@@ -138,7 +138,7 @@ pub(super) struct Request {
     pub(super) terminal_ms: Option<u64>,
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
-    client: Arc<Client>,
+    pub(super) client: Arc<Client>,
     pub(super) closed: CancellationToken,
     pub(super) activity: Option<jcode_serverless::gateway::ExecutionWork>,
     replies: mpsc::UnboundedReceiver<Frame>,

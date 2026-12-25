@@ -1,0 +1,269 @@
+//! Compatibility with native workers that adopt a foreground Bash command at
+//! ten minutes. They cannot serve `bg`, but the structured promotion names
+//! the two device files written by their manager. Never run a shell to inspect
+//! them, open them on the gateway, or use a replacement connection.
+use super::*;
+use crate::background::{BackgroundTaskEventKind, TaskStatusFile};
+use crate::bus::BackgroundTaskStatus;
+use crate::tool::{self, WeakRegistry};
+use tokio::time::{Duration, Instant};
+
+const STATUS_LINES: usize = 2_048;
+// Bash clips its output at 30,000 bytes before adding the exit message.
+const OUTPUT_LINES: usize = 30_010;
+const MAX_READ_BYTES: usize = 256 * 1024;
+
+pub(super) struct Watch {
+    registry: WeakRegistry,
+    deadline: Instant,
+    running: Option<oneshot::Sender<()>>,
+}
+
+// The device calls execute_local without gates. Do not bypass a configured
+// hook or invoke one on an internal path. Check both at Bash admission and at
+// each read, including after a gateway handoff or a policy change.
+fn can_read(registry: &Registry, session: &str) -> bool {
+    registry.turn_allows("read")
+        && registry
+            .tools
+            .try_read()
+            .is_ok_and(|tools| tools.contains_key("read"))
+        && registry.mcp_identity_for_alias("read").is_none()
+        && !tool::sdk::custom(session, "read")
+        && tool::creation_allows(session, "read")
+        && registry.check_builtin_policy(session, "read").is_ok()
+        && !crate::hooks::hook_configured("pre_tool")
+        && !crate::hooks::hook_configured("post_tool")
+        && !crate::hooks::hook_configured("post_tool_feedback")
+        && crate::config::config().hooks.pre_tool_transform.is_none()
+}
+
+impl Watch {
+    pub(super) fn permitted(registry: &Registry, session: &str) -> Option<Self> {
+        if !dispatch::native(session) || !can_read(registry, session) {
+            return None;
+        }
+        Some(Self {
+            registry: registry.downgrade(),
+            // Bound observation from admission, not from the latest poll. This
+            // does not extend the initial worker RPC deadline or restart work.
+            deadline: Instant::now() + Duration::from_millis(tool::bash::MAX_TERMINAL_TIMEOUT_MS),
+            running: None,
+        })
+    }
+
+    pub(super) fn on_running(&mut self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        self.running = Some(tx);
+        rx
+    }
+
+    async fn read(
+        &self,
+        client: &Arc<Client>,
+        session: &str,
+        path: &str,
+        limit: usize,
+    ) -> Option<String> {
+        if Instant::now() >= self.deadline || !can_read(&self.registry.upgrade()?, session) {
+            return None;
+        }
+        let mut read = dispatch::submit_receipt_read(session, client, path, limit)?;
+        let Frame::Result {
+            output,
+            error: None,
+            title: None,
+            metadata: None,
+            images,
+            ..
+        } = read.recv(Duration::from_secs(15)).await.ok()?
+        else {
+            return None;
+        };
+        if !images.is_empty() || output.len() > MAX_READ_BYTES {
+            return None;
+        }
+        // The legacy read tool numbers every line. Reject error text, binary
+        // summaries, empty files, continuation hints and incomplete responses.
+        let mut text = String::new();
+        for (i, line) in output.strip_suffix('\n')?.split('\n').enumerate() {
+            let (number, body) = line.split_once('\t')?;
+            if i >= limit || number != format!("{:>5}", i + 1) {
+                return None;
+            }
+            if i != 0 {
+                text.push('\n');
+            }
+            text.push_str(body);
+        }
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    pub(super) async fn finish(
+        mut self,
+        request: &transport::Request,
+        session: &str,
+        promotion: &ToolOutput,
+    ) -> Option<ToolOutput> {
+        let (_, bound) = session.split_once("::")?;
+        if !jcode_serverless::gateway::valid_session_id(bound) || !promotion.images.is_empty() {
+            return None;
+        }
+        let files = Files::from_metadata(promotion.metadata.as_ref()?)?;
+        tokio::time::timeout_at(
+            self.deadline,
+            self.observe(&request.client, session, bound, files, promotion),
+        )
+        .await
+        .ok()?
+    }
+
+    async fn observe(
+        &mut self,
+        client: &Arc<Client>,
+        session: &str,
+        bound: &str,
+        files: Files<'_>,
+        promotion: &ToolOutput,
+    ) -> Option<ToolOutput> {
+        let mut owner = None;
+        let mut interval = Duration::from_secs(1);
+        loop {
+            let json = self
+                .read(client, session, files.status, STATUS_LINES)
+                .await?;
+            let row: TaskStatusFile = serde_json::from_str(&json).ok()?;
+            // Native reverse workers substitute their bound, unscoped session
+            // for tenant::session. Never accept a suffix match or a swarm alias.
+            if row.task_id != files.id
+                || row.session_id != bound
+                || row.tool_name != "bash"
+                || row.display_name.as_deref() != Some(files.name)
+                || row.detached
+                || row.pid.is_some()
+                || row.error.is_some()
+                || row.owner_pid? == 0
+            {
+                return None;
+            }
+            let started = chrono::DateTime::parse_from_rfc3339(&row.started_at).ok()?;
+            let instance = row.owner_instance?;
+            let identity = (instance, row.owner_pid, started);
+            if let Some(first) = &owner {
+                if first != &identity {
+                    return None;
+                }
+            } else {
+                // A short device ID can be reused. Never claim an old record
+                // left on disk when writing the new running status failed.
+                if identity.0.len() != 32
+                    || !identity.0.bytes().all(|b| b.is_ascii_hexdigit())
+                    || started.timestamp().abs_diff(chrono::Utc::now().timestamp()) > 300
+                {
+                    return None;
+                }
+                owner = Some(identity);
+            }
+            match row.status {
+                BackgroundTaskStatus::Running
+                    if row.exit_code.is_none() && row.completed_at.is_none() =>
+                {
+                    if let Some(tx) = self.running.take() {
+                        let _ = tx.send(());
+                    }
+                    tokio::time::sleep(interval).await;
+                    interval = (interval * 2).min(Duration::from_secs(15));
+                }
+                BackgroundTaskStatus::Completed if row.exit_code == Some(0) => {
+                    let event = row.event_history.last()?;
+                    if event.kind != BackgroundTaskEventKind::Completed
+                        || event.status != Some(BackgroundTaskStatus::Completed)
+                        || event.exit_code != row.exit_code
+                        || chrono::DateTime::parse_from_rfc3339(row.completed_at.as_deref()?)
+                            .ok()?
+                            < started
+                    {
+                        return None;
+                    }
+                    let output = self
+                        .read(client, session, files.output, OUTPUT_LINES)
+                        .await?;
+                    if self
+                        .read(client, session, files.status, STATUS_LINES)
+                        .await?
+                        != json
+                    {
+                        return None; // ownership or terminal evidence changed during the read
+                    }
+                    // v1.11.7 reports zero for the adopted *future* even when
+                    // the command exits 17. Preserve its output, not that zero.
+                    // As for a direct legacy result, never parse stdout as an exit.
+                    let mut result = ToolOutput::new(output);
+                    result.title = promotion.title.clone();
+                    return Some(result);
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+struct Files<'a> {
+    id: &'a str,
+    name: &'a str,
+    status: &'a str,
+    output: &'a str,
+}
+
+impl<'a> Files<'a> {
+    fn from_metadata(m: &'a Value) -> Option<Self> {
+        let id = m["task_id"].as_str()?;
+        let name = m["display_name"].as_str()?;
+        let status = m["status_file"].as_str()?;
+        let output = m["output_file"].as_str()?;
+        if m["background"] != true
+            || m["timeout_promoted"] != true
+            || m["foreground_timeout_ms"] != BACKGROUND_COMMAND_TIMEOUT_MS
+            || ["exit_code", "timed_out", "bash_outcome_unknown", "pid"]
+                .iter()
+                .any(|k| m.get(*k).is_some())
+            || id.len() != 10
+            || !id
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_digit() || (i >= 6 && b.is_ascii_lowercase()))
+        {
+            return None;
+        }
+        // Accept only the manager's exact sibling pair in an absolute device
+        // temp directory. No relative paths, network shares or parent traversal.
+        let stem = status.strip_suffix(".status.json")?;
+        if stem != output.strip_suffix(".output")?
+            || stem.len() > 4096
+            || stem.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let (path, sep) = if let Some(path) = stem.strip_prefix('/') {
+            (path, '/')
+        } else if stem.as_bytes().first()?.is_ascii_alphabetic() {
+            (stem.get(1..)?.strip_prefix(":\\")?, '\\')
+        } else {
+            return None;
+        };
+        let mut parts = path.rsplit(sep);
+        if parts.next()? != id
+            || parts.next()? != "jcode-bg-tasks"
+            || parts.clone().next().is_none()
+            || parts.any(|p| matches!(p, "" | "." | "..") || p.contains(['/', '\\', ':']))
+        {
+            return None;
+        }
+        Some(Self {
+            id,
+            name,
+            status,
+            output,
+        })
+    }
+}

@@ -1,0 +1,349 @@
+use super::*;
+use crate::tool::{self, bash::BashTool, read::ReadTool};
+
+const TASK: &str = "123456a9bc";
+const STATUS: &str = "/device/tmp/jcode-bg-tasks/123456a9bc.status.json";
+const OUTPUT: &str = "/device/tmp/jcode-bg-tasks/123456a9bc.output";
+const PROOF: &str = "first\tline\n    1\tstill output\n\nExit code: 17";
+
+async fn registry() -> Registry {
+    let registry = Registry::empty();
+    registry
+        .register("bash".into(), Arc::new(BashTool::new()))
+        .await;
+    registry
+        .register("read".into(), Arc::new(ReadTool::new()))
+        .await;
+    registry
+}
+
+fn promotion() -> Value {
+    json!({"background":true,"timeout_promoted":true,"task_id":TASK,
+        "display_name":"canary","output_file":OUTPUT,"status_file":STATUS,
+        "foreground_timeout_ms":600_000})
+}
+
+fn status(session: &str) -> Value {
+    let now = chrono::Utc::now().to_rfc3339();
+    json!({"task_id":TASK,"tool_name":"bash","display_name":"canary",
+        "session_id":session.split_once("::").unwrap().1,
+        "started_at":now,"owner_pid":27,"owner_instance":"a".repeat(32),
+        "status":"completed","exit_code":0,"completed_at":now,
+        "event_history":[{"kind":"completed","status":"completed","exit_code":0,"timestamp":now}]})
+}
+
+fn reply(id: u64, output: String) -> Frame {
+    Frame::Result {
+        id,
+        output,
+        title: None,
+        metadata: None,
+        error: None,
+        images: vec![],
+    }
+}
+
+async fn promote(peer: &mut Peer, meta: Value) {
+    let Frame::Call {
+        id,
+        name,
+        input,
+        bash_terminal_v1: None,
+        ..
+    } = read(peer).await
+    else {
+        panic!()
+    };
+    assert_eq!(name, "bash");
+    assert_eq!(input["command"], "run once");
+    assert_eq!(input["timeout"], 600_000);
+    assert_eq!(input["run_in_background"], false);
+    send(
+        peer,
+        Frame::Result {
+            id,
+            output: "private device handoff".into(),
+            title: Some("canary".into()),
+            metadata: Some(meta),
+            error: None,
+            images: vec![],
+        },
+    )
+    .await;
+}
+
+async fn read_id(peer: &mut Peer, session: &str, path: &str) -> u64 {
+    let Frame::Call {
+        id,
+        name,
+        input,
+        session_id,
+        working_dir: None,
+        bash_terminal_v1: None,
+        ..
+    } = read(peer).await
+    else {
+        panic!()
+    };
+    assert_eq!(
+        name, "read",
+        "never reissue a command or ask the device to run a helper"
+    );
+    assert_eq!(session_id, session);
+    assert_eq!(
+        input,
+        json!({"file_path":path,"limit":if path == STATUS {2048} else {30010}})
+    );
+    id
+}
+
+async fn file(peer: &mut Peer, session: &str, path: &str, text: &str) {
+    let id = read_id(peer, session, path).await;
+    let numbered = text
+        .lines()
+        .enumerate()
+        .map(|(i, s)| format!("{:>5}\t{s}\n", i + 1))
+        .collect();
+    send(peer, reply(id, numbered)).await;
+}
+
+fn input() -> Value {
+    json!({"command":"run once", "intent":"canary", "timeout":600_000, "wake":true})
+}
+
+fn unknown(out: Result<ToolOutput>) {
+    let err = out.unwrap_err();
+    assert!(err.is::<UnknownToolOutcome>(), "{err:#}");
+    assert!(!err.to_string().contains("private") && !err.to_string().contains(PROOF));
+}
+
+#[tokio::test]
+async fn verified_device_result_preserves_text_but_never_invents_an_exit() -> Result<()> {
+    let registry = registry().await;
+    let session = "tenant::legacy-done";
+    let (client, mut peer) = attach(session).await;
+    for change_owner in [false, true] {
+        let (out, ()) = tokio::join!(registry.execute("bash", input(), context(session)), async {
+            let mut row = status(session);
+            promote(&mut peer, promotion()).await;
+            file(
+                &mut peer,
+                session,
+                STATUS,
+                &serde_json::to_string_pretty(&row).unwrap(),
+            )
+            .await;
+            file(&mut peer, session, OUTPUT, PROOF).await;
+            if change_owner {
+                row["owner_pid"] = 99.into();
+            }
+            file(
+                &mut peer,
+                session,
+                STATUS,
+                &serde_json::to_string_pretty(&row).unwrap(),
+            )
+            .await;
+        });
+        if change_owner {
+            unknown(out);
+        } else {
+            let out = out?;
+            assert_eq!(out.output, PROOF);
+            assert!(out.metadata.is_none());
+            assert_eq!(out.title.as_deref(), Some("canary"));
+        }
+        assert_eq!(client.pending_count(), 0);
+    }
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_running_hands_off_only_a_gateway_id_and_keeps_the_same_observation() -> Result<()>
+{
+    let registry = registry().await;
+    let session = "tenant::legacy-wait";
+    let (client, mut peer) = attach(session).await;
+    let terminal = status(session);
+    let mut row = terminal.clone();
+    row["status"] = "running".into();
+    row["completed_at"] = Value::Null;
+    row["exit_code"] = Value::Null;
+    row["event_history"] = json!([]);
+    let (out, ()) = tokio::join!(registry.execute("bash", input(), context(session)), async {
+        promote(&mut peer, promotion()).await;
+        file(&mut peer, session, STATUS, &row.to_string()).await;
+    });
+    let out = out?;
+    let meta = out.metadata.unwrap();
+    let task = meta["task_id"].as_str().unwrap();
+    assert_ne!(task, TASK);
+    assert!(!out.output.contains(STATUS) && !out.output.contains(TASK));
+    let manager = crate::background::global();
+    assert!(manager.owned_by(session, task).await);
+    file(&mut peer, session, STATUS, &terminal.to_string()).await;
+    file(&mut peer, session, OUTPUT, PROOF).await;
+    file(&mut peer, session, STATUS, &terminal.to_string()).await;
+    let saved = manager.wait(task, LIMIT, false).await.unwrap().task;
+    assert_eq!(saved.status, crate::bus::BackgroundTaskStatus::Completed);
+    assert!(!saved.outcome_unknown() && saved.wake);
+    assert_eq!(saved.exit_code, None);
+    assert_eq!(
+        std::fs::read_to_string(manager.output_path_for(task))?,
+        PROOF
+    );
+    assert_eq!(client.pending_count(), 0);
+    bash::clean(task);
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejects_unowned_stale_or_nonterminal_evidence_before_reading_output() {
+    let registry = registry().await;
+    let session = "tenant::legacy-owner";
+    let (client, mut peer) = attach(session).await;
+    for (key, value) in [
+        ("session_id", json!("other::legacy-owner")),
+        ("task_id", json!("123456aaaa")),
+        ("display_name", json!("other")),
+        ("tool_name", json!("read")),
+        ("owner_instance", Value::Null),
+        ("detached", json!(true)),
+        ("started_at", json!("2020-01-01T00:00:00Z")),
+        ("status", json!("failed")),
+        ("completed_at", Value::Null),
+        ("event_history", json!([])),
+        ("error", json!("private failure")),
+        ("exit_code", Value::Null),
+    ] {
+        let mut row = status(session);
+        row[key] = value;
+        let (out, ()) = tokio::join!(registry.execute("bash", input(), context(session)), async {
+            promote(&mut peer, promotion()).await;
+            file(&mut peer, session, STATUS, &row.to_string()).await;
+        });
+        unknown(out);
+        assert_eq!(client.pending_count(), 0);
+        assert!(
+            timeout(Duration::from_millis(1), transport::read_frame(&mut peer))
+                .await
+                .is_err()
+        );
+    }
+    unregister_session_worker(session).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_promotion_paths_and_read_restrictions_never_send_probes() {
+    let mut registry = registry().await;
+    let session = "tenant::legacy-scope";
+    let (_, mut peer) = attach(session).await;
+    for (key, value) in [
+        ("output_file", json!("/etc/passwd")),
+        ("task_id", json!("../other")),
+        ("foreground_timeout_ms", json!(5)),
+        ("exit_code", json!(0)),
+        ("background", json!(false)),
+        ("traversal", Value::Null),
+        ("session", Value::Null),
+        ("turn", Value::Null),
+    ] {
+        let mut meta = promotion();
+        let mut policy = None;
+        match key {
+            "turn" => {
+                registry.turn_scope =
+                    Some(Arc::new(jcode_serverless::gateway::ToolScope::Only(vec![
+                        "bash".into(),
+                    ])))
+            }
+            "session" => {
+                policy = Some(tool::register_session_tool_policy(
+                    session,
+                    None,
+                    ["read".to_owned()].into(),
+                ))
+            }
+            "traversal" => {
+                meta["status_file"] = STATUS.replace("tmp", "..").into();
+                meta["output_file"] = OUTPUT.replace("tmp", "..").into();
+            }
+            _ => meta[key] = value,
+        }
+        let (out, ()) = tokio::join!(
+            registry.execute("bash", input(), context(session)),
+            promote(&mut peer, meta)
+        );
+        unknown(out);
+        assert!(
+            timeout(Duration::from_millis(1), transport::read_frame(&mut peer))
+                .await
+                .is_err()
+        );
+        drop(policy);
+    }
+    unregister_session_worker(session).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupted_or_revoked_observation_never_follows_a_replacement() {
+    let registry = registry().await;
+    let session = "tenant::legacy-lost";
+    let (client, mut peer) = attach(session).await;
+    for case in ["timeout", "missing", "partial", "denied", "replaced"] {
+        let mut replacement = None;
+        let mut policy = None;
+        let (out, ()) = tokio::join!(registry.execute("bash", input(), context(session)), async {
+            promote(&mut peer, promotion()).await;
+            if case == "timeout" {
+                let id = read_id(&mut peer, session, STATUS).await;
+                advance(Duration::from_secs(16)).await;
+                assert!(matches!(read(&mut peer).await, Frame::Cancel { id:i } if i == id));
+                return;
+            }
+            let id = read_id(&mut peer, session, STATUS).await;
+            if case == "denied" {
+                policy = Some(tool::register_session_tool_policy(
+                    session,
+                    None,
+                    ["read".to_owned()].into(),
+                ));
+            } else if case == "replaced" {
+                replacement = Some(attach(session).await);
+            }
+            send(
+                &mut peer,
+                reply(id, format!("    1\t{}\n", status(session))),
+            )
+            .await;
+            if matches!(case, "missing" | "partial") {
+                let id = read_id(&mut peer, session, OUTPUT).await;
+                let body = if case == "missing" {
+                    "(empty file)"
+                } else {
+                    "    1\tprivate\n\n... 3 more lines\n"
+                };
+                send(&mut peer, reply(id, body.into())).await;
+            }
+        });
+        unknown(out);
+        assert_eq!(client.pending_count(), 0);
+        assert!(
+            timeout(Duration::from_millis(1), transport::read_frame(&mut peer))
+                .await
+                .is_err()
+        );
+        if let Some((new, mut other)) = replacement {
+            assert_eq!(new.pending_count(), 0);
+            assert!(
+                timeout(Duration::from_millis(1), transport::read_frame(&mut other))
+                    .await
+                    .is_err()
+            );
+        }
+        drop(policy);
+    }
+    unregister_session_worker(session).await;
+}

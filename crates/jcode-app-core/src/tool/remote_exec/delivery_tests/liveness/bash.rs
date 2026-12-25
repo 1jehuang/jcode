@@ -43,7 +43,7 @@ async fn promote(session: &str, peer: &mut Peer) -> Result<(String, u64)> {
     Ok((task, id))
 }
 
-fn clean(task: &str) {
+pub(super) fn clean(task: &str) {
     let manager = crate::background::global();
     let _ = std::fs::remove_file(manager.status_path_for(task));
     let _ = std::fs::remove_file(manager.output_path_for(task));

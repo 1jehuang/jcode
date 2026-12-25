@@ -4,6 +4,7 @@ use tokio::time::advance;
 
 mod admission;
 mod bash;
+mod legacy_receipt;
 
 fn context(session: &str) -> ToolContext {
     ToolContext {
