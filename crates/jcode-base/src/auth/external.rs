@@ -179,10 +179,17 @@ pub fn preferred_unconsented_api_key_source() -> Option<ExternalAuthSource> {
 }
 
 pub fn preferred_unconsented_api_key_source_for_env(env_key: &str) -> Option<ExternalAuthSource> {
+    unconsented_api_key_sources_for_env(env_key).next()
+}
+
+/// Every untrusted source that holds a key for `env_key`, preferred first.
+pub fn unconsented_api_key_sources_for_env(
+    env_key: &str,
+) -> impl Iterator<Item = ExternalAuthSource> {
     SOURCES
         .into_iter()
         .filter(|source| source.path().map(|path| path.exists()).unwrap_or(false))
-        .find(|source| {
+        .filter(move |source| {
             !source_allowed(*source)
                 && load_api_key_from_source(*source, env_key)
                     .map(|key| !key.trim().is_empty())
