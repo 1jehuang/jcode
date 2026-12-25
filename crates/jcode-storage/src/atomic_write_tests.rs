@@ -2,6 +2,31 @@ use super::*;
 use serde::ser::SerializeSeq;
 
 #[test]
+fn file_torn_inside_a_character_is_restored_from_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let backup = path.with_extension("bak");
+    std::fs::write(&backup, b"42").unwrap();
+
+    // A missing file stays a read error, the backup only replaces a damaged one.
+    let error = read_json::<u32>(&path).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    let torn = b"\"\xf0\x9f";
+    std::fs::write(&path, torn).unwrap();
+    assert_eq!(read_json::<u32>(&path).unwrap(), 42);
+    assert_eq!(std::fs::read(&path).unwrap(), b"42");
+
+    std::fs::write(&path, torn).unwrap();
+    std::fs::write(&backup, torn).unwrap();
+    let error = read_json::<u32>(&path).unwrap_err().to_string();
+    assert!(error.contains("backup also corrupt"), "{error}");
+}
+
+#[test]
 fn streamed_json_matches_encoding_and_preserves_backup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.json");
