@@ -243,7 +243,7 @@ impl Agent {
                 Err(e) => {
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
-                        self.record_failed_account_route(&err_chain);
+                        self.record_failed_account_route(&err_chain, false);
                         Self::count_compaction_retry(&mut context_limit_retries)?;
                         continue 'turn_loop;
                     }
@@ -266,7 +266,7 @@ impl Agent {
                             NetworkRecoveryAction::GiveUp => {}
                         }
                     }
-                    self.record_failed_account_route(&err_chain);
+                    self.record_failed_account_route(&err_chain, false);
                     return Err(e);
                 }
             };
@@ -345,7 +345,7 @@ impl Agent {
                         let err_str = crate::util::format_error_chain(&e);
                         usage_recorder.finish();
                         if self.try_auto_compact_after_context_limit(&err_str) {
-                            self.record_failed_account_route(&err_str);
+                            self.record_failed_account_route(&err_str, true);
                             log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
                                 self,
@@ -384,7 +384,7 @@ impl Agent {
                                 NetworkRecoveryAction::GiveUp => {}
                             }
                         }
-                        self.record_failed_account_route(&err_str);
+                        self.record_failed_account_route(&err_str, true);
                         log_agent_provider_stream_lifecycle(
                             logging::LogLevel::Error,
                             self,

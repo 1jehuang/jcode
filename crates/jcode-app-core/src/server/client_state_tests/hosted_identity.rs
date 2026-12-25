@@ -190,8 +190,11 @@ async fn busy_hosted_history_confirms_live_fallback_after_snapshot() -> Result<(
         ServerEvent::TurnEvent {
             identity: route_turn,
             event: route,
+            ..
         },
-        ServerEvent::TurnEvent { identity, event },
+        ServerEvent::TurnEvent {
+            identity, event, ..
+        },
     ] = events.as_slice()
     else {
         panic!("expected TurnState, History, scoped receipt, got {events:?}");

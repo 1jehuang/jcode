@@ -109,6 +109,7 @@ mod turn_envelope_tests {
                 runtime_generation: "runtime-test".into(),
                 turn_id: 7,
             },
+            usage_recovery: None,
             event: Box::new(event),
         }
     }

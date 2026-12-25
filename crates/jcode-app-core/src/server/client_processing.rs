@@ -526,9 +526,13 @@ pub(super) async fn start_processing_message(
                 id, error
             )),
         }
-        let _ = tx.send(ServerEvent::StatusDetail {
+        if let Err(error) = tx.send(ServerEvent::StatusDetail {
             detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
-        });
+        }) {
+            crate::logging::debug(&format!(
+                "Could not report session release wait for message id={id}: {error}"
+            ));
+        }
         let failure = result
             .as_ref()
             .err()
@@ -718,6 +722,7 @@ pub(super) async fn cancel_processing_message(
     let scoped = |event| match &identity {
         Some(identity) => ServerEvent::TurnEvent {
             identity: identity.clone(),
+            usage_recovery: None,
             event: Box::new(event),
         },
         None => event,

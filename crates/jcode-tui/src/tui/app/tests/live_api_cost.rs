@@ -333,6 +333,7 @@ fn serverless_live_api_cost_requires_local_evidence_and_never_a_prior_credential
         let scoped = |turn, event| ServerEvent::TurnEvent {
             identity: identity(turn),
             event: Box::new(event),
+            usage_recovery: None,
         };
         let model = || ServerEvent::UpstreamProvider {
             provider: "openai".into(),
@@ -767,6 +768,7 @@ fn live_api_cost_ignores_stale_turns_and_never_rebills_on_exit() {
         let scoped = |turn_id, event| ServerEvent::TurnEvent {
             identity: identity(turn_id),
             event: Box::new(event),
+            usage_recovery: None,
         };
         for event in [
             ServerEvent::TurnStarted {

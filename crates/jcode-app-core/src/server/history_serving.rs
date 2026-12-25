@@ -59,6 +59,7 @@ pub(super) async fn write_history_snapshot(
                     model: Some(model),
                     auth_method: provider.serving_auth_method(),
                 }),
+                usage_recovery: None,
             };
             writer.write_all(encode_event(&route).as_bytes()).await?;
         }
@@ -80,6 +81,7 @@ pub(super) async fn write_history_snapshot(
                 provider_oauth_account_label: provider.serving_oauth_account_label(),
                 reasoning_effort: provider.reasoning_effort(),
             }),
+            usage_recovery: None,
         };
         writer.write_all(encode_event(&event).as_bytes()).await?;
     }

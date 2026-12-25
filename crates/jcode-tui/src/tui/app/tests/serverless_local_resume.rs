@@ -119,7 +119,7 @@ fn failed_hosted_window_on_route(draft: &str, method: &str) -> App {
         id: 7,
         message: "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled".into(),
         retry_after_secs: None,
-    }) }, &mut remote);
+    }), usage_recovery: None }, &mut remote);
     if draft.contains("[image 1]") {
         assert_eq!(
             app.pending_images[0].1, "private image",

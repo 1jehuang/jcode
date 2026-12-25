@@ -145,7 +145,7 @@ async fn failed_requests_and_debug_sessions_do_not_record_turns() {
     let mut tenant = usage_agent(false).await;
     tenant.session.id = "tenant::session".into();
     tenant.record_model_turn_usage("tenant-turn");
-    tenant.record_failed_account_route("429 rate limit exceeded");
+    tenant.record_failed_account_route("429 rate limit exceeded", true);
     let mut debug = usage_agent(false).await;
     debug.session.is_debug = true;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

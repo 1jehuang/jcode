@@ -128,7 +128,7 @@ pub(in crate::tui::app) fn handle_server_event(
         super::super::fail_pending_automatic_failover(app, message);
         return true;
     }
-    let (event, identity) = match event {
+    let (event, identity, usage_recovery) = match event {
         ServerEvent::TurnState {
             session_id,
             runtime_generation,
@@ -201,7 +201,11 @@ pub(in crate::tui::app) fn handle_server_event(
             app.status = ProcessingStatus::Streaming;
             return true;
         }
-        ServerEvent::TurnEvent { identity, event } => {
+        ServerEvent::TurnEvent {
+            identity,
+            event,
+            usage_recovery,
+        } => {
             let paced_replay = matches!(&*event, ServerEvent::Done { .. })
                 && app.deferred_stream_done_identity.as_ref() == Some(&identity)
                 && app.remote_turn_fence.is_latest(&identity);
@@ -221,9 +225,9 @@ pub(in crate::tui::app) fn handle_server_event(
             ) {
                 return false;
             }
-            (*event, Some(identity))
+            (*event, Some(identity), usage_recovery)
         }
-        event => (event, None),
+        event => (event, None, None),
     };
     // The gateway confirms which credential actually served this inference.
     // Unlike a control reply, this must not release a queued prompt or consume
@@ -284,7 +288,7 @@ pub(in crate::tui::app) fn handle_server_event(
     if terminal && identity.is_none() && app.remote_turn_fence.scoped() {
         if let ServerEvent::Error { id, message, .. } = &event {
             if app.pending_agent_model_request_id == Some(*id) {
-                return handle_server_event_inner(app, event, remote);
+                return handle_server_event_inner(app, event, remote, usage_recovery);
             }
             if remote.finish_runtime_command(*id) {
                 app.push_display_message(DisplayMessage::error(message.clone()));
@@ -297,7 +301,7 @@ pub(in crate::tui::app) fn handle_server_event(
                     // Validation/auth failures and synthetic control completions
                     // occur before turn acceptance, so they have no turn scope.
                     let rejected_id = *id;
-                    let redraw = handle_server_event_inner(app, event, remote);
+                    let redraw = handle_server_event_inner(app, event, remote, usage_recovery);
                     if !app.is_processing && app.current_message_id == Some(rejected_id) {
                         app.current_message_id = None;
                     }
@@ -357,7 +361,7 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         _ => None,
     };
-    let mut redraw = handle_server_event_inner(app, event, remote);
+    let mut redraw = handle_server_event_inner(app, event, remote, usage_recovery);
     if let Some(identity) = identity
         && terminal
     {

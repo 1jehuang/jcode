@@ -50,6 +50,7 @@ fn serverless_startup_limits_render_until_the_first_live_report() {
                 id: 1,
                 anthropic: vec![],
                 openai,
+                recoveries: Vec::new(),
             };
             assert!(
                 app.handle_server_event(event, &mut crate::tui::backend::RemoteConnection::dummy())
@@ -456,6 +457,7 @@ fn serverless_live_identity_repaints_router_and_usage() {
         let update = |turn_id, label| ServerEvent::TurnEvent {
             identity: identity(turn_id),
             event: Box::new(serverless_identity_event(0, label)),
+            usage_recovery: None,
         };
         app.handle_server_event(
             ServerEvent::TurnStarted {
@@ -603,6 +605,7 @@ fn serverless_live_identity_displays_the_response_not_the_model_pin() {
                 model: Some(model.into()),
                 auth_method: Some(jcode_provider_core::ServingAuth::Oauth),
             }),
+            usage_recovery: None,
         };
         app.handle_server_event(ServerEvent::TurnStarted { identity: turn(3) }, &mut remote);
         assert!(app.handle_server_event(observe(3, "gpt-6.3-astra"), &mut remote));
@@ -665,6 +668,7 @@ fn serverless_worker_overscroll_uses_the_transport_not_model_family_or_login_hin
                 model: model.map(str::to_string),
                 auth_method,
             }),
+            usage_recovery: None,
         };
         for (provider, method, expected) in [
             ("gemini", ServingAuth::ApiKey, "API key Gemini"),
@@ -758,6 +762,7 @@ fn serverless_live_identity_survives_catalog_but_not_new_inference() {
         let update = |turn_id, label| ServerEvent::TurnEvent {
             identity: identity(turn_id),
             event: Box::new(serverless_identity_event(0, label)),
+            usage_recovery: None,
         };
         let history =
             |credential: Option<ResolvedCredential>, label: Option<&str>, server: Option<&str>| {
@@ -843,6 +848,7 @@ fn serverless_live_identity_survives_catalog_but_not_new_inference() {
             ServerEvent::TurnEvent {
                 identity: identity(2),
                 event: Box::new(ServerEvent::RetryRollback { attempt: 2, max: 3 }),
+                usage_recovery: None,
             },
             &mut remote,
         );

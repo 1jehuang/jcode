@@ -98,7 +98,7 @@ impl Agent {
         self.persist_session_best_effort("observed saved account route");
     }
 
-    pub(super) fn record_failed_account_route(&mut self, error: &str) {
+    pub(crate) fn record_failed_account_route(&mut self, error: &str, provider_response: bool) {
         // Tenant account health is stored by the gateway's vault router. Its
         // account labels and provider names need not be unique on this host.
         if crate::tool::remote_exec::reserved_worker_scope(&self.session.id)
@@ -145,8 +145,15 @@ impl Agent {
             ("openai" | "claude", _, _) => return,
             (single, _, _) => (single, None),
         };
-        if crate::provider::provider_unavailability_detail_for_account_label(key, label).is_none() {
-            crate::provider::record_provider_unavailable_for_account_label(key, label, error);
+        // Request-open failures may reuse a local cooldown; stream failures
+        // came from the provider and must supersede any older account denial.
+        let record = if provider_response {
+            crate::provider::record_provider_response_failure_for_account_label
+        } else {
+            crate::provider::record_provider_rejection_for_account_label
+        };
+        if let Some(cursor) = record(key, label, error) {
+            self.turn_ownership.record_usage_recovery(cursor);
         }
     }
 

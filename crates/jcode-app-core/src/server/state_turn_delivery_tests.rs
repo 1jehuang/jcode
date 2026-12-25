@@ -133,13 +133,16 @@ fn wrapped(text: String) -> ServerEvent {
             runtime_generation: "turn-delivery-runtime".into(),
             turn_id: 42,
         },
+        usage_recovery: None,
         event: Box::new(ServerEvent::TextDelta { text }),
     }
 }
 
 fn payload(event: &ServerEvent) -> &str {
     match event {
-        ServerEvent::TurnEvent { identity, event } => {
+        ServerEvent::TurnEvent {
+            identity, event, ..
+        } => {
             assert_eq!(identity.turn_id, 42);
             assert_eq!(identity.runtime_generation, "turn-delivery-runtime");
             match event.as_ref() {
@@ -315,7 +318,14 @@ impl Provider for UnusedProvider {
     }
 
     fn name(&self) -> &str {
-        "turn-delivery-test"
+        "OpenAI"
+    }
+
+    fn oauth_account_label(&self) -> Option<String> {
+        Some("turn-delivery-test".into())
+    }
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        Some(jcode_provider_core::ResolvedCredential::Oauth)
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -383,7 +393,7 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
     let _home = IsolatedHome::new();
     let provider: Arc<dyn Provider> = Arc::new(UnusedProvider);
     let registry = crate::tool::Registry::new(Arc::clone(&provider)).await;
-    let agent = crate::agent::Agent::new(provider, registry);
+    let mut agent = crate::agent::Agent::new(provider, registry);
     for attached in [false, true] {
         let session_id = format!("turn-delivery-channel-{attached}");
         let members = Arc::new(RwLock::new(HashMap::new()));
@@ -424,6 +434,7 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
             ServerEvent::TurnEvent {
                 identity: actual,
                 event,
+                ..
             } => {
                 assert_eq!(actual, identity);
                 assert!(
@@ -432,6 +443,40 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
             }
             other => panic!("unexpected live event {other:?}"),
         }
+
+        agent.record_failed_account_route("usage_limit_reached", true);
+        let live_fence = lease.publication_pin().usage_recovery_cursor().unwrap();
+        crate::provider::record_provider_unavailable_for_account_label(
+            "claude",
+            Some("live-forward-newer-order-test"),
+            "usage_limit_reached",
+        );
+        assert!(crate::usage::usage_recovery_cursor().sequence > live_fence.sequence);
+        sender
+            .send(ServerEvent::Error {
+                id: 97,
+                message: "usage_limit_reached".into(),
+                retry_after_secs: Some(3600),
+            })
+            .unwrap();
+        let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let ServerEvent::TurnEvent {
+            event,
+            usage_recovery,
+            ..
+        } = delivered
+        else {
+            panic!("missing turn scope");
+        };
+        assert!(matches!(*event, ServerEvent::Error { id: 97, .. }));
+        assert_eq!(
+            usage_recovery,
+            Some(live_fence),
+            "live forwarding must preserve the denial"
+        );
 
         // Hold the fanout lock so finish() closes the producer queue before it
         // can drain. A retained producer sender must not keep finish blocked.
@@ -442,6 +487,21 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
             pointers.push(text.as_ptr());
             sender.send(ServerEvent::TextDelta { text }).unwrap();
         }
+        agent.record_failed_account_route("usage_limit_reached", true);
+        let fence = lease.publication_pin().usage_recovery_cursor().unwrap();
+        crate::provider::record_provider_unavailable_for_account_label(
+            "claude",
+            Some("later-forwarding-test"),
+            "usage_limit_reached",
+        );
+        assert!(crate::usage::usage_recovery_cursor().sequence > fence.sequence);
+        sender
+            .send(ServerEvent::Error {
+                id: 98,
+                message: "usage_limit_reached".into(),
+                retry_after_secs: Some(3600),
+            })
+            .unwrap();
         sender.send(ServerEvent::Done { id: 99 }).unwrap();
         drop(lease);
         assert!(
@@ -460,6 +520,7 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
                 ServerEvent::TurnEvent {
                     identity: actual,
                     event,
+                    ..
                 } => {
                     assert_eq!(actual, identity);
                     match *event {
@@ -473,8 +534,22 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
                 other => panic!("unexpected drained event {other:?}"),
             }
         }
+        let ServerEvent::TurnEvent {
+            event,
+            usage_recovery: Some(cursor),
+            ..
+        } = output.try_recv().unwrap()
+        else {
+            panic!("quota errors need a daemon fence");
+        };
+        assert!(matches!(*event, ServerEvent::Error { id: 98, .. }));
+        assert_eq!(cursor.daemon, fence.daemon);
+        assert_eq!(
+            cursor, fence,
+            "forwarding must preserve the denial, not sample later order"
+        );
         assert!(
-            matches!(output.try_recv().unwrap(), ServerEvent::TurnEvent { event, .. } if matches!(*event, ServerEvent::Done { id: 99 }))
+            matches!(output.try_recv().unwrap(), ServerEvent::TurnEvent { event, usage_recovery: None, .. } if matches!(*event, ServerEvent::Done { id: 99 }))
         );
         assert!(output.try_recv().is_err());
         assert!(sender.send(ServerEvent::Done { id: 100 }).is_err());

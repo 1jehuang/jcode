@@ -104,7 +104,7 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertNotIn('justrust_ci_run.sh', build)
         self.assertNotIn('JUSTRUST_API_KEY', build)
         self.assertIn('uses: Swatinem/rust-cache@v2\n        with:', build)
-        self.assertIn("Install mold linker (Linux)\n        if: runner.os == 'Linux'", build)
+        # Linux links with the stable toolchain's linker; see the no-mold test below.
         self.assertIn("Build macOS release\n        if: runner.os == 'macOS'", build)
         self.assertIn('"$CARGO_BIN" build --locked --release --target ${{ matrix.target }}', build)
         for cohort in ('Compile integration test binaries',
@@ -116,6 +116,42 @@ class WorkflowGuardTests(unittest.TestCase):
             self.assertIn('test --locked --target ${{ matrix.target }}', step)
         for suite in ('provider_matrix', 'e2e'):
             self.assertIn(f'--test {suite}\n', build)
+
+    def test_native_linux_build_uses_the_toolchain_linker_without_installing_mold(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        self.assertNotIn('- name: Install mold linker', workflow)
+        # The Linux release build lives in its own job, after its last step.
+        linux = workflow.split('\n  linux-release:\n', 1)[1].split('\n  build:\n', 1)[0]
+        step = linux.split('      - name: Build Linux release\n', 1)[1]
+        script = textwrap.dedent(step.split('        run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / '.cargo/config.toml'
+            config.parent.mkdir()
+            original = (ROOT / '.cargo/config.toml').read_text()
+            config.write_text(original)
+            (root / 'scripts').mkdir()
+            (root / 'scripts/justrust_ci_run.sh').write_text(
+                (ROOT / 'scripts/justrust_ci_run.sh').read_text())
+            git = root / 'git'
+            git.write_text('#!/bin/sh\nexit 0\n')
+            git.chmod(0o755)
+            rustup = root / 'rustup'
+            rustup.write_text('#!/bin/sh\nprintf "%s/%s\\n" "$STUB_BIN" "$2"\n')
+            rustup.chmod(0o755)
+            cargo = root / 'cargo'
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+            cargo.chmod(0o755)
+            env = {**os.environ, 'PATH': f'{root}:{os.environ["PATH"]}',
+                   'STUB_BIN': str(root), 'RUNNER_OS': 'Linux', 'JCODE_API_KEY': '',
+                   'CARGO_BUILD_RUSTC_WRAPPER': ''}
+            result = subprocess.run(['/bin/bash', '-eu', '-c', script],
+                                    cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('build --locked --release --target x86_64-unknown-linux-gnu',
+                          result.stdout)
+            self.assertEqual(config.read_text(), original)
+        self.assertIn('CARGO_BUILD_RUSTC_WRAPPER: ""', workflow)
 
     def test_ci_is_dispatch_only_for_the_workflow_commit(self):
         workflows = ROOT / '.github/workflows'
