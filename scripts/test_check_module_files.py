@@ -203,6 +203,16 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_a_path_attribute_with_whitespace_still_overrides_the_module(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": '# [path = "custom.rs"]\nmod child;\n',
+                "src/custom.rs": "",
+            },
+            ["src/lib.rs", "src/custom.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
 
 if __name__ == "__main__":
     unittest.main()

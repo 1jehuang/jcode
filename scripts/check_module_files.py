@@ -44,6 +44,10 @@ MOD_OPEN_DELAYED = re.compile(
     r"(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)$"
 )
 PATH_ATTR = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
+# An attribute may be written `# [path = ".."]`; the guard only rejects lines
+# whose stripped form is not an attribute at all, such as a `#[path]` sitting
+# inside a comment or a string.
+ATTRIBUTE_START = re.compile(r"^\s*#\s*\[")
 
 
 def tracked_rust_files(repo_root: Path) -> list[Path]:
@@ -286,7 +290,11 @@ def main() -> int:
             # The string content must come from the raw line, but a `#[path]`
             # inside a comment or string has an empty or non-attribute stripped
             # form and must not arm `pending_path`.
-            attr = PATH_ATTR.search(line) if bare.strip().startswith("#[") else None
+            attr = (
+                PATH_ATTR.search(line)
+                if ATTRIBUTE_START.match(bare)
+                else None
+            )
             if attr:
                 pending_path = attr.group(1)
                 continue
