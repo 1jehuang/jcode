@@ -1898,6 +1898,24 @@ fn cursor_segment_index(segments: &[WrappedInputSegment], cursor_char_pos: usize
         .rposition(|segment| (segment.start_char..=segment.end_char).contains(&cursor_char_pos))
 }
 
+fn char_index_for_segment_offset(
+    segments: &[WrappedInputSegment],
+    row: usize,
+    char_offset: usize,
+) -> usize {
+    let segment = &segments[row];
+    let char_index = segment.start_char + char_offset;
+    // The endpoint of a soft-wrapped row belongs to its continuation.
+    if char_index == segment.end_char
+        && segments
+            .get(row + 1)
+            .is_some_and(|next| next.start_char == char_index)
+    {
+        return char_index - 1;
+    }
+    char_index
+}
+
 fn cursor_col_for_segment(segment: &WrappedInputSegment, cursor_char_pos: usize) -> usize {
     use unicode_width::UnicodeWidthChar;
 
@@ -1999,7 +2017,7 @@ pub(crate) fn input_cursor_pos_from_screen(
     let target_col = column.saturating_sub(text_start_x as u16) as usize;
     let char_offset =
         char_offset_for_clicked_column(&segment.text, target_col, segment.display_width);
-    let char_index = segment.start_char + char_offset;
+    let char_index = char_index_for_segment_offset(&wrapped_lines, line_index, char_offset);
 
     Some(crate::tui::core::char_index_to_byte_offset(
         input_text, char_index,
@@ -2214,17 +2232,8 @@ pub(crate) fn visual_line_move(
         display += ch.width().unwrap_or(0);
         chars_in += 1;
     }
-    let mut target_pos = target.start_char + chars_in;
-    // A wide character can force a short row. Keep a clamped caret on that
-    // row when its end offset belongs to the following continuation instead.
-    if target_pos == target.end_char
-        && segments
-            .get(target_idx + 1)
-            .is_some_and(|next| next.start_char == target_pos)
-    {
-        target_pos -= 1;
-    }
     Some(crate::tui::core::char_index_to_byte_offset(
-        input, target_pos,
+        input,
+        char_index_for_segment_offset(&segments, target_idx, chars_in),
     ))
 }

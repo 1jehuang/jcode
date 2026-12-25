@@ -287,6 +287,19 @@ fn composer_vertical_move_stays_on_a_row_shortened_by_a_wide_character() {
     let cursor_pos = input_ui::visual_line_move(input, 4, 4, 1).unwrap();
     let (_, row, col) = input_ui::wrap_input_text(input, cursor_pos, 4, "1", "> ", user_color(), 3);
     assert_eq!((row, col), (1, 2));
+
+    let app = TestState {
+        input: input.into(),
+        cursor_pos,
+        ..Default::default()
+    };
+    let prompt_width = input_ui::input_prompt_len(&app, 1);
+    let area_width = 4 + prompt_width + input_ui::send_mode_reserved_width(&app);
+    let area = Rect::new(0, 0, area_width as u16, 2);
+    assert_eq!(
+        input_ui::input_cursor_pos_from_screen(&app, area, 1, (prompt_width + 3) as u16, 1),
+        Some(cursor_pos)
+    );
 }
 
 #[test]
