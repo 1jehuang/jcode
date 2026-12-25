@@ -81,15 +81,24 @@ impl ProviderBlock {
     /// Match the provider's error slot. A quoted past failure, a model name
     /// or an unrelated permission policy is not evidence of a content block.
     pub fn from_error(message: &str) -> Option<Self> {
+        Self::from_stop(None, message)
+    }
+
+    /// Combine a provider's optional stop reason and the terminal diagnostic.
+    /// Even an explicit filter reason can't supersede a delivery receipt.
+    pub fn from_stop(provider_reason: Option<&str>, message: &str) -> Option<Self> {
         let message = message.trim();
-        if let Some(block) = Self::from_detail(message) {
-            return Some(block);
-        }
         // Never replace the stronger receipt (uncertain tool outcome, work
         // already committed, cancellation, exhausted retry budget) with a
         // suggestion to revise the prompt.
         if recovery::turn_stop(message).is_some() {
             return None;
+        }
+        if let Some(block) = provider_reason
+            .and_then(Self::from_stop_reason)
+            .or_else(|| Self::from_detail(message))
+        {
+            return Some(block);
         }
         let message = message.strip_prefix("Error: ").unwrap_or(message);
         let message = message.strip_prefix("Stream error: ").unwrap_or(message);

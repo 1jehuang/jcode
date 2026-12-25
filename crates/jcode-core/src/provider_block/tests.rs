@@ -121,6 +121,24 @@ fn unrelated_or_quoted_errors_and_stronger_receipts_stay_intact() {
 }
 
 #[test]
+fn stop_metadata_must_not_hide_what_happened_to_the_turn() {
+    assert_eq!(ProviderBlock::from_stop(Some("refusal"), ""), Some(Refusal));
+    assert_eq!(
+        ProviderBlock::from_stop(Some("end_turn"), "cyber_policy: blocked"),
+        Some(CyberPolicy)
+    );
+    assert_eq!(ProviderBlock::from_stop(Some("end_turn"), ""), None);
+    for message in [
+        "hosted turn outcome unknown: tool",
+        "hosted turn not replayable: content_filter",
+        "hosted inference retries exhausted",
+        "hosted turn explicitly cancelled",
+    ] {
+        assert_eq!(ProviderBlock::from_stop(Some("safety"), message), None);
+    }
+}
+
+#[test]
 fn only_explicit_reasons_describe_policy_stops_and_redacted_notices_round_trip() {
     for (reason, expected) in [
         (" REFUSAL ", Refusal),
