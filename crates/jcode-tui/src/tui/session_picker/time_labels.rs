@@ -25,7 +25,7 @@ pub(crate) fn format_time_ago(time: chrono::DateTime<chrono::Utc>) -> String {
     let now = chrono::Utc::now();
     let duration = now.signed_duration_since(time);
 
-    let seconds = duration.num_seconds();
+    let seconds = duration.num_seconds().max(0);
     if seconds < 60 {
         return format!("{}s ago", seconds);
     }
@@ -50,4 +50,17 @@ pub(crate) fn format_time_ago(time: chrono::DateTime<chrono::Utc>) -> String {
     }
 
     format!("{}mo ago", days / 30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_time_ago;
+
+    #[test]
+    fn future_timestamp_has_zero_age() {
+        assert_eq!(
+            format_time_ago(chrono::DateTime::<chrono::Utc>::MAX_UTC),
+            "0s ago"
+        );
+    }
 }
