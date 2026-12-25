@@ -48,6 +48,18 @@ pub enum CancelOutcome {
     StoppedWaiting,
 }
 
+// For in-process tasks the gateway owns a receipt, not the device shell.
+fn is_hosted_bash(tool_name: &str, session_id: &str) -> bool {
+    tool_name == "bash" && session_id.contains("::")
+}
+
+fn lost_bash_receipt(reason: &str) -> String {
+    jcode_tool_types::UnknownToolOutcome::new(format!(
+        "{reason} The command may still be running on the device. Do not rerun it."
+    ))
+    .to_string()
+}
+
 /// Manages background task execution
 pub struct BackgroundTaskManager {
     tasks: Arc<RwLock<HashMap<String, RunningTask>>>,
@@ -315,9 +327,13 @@ impl BackgroundTaskManager {
 
         let completed_at = Utc::now();
         let duration_secs = Self::status_duration_secs(&status.started_at, completed_at);
-        let error =
+        let error = if is_hosted_bash(&status.tool_name, &status.session_id) {
+            status.wake = false;
+            lost_bash_receipt("The gateway exited before receiving the command result.")
+        } else {
             "Task orphaned: the owning server process exited (reloaded or crashed) before the task finished"
-                .to_string();
+                .to_string()
+        };
         status.status = BackgroundTaskStatus::Failed;
         status.exit_code = None;
         status.error = Some(error.clone());
@@ -1292,12 +1308,10 @@ impl BackgroundTaskManager {
             // without a worker acknowledgement. After a device handoff only
             // a read may still be in flight. Never wake on an unknown effect.
             let (notify_flag, wake) = *task.delivery_flags.borrow();
-            let remote_bash = task.tool_name == "bash" && task.session_id.contains("::");
+            let remote_bash = is_hosted_bash(&task.tool_name, &task.session_id);
             let wake_flag = wake && !remote_bash;
             let message = if remote_bash {
-                jcode_tool_types::UnknownToolOutcome::new(
-                    "Stopped waiting. The command may still be running on the device. Do not rerun it.",
-                ).to_string()
+                lost_bash_receipt("Stopped waiting.")
             } else {
                 "Cancelled by user".to_owned()
             };
