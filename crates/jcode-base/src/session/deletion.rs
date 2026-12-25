@@ -82,6 +82,8 @@ pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Er
 
     let mut files = vec![
         snapshot.with_extension("bak"),
+        dir.join(format!("{id}.agent-models.meta")),
+        dir.join(format!("{id}.agent-models.bak")),
         dir.join(format!("{id}.journal.corrupt.jsonl")),
     ];
     let todos = home.join("todos");
@@ -209,7 +211,13 @@ mod tests {
         let tmp = fixture();
         let home = tmp.path();
         let dir = home.join("sessions");
-        for suffix in ["bak", "journal.corrupt.jsonl", "json.pre-wipe-123.bak"] {
+        for suffix in [
+            "bak",
+            "agent-models.meta",
+            "agent-models.bak",
+            "journal.corrupt.jsonl",
+            "json.pre-wipe-123.bak",
+        ] {
             fs::write(dir.join(format!("session_a.{suffix}")), "backup").unwrap();
         }
         let todos = home.join("todos");
