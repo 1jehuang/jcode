@@ -191,6 +191,63 @@ async fn terminal(session: &str) -> (Arc<Client>, Peer) {
 }
 
 #[tokio::test]
+async fn terminal_handoffs_are_never_partial_command_output() -> Result<()> {
+    let session = "transport::bash-terminal-handoff";
+    let (client, mut peer) = terminal(session).await;
+    let ctx = context(session);
+    for (metadata, error, partial) in [
+        (Some(json!({"background":true,"exit_code":0})), None, false),
+        (Some(json!({"timeout_promoted":true})), None, false),
+        (Some(json!({"task_id":"private"})), Some("private"), false),
+        (None, None, false),
+        (Some(json!({"bash_outcome_unknown":true})), None, true),
+    ] {
+        let (out, ()) = tokio::join!(execute("bash", json!({"command":"example"}), &ctx), async {
+            let Frame::Call {
+                id,
+                bash_terminal_v1: Some(_),
+                ..
+            } = read(&mut peer).await
+            else {
+                panic!("expected a negotiated Bash call")
+            };
+            send(
+                &mut peer,
+                Frame::Result {
+                    id,
+                    output: if partial {
+                        "real partial output".into()
+                    } else {
+                        "Tool 'bash' was moved to background by user request (task_id: private)."
+                            .into()
+                    },
+                    title: metadata.as_ref().map(|_| "example".into()),
+                    metadata,
+                    images: vec![WireImage {
+                        media_type: "image/png".into(),
+                        data: "YQ==".into(),
+                        label: None,
+                    }],
+                    error: error.map(str::to_owned),
+                },
+            )
+            .await;
+        });
+        let mut err = out.unwrap_err().downcast::<UnknownToolOutcome>()?;
+        assert!(!err.to_string().contains("private"));
+        let evidence = err.take_partial();
+        assert_eq!(evidence.is_some(), partial);
+        if let Some(receipt) = evidence {
+            assert_eq!(receipt.output, "real partial output");
+            assert_eq!(receipt.images.len(), 1);
+        }
+        assert_eq!(client.pending_count(), 0);
+    }
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn long_budget_survives_rotation_but_does_not_follow_the_replacement() -> Result<()> {
     let session = "transport::bash-budget";
     let (client, mut peer) = terminal(session).await;
