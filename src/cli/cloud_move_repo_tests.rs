@@ -29,6 +29,39 @@ pub(super) fn repository() -> (tempfile::TempDir, tempfile::TempDir, RepoManifes
 }
 
 #[test]
+fn return_that_cannot_write_files_leaves_the_branch_in_place() {
+    let (dir, _stage, repo) = repository();
+    let root = dir.path();
+    let departure = tempfile::tempdir().unwrap();
+    let base = snapshot_repo(root, "moved", departure.path())
+        .unwrap()
+        .unwrap();
+    std::fs::write(root.join("file.txt"), "cloud\n").unwrap();
+    git(root, &["commit", "--quiet", "-am", "cloud work"]).unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let remote = snapshot_repo(root, "moved", stage.path()).unwrap().unwrap();
+    assert_ne!(remote.head, repo.head);
+    git(root, &["reset", "--quiet", "--hard", &repo.head]).unwrap();
+    // A required filter that fails stops Git from writing the merged file.
+    std::fs::create_dir_all(root.join(".git/info")).unwrap();
+    std::fs::write(root.join(".git/info/attributes"), "*.txt filter=broken\n").unwrap();
+    for (key, value) in [("clean", "cat"), ("smudge", "false"), ("required", "true")] {
+        git(root, &["config", &format!("filter.broken.{key}"), value]).unwrap();
+    }
+    let error = merge_back(
+        root,
+        "moved",
+        &remote,
+        &stage.path().join("repo.bundle"),
+        Some(&base.snapshot),
+        false,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("read-tree"), "{error:#}");
+    assert_eq!(git(root, &["rev-parse", "HEAD"]).unwrap(), repo.head);
+}
+
+#[test]
 fn snapshot_index_copy_errors_are_reported_without_mutating_real_index() {
     let (root, _stage, _) = repository();
     let scratch = tempfile::tempdir().unwrap();
