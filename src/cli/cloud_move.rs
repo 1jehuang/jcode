@@ -21,10 +21,11 @@
 //!
 //! The remote half is the hidden `jcode cloud receive|activate|export`
 //! commands, invoked over `ssh <host>` (or `--transport` for tests).
-//! Jcode-owned OpenAI/Claude OAuth accounts travel separately over
-//! SSH, never in the repository/session tarball. Moving is consent to copy those
-//! accounts to the chosen host. External logins and API keys stay local unless
-//! explicitly requested through the restricted cloud environment transfer.
+//! Provider logins and API keys saved in Jcode travel separately over SSH,
+//! never in the repository/session tarball. Small ignored `.env` files of the
+//! repository do travel in that tarball. Moving is consent to copy all of these
+//! to the chosen host. Logins of other tools stay local unless explicitly
+//! requested through the restricted cloud environment transfer.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
