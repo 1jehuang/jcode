@@ -108,3 +108,50 @@ fn picker_tick_submits_best_search_result_without_second_key() {
     }
     assert!(app.session_picker_overlay.is_none());
 }
+
+#[test]
+fn resume_search_controls_reach_picker_before_chat_stash() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _runtime = runtime.enter();
+    let mut app = crate::tui::app::tests::create_test_app();
+    app.input = "/resume".into();
+    app.submit_input();
+    assert!(
+        app.session_picker_overlay
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .search_active
+    );
+    for c in "quota".chars() {
+        app.handle_key(KeyCode::Char(c), KeyModifiers::NONE)
+            .unwrap();
+    }
+    assert!(app.session_picker_overlay.is_some());
+    assert!(app.input.is_empty());
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(
+        app.session_picker_overlay
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .search_active
+    );
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(app.session_picker_overlay.is_none());
+
+    let mut picker = session_picker::SessionPicker::new(vec![session("ctrl-s-scope", None)]);
+    picker.activate_search();
+    app.session_picker_overlay = Some(RefCell::new(picker));
+    app.input = "draft".into();
+    app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(app.input, "draft");
+    assert!(app.stashed_input.is_none());
+    let picker = app.session_picker_overlay.as_ref().unwrap().borrow();
+    assert!(picker.search_active);
+    assert!(
+        picker.selected_session().is_none(),
+        "Ctrl+S selects the Cloud filter, not chat stash"
+    );
+}

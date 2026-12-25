@@ -1,3 +1,6 @@
+#[path = "../session_picker_search_controls_tests.rs"]
+mod search_controls;
+
 use super::*;
 
 #[test]
