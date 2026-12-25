@@ -3,7 +3,7 @@ pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to 
 mod agentgrep;
 pub mod ambient;
 mod apply_patch;
-mod bash;
+pub(crate) mod bash;
 mod batch;
 mod bg;
 #[cfg(unix)]
