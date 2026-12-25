@@ -163,6 +163,7 @@ Jcode is inventing a new form of customizability. One that doesn't limit you to 
 
 ## Other
 
+- [Create and use skills](docs/SKILLS.md)
 - [Token optimization](docs/HARNESS.md#token-optimization)
 - [KV cache](docs/HARNESS.md#kv-cache)
 - [Hill-climbable measurements](docs/HARNESS.md#hill-climbable-measurements)
