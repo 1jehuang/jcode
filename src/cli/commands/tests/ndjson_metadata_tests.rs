@@ -101,6 +101,25 @@ fn server_reload_report_preserves_json_fields_and_exit_status_contract() {
 }
 
 #[tokio::test]
+async fn server_stop_fails_without_force_and_succeeds_when_nothing_runs() {
+    let _env_lock = crate::storage::lock_test_env();
+    let _saved = SavedEnv::capture(&["JCODE_HOME", "JCODE_SOCKET"]);
+    let home = tempfile::tempdir().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::env::set_var("JCODE_SOCKET", home.path().join("isolated.sock"));
+
+    for emit_json in [false, true] {
+        let error = run_server_stop_command(false, emit_json)
+            .await
+            .expect_err("a refused stop must not look like success");
+        assert!(error.to_string().contains("--force"));
+        run_server_stop_command(true, emit_json)
+            .await
+            .expect("nothing to stop is a success");
+    }
+}
+
+#[tokio::test]
 async fn server_reload_without_listener_is_a_successful_json_noop() {
     let _env_lock = crate::storage::lock_test_env();
     let _saved = SavedEnv::capture(&["JCODE_HOME", "JCODE_SOCKET"]);
