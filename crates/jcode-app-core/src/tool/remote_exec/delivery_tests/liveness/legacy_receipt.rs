@@ -58,6 +58,8 @@ async fn promote(peer: &mut Peer, meta: Value) {
     assert_eq!(input["command"], "run once");
     assert_eq!(input["timeout"], 600_000);
     assert_eq!(input["run_in_background"], false);
+    assert_eq!(input["notify"], false);
+    assert_eq!(input["wake"], false);
     send(
         peer,
         Frame::Result {
@@ -112,9 +114,15 @@ fn input() -> Value {
 }
 
 fn unknown(out: Result<ToolOutput>) {
-    let err = out.unwrap_err();
+    let mut err = out.unwrap_err();
     assert!(err.is::<UnknownToolOutcome>(), "{err:#}");
     assert!(!err.to_string().contains("private") && !err.to_string().contains(PROOF));
+    assert!(
+        err.downcast_mut::<UnknownToolOutcome>()
+            .unwrap()
+            .take_partial()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -182,6 +190,8 @@ async fn confirmed_running_hands_off_only_a_gateway_id_and_keeps_the_same_observ
     assert!(!out.output.contains(STATUS) && !out.output.contains(TASK));
     let manager = crate::background::global();
     assert!(manager.owned_by(session, task).await);
+    // A hosted turn releases its Agent before a later turn inspects the task.
+    drop(registry);
     file(&mut peer, session, STATUS, &terminal.to_string()).await;
     file(&mut peer, session, OUTPUT, PROOF).await;
     file(&mut peer, session, STATUS, &terminal.to_string()).await;
@@ -292,7 +302,9 @@ async fn interrupted_or_revoked_observation_never_follows_a_replacement() {
     let registry = registry().await;
     let session = "tenant::legacy-lost";
     let (client, mut peer) = attach(session).await;
-    for case in ["timeout", "missing", "partial", "denied", "replaced"] {
+    for case in [
+        "timeout", "missing", "partial", "clipped", "utf8", "denied", "replaced",
+    ] {
         let mut replacement = None;
         let mut policy = None;
         let (out, ()) = tokio::join!(registry.execute("bash", input(), context(session)), async {
@@ -318,7 +330,16 @@ async fn interrupted_or_revoked_observation_never_follows_a_replacement() {
                 reply(id, format!("    1\t{}\n", status(session))),
             )
             .await;
-            if matches!(case, "missing" | "partial") {
+            if case == "clipped" || case == "utf8" {
+                let len = if case == "clipped" { 2000 } else { 1997 };
+                file(
+                    &mut peer,
+                    session,
+                    OUTPUT,
+                    &format!("{}...", "a".repeat(len)),
+                )
+                .await;
+            } else if matches!(case, "missing" | "partial") {
                 let id = read_id(&mut peer, session, OUTPUT).await;
                 let body = if case == "missing" {
                     "(empty file)"

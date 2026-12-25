@@ -5,7 +5,7 @@
 use super::*;
 use crate::background::{BackgroundTaskEventKind, TaskStatusFile};
 use crate::bus::BackgroundTaskStatus;
-use crate::tool::{self, WeakRegistry};
+use crate::tool;
 use tokio::time::{Duration, Instant};
 
 const STATUS_LINES: usize = 2_048;
@@ -14,9 +14,28 @@ const OUTPUT_LINES: usize = 30_010;
 const MAX_READ_BYTES: usize = 256 * 1024;
 
 pub(super) struct Watch {
-    registry: WeakRegistry,
+    // The hosted Agent and its registry can be dropped between polls. This
+    // task is not a registry tool, so owning the original scope has no cycle.
+    registry: Registry,
     deadline: Instant,
     running: Option<oneshot::Sender<()>>,
+}
+
+/// The gateway owns delivery. A legacy device may adopt even a foreground
+/// call, and would otherwise start a second turn with its private task ID.
+pub(super) fn silence_device_delivery(input: &mut Value) -> Result<()> {
+    if let Some(fields) = input.as_object_mut() {
+        for key in ["notify", "wake"] {
+            anyhow::ensure!(
+                fields
+                    .get(key)
+                    .is_none_or(|v| v.is_boolean() || v.is_null()),
+                "invalid Bash {key} flag"
+            );
+            fields.insert(key.into(), false.into());
+        }
+    }
+    Ok(())
 }
 
 // The device calls execute_local without gates. Do not bypass a configured
@@ -44,7 +63,7 @@ impl Watch {
             return None;
         }
         Some(Self {
-            registry: registry.downgrade(),
+            registry: registry.clone(),
             // Bound observation from admission, not from the latest poll. This
             // does not extend the initial worker RPC deadline or restart work.
             deadline: Instant::now() + Duration::from_millis(tool::bash::MAX_TERMINAL_TIMEOUT_MS),
@@ -65,7 +84,7 @@ impl Watch {
         path: &str,
         limit: usize,
     ) -> Option<String> {
-        if Instant::now() >= self.deadline || !can_read(&self.registry.upgrade()?, session) {
+        if Instant::now() >= self.deadline || !can_read(&self.registry, session) {
             return None;
         }
         let mut read = dispatch::submit_receipt_read(session, client, path, limit)?;
@@ -89,6 +108,12 @@ impl Watch {
         for (i, line) in output.strip_suffix('\n')?.split('\n').enumerate() {
             let (number, body) = line.split_once('\t')?;
             if i >= limit || number != format!("{:>5}", i + 1) {
+                return None;
+            }
+            // Legacy read clips long lines at a UTF-8 boundary at or just
+            // before byte 2000, then appends three dots without a flag. Even
+            // a 1997-byte prefix plus dots can be a truncated command result.
+            if body.len() > 2000 || (body.len() == 2000 && body.ends_with("...")) {
                 return None;
             }
             if i != 0 {
@@ -188,6 +213,9 @@ impl Watch {
                     let output = self
                         .read(client, session, files.output, OUTPUT_LINES)
                         .await?;
+                    if output.len() > 32 * 1024 {
+                        return None;
+                    }
                     if self
                         .read(client, session, files.status, STATUS_LINES)
                         .await?

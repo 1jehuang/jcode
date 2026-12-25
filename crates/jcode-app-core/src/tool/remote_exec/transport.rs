@@ -308,6 +308,9 @@ impl Client {
                             "Bash not dispatched: this worker cannot return a final result for a background timeout of {ms} ms (legacy limit: {BACKGROUND_COMMAND_TIMEOUT_MS} ms). Update and reconnect the worker for longer jobs, or request at most {BACKGROUND_COMMAND_TIMEOUT_MS} ms for a shorter job."
                         );
                     }
+                    if !supported {
+                        legacy_bash::silence_device_delivery(input)?;
+                    }
                     worker_foreground(input);
                 }
                 if !bash || !supported {
