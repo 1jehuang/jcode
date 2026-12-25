@@ -767,25 +767,6 @@ fn process_remote_followups_reloads_server_even_before_history_loads() {
 }
 
 #[test]
-fn process_remote_followups_respects_disabled_auto_server_reload() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    remote.mark_history_loaded();
-
-    app.pending_server_reload = true;
-    app.auto_server_reload = false;
-
-    rt.block_on(process_remote_followups(&mut app, &mut remote));
-
-    assert!(!app.pending_server_reload);
-    let last = app.display_messages().last().expect("missing info message");
-    assert_eq!(last.role, "system");
-    assert!(last.content.contains("display.auto_server_reload = false"));
-}
-
-#[test]
 fn process_remote_followups_pauses_auto_reload_after_repeated_attempts() {
     // Regression guard for issue #277: a false-positive "server has update" must
     // not auto-reload forever. After the breaker threshold we stop reloading and

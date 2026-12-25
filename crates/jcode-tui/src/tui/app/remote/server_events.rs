@@ -2083,7 +2083,8 @@ fn handle_server_event_inner(
             app.workspace_client
                 .sync_after_history(&session_id, &app.remote_sessions);
 
-            if !crate::tui::is_ssh_remote()
+            if app.auto_server_reload
+                && !crate::tui::is_ssh_remote()
                 && server_has_update == Some(true)
                 && !app.awaiting_local_history()
                 && !app.pending_server_reload
