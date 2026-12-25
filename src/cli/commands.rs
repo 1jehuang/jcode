@@ -2563,7 +2563,7 @@ use todo_followup::{
     RunAutoPokeFollowUp, build_run_auto_poke_follow_up_from_todos, prepare_run_todo_follow_up,
     run_actionable_poke_message, run_blocked_notice, run_cannot_complete_notice,
     run_command_auto_poke_enabled, run_command_auto_poke_limit_reached,
-    run_command_auto_poke_max_turns, run_goals, run_todos, run_user_auth_notice,
+    run_command_auto_poke_max_turns, run_goals, run_stop_notice, run_todos, run_user_auth_notice,
     take_run_gate_digest_if_turn_ended,
 };
 #[cfg(test)]
@@ -2587,8 +2587,8 @@ async fn run_single_message_command_plain_with_auto_poke(
             .run_once_with_attachments(&next_message, std::mem::take(&mut prompt.attachments))
             .await?;
         turns_completed += 1;
-        if agent.auto_poke_stopped() {
-            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
+        if let Some((_, notice)) = run_stop_notice(agent.auto_poke_stopped(), agent.session_id()) {
+            eprintln!("{notice}");
             break;
         }
         let todos = run_todos(agent.session_id());
@@ -2728,8 +2728,8 @@ async fn run_single_message_command_capture_with_auto_poke(
                 .await?,
         );
         turns_completed += 1;
-        if agent.auto_poke_stopped() {
-            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
+        if let Some((_, notice)) = run_stop_notice(agent.auto_poke_stopped(), agent.session_id()) {
+            eprintln!("{notice}");
             break;
         }
         let todos = run_todos(agent.session_id());
@@ -2924,11 +2924,11 @@ async fn run_single_message_command_ndjson(
             break;
         }
         turns_completed += 1;
-        if agent.auto_poke_stopped() {
+        if let Some((reason, notice)) = run_stop_notice(agent.auto_poke_stopped(), &session_id) {
             write_json_line(
                 &mut stdout,
                 &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id,
-                    "reason":"no_tool_calls", "message":crate::todo::TOOL_FREE_POKE_NOTICE}),
+                    "reason":reason, "message":notice}),
             )?;
             break;
         }
