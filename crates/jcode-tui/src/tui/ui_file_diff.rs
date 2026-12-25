@@ -197,7 +197,13 @@ fn build_file_diff_cache_entry(
     msg: Option<&DisplayMessage>,
     file_sig: Option<FileContentSignature>,
 ) -> FileDiffViewCacheEntry {
-    let diff_lines = diff_lines_for_message(msg);
+    let mut diff_lines = diff_lines_for_message(msg);
+    // A patch can change several files and this pane shows one. Keep every line
+    // if the patch spells the path another way.
+    let is_this_file = |line: &ParsedDiffLine| line.file_path.as_deref() == Some(file_path);
+    if diff_lines.iter().any(is_this_file) {
+        diff_lines.retain(|line| line.file_path.is_none() || is_this_file(line));
+    }
     let file_content = std::fs::read_to_string(file_path).unwrap_or_default();
     let file_ext = std::path::Path::new(file_path)
         .extension()
@@ -612,4 +618,33 @@ pub(super) fn draw_file_diff_view(
 
     let paragraph = Paragraph::new(visible_lines);
     frame.render_widget(paragraph, inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Changed rows of the pane as `gutter text`, for a file holding `file` after `patch`.
+    fn changed_rows(file: &str, patch: impl Fn(&str) -> String) -> Vec<String> {
+        let temp = tempfile::NamedTempFile::new().expect("temp file");
+        std::fs::write(temp.path(), file).expect("write file");
+        let path = temp.path().to_string_lossy();
+        let message = DisplayMessage::tool(patch(&path), crate::message::ToolCall::default());
+        build_file_diff_cache_entry(&path, Some(&message), None)
+            .rows
+            .iter()
+            .filter(|row| row.kind != FileDiffDisplayRowKind::Normal)
+            .map(|row| format!("{} {}", row.prefix.trim(), row.text))
+            .collect()
+    }
+
+    #[test]
+    fn pane_ignores_changes_to_other_files_of_the_patch() {
+        let rows = changed_rows("shared\nnew\n", |path| {
+            format!(
+                "*** Begin Patch\n*** Update File: other.txt\n@@\n-gone\n+shared\n*** Update File: {path}\n@@\n-old\n+new\n*** End Patch\n"
+            )
+        });
+        assert_eq!(rows, ["│- old", "2 │+ new"]);
+    }
 }
