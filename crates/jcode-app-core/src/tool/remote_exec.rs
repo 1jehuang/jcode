@@ -1160,9 +1160,11 @@ async fn receive_watched(
         {
             return Ok(result);
         }
+        // This is a device handoff, not partial command output. Do not put
+        // worker-only task IDs, paths or wait instructions in model history.
         return Err(UnknownToolOutcome::new(
             "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
-        ).with_partial(receipt).into());
+        ).into());
     }
     // Older Alt+B acknowledgements have no metadata or title, unlike Bash
     // output (always titled). Never interpret arbitrary command stdout as
@@ -1180,7 +1182,7 @@ async fn receive_watched(
     {
         return Err(UnknownToolOutcome::new(
             "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
-        ).with_partial(receipt).into());
+        ).into());
     }
     Ok(receipt)
 }

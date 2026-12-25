@@ -131,6 +131,8 @@ async fn no_invalid_override_or_false_manual_handoff() -> Result<()> {
     for input in [
         json!({"command":"skip","timeout":"50"}),
         json!({"command":"skip","run_in_background":1}),
+        json!({"command":"skip","wake":"yes"}),
+        json!({"command":"skip","notify":42}),
     ] {
         assert!(execute("bash", input, &ctx).await.is_err());
     }
@@ -351,6 +353,10 @@ async fn background_limit_tracks_accepting_socket() -> Result<()> {
             let wire = serde_json::to_value(&frame)?;
             input["timeout"] = 600_000.into();
             input["run_in_background"] = false.into();
+            if !supported {
+                input["notify"] = false.into();
+                input["wake"] = false.into();
+            }
             assert_eq!(wire["input"], input);
             assert_eq!(
                 wire.get("bash_terminal_v1").cloned(),
