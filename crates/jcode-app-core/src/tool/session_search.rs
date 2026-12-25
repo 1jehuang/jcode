@@ -750,6 +750,12 @@ fn jcode_index_candidates(
     files: &[SessionFileCandidate],
     query: &QueryProfile,
 ) -> Result<Vec<SessionFileCandidate>> {
+    let _catalog = crate::session::deletion::guard_catalog(&storage::jcode_dir()?)?;
+    // Discovery may predate the lock. Never republish a deleted snapshot.
+    let files: Vec<_> = files
+        .iter()
+        .filter(|file| file.snapshot_path.is_file())
+        .collect();
     let index_path = index_dir()?.join("session_search_jcode_index_v2.bin");
     let specs: Vec<IndexFileSpec> = files
         .iter()
@@ -779,7 +785,7 @@ fn jcode_index_candidates(
     Ok(index
         .candidate_slots(&query.terms, query.min_term_matches)
         .into_iter()
-        .filter_map(|slot| files.get(slot).cloned())
+        .filter_map(|slot| files.get(slot).copied().cloned())
         .collect())
 }
 

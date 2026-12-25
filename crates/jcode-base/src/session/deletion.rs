@@ -5,8 +5,19 @@ use rusqlite::{Connection, OpenFlags};
 use std::{fs, io, path::Path};
 
 pub fn local_id(id: &str) -> bool {
-    id.starts_with("session_")
-        && id.len() > 8
+    [
+        "session_",
+        "imported_cc_",
+        "imported_codex_",
+        "imported_opencode_",
+        "imported_pi_",
+        "imported_cursor_",
+    ]
+    .iter()
+    .any(|prefix| {
+        id.strip_prefix(*prefix)
+            .is_some_and(|suffix| !suffix.is_empty())
+    }) && id.len() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -24,11 +35,29 @@ fn regular(path: &Path) -> io::Result<bool> {
 // Bound the number of lock files. Concurrent saves share a stripe, deletion
 // requires exclusive access and fails immediately if a save is in flight.
 pub(super) fn session_lock(dir: &Path, id: &str, exclusive: bool) -> io::Result<fs::File> {
-    fs::create_dir_all(dir)?;
     let stripe = id
         .bytes()
         .fold(0u8, |a, b| a.wrapping_mul(31).wrapping_add(b));
-    let path = dir.join(format!(".session-{stripe:02x}.lock"));
+    lock_file(
+        dir.parent()
+            .ok_or_else(|| io::Error::other("Missing home"))?,
+        &format!("{stripe:02x}.lock"),
+        exclusive,
+    )
+}
+
+/// Coordinate catalog publication with deletion across processes.
+pub fn guard_catalog(home: &Path) -> io::Result<fs::File> {
+    lock_file(home, "catalog.lock", false)
+}
+
+fn lock_file(home: &Path, name: &str, exclusive: bool) -> io::Result<fs::File> {
+    let locks = home.join("session-locks");
+    crate::storage::ensure_dir(&locks).map_err(io::Error::other)?;
+    if !locks.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("Invalid lock directory"));
+    }
+    let path = locks.join(name);
     regular(&path)?;
     let file = fs::OpenOptions::new()
         .create(true)
@@ -59,7 +88,10 @@ fn stamp(path: &Path) -> io::Result<Option<(u64, std::time::SystemTime)>> {
 }
 
 /// Call on a worker: even skipping message fields requires walking the JSON.
-pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub fn delete_closed(
+    home: &Path,
+    id: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !local_id(id) || !home.is_absolute() {
         return Err("Invalid local session".into());
     }
@@ -86,6 +118,14 @@ pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Er
         dir.join(format!("{id}.agent-models.bak")),
         dir.join(format!("{id}.journal.corrupt.jsonl")),
     ];
+    let pending = home.join("pending-soft-interrupts");
+    if pending.try_exists()? {
+        if !pending.symlink_metadata()?.is_dir() {
+            return Err("Invalid pending interrupt directory".into());
+        }
+        files.push(pending.join(format!("{id}.json")));
+        files.push(pending.join(format!("{id}.bak")));
+    }
     let todos = home.join("todos");
     if todos.try_exists()? {
         if !todos.symlink_metadata()?.is_dir() {
@@ -131,6 +171,7 @@ pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Er
         }
     }
     // Invalidate only the derived Jcode search cache, never external indexes.
+    let _catalog = lock_file(home, "catalog.lock", true)?;
     let cache = home.join("cache");
     if cache.try_exists()? {
         if !cache.symlink_metadata()?.is_dir() {
@@ -148,7 +189,7 @@ pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Er
     let db = home.join("session-metadata-v1.sqlite3");
     let mut connection = if regular(&db)? {
         Some(Connection::open_with_flags(
-            db,
+            &db,
             OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?)
     } else {
@@ -162,13 +203,25 @@ pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Er
         tx.execute("DELETE FROM recent_sessions WHERE session_id = ?1", [id])?;
     }
     // Recheck ownership after the potentially slow reads and database lock.
-    let validate = || -> Result<(), Box<dyn std::error::Error>> {
+    let validate = || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let leases = home.join("session_leases");
+        if leases.try_exists()? {
+            if !leases.symlink_metadata()?.is_dir() {
+                return Err("Invalid lease directory".into());
+            }
+            let path = leases.join(format!("{id}.json"));
+            if regular(&path)? {
+                let lease: crate::storage::SessionLease = serde_json::from_slice(&fs::read(path)?)?;
+                if lease.session_id != id
+                    || !lease.is_here()
+                    || lease.epoch != record.migration_epoch
+                {
+                    return Err("Session has migrated or changed ownership".into());
+                }
+            }
+        }
         if home.join("active_pids").join(id).try_exists()?
             || home.join("streaming_pids").join(id).try_exists()?
-            || home
-                .join("session_leases")
-                .join(format!("{id}.json"))
-                .try_exists()?
             || stamps()? != before
         {
             return Err("Session is in use or has changed".into());
@@ -176,14 +229,62 @@ pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Er
         Ok(())
     };
     validate()?;
-    if let Some(tx) = tx {
-        tx.commit()?;
+    // Rename on the same filesystem. Nothing is unlinked until the complete
+    // transcript is staged and the metadata transaction has committed.
+    remove.insert(0, snapshot);
+    stage_and_commit(home, id, &remove, || {
+        if let Some(tx) = tx {
+            tx.commit()?;
+        } else if db.try_exists()? {
+            // A first bootstrap raced the preflight. Retry with its write lock.
+            return Err("Session index appeared during deletion. Please retry.".into());
+        }
+        Ok(())
+    })
+}
+
+type DeleteResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+fn stage_and_commit(
+    home: &Path,
+    id: &str,
+    files: &[std::path::PathBuf],
+    commit: impl FnOnce() -> DeleteResult,
+) -> DeleteResult {
+    let stage = home.join("session-locks").join(format!("{id}.deleting"));
+    fs::create_dir(&stage)?;
+    let mut moved = Vec::new();
+    let result = (|| -> DeleteResult {
+        for (index, path) in files.iter().enumerate() {
+            let target = stage.join(path.strip_prefix(home)?);
+            fs::create_dir_all(target.parent().unwrap())?;
+            match fs::rename(path, &target) {
+                Ok(()) => moved.push((path, target)),
+                Err(e) if index != 0 && e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        commit()
+    })();
+    if let Err(error) = result {
+        for (path, target) in moved.iter().rev() {
+            if path.try_exists()? || fs::rename(target, path).is_err() {
+                return Err(format!(
+                    "Rollback incomplete. Recover files from {}: {error}",
+                    stage.display()
+                )
+                .into());
+            }
+        }
+        fs::remove_dir_all(stage)?;
+        return Err(error);
     }
-    validate()?;
-    for path in remove {
-        fs::remove_file(path)?;
-    }
-    fs::remove_file(snapshot)?;
+    fs::remove_dir_all(&stage).map_err(|e| {
+        format!(
+            "Deleted session but could not purge {}: {e}",
+            stage.display()
+        )
+    })?;
 
     Ok(())
 }
@@ -231,6 +332,11 @@ mod tests {
             fs::write(&path, "private").unwrap();
             fs::write(path.with_extension("bak"), "backup").unwrap();
         }
+        let pending = home.join("pending-soft-interrupts");
+        fs::create_dir(&pending).unwrap();
+        for suffix in ["json", "bak"] {
+            fs::write(pending.join(format!("session_a.{suffix}")), "private").unwrap();
+        }
         let neighbor = dir.join("session_ab.json");
         fs::write(&neighbor, "unrelated").unwrap();
         let cache = home.join("cache");
@@ -246,19 +352,9 @@ mod tests {
         db.execute_batch("CREATE TABLE recent_sessions(session_id TEXT); INSERT INTO recent_sessions VALUES ('session_a'), ('session_ab');").unwrap();
         delete_closed(home, "session_a").unwrap();
         assert_eq!(fs::read_dir(todos).unwrap().count(), 0);
-        assert_eq!(
-            fs::read_dir(dir)
-                .unwrap()
-                .filter(|e| !e
-                    .as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(".lock"))
-                .count(),
-            1
-        );
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
         assert!(neighbor.exists());
+        assert_eq!(fs::read_dir(pending).unwrap().count(), 0);
         assert!(!cache.join("session_search_jcode_index_v2.bin").exists());
         assert!(cache.join("session_search_codex_index_v2.bin").exists());
         let remaining: String = db
@@ -269,6 +365,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining, "session_ab");
+    }
+
+    #[test]
+    fn catalog_and_lease_fence_deletion_until_returned() {
+        assert!(local_id("imported_cc_a") && local_id("imported_codex_b"));
+        assert!(!local_id("imported_cc_../a"));
+        let tmp = fixture();
+        let home = tmp.path();
+        let guard = guard_catalog(home).unwrap();
+        assert!(delete_closed(home, "session_a").is_err());
+        drop(guard);
+        let dir = home.join("session_leases");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("session_a.json");
+        for (epoch, away) in [(0, Some("remote")), (1, None), (0, None)] {
+            let lease = serde_json::json!({"session_id":"session_a","epoch":epoch,"away_host":away,"updated_at":"now"});
+            fs::write(&path, lease.to_string()).unwrap();
+            assert_eq!(
+                delete_closed(home, "session_a").is_ok(),
+                epoch == 0 && away.is_none()
+            );
+        }
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn failed_commit_restores_snapshot_and_journal() {
+        let tmp = fixture();
+        let home = tmp.path();
+        let dir = home.join("sessions");
+        let _guard = session_lock(&dir, "session_a", true).unwrap();
+        let snapshot = dir.join("session_a.json");
+        let journal = dir.join("session_a.journal.jsonl");
+        fs::write(&journal, "latest").unwrap();
+        let files = [snapshot.clone(), journal.clone(), dir.join("missing.bak")];
+        assert!(
+            stage_and_commit(home, "session_a", &files, || Err("commit failed".into())).is_err()
+        );
+        assert!(snapshot.exists());
+        assert_eq!(fs::read_to_string(journal).unwrap(), "latest");
     }
 
     #[test]

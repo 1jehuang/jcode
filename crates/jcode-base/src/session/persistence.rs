@@ -715,11 +715,6 @@ impl Session {
         }
         self.updated_at = Utc::now();
         let path = session_path(&self.id)?;
-        let _guard = super::deletion::session_lock(path.parent().unwrap(), &self.id, false)?;
-        // A stale in-memory copy must not recreate a deleted transcript.
-        if self.persist_state.snapshot_exists && !path.try_exists()? {
-            bail!("Cannot save a session whose stored snapshot was removed");
-        }
         let journal_path = session_journal_path_from_snapshot(&path);
 
         // A newly opened panel contains only its hidden session-context message.
@@ -755,6 +750,11 @@ impl Session {
             return Ok(());
         }
 
+        let _guard = super::deletion::session_lock(path.parent().unwrap(), &self.id, false)?;
+        // A stale in-memory copy must not recreate a deleted transcript.
+        if self.persist_state.snapshot_exists && !path.try_exists()? {
+            bail!("Cannot save a session whose stored snapshot was removed");
+        }
         let start = std::time::Instant::now();
         let snapshot_bytes_before = file_len_or_zero(&path);
         let journal_bytes_before = file_len_or_zero(&journal_path);
