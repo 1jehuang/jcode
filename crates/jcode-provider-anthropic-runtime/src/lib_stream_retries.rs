@@ -34,6 +34,7 @@ fn repair_tenant_request(
     is_oauth: bool,
     allow_model_fallback: bool,
     settings: &reasoning_request::RetrySettings,
+    thinking_repairs: &mut u32,
 ) -> Option<String> {
     let message = error.to_string().to_ascii_lowercase();
     let status = jcode_provider_core::transport::native_http_status(&message)?;
@@ -52,6 +53,16 @@ fn repair_tenant_request(
             && jcode_provider_anthropic::downgrade_native_replay(&mut request.messages)
         {
             return Some("Anthropic rejected search history, retrying with text summaries".into());
+        }
+        if jcode_provider_anthropic::is_invalid_thinking_signature_error(&message)
+            && jcode_provider_anthropic::strip_rejected_thinking(
+                &mut request.messages,
+                &message,
+                *thinking_repairs > 0,
+            )
+        {
+            *thinking_repairs += 1;
+            return Some("Anthropic rejected earlier reasoning, retrying without it".into());
         }
     }
     if !allow_model_fallback {
@@ -103,6 +114,8 @@ pub(super) async fn run_stream_with_retries(
     let mut first_failure_at: Option<std::time::Instant> = None;
 
     let mut retry_http1 = false;
+    // A partial thinking repair is tried once; a second rejection strips all.
+    let mut thinking_repairs = 0u32;
     for attempt in 0..TRANSPORT_MAX_RETRIES {
         if tx.is_closed() {
             return;
@@ -228,6 +241,7 @@ pub(super) async fn run_stream_with_retries(
                             is_oauth,
                             allow_model_fallback,
                             &retry_settings,
+                            &mut thinking_repairs,
                         )
                     {
                         if tx
@@ -470,6 +484,25 @@ pub(super) async fn run_stream_with_retries(
                         "Anthropic rejected replayed server tool blocks; retrying with text summaries: {}",
                         e
                     ));
+                    last_error = Some(e);
+                    continue;
+                }
+
+                // Thinking blocks are signed per model. After switching models
+                // mid-conversation (e.g. Opus 5.5 -> 5.6) the old signatures are
+                // rejected. Drop the rejected reasoning, keep visible history.
+                if !saw_output
+                    && jcode_provider_anthropic::is_invalid_thinking_signature_error(&error_str)
+                    && jcode_provider_anthropic::strip_rejected_thinking(
+                        &mut request.messages,
+                        &error_str,
+                        thinking_repairs > 0,
+                    )
+                {
+                    thinking_repairs += 1;
+                    jcode_base::logging::warn(
+                        "Anthropic rejected replayed thinking signatures; retrying without them",
+                    );
                     last_error = Some(e);
                     continue;
                 }
