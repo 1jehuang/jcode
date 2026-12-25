@@ -132,6 +132,27 @@ fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
 }
 
 #[test]
+fn rows_wider_than_the_terminal_end_with_an_ellipsis() {
+    let mut state = model_picker_state();
+    state.inline_interactive_state.as_mut().unwrap().kind = crate::tui::PickerKind::Login;
+    let boxed = render_inline_picker(&state, 80, 12);
+    assert!(
+        boxed.iter().any(|line| line.ends_with("…│")),
+        "header must be cut with an ellipsis:\n{}",
+        boxed.join("\n")
+    );
+
+    let mut state = model_picker_state();
+    state.inline_interactive_state.as_mut().unwrap().entries[0].name = "m".repeat(60);
+    let lines = render_model_suggestions(&state, 30, 20, 12);
+    let row = lines
+        .iter()
+        .find(|line| line.contains("mmm"))
+        .expect("model row");
+    assert!(row.ends_with('…'), "{row}");
+}
+
+#[test]
 fn model_suggestions_show_up_to_sixteen_options_and_keep_selection_visible() {
     let mut state = model_picker_state();
     let picker = state.inline_interactive_state.as_mut().unwrap();
