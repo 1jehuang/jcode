@@ -897,6 +897,50 @@ async fn reconcile_marks_orphan_from_reloaded_process_failed() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_orphaned_hosted_bash_notifies_without_waking() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+    let mut events = Bus::global().subscribe();
+    for (tool, session, unknown) in [
+        ("bash", "tenant::orphan", true),
+        ("bash", "local", false),
+        ("swarm", "tenant::orphan", false),
+    ] {
+        let mut orphan = running_status_fixture("orphan-bash", session);
+        orphan.tool_name = tool.into();
+        orphan.owner_pid = Some(std::process::id());
+        orphan.owner_instance = Some("previous-process-image".into());
+        orphan.notify = true;
+        orphan.wake = true;
+        write_status_fixture(&manager, &orphan).await;
+
+        assert_eq!(manager.reconcile_orphaned_tasks().await, 1);
+        let saved = manager.status(&orphan.task_id).await.unwrap();
+        assert_eq!(saved.outcome_unknown(), unknown);
+        assert!(saved.notify && saved.wake != unknown);
+        let error = saved.error.unwrap();
+        if unknown {
+            assert!(
+                error.contains("may still be running on the device")
+                    && error.contains("Do not rerun")
+            );
+        } else {
+            assert!(error.starts_with("Task orphaned:"));
+        }
+        loop {
+            if let BusEvent::BackgroundTaskCompleted(event) = events.try_recv()?
+                && event.task_id == orphan.task_id
+            {
+                assert!(event.notify && event.wake == saved.wake);
+                assert_eq!(event.output_preview, error);
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reconcile_marks_orphan_from_dead_process_failed() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
@@ -1040,6 +1084,51 @@ async fn abort_live_tasks_for_reload_finalizes_running_tasks() -> Result<()> {
 
     // Idempotent: a second sweep finds nothing.
     assert_eq!(manager.abort_live_tasks_for_reload().await, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosted_bash_reload_never_redelivers_a_wake_for_a_lost_receipt() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().into());
+    let session = "tenant::reload";
+    for grace in [Duration::ZERO, Duration::from_secs(5)] {
+        let (finish, done) = tokio::sync::oneshot::channel();
+        let work = tokio::spawn(async move {
+            done.await?;
+            Err(jcode_tool_types::UnknownToolOutcome::new("lost reply").into())
+        });
+        let info = manager
+            .adopt_with_options("bash", None, session, true, true, work)
+            .await;
+        // Snapshot the original wake flag before releasing the adopted task.
+        let (aborted, _) = tokio::join!(
+            biased;
+            manager.abort_live_tasks_for_reload_with_grace(grace),
+            async {
+                if !grace.is_zero() {
+                    finish.send(()).unwrap();
+                }
+            },
+        );
+        assert_eq!(aborted, if grace.is_zero() { 1 } else { 0 });
+        let saved = manager.status(&info.task_id).await.unwrap();
+        assert!(saved.outcome_unknown() && saved.notify && !saved.wake);
+        let error = saved.error.unwrap();
+        if grace.is_zero() {
+            assert!(
+                error.contains("may still be running on the device")
+                    && error.contains("Do not rerun")
+            );
+        } else {
+            assert!(error.contains("lost reply"));
+        }
+        let pending = manager.take_reload_pending_completions(session).await;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].task_id, info.task_id);
+        assert!(pending[0].notify && !pending[0].wake);
+        assert_eq!(pending[0].output_preview, error);
+    }
     Ok(())
 }
 
