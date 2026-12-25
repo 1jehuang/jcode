@@ -123,6 +123,7 @@ pub fn remote_account_list() -> Option<(Vec<AccountUsageSnapshot>, Vec<AccountUs
                 label: data.label.clone(),
                 email: data.email.clone(),
                 exhausted: data.exhausted,
+                extra_usage_enabled: data.extra_usage_enabled,
                 primary_label: data.primary_label.clone(),
                 five_hour_ratio: data.five_hour_ratio,
                 secondary_label: data.secondary_label.clone(),
@@ -171,6 +172,7 @@ impl RemoteAccounts {
             label: data.label.clone(),
             email: data.email.clone(),
             exhausted: data.exhausted,
+            extra_usage_enabled: data.extra_usage_enabled,
             primary_label: data.primary_label.clone(),
             five_hour_ratio: data.five_hour_ratio,
             secondary_label: data.secondary_label.clone(),
@@ -231,6 +233,7 @@ mod tests {
 
     #[test]
     fn connection_reset_is_not_an_empty_authoritative_response() {
+        let _guard = crate::storage::lock_test_env();
         clear_remote_account_usage();
         assert!(!remote_account_usage_received());
         assert!(matches!(
@@ -264,6 +267,7 @@ mod tests {
             label: "remote".into(),
             email: None,
             exhausted: false,
+            extra_usage_enabled: false,
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.4),
             secondary_label: None,

@@ -18,6 +18,10 @@ pub struct AccountUsageSnapshot {
     pub label: String,
     pub email: Option<String>,
     pub exhausted: bool,
+    /// Anthropic extra usage is enabled (see base snapshot). Absent on
+    /// older daemons, which never reported it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra_usage_enabled: bool,
     pub primary_label: Option<String>,
     pub five_hour_ratio: Option<f32>,
     pub secondary_label: Option<String>,
@@ -60,6 +64,7 @@ mod account_usage_tests {
             label: "remote-account".into(),
             email: None,
             exhausted: false,
+            extra_usage_enabled: false,
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.35),
             secondary_label: Some("7d".into()),
@@ -94,6 +99,24 @@ mod account_usage_tests {
         legacy.as_object_mut().unwrap().remove("additional_windows");
         let legacy: AccountUsageSnapshot = serde_json::from_value(legacy).unwrap();
         assert!(legacy.additional_windows.is_empty());
+    }
+
+    #[test]
+    fn account_usage_snapshot_extra_usage_enabled_roundtrip() {
+        // Older daemons omit the flag: it defaults to off and stays omitted.
+        let legacy = serde_json::json!({"label": "test", "exhausted": false});
+        let mut snapshot: AccountUsageSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(!snapshot.extra_usage_enabled);
+        let encoded = serde_json::to_value(&snapshot).unwrap();
+        assert!(encoded.get("extra_usage_enabled").is_none());
+
+        // A true value must reach the client, or a full window reads as
+        // exhausted there even though the daemon would serve the turn.
+        snapshot.extra_usage_enabled = true;
+        let encoded = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(encoded["extra_usage_enabled"], true);
+        let decoded: AccountUsageSnapshot = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, snapshot);
     }
 }
 

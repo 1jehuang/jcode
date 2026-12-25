@@ -34,6 +34,7 @@ where
             label,
             email,
             exhausted: false,
+            extra_usage_enabled: false,
             primary_label: None,
             five_hour_ratio: None,
             secondary_label: None,

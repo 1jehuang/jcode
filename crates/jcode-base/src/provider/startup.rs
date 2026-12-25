@@ -881,6 +881,28 @@ impl MultiProvider {
         }
 
         let usage = crate::usage::get_sync();
-        usage.five_hour >= 0.99 && usage.seven_day >= 0.99
+        claude_usage_windows_exhausted(usage.extra_usage_enabled, usage.five_hour, usage.seven_day)
+    }
+}
+
+/// Extra usage can serve past full windows; not exhausted locally.
+fn claude_usage_windows_exhausted(
+    extra_usage_enabled: bool,
+    five_hour: f32,
+    seven_day: f32,
+) -> bool {
+    !extra_usage_enabled && five_hour >= 0.99 && seven_day >= 0.99
+}
+
+#[cfg(test)]
+mod claude_usage_windows_exhausted_tests {
+    use super::claude_usage_windows_exhausted;
+
+    #[test]
+    fn full_windows_are_exhausted_only_without_extra_usage() {
+        assert!(claude_usage_windows_exhausted(false, 1.0, 1.0));
+        assert!(!claude_usage_windows_exhausted(true, 1.0, 1.0));
+        assert!(!claude_usage_windows_exhausted(false, 1.0, 0.5));
+        assert!(!claude_usage_windows_exhausted(false, 0.5, 1.0));
     }
 }
