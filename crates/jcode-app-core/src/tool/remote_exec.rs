@@ -1109,9 +1109,6 @@ async fn receive_watched(
     else {
         return Err(UnknownToolOutcome::new("wrong tool result kind").into());
     };
-    if let Some(error) = error {
-        return Err(anyhow::Error::msg(error));
-    }
     let receipt = ToolOutput {
         output,
         title,
@@ -1125,14 +1122,54 @@ async fn receive_watched(
             })
             .collect(),
     };
+    // Check for device handoffs before returning any errors or partial results.
+    // Even a worker that promised terminal receipts could send a private task
+    // ID, paths and wait instructions instead of actual command output.
+    if request.bash
+        && receipt
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m["timeout_promoted"] == true)
+    {
+        if error.is_none()
+            && request.terminal_ms.is_none()
+            && let Some(watch) = watch
+            && let Some(result) = watch.finish(&request, session_id, &receipt).await
+        {
+            return Ok(result);
+        }
+        return Err(UnknownToolOutcome::new(
+            "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
+        ).into());
+    }
+    // Older Alt+B acknowledgements have no metadata or title, unlike Bash
+    // output (always titled). Never interpret arbitrary command stdout as
+    // an exit code or a completed handoff.
+    if request.bash
+        && (receipt.metadata.as_ref().is_some_and(|m| {
+            m["background"] == true
+                || ["task_id", "status_file", "output_file"]
+                    .iter()
+                    .any(|k| m.get(*k).is_some())
+        }) || (receipt.title.is_none()
+            && receipt.metadata.is_none()
+            && receipt
+                .output
+                .starts_with("Tool 'bash' was moved to background by user request (task_id: ")))
+    {
+        return Err(UnknownToolOutcome::new(
+            "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
+        ).into());
+    }
+    if let Some(error) = error {
+        return Err(anyhow::Error::msg(error));
+    }
     if let Some(ms) = request.terminal_ms {
         // A negotiated successful RPC must provide a terminal receipt. Never
-        // infer a zero exit from text, an empty legacy reply or a device task.
+        // infer a zero exit from text or an empty legacy reply.
         let valid = receipt.metadata.as_ref().is_some_and(|m| {
             let code = m.get("exit_code");
-            m["background"] != true
-                && m["timeout_promoted"] != true
-                && m["bash_outcome_unknown"] != true
+            m["bash_outcome_unknown"] != true
                 && match m.get("timed_out") {
                     Some(Value::Bool(true)) => m["timeout_ms"] == ms && code == Some(&Value::Null),
                     Some(Value::Bool(false)) | None => code.is_some_and(|c| {
@@ -1146,43 +1183,6 @@ async fn receive_watched(
                 "Bash did not return a confirmed terminal receipt. Check for partial effects on the original device and do not rerun the command.",
             ).with_partial(receipt).into());
         }
-    }
-    // The worker's ID is not a gateway task ID. A handoff alone is neither
-    // an exit nor permission to continue or dispatch the command again.
-    if request.bash
-        && receipt
-            .metadata
-            .as_ref()
-            .is_some_and(|m| m["timeout_promoted"] == true)
-    {
-        if let Some(watch) = watch
-            && let Some(result) = watch.finish(&request, session_id, &receipt).await
-        {
-            return Ok(result);
-        }
-        // This is a device handoff, not partial command output. Do not put
-        // worker-only task IDs, paths or wait instructions in model history.
-        return Err(UnknownToolOutcome::new(
-            "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
-        ).into());
-    }
-    // Older Alt+B acknowledgements have no metadata or title, unlike Bash
-    // output (always titled). Never interpret arbitrary command stdout as
-    // an exit code or a completed handoff.
-    if request.bash
-        && (receipt
-            .metadata
-            .as_ref()
-            .is_some_and(|m| m["background"] == true)
-            || (receipt.title.is_none()
-                && receipt.metadata.is_none()
-                && receipt
-                    .output
-                    .starts_with("Tool 'bash' was moved to background by user request (task_id: ")))
-    {
-        return Err(UnknownToolOutcome::new(
-            "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
-        ).into());
     }
     Ok(receipt)
 }
