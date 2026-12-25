@@ -19,8 +19,8 @@ Existing gates catch it only slowly or confusingly:
   resolve mod`, which reads like a formatting problem rather than a missing file.
 - `cargo check` reports E0583, but only after a full dependency build.
 
-This runs in well under a second over the source tree with no compiler, so it
-can also serve as a pre-commit/pre-push check.
+This runs in a few seconds over the source tree with no compiler, so it can
+also serve as a pre-commit/pre-push check.
 """
 
 from __future__ import annotations
@@ -212,13 +212,17 @@ def strip_literals_and_comments(lines: list[str]) -> list[str]:
     return stripped
 
 
-def inline_scopes(lines: list[str]) -> list[tuple[str, ...]]:
-    """Enclosing inline module names for each line, outermost first."""
+def inline_scopes(stripped_lines: list[str]) -> list[tuple[str, ...]]:
+    """Enclosing inline module names for each line, outermost first.
+
+    Takes `strip_literals_and_comments` output; scanning each line twice
+    doubles the gate's cost over a 3000-file tree for no benefit.
+    """
     scopes: list[tuple[str, ...]] = []
     stack: list[tuple[str, int]] = []
     depth = 0
     pending: str | None = None
-    for line in strip_literals_and_comments(lines):
+    for line in stripped_lines:
         # The scope of a `mod` runs until depth falls back to its value just
         # before that mod's own `{`, so a same-line `impl F { } mod tests {`
         # opens at depth 0 and `mod a { mod b {` nests correctly. The stack is
@@ -267,15 +271,22 @@ def main() -> int:
 
     for source in tracked_rust_files(repo_root):
         try:
-            lines = source.read_text(encoding="utf-8").splitlines()
+            raw_text = source.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+        lines = raw_text.splitlines()
 
         pending_path: str | None = None
+        if "mod" not in raw_text:
+            # Most files declare no modules; skip them before the costly pass.
+            continue
         stripped = strip_literals_and_comments(lines)
-        scopes = inline_scopes(lines)
+        scopes = inline_scopes(stripped)
         for line, bare, enclosing in zip(lines, stripped, scopes):
-            attr = PATH_ATTR.search(line)
+            # The string content must come from the raw line, but a `#[path]`
+            # inside a comment or string has an empty or non-attribute stripped
+            # form and must not arm `pending_path`.
+            attr = PATH_ATTR.search(line) if bare.strip().startswith("#[") else None
             if attr:
                 pending_path = attr.group(1)
                 continue
