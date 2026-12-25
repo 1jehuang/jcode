@@ -411,7 +411,7 @@ impl Session {
         Ok(session)
     }
 
-    fn load_snapshot(path: &Path, strict: bool) -> Result<Self> {
+    pub(super) fn load_snapshot(path: &Path, strict: bool) -> Result<Self> {
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(path);
         let snapshot_start = Instant::now();
@@ -715,6 +715,7 @@ impl Session {
         }
         self.updated_at = Utc::now();
         let path = session_path(&self.id)?;
+        let _guard = super::deletion::session_lock(path.parent().unwrap(), &self.id, false)?;
         let journal_path = session_journal_path_from_snapshot(&path);
 
         // A newly opened panel contains only its hidden session-context message.
