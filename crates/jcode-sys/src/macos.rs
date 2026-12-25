@@ -37,6 +37,17 @@ pub fn proc_pidpath(pid: i32) -> io::Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsString::from_vec(buffer)))
 }
 
+/// Direct child PIDs of `pid` (`proc_listchildpids`).
+pub fn proc_listchildpids(pid: i32) -> Vec<i32> {
+    let mut pids = vec![0 as libc::pid_t; 8192];
+    let size = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+    // SAFETY: the buffer is valid for `size` bytes; the call returns a PID count.
+    let count = unsafe { libc::proc_listchildpids(pid, pids.as_mut_ptr().cast(), size) };
+    pids.truncate(count.max(0) as usize);
+    pids.retain(|&pid| pid > 0);
+    pids
+}
+
 /// PID of the process on the other end of a connected Unix socket.
 pub fn peer_pid(socket: impl AsFd) -> io::Result<i32> {
     let mut pid: libc::pid_t = 0;
