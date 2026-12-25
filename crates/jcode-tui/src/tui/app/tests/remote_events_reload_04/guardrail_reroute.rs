@@ -1,4 +1,148 @@
 use super::*;
+use jcode_core::provider_block::ProviderBlock;
+
+#[test]
+fn provider_block_is_identified_before_json_compaction_for_local_and_remote_errors() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let raw = r#"OpenAI API error 400 Bad Request: {"error":{"message":"Request rejected","code":"content_policy_violation"}}"#;
+    for remote_mode in [false, true] {
+        let mut app = create_test_app();
+        app.is_remote = remote_mode;
+        if remote_mode {
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            remote.mark_history_loaded();
+            app.handle_server_event(
+                crate::protocol::ServerEvent::Error {
+                    id: 0,
+                    message: raw.into(),
+                    retry_after_secs: None,
+                },
+                &mut remote,
+            );
+        } else {
+            app.handle_turn_error(raw);
+        }
+        let errors: Vec<_> = app
+            .display_messages()
+            .iter()
+            .filter(|m| m.role == "error")
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].title.as_deref(),
+            Some(ProviderBlock::ContentPolicy.detail())
+        );
+        assert_eq!(errors[0].content, raw, "Copy keeps the original diagnostic");
+    }
+}
+
+#[test]
+fn provider_block_distinguishes_a_refusal_from_a_transient_empty_response() {
+    use crate::protocol::ServerEvent;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.is_remote = true;
+    app.remote_model_options = vec![
+        openai_oauth_route("gpt-5.5"),
+        claude_oauth_route("claude-opus-4-8"),
+    ];
+    let empty = "The model ended its turn without any visible output. This is usually a transient upstream failure rather than a content filter.";
+    app.handle_server_event(
+        ServerEvent::ProviderGuardrail {
+            stop_reason: Some("end_turn".into()),
+            message: empty.into(),
+        },
+        &mut remote,
+    );
+    let row = app.display_messages().last().unwrap();
+    assert_eq!(row.content, empty);
+    assert_eq!(row.title, None);
+    assert!(app.turn_guardrail_stopped, "preserve the loop breaker");
+    assert!(app.pending_fallback_offer.is_none());
+
+    app.turn_guardrail_stopped = false;
+    app.is_processing = true;
+    app.current_message_id = Some(8);
+    app.handle_server_event(
+        ServerEvent::TextDelta {
+            text: "First part".into(),
+        },
+        &mut remote,
+    );
+    app.handle_server_event(
+        ServerEvent::ProviderGuardrail {
+            stop_reason: Some("refusal".into()),
+            message: "Declined".into(),
+        },
+        &mut remote,
+    );
+    assert!(app.turn_guardrail_stopped);
+    app.handle_server_event(ServerEvent::Done { id: 8 }, &mut remote);
+    let rows = app.display_messages();
+    let index = rows
+        .iter()
+        .position(|m| m.title.as_deref() == Some(ProviderBlock::Refusal.detail()))
+        .unwrap();
+    assert_eq!(rows[index - 1].role, "assistant");
+    assert_eq!(rows[index - 1].content, "First part");
+    assert_eq!(rows.iter().filter(|m| m.content == "First part").count(), 1);
+}
+
+#[test]
+fn provider_block_coalesces_a_typed_stop_and_its_terminal_error() {
+    use crate::protocol::{ServerEvent, TurnStopReason};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for (reason, provider_stop_reason, diagnostic, block) in [
+        (
+            TurnStopReason::ProviderGuardrail,
+            Some("refusal".into()),
+            "private diagnostic",
+            ProviderBlock::Refusal,
+        ),
+        (
+            TurnStopReason::Failure,
+            None,
+            "invalid_request (cyber_policy): private diagnostic",
+            ProviderBlock::CyberPolicy,
+        ),
+    ] {
+        let mut app = create_test_app();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        remote.mark_history_loaded();
+        app.is_remote = true;
+        app.is_processing = true;
+        app.current_message_id = Some(9);
+        app.handle_server_event(
+            ServerEvent::TurnStopped {
+                reason,
+                provider_stop_reason,
+                message: diagnostic.into(),
+            },
+            &mut remote,
+        );
+        assert!(app.is_processing);
+        assert!(!app.turn_guardrail_stopped && app.pending_fallback_offer.is_none());
+        app.handle_server_event(
+            ServerEvent::Error {
+                id: 9,
+                message: diagnostic.into(),
+                retry_after_secs: None,
+            },
+            &mut remote,
+        );
+        assert!(!app.is_processing);
+        let mut rows = app
+            .display_messages()
+            .iter()
+            .filter(|m| m.content.contains("private diagnostic"));
+        assert_eq!(rows.next().unwrap().title.as_deref(), Some(block.detail()));
+        assert!(rows.next().is_none());
+    }
+}
 
 #[test]
 fn terminal_cyber_policy_error_never_starts_a_client_retry_or_route_switch() {
@@ -50,11 +194,9 @@ fn terminal_cyber_policy_error_never_starts_a_client_retry_or_route_switch() {
         assert_eq!(app.queued_messages(), &["user follow-up"]);
         assert_eq!(app.input, "finish the tests");
         assert_eq!(app.auto_poke_incomplete_todos, auto_poke);
-        assert!(
-            app.display_messages()
-                .iter()
-                .any(|row| row.role == "error" && row.content == message)
-        );
+        assert!(app.display_messages().iter().any(|row| row.role == "error"
+            && row.content == message
+            && row.title.as_deref() == Some(ProviderBlock::CyberPolicy.detail())));
     }
 }
 

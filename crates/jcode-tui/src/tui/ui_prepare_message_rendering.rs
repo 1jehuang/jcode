@@ -1,6 +1,50 @@
 //! Prepared message rendering.
 
 use super::*;
+use jcode_core::provider_block::ProviderBlock;
+
+fn provider_block(msg: &DisplayMessage) -> Option<ProviderBlock> {
+    if let Some(title) = msg.title.as_deref() {
+        return ProviderBlock::from_detail(title);
+    }
+    // History can predate the display summary. Only inspect error rows and
+    // the daemon's explicit guardrail notice, never user, model or tool text.
+    match msg.role.as_str() {
+        "error" => ProviderBlock::from_error(&msg.content),
+        "system" => ProviderBlock::from_error(msg.content.strip_prefix("[guardrail] ")?),
+        _ => None,
+    }
+}
+
+fn push_provider_block(
+    acc: &mut BodyAcc,
+    msg: &DisplayMessage,
+    block: ProviderBlock,
+    width: u16,
+    centered: bool,
+) {
+    let align = default_message_alignment("error", centered);
+    let pad = if centered { "" } else { "  " };
+    let heading = Line::from(Span::styled(
+        format!("{pad}{} {}", ProviderBlock::SYMBOL, ProviderBlock::TITLE),
+        Style::default()
+            .fg(jcode_tui_style::theme::warning_color())
+            .bold(),
+    ));
+    // Match wrap_lines_with_map's reserved last cell. Keep the heading on
+    // one row while the explanation wraps just like ordinary chat prose.
+    let heading = truncate_line_with_ellipsis_to_width(&heading, width.saturating_sub(1).into());
+    let start = acc.lines.len();
+    acc.push_auto(heading.alignment(align));
+    acc.push_auto(Line::from(vec![Span::raw(pad), Span::raw(block.detail())]).alignment(align));
+    let original = msg
+        .content
+        .strip_prefix("[guardrail] ")
+        .unwrap_or(&msg.content);
+    if let Some(target) = error_copy_target(original, acc.lines.len() - start) {
+        acc.copy_targets.push(offset_copy_target(target, start));
+    }
+}
 
 /// Render a single transcript message into `acc`. This is the one canonical
 /// per-message renderer; the full and incremental body builders both call it so
@@ -47,6 +91,9 @@ pub(super) fn render_message_into(
     }
 
     match role {
+        "error" | "system" if let Some(block) = provider_block(msg) => {
+            push_provider_block(acc, msg, block, width, centered);
+        }
         "user" => {
             acc.prompt_num += 1;
             let config = &crate::config::config().jarvis;

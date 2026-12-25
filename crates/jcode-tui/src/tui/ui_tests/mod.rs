@@ -5,6 +5,7 @@ mod cloud_directories;
 mod codemode_preview;
 mod compact_agent_dms;
 mod preview_redraw_schedule;
+mod provider_block;
 mod queued_reminders;
 mod release_screenshots;
 mod resume_parity;
