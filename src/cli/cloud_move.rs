@@ -1802,6 +1802,7 @@ fn restore_repo(
             }
         }
     } else {
+        replace::set_aside_folder_without_git(&root)?;
         std::fs::create_dir_all(&root)
             .with_context(|| format!("create {} on the cloud host", repo.root))?;
         git(&root, &["init", "--quiet"])?;
