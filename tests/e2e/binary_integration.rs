@@ -198,19 +198,13 @@ async fn binary_integration_reload_handoff() -> Result<()> {
         client.subscribe().await?;
         client.reload().await?;
 
-        let disconnect_deadline = Instant::now() + Duration::from_secs(10);
-        let mut saw_disconnect = false;
-        while Instant::now() < disconnect_deadline {
-            match tokio::time::timeout(Duration::from_secs(1), client.read_event()).await {
-                Ok(Ok(_)) => continue,
-                Ok(Err(_)) | Err(_) => {
-                    saw_disconnect = true;
-                    break;
-                }
-            }
-        }
+        // Only a read error is a disconnect. A quiet server is not.
+        let disconnected = tokio::time::timeout(Duration::from_secs(10), async {
+            while client.read_event().await.is_ok() {}
+        })
+        .await;
         assert!(
-            saw_disconnect,
+            disconnected.is_ok(),
             "old client connection never disconnected during reload"
         );
 
