@@ -2,6 +2,24 @@
 //! supplied by a fake curl. No network, cloud host or user installation is used.
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn several_threads_can_write_the_same_private_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ssh_config");
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    write_private(&path, "config").unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "config");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn release_policy_is_exact_and_development_has_no_fallback() {
     assert_eq!(
