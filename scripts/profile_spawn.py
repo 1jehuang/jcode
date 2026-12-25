@@ -476,6 +476,16 @@ def profile_client_spawn(binary: str, sample_interval_s: float, hold_s: float) -
                 os.waitpid(pid, 0)
             except OSError:
                 pass
+        # The client detaches its server, which would outlive the run and its home.
+        for sig in (15, 9):
+            server = find_child_server(env, exclude={os.getpid()})
+            if server is None:
+                break
+            try:
+                os.kill(server, sig)
+            except OSError:
+                pass
+            time.sleep(0.2)
         if master_fd is not None:
             try:
                 os.close(master_fd)
