@@ -1124,10 +1124,11 @@ pub(super) fn draw_messages(
 
     if !show_native_scrollbar && scroll > 0 {
         let indicator = format!("↑{}", scroll);
+        let indicator_width = UnicodeWidthStr::width(indicator.as_str()) as u16;
         let indicator_area = Rect {
-            x: render_area.x + render_area.width.saturating_sub(indicator.len() as u16 + 2),
+            x: render_area.x + render_area.width.saturating_sub(indicator_width + 2),
             y: render_area.y,
-            width: indicator.len() as u16,
+            width: indicator_width,
             height: 1,
         };
         frame.render_widget(
@@ -1223,10 +1224,11 @@ pub(super) fn draw_messages(
 
     if !show_native_scrollbar && app.auto_scroll_paused() && scroll < max_scroll {
         let indicator = format!("↓{}", max_scroll - scroll);
+        let indicator_width = UnicodeWidthStr::width(indicator.as_str()) as u16;
         let indicator_area = Rect {
-            x: render_area.x + render_area.width.saturating_sub(indicator.len() as u16 + 2),
+            x: render_area.x + render_area.width.saturating_sub(indicator_width + 2),
             y: render_area.y + render_area.height.saturating_sub(1),
-            width: indicator.len() as u16,
+            width: indicator_width,
             height: 1,
         };
         frame.render_widget(
