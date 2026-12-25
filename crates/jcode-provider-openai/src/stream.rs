@@ -1086,10 +1086,7 @@ impl OpenAIResponsesStream {
             return Some(event);
         }
 
-        while let Some(pos) = self.buffer.find("\n\n") {
-            let event_str = self.buffer[..pos].to_string();
-            self.buffer = self.buffer[pos + 2..].to_string();
-
+        while let Some(event_str) = jcode_core::util::take_sse_event(&mut self.buffer) {
             let mut data_lines = Vec::new();
             for line in event_str.lines() {
                 if let Some(data) = jcode_core::util::sse_data_line(line) {
