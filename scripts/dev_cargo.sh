@@ -869,6 +869,8 @@ remote_resolve_endpoint() {
 # Fast TCP reachability check using bash /dev/tcp with a hard timeout.
 remote_tcp_reachable() {
   local hostname="$1" port="$2"
+  # Stock macOS has no timeout(1). Skip the probe; ssh ConnectTimeout still bounds the wait.
+  command -v timeout >/dev/null 2>&1 || return 0
   local tcp_timeout="${3:-}"
   if [[ -z "$tcp_timeout" ]]; then
     tcp_timeout="$(remote_tcp_timeout)"
