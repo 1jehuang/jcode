@@ -1,0 +1,24 @@
+{
+  "filled": {
+    "elements": [
+      {
+        "selector": "#password",
+        "tag": "INPUT",
+        "text": "[redacted]"
+      },
+      {
+        "selector": "#otp",
+        "tag": "INPUT",
+        "text": "[redacted]"
+      },
+      {
+        "selector": "#name",
+        "tag": "INPUT",
+        "text": "public-name"
+      }
+    ]
+  },
+  "empty": {
+    "elements": []
+  }
+}

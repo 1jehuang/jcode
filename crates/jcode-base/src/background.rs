@@ -29,6 +29,7 @@ mod progress;
 mod scoped;
 #[path = "background/stall_watchdog.rs"]
 mod stall_watchdog;
+mod status_writer;
 
 pub use model::{
     BackgroundCleanupResult, BackgroundTaskEventKind, BackgroundTaskEventRecord,
@@ -149,37 +150,6 @@ impl BackgroundTaskManager {
     async fn read_status_file(&self, path: &std::path::Path) -> Option<TaskStatusFile> {
         let content = fs::read_to_string(path).await.ok()?;
         serde_json::from_str(&content).ok()
-    }
-
-    async fn write_status_file(path: &std::path::Path, status: &TaskStatusFile) {
-        if let Err(error) = Self::replace_status_file(path, status).await {
-            crate::logging::warn(&format!("Cannot update {}: {error}", path.display()));
-        }
-    }
-
-    // Readers (including other processes) must see either complete snapshot.
-    // A truncate-and-write lets wait() mistake an empty file for a missing task.
-    async fn replace_status_file(path: &std::path::Path, status: &TaskStatusFile) -> Result<()> {
-        let dir = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("missing status directory"))?
-            .to_owned();
-        let json = serde_json::to_vec_pretty(status)?;
-        let mut staged = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
-            use std::io::Write;
-            // Use a regular file, not Windows' FILE_ATTRIBUTE_TEMPORARY.
-            let mut tmp =
-                tempfile::Builder::new().make_in(dir, |p| std::fs::File::create_new(p))?;
-            tmp.write_all(&json)?;
-            Ok(tmp.into_temp_path())
-        })
-        .await??;
-        // Commit under the caller's update lock, not in an uncancellable worker
-        // that could overwrite a later cancellation. std supports open readers
-        // on modern Windows via FileRenameInfoEx.
-        std::fs::rename(&staged, path)?;
-        staged.disable_cleanup(true);
-        Ok(())
     }
 
     async fn finalize_detached_status_if_needed(

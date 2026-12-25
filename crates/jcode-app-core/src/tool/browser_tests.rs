@@ -1,6 +1,18 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::*;
 
+#[path = "browser_scope_tests.rs"]
+mod scope_tests;
+
+// Managed CLI sessions remain the non-macOS Unix policy.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[path = "browser_session_tests.rs"]
+mod browser_session_tests;
+
+#[cfg(unix)]
+#[path = "browser_user_browser_tests.rs"]
+mod browser_user_browser_tests;
+
 #[test]
 fn open_defaults_to_new_tab_unless_targeted_or_explicitly_reused() {
     for (tab_id, new_tab, expected) in [
@@ -152,14 +164,6 @@ fn best_effort_bridge_diagnostics_never_persist_page_payloads() {
         assert!(diagnostic.contains("failure") || diagnostic.contains("failed"));
     }
 }
-
-#[cfg(unix)]
-#[path = "browser_session_tests.rs"]
-mod browser_session_tests;
-
-#[cfg(unix)]
-#[path = "browser_user_browser_tests.rs"]
-mod browser_user_browser_tests;
 
 #[test]
 fn press_script_uses_selector_when_present() {
@@ -387,7 +391,7 @@ fn schema_exposes_advanced_browser_fields() {
 #[test]
 fn resolve_provider_accepts_every_supported_browser() {
     for browser in [
-        "auto", "firefox", "chrome", "chromium", "edge", "brave", "safari",
+        "auto", "firefox", "chrome", "chromium", "edge", "brave", "opera", "safari",
     ] {
         assert!(resolve_provider(Some(browser)).is_ok(), "{browser}");
     }
@@ -399,6 +403,32 @@ fn resolve_provider_rejects_unknown_browser() {
         .err()
         .expect("unknown browsers must not resolve");
     assert!(err.to_string().contains("Unknown browser 'netscape'"));
+}
+
+#[test]
+fn safari_uses_native_backend_and_exposes_limits() {
+    assert_eq!(
+        resolve_provider(Some("safari")).unwrap().id(),
+        "safari_applescript"
+    );
+    assert_eq!(
+        resolve_provider(Some("opera")).unwrap().id(),
+        "firefox_agent_bridge"
+    );
+    let capabilities = crate::browser_safari::capabilities();
+    assert_eq!(capabilities["extension_required"], false);
+    assert!(
+        capabilities["unsupported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("screenshot"))
+    );
+    assert!(
+        BrowserTool::new().parameters_schema()["properties"]["browser"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("opera"))
+    );
 }
 
 #[test]
@@ -423,12 +453,43 @@ fn explicit_browser_request_refuses_a_different_connected_browser() {
     );
     // Auto mode drives whichever browser owns the bridge.
     assert!(ready_in_requested_browser(&status, BrowserKind::Chrome, false).is_ok());
-    // Chromium-family browsers share one extension build.
+    // Sharing an extension build does not make browser identities interchangeable.
     let edge = jcode_base::browser::BrowserStatus {
         connected_browser: Some("edge".into()),
         ..status
     };
-    assert!(ready_in_requested_browser(&edge, BrowserKind::Chrome, true).is_ok());
+    assert!(ready_in_requested_browser(&edge, BrowserKind::Chrome, true).is_err());
+    let brave = jcode_base::browser::BrowserStatus {
+        connected_browser: Some("brave".into()),
+        ..edge
+    };
+    assert!(ready_in_requested_browser(&brave, BrowserKind::Chrome, true).is_err());
+    assert!(ready_in_requested_browser(&brave, BrowserKind::Brave, true).is_ok());
+    let incompatible_wrong_browser = jcode_base::browser::BrowserStatus {
+        compatible: false,
+        ready: false,
+        ..brave
+    };
+    let message =
+        ready_in_requested_browser(&incompatible_wrong_browser, BrowserKind::Chrome, true)
+            .unwrap_err()
+            .to_string();
+    assert!(
+        message.contains("connected to Brave, not Google Chrome"),
+        "{message}"
+    );
+    assert!(!message.contains("missing required actions"));
+    assert!(!message.contains("Only one browser"));
+    let unidentified = jcode_base::browser::BrowserStatus {
+        connected_browser: None,
+        ..incompatible_wrong_browser
+    };
+    assert!(
+        ready_in_requested_browser(&unidentified, BrowserKind::Chrome, true)
+            .unwrap_err()
+            .to_string()
+            .contains("unverified browser")
+    );
 }
 
 #[test]
@@ -699,3 +760,22 @@ fn nested_scroll_uses_container_delta_without_escaping_scope() {
 #[cfg(unix)]
 #[path = "browser_live_1743_tests.rs"]
 mod browser_live_1743_tests;
+
+#[test]
+fn safari_control_contract_uses_the_shared_readable_formatter() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../jcode-base/testdata/browser_safari_controls.json"
+    ))
+    .unwrap();
+    let rendered = format_interactables_result(&fixture["filled"]);
+    assert!(
+        rendered.contains("<input> public-name | selector: #name"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("[redacted]"));
+    assert!(!rendered.starts_with('{'));
+    assert_eq!(
+        format_interactables_result(&fixture["empty"]),
+        "No interactable elements found."
+    );
+}
