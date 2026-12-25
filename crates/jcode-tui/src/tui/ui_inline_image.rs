@@ -518,8 +518,10 @@ fn prepare_prewarm_request(req: PrewarmRequest) -> PrewarmOutcome {
     }
 }
 
-fn finish_prewarm_request(req: PrewarmRequest) {
-    let outcome = prepare_prewarm_request(req);
+fn finish_prewarm_request(req: PrewarmRequest, prepare: fn(PrewarmRequest) -> PrewarmOutcome) {
+    // A decoder panic must not kill the only worker: every queued image would stay in flight.
+    let outcome = jcode_tui_style::catch_recoverable_panic(|| prepare(req))
+        .unwrap_or(PrewarmOutcome::MaterializeFailed);
     match outcome {
         PrewarmOutcome::Prepared => {
             if let Ok(mut failures) = PREWARM_MATERIALIZE_FAILURES.lock() {
@@ -543,7 +545,7 @@ fn finish_prewarm_request(req: PrewarmRequest) {
 
 fn prewarm_worker(rx: mpsc::Receiver<PrewarmRequest>) {
     for req in rx {
-        finish_prewarm_request(req);
+        finish_prewarm_request(req, prepare_prewarm_request);
         // A producer never blocks the UI on a full channel. Drain the newest
         // coalesced overflow request before waiting on the channel again.
         while let Some(overflow) = PREWARM_OVERFLOW
@@ -551,7 +553,7 @@ fn prewarm_worker(rx: mpsc::Receiver<PrewarmRequest>) {
             .ok()
             .and_then(|mut pending| pending.take())
         {
-            finish_prewarm_request(overflow);
+            finish_prewarm_request(overflow, prepare_prewarm_request);
         }
         if PREWARM_RETRY_NEEDED.swap(false, Ordering::AcqRel) {
             // At least one older coalesced request was displaced. Space has now
