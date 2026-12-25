@@ -4062,8 +4062,10 @@ dependencies = [
  "chrono",
  "jcode-env",
  "jcode-sys",
+ "jcode-tool-types",
  "libc",
  "rand 0.9.3",
+ "serde_json",
  "unicode-properties",
  "unicode-segmentation",
 ]
