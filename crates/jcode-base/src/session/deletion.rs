@@ -1,5 +1,6 @@
 //! Local, closed sessions only. Never interpret a remote address as a path.
 use super::{Session, SessionStatus};
+use jcode_todo_policy::store::{TodoFile, cancellation_path, todo_file_path};
 use rusqlite::{Connection, OpenFlags};
 use std::{fs, io, path::Path};
 
@@ -43,6 +44,12 @@ pub(super) fn session_lock(dir: &Path, id: &str, exclusive: bool) -> io::Result<
     Ok(file)
 }
 
+/// Hold from before reading a transcript until its ownership or index row is published.
+pub fn guard_session_read(id: &str) -> anyhow::Result<fs::File> {
+    let dir = crate::storage::jcode_dir()?.join("sessions");
+    Ok(session_lock(&dir, id, false)?)
+}
+
 fn stamp(path: &Path) -> io::Result<Option<(u64, std::time::SystemTime)>> {
     if !regular(path)? {
         return Ok(None);
@@ -82,8 +89,26 @@ pub fn delete_closed(home: &Path, id: &str) -> Result<(), Box<dyn std::error::Er
         if !todos.symlink_metadata()?.is_dir() {
             return Err("Expected a local todos directory".into());
         }
-        files.push(todos.join(format!("{id}.json")));
-        files.push(todos.join(format!("{id}-plan.json")));
+        let cancellations = cancellation_path(home, id)?;
+        let parent = cancellations.parent().unwrap();
+        if parent.try_exists()? && !parent.symlink_metadata()?.is_dir() {
+            return Err("Expected a local cancellation directory".into());
+        }
+        for path in [
+            TodoFile::Todos,
+            TodoFile::Plan,
+            TodoFile::Goals,
+            TodoFile::ReviewState,
+            TodoFile::GateObservations,
+            TodoFile::LaneLinks,
+        ]
+        .into_iter()
+        .map(|kind| todo_file_path(home, id, kind))
+        .chain([cancellations])
+        {
+            files.push(path.with_extension("bak"));
+            files.push(path);
+        }
     }
     // The shrink guard also preserves timestamped snapshots and journals.
     let prefixes = [
@@ -189,8 +214,14 @@ mod tests {
         }
         let todos = home.join("todos");
         fs::create_dir(&todos).unwrap();
-        for name in ["session_a.json", "session_a-plan.json"] {
-            fs::write(todos.join(name), "private").unwrap();
+        for kind in [
+            TodoFile::ReviewState,
+            TodoFile::GateObservations,
+            TodoFile::LaneLinks,
+        ] {
+            let path = todo_file_path(home, "session_a", kind);
+            fs::write(&path, "private").unwrap();
+            fs::write(path.with_extension("bak"), "backup").unwrap();
         }
         let neighbor = dir.join("session_ab.json");
         fs::write(&neighbor, "unrelated").unwrap();
@@ -254,6 +285,21 @@ mod tests {
         fs::write(dir.join("session_a.journal.jsonl"), format!("{entry}\n")).unwrap();
         assert!(delete_closed(tmp.path(), "session_a").is_err());
         assert!(dir.join("session_a.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_redirected_cancellation_history() {
+        let tmp = fixture();
+        let home = tmp.path();
+        fs::create_dir(home.join("todos")).unwrap();
+        let outside = home.join("other");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("session_a.json"), "unrelated").unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("todos/cancellations")).unwrap();
+        assert!(delete_closed(home, "session_a").is_err());
+        assert!(outside.join("session_a.json").exists());
+        assert!(home.join("sessions/session_a.json").exists());
     }
 
     #[cfg(unix)]
