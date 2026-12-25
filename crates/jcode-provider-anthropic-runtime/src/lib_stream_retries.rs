@@ -53,6 +53,11 @@ fn repair_tenant_request(
         {
             return Some("Anthropic rejected search history, retrying with text summaries".into());
         }
+        if jcode_provider_anthropic::is_invalid_thinking_signature_error(&message)
+            && jcode_provider_anthropic::strip_rejected_thinking(&mut request.messages, &message)
+        {
+            return Some("Anthropic rejected earlier reasoning, retrying without it".into());
+        }
     }
     if !allow_model_fallback {
         return None;
@@ -470,6 +475,23 @@ pub(super) async fn run_stream_with_retries(
                         "Anthropic rejected replayed server tool blocks; retrying with text summaries: {}",
                         e
                     ));
+                    last_error = Some(e);
+                    continue;
+                }
+
+                // Thinking blocks are signed per model. After switching models
+                // mid-conversation (e.g. Opus 5.5 -> 5.6) the old signatures are
+                // rejected. Drop the rejected reasoning, keep visible history.
+                if !saw_output
+                    && jcode_provider_anthropic::is_invalid_thinking_signature_error(&error_str)
+                    && jcode_provider_anthropic::strip_rejected_thinking(
+                        &mut request.messages,
+                        &error_str,
+                    )
+                {
+                    jcode_base::logging::warn(
+                        "Anthropic rejected replayed thinking signatures; retrying without them",
+                    );
                     last_error = Some(e);
                     continue;
                 }
