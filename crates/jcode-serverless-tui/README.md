@@ -34,6 +34,12 @@ explicit cancellation, **?** untracked (old gateway or unavailable resolution
 store). A dash means no recorded error. Select a row for the occurrence ID
 and, if resolved, the fix reference and when it was recorded.
 
+For hosted failures the preview names the cause before the repeated turn
+markers. A suffix `?` means the result is unknown, and `×` means the turn
+must not be replayed. For example, `worker?` means the connection was lost
+before the worker returned a result. Check the original workspace before
+continuing. Select the row or use `--errors` to read the recorded reason.
+
 Open errors are colored by **likely responsibility**, not severity. The Errors
 list also names the category when there is room:
 
