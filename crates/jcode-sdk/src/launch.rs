@@ -376,7 +376,37 @@ pub type Progress<'a> = dyn Fn(&str) + 'a;
 
 /// Whether anything is listening on a socket path.
 pub fn socket_accepts(path: &Path) -> bool {
-    jcode_transport::is_socket_path(path)
+    #[cfg(unix)]
+    {
+        unix_socket_accepts(path)
+    }
+    #[cfg(not(unix))]
+    {
+        jcode_transport::is_socket_path(path)
+    }
+}
+
+#[cfg(unix)]
+fn unix_socket_accepts(path: &Path) -> bool {
+    if !jcode_transport::is_socket_path(path) {
+        return false;
+    }
+    let Ok(addr) = socket2::SockAddr::unix(path) else {
+        return false;
+    };
+    let Ok(socket) = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+    else {
+        return false;
+    };
+    // `jcode_transport::is_socket_path` only checks `path.exists()` on Unix,
+    // which treats stale socket files left behind after an idle shutdown or
+    // crash as live listeners. Probe with a bounded connect instead, while
+    // treating EAGAIN / WouldBlock (full listen backlog) as live to match
+    // Windows ERROR_PIPE_BUSY.
+    match socket.connect_timeout(&addr, Duration::from_millis(200)) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::WouldBlock,
+    }
 }
 
 /// Locate a sibling executable next to our own, falling back to `$PATH`.
@@ -413,11 +443,21 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
         .clone()
         .unwrap_or_else(|| sibling_exe("jcode"));
     let legacy = jcode_harness_api::legacy_socket_path();
+    ensure_runtime_with_sockets(options, &api, &legacy, &jcode, progress)
+}
+
+fn ensure_runtime_with_sockets(
+    options: &LaunchOptions,
+    api: &Path,
+    legacy: &Path,
+    jcode: &Path,
+    progress: &Progress<'_>,
+) -> Result<()> {
     // A custom API socket may be a forwarded remote endpoint. Only the normal
     // local shared runtime can be offered our explicit packaged companion. A
     // PATH fallback is intentionally not an upgrade candidate.
     #[cfg(unix)]
-    if shared_upgrade::is_local_shared(&api, &legacy, &jcode) && socket_accepts(&legacy) {
+    if shared_upgrade::is_local_shared(api, legacy, jcode) && socket_accepts(legacy) {
         // A new `serve` starts the session counter, but a warm daemon may
         // outlive it. Let the packaged companion check the same opt-outs and
         // singleton as cold startup, once per host, off the connection path.
@@ -425,7 +465,7 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
         if options.binary.is_some() {
             static CHECK_MENUBAR: std::sync::Once = std::sync::Once::new();
             CHECK_MENUBAR.call_once(|| {
-                let binary = jcode.clone();
+                let binary = jcode.to_path_buf();
                 if let Err(error) = std::thread::Builder::new()
                     .name("jcode-menubar-check".into())
                     .spawn(move || match check_menubar(&binary) {
@@ -438,25 +478,25 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
                 }
             });
         }
-        shared_upgrade::offer(&legacy, &jcode, options.start_timeout, progress);
+        shared_upgrade::offer(legacy, jcode, options.start_timeout, progress);
     }
-    if socket_accepts(&api) {
+    if socket_accepts(api) {
         return Ok(());
     }
-    if !socket_accepts(&legacy) {
+    if !socket_accepts(legacy) {
         progress("starting jcode runtime...");
-        spawn_detached(&jcode, &["serve"]).map_err(|error| {
+        spawn_detached(jcode, &["serve"]).map_err(|error| {
             Error::new(
                 ErrorKind::LaunchFailed,
                 format!("could not start the jcode runtime: {error}"),
             )
         })?;
-        wait_for_socket(&legacy, "jcode runtime", options.start_timeout)?;
+        wait_for_socket(legacy, "jcode runtime", options.start_timeout)?;
     }
     progress("starting harness API bridge...");
     let standalone_bridge = sibling_exe("jcode-harness-api-bridge");
     let (bridge, bridge_args) = shared_bridge_launch(
-        &jcode,
+        jcode,
         &standalone_bridge,
         options.binary.is_some(),
         CLI_SERVES_API_BRIDGE,
@@ -467,7 +507,7 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
             format!("could not start the harness API bridge: {error}"),
         )
     })?;
-    wait_for_socket(&api, "harness API bridge", options.start_timeout)
+    wait_for_socket(api, "harness API bridge", options.start_timeout)
 }
 
 /// Whether the `jcode` CLI on this platform has the `api-bridge` subcommand.
@@ -1168,5 +1208,175 @@ mod tests {
             daemon.is_running(),
             "failed launch stopped a daemon it did not start"
         );
+    }
+
+    /// Create a real Unix socket inode on disk with no listener.
+    ///
+    /// Binding without calling `listen` avoids a macOS parallel-test race where
+    /// another test's `fork`/`spawn` inherits a `UnixListener` fd in the window
+    /// before `FD_CLOEXEC` is set and keeps the socket listening after `drop`.
+    fn create_stale_unix_socket(path: &Path) {
+        let addr = socket2::SockAddr::unix(path).expect("unix sockaddr");
+        let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+            .expect("create unix socket");
+        socket.bind(&addr).expect("bind stale unix socket");
+        drop(socket);
+        assert!(path.exists(), "stale socket file should remain on disk");
+    }
+
+    #[test]
+    fn socket_accepts_distinguishes_live_listener_from_stale_socket_file() {
+        use crate::diagnostics::SocketState;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_path = dir.path().join("missing.sock");
+        assert!(!socket_accepts(&missing_path));
+        assert_eq!(SocketState::probe(&missing_path), SocketState::Gone);
+
+        // Regular files must not look like listening sockets.
+        let file_path = dir.path().join("regular.sock");
+        fs::write(&file_path, b"not a socket").expect("write regular file");
+        assert!(!socket_accepts(&file_path));
+
+        // A stale socket inode left on disk with no listener must be rejected.
+        let stale_path = dir.path().join("stale.sock");
+        create_stale_unix_socket(&stale_path);
+        assert!(!socket_accepts(&stale_path));
+        assert_eq!(SocketState::probe(&stale_path), SocketState::Gone);
+
+        // A live listener must be detected.
+        let live_path = dir.path().join("live.sock");
+        let _listener = UnixListener::bind(&live_path).expect("bind listener");
+        assert!(socket_accepts(&live_path));
+        assert_eq!(SocketState::probe(&live_path), SocketState::Listening);
+    }
+
+    #[test]
+    fn wait_for_socket_ignores_stale_socket_until_listener_binds() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("jcode-api.sock");
+        create_stale_unix_socket(&socket_path);
+
+        let err = wait_for_socket(&socket_path, "test socket", Duration::from_millis(40))
+            .expect_err("stale socket must not satisfy wait_for_socket");
+        assert_eq!(err.kind, ErrorKind::LaunchFailed);
+
+        let bound = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let bound_worker = bound.clone();
+        let done_worker = done.clone();
+        let path_worker = socket_path.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            fs::remove_file(&path_worker).expect("remove stale socket");
+            let listener = UnixListener::bind(&path_worker).expect("bind replacement listener");
+            bound_worker.store(true, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done_worker.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(listener);
+        });
+
+        let result = wait_for_socket(&socket_path, "test socket", Duration::from_secs(2));
+        done.store(true, Ordering::Release);
+        handle.join().expect("listener thread");
+        result.expect("wait_for_socket should succeed once a live listener binds");
+        assert!(bound.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn launch_instance_does_not_accept_preexisting_stale_socket() {
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let home = sandbox.path().join("instance");
+        let runtime_dir = home.join("run");
+        fs::create_dir_all(&runtime_dir).expect("runtime dir");
+        create_stale_unix_socket(&runtime_dir.join("jcode-api.sock"));
+
+        let daemon = StandInDaemon::spawn();
+        let error = launch_with_fake_runtime(
+            sandbox.path(),
+            "exit 1",
+            &daemon,
+            Some(home),
+            Duration::from_secs(2),
+        )
+        .err()
+        .expect("stale api socket must not make launch_instance report success");
+        assert_eq!(error.kind, ErrorKind::StartupFailed);
+    }
+
+    #[test]
+    fn ensure_runtime_spawns_daemon_and_bridge_over_stale_sockets() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy = dir.path().join("jcode.sock");
+        let api = dir.path().join("jcode-api.sock");
+        create_stale_unix_socket(&legacy);
+        create_stale_unix_socket(&api);
+
+        let log = dir.path().join("invocations.log");
+        let fake_jcode = dir.path().join("jcode");
+        fs::write(
+            &fake_jcode,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ntouch '{}/'\"$1.started\"\n",
+                log.display(),
+                dir.path().display()
+            ),
+        )
+        .expect("write fake jcode");
+        fs::set_permissions(&fake_jcode, fs::Permissions::from_mode(0o700))
+            .expect("chmod fake jcode");
+
+        let serve_flag = dir.path().join("serve.started");
+        let bridge_flag = dir.path().join("api-bridge.started");
+        let legacy_worker = legacy.clone();
+        let api_worker = api.clone();
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let done_worker = done.clone();
+        let worker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut _legacy_listener = None;
+            let mut _api_listener = None;
+            while !done_worker.load(Ordering::Acquire) && Instant::now() < deadline {
+                if _legacy_listener.is_none() && serve_flag.exists() {
+                    let _ = fs::remove_file(&legacy_worker);
+                    _legacy_listener =
+                        Some(UnixListener::bind(&legacy_worker).expect("bind live legacy"));
+                }
+                if _api_listener.is_none() && bridge_flag.exists() {
+                    let _ = fs::remove_file(&api_worker);
+                    _api_listener = Some(UnixListener::bind(&api_worker).expect("bind live api"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let options = LaunchOptions {
+            binary: Some(fake_jcode),
+            start_timeout: Duration::from_secs(3),
+            ..LaunchOptions::default()
+        };
+        let result = ensure_runtime_with_sockets(
+            &options,
+            &api,
+            &legacy,
+            options.binary.as_deref().unwrap(),
+            &|_| {},
+        );
+        done.store(true, Ordering::Release);
+        worker.join().expect("worker");
+
+        result.expect("ensure_runtime should respawn daemon and bridge when sockets are stale");
+        let invocations = fs::read_to_string(&log).expect("read invocations");
+        let lines: Vec<&str> = invocations.lines().collect();
+        assert_eq!(lines, vec!["serve", "api-bridge"]);
     }
 }
