@@ -33,6 +33,7 @@ mod goal;
 pub mod inflight;
 mod jcode_docs;
 pub(crate) mod load_tools;
+mod repo_map;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
 pub(crate) mod inline_html;
@@ -533,6 +534,7 @@ impl Registry {
                 "jcode_docs",
                 jcode_docs::JcodeDocsTool::new,
             );
+            Self::insert_tool_timed(&mut m, &mut timings, "repo_map", repo_map::RepoMapTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
             Self::insert_tool_timed(
