@@ -25,6 +25,7 @@ use super::{
 use crate::message::ConnectionPhase;
 use crate::tui::app;
 use crate::tui::color_support::rgb;
+use crate::tui::core::{byte_offset_to_char_index, char_index_to_byte_offset};
 use crate::tui::detect_kv_cache_problem;
 use crate::tui::info_widget::occasional_status_tip;
 use crate::tui::layout_utils;
@@ -1984,8 +1985,7 @@ pub(crate) fn input_cursor_pos_from_screen(
         0
     } else {
         let available_for_input = visible_height.saturating_sub(hint_lines);
-        let cursor_char_pos =
-            crate::tui::core::byte_offset_to_char_index(input_text, app.cursor_pos());
+        let cursor_char_pos = byte_offset_to_char_index(input_text, app.cursor_pos());
         let cursor_line = cursor_segment_index(&wrapped_lines, cursor_char_pos)
             .unwrap_or(wrapped_lines.len() - 1);
         if cursor_line < available_for_input {
@@ -2019,9 +2019,7 @@ pub(crate) fn input_cursor_pos_from_screen(
         char_offset_for_clicked_column(&segment.text, target_col, segment.display_width);
     let char_index = char_index_for_segment_offset(&wrapped_lines, line_index, char_offset);
 
-    Some(crate::tui::core::char_index_to_byte_offset(
-        input_text, char_index,
-    ))
+    Some(char_index_to_byte_offset(input_text, char_index))
 }
 
 #[cfg(test)]
@@ -2111,7 +2109,7 @@ fn wrap_input_text_with_ghost<'a>(
             Some((char_start..char_start + tag.len(), present))
         })
         .collect();
-    let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
+    let cursor_char_pos = byte_offset_to_char_index(input, cursor_pos);
     let wrapped_segments = wrap_input_segments(input, line_width);
     let mut cursor_line = cursor_segment_index(&wrapped_segments, cursor_char_pos)
         .unwrap_or(wrapped_segments.len() - 1);
@@ -2212,7 +2210,7 @@ pub(crate) fn visual_line_move(
     if line_width == 0 {
         return None;
     }
-    let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
+    let cursor_char_pos = byte_offset_to_char_index(input, cursor_pos);
     let segments = wrap_input_segments(input, line_width);
     if segments.len() < 2 {
         return None;
@@ -2232,8 +2230,6 @@ pub(crate) fn visual_line_move(
         display += ch.width().unwrap_or(0);
         chars_in += 1;
     }
-    Some(crate::tui::core::char_index_to_byte_offset(
-        input,
-        char_index_for_segment_offset(&segments, target_idx, chars_in),
-    ))
+    let target_pos = char_index_for_segment_offset(&segments, target_idx, chars_in);
+    Some(char_index_to_byte_offset(input, target_pos))
 }
