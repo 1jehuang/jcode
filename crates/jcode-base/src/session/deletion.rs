@@ -92,6 +92,14 @@ pub fn delete_closed(
     home: &Path,
     id: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    delete_with_unlink(home, id, |path| fs::remove_file(path))
+}
+
+fn delete_with_unlink(
+    home: &Path,
+    id: &str,
+    unlink: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !local_id(id) || !home.is_absolute() {
         return Err("Invalid local session".into());
     }
@@ -284,27 +292,24 @@ pub fn delete_closed(
         Ok(())
     };
     validate()?;
-    // Keep every file in place until commit succeeds. A durable fence
-    // permits cleanup retries even after the snapshot has disappeared.
-    if let Some(tx) = tx {
-        tx.commit()?;
-    }
-    validate()?;
+    // Keep the DELETE uncommitted through marker creation and unlink.
+    // Returning early drops the transaction and restores the entire index row.
     if !retry {
         use std::io::Write;
         let mut file = fs::File::create(&marker)?;
         write!(file, "{epoch}")?;
         file.sync_all()?;
         drop(file);
-        if let Err(error) = fs::remove_file(&snapshot) {
+        if let Err(error) = unlink(&snapshot) {
             fs::remove_file(&marker)?;
             return Err(error.into());
         }
     }
-    // Bootstrap may have started in the interval between commit and unlink.
-    // Its immediate transaction rechecks the snapshot before inserting, so
-    // this final DELETE also fences a database created during that interval.
-    if regular(&db)? {
+    if let Some(tx) = tx {
+        // If commit fails after unlink, the synced marker allows a retry by ID.
+        tx.commit()?;
+    } else if regular(&db)? {
+        // A first bootstrap may have created the database during deletion.
         let db = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.execute("DELETE FROM recent_sessions WHERE session_id = ?1", [id])?;
     }
@@ -454,6 +459,43 @@ mod tests {
         for id in ["session_a", "session_a-plan"] {
             assert!(delete_closed(home, id).is_err());
         }
+    }
+
+    #[test]
+    fn failed_unlink_preserves_index_row_and_allows_retry() {
+        let tmp = fixture();
+        let home = tmp.path();
+        let db = Connection::open(home.join("session-metadata-v1.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE recent_sessions(session_id TEXT, title TEXT);
+            INSERT INTO recent_sessions VALUES ('session_a', 'Original');",
+        )
+        .unwrap();
+        let error = delete_with_unlink(home, "session_a", |_| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(home.join("sessions/session_a.json").is_file());
+        assert!(!home.join("session-locks/session_a.deleted").exists());
+        let title: String = db
+            .query_row(
+                "SELECT title FROM recent_sessions WHERE session_id='session_a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "Original");
+        delete_closed(home, "session_a").unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM recent_sessions", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
