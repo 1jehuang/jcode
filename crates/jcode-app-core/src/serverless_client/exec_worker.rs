@@ -1165,6 +1165,8 @@ mod tests {
     #[tokio::test]
     async fn provider_reattaches_after_preflight_disconnect_before_only_turn() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        // A cached codemode restriction would scope even the legacy gateway case.
+        crate::config::invalidate_config_cache();
         for scoped in [false, true] {
             let _policy = crate::tool::register_session_tool_policy(
                 "mobile_session",
