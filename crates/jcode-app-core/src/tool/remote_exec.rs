@@ -14,8 +14,8 @@
 //! the registry.
 //!
 //! There is no interactive stdin forwarding. Hosted Bash keeps its receipt
-//! on the issuing connection. Legacy workers can still promote internally
-//! after ten minutes, which the gateway must treat as an unknown outcome.
+//! on the issuing connection. A legacy promotion is not a receipt. Only a
+//! verified terminal result from that same device can resolve it.
 use super::{Registry, Tool, ToolContext, ToolExecutionMode, ToolImage, ToolOutput};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -73,8 +73,7 @@ pub struct RemoteHookOutcome {
 /// adopts it, and `bg` must look in that manager, not in the worker's.
 const ROUTED: &[&str] = &["bash", "read", "write", "edit", "apply_patch", "agentgrep"];
 
-/// Longest foreground command the worker runs before `bash` promotes it into
-/// the worker's own background manager, where the runtime cannot follow.
+/// Longest foreground command before a legacy worker promotes it locally.
 const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = super::bash::MAX_FOREGROUND_TIMEOUT_MS;
 const BASH_WIRE_BUDGET: std::time::Duration = transport::WRITE_LIMIT.saturating_mul(2);
 /// The clock starts before the outbound write, not when the shell starts.
@@ -642,6 +641,7 @@ pub(crate) mod sandbox;
 pub(crate) use policy::scoped as reserved_worker_scope;
 
 mod dispatch;
+mod legacy_bash;
 use dispatch::{Target, session_worker_config};
 
 /// Whether this tool call should leave the runtime for `session_id`.
@@ -833,7 +833,9 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
 }
 
 mod tool_call;
+#[cfg(test)]
 pub(crate) use tool_call::execute;
+pub(super) use tool_call::execute_registered;
 
 fn worker_foreground(input: &mut Value) {
     if let Some(fields) = input.as_object_mut() {
@@ -880,7 +882,15 @@ async fn submit_with_budget(
     Ok(request)
 }
 
-async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
+async fn receive_call(request: transport::Request, session_id: &str) -> Result<ToolOutput> {
+    receive_watched(request, session_id, None).await
+}
+
+async fn receive_watched(
+    mut request: transport::Request,
+    session_id: &str,
+    watch: Option<legacy_bash::Watch>,
+) -> Result<ToolOutput> {
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
     let limit = if request.bash {
@@ -947,18 +957,24 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
             ).with_partial(receipt).into());
         }
     }
-    // Older workers promote even gateway-owned background Bash to their own
-    // background manager on timeout. The gateway cannot follow that ID. It
-    // is neither an exit nor permission to continue or dispatch again.
+    // The worker's ID is not a gateway task ID. A handoff alone is neither
+    // an exit nor permission to continue or dispatch the command again.
     if request.bash
         && receipt
             .metadata
             .as_ref()
             .is_some_and(|m| m["timeout_promoted"] == true)
     {
+        if let Some(watch) = watch
+            && let Some(result) = watch.finish(&request, session_id, &receipt).await
+        {
+            return Ok(result);
+        }
+        // This is a device handoff, not partial command output. Do not put
+        // worker-only task IDs, paths or wait instructions in model history.
         return Err(UnknownToolOutcome::new(
             "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
-        ).with_partial(receipt).into());
+        ).into());
     }
     // Older Alt+B acknowledgements have no metadata or title, unlike Bash
     // output (always titled). Never interpret arbitrary command stdout as
@@ -976,7 +992,7 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     {
         return Err(UnknownToolOutcome::new(
             "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
-        ).with_partial(receipt).into());
+        ).into());
     }
     Ok(receipt)
 }

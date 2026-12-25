@@ -256,9 +256,9 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
 
     // The first two requests have crossed the wire. Make their replies readable
     // *during* the third write, so this race is independent of select! ordering.
-    // This one complete frame takes more than a cooperative budget of 8 KiB reads.
-    const DELTA_BYTES: usize = 2 * 1024 * 1024;
-    struct PeerWriter(DuplexStream, u64);
+    // One large frame exhausts the old four-poll drain before either receipt.
+    const DELTA_BYTES: usize = 5 * 1024 * 1024;
+    struct PeerWriter(tokio::io::WriteHalf<DuplexStream>, u64);
     impl AsyncWrite for PeerWriter {
         fn poll_write(
             mut self: Pin<&mut Self>,
@@ -299,6 +299,9 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
 
     let session = "transport::receipt-race";
     let (reader, replies) = duplex(DELTA_BYTES + 1024);
+    // Keep the input open after BrokenPipe. Do not wait for EOF or the
+    // missing newline of the last (unconfirmed) reply.
+    let (keep_open, replies) = split(replies);
     let closed = attach_named_session_worker_stream(
         session,
         None,
@@ -342,6 +345,7 @@ async fn broken_write_preserves_only_complete_same_socket_receipts() {
     ));
     let unknown = call(3);
     assert!(timeout(LIMIT, closed).await.unwrap().is_err());
+    drop(keep_open);
     assert!(matches!(
         inference.recv(LIMIT).await.unwrap(),
         Frame::InferEvent { id: 1, event, .. }

@@ -49,6 +49,22 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Waiting for a long Bash command
+
+Wait on the **gateway** task ID with `bg`. A foreground timeout does not
+mean the shell stopped. Older native workers such as v1.11.7 can move the
+command to a device-local task after ten minutes. If the original turn
+permits `read`, the gateway can observe that task's status and output over
+the same selected connection. It does not run a helper shell, follow a
+replacement worker or submit the command again.
+
+The gateway checks the session and task owner, then checks the terminal
+record again after reading output. The legacy wrapper's zero is **not**
+the command's exit code. Check the output when the exit is unreported.
+Missing, inconsistent or clipped evidence stays unknown. A hosted `bg cancel`
+can stop waiting without stopping the command. If the outcome is unknown,
+check the original device and logs. Do not rerun the command automatically.
+
 #### Follow up during an active native reply
 
 An active continuity snapshot is not a writable inbox. A phone must check

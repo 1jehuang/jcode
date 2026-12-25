@@ -10,9 +10,12 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
-// Retirement is best-effort, not a second I/O deadline. Bound both large
-// frames spanning many socket reads and many tiny replies in one buffer.
-const FINAL_READ_POLLS: usize = 4;
+// Retirement is best-effort, not a second I/O deadline. With 8 KiB reads a
+// full Tokio budget currently covers about 1 MiB. Allow enough cooperative
+// yields for a buffered 20 MiB image after base64 expansion and trailing
+// receipts. A real I/O Pending still stops the drain immediately.
+const FINAL_READ_POLLS: usize = 32;
+// Independently bound tiny replies sharing the same read buffer.
 const FINAL_READ_FRAMES: usize = 4096;
 pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 // A fresh upgrade or valid reply is sufficient for a burst of tools. Only
@@ -135,7 +138,7 @@ pub(super) struct Request {
     pub(super) terminal_ms: Option<u64>,
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
-    client: Arc<Client>,
+    pub(super) client: Arc<Client>,
     pub(super) closed: CancellationToken,
     pub(super) activity: Option<jcode_serverless::gateway::ExecutionWork>,
     replies: mpsc::UnboundedReceiver<Frame>,
@@ -307,6 +310,9 @@ impl Client {
                             ms <= BACKGROUND_COMMAND_TIMEOUT_MS,
                             "Bash not dispatched: this worker cannot return a final result for a background timeout of {ms} ms (legacy limit: {BACKGROUND_COMMAND_TIMEOUT_MS} ms). Update and reconnect the worker for longer jobs, or request at most {BACKGROUND_COMMAND_TIMEOUT_MS} ms for a shorter job."
                         );
+                    }
+                    if !supported {
+                        legacy_bash::silence_device_delivery(input)?;
                     }
                     worker_foreground(input);
                 }
