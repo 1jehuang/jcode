@@ -1588,7 +1588,7 @@ pub fn run_pair_command(list: bool, revoke: Option<String>) -> Result<()> {
                 eprintln!("  \x1b[36m{}\x1b[0m  ({})", device.name, device.id);
                 eprintln!("    Paired: {}  Last seen: {}", device.paired_at, last_seen);
                 if let Some(ref apns) = device.apns_token {
-                    eprintln!("    APNs: {}...", &apns[..apns.len().min(16)]);
+                    eprintln!("    APNs: {apns:.16}...");
                 }
                 eprintln!();
             }
