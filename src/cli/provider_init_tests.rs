@@ -969,32 +969,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     let _guard = lock_env();
     let _env_guard = crate::storage::lock_test_env();
     let dir = TempDir::new().expect("temp dir");
-    let saved: Vec<(String, Option<String>)> = [
-        "JCODE_HOME",
-        "JCODE_NON_INTERACTIVE",
-        "JCODE_DEFERRED_AUTH_BOOTSTRAP",
-        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
-        "JCODE_ANTIGRAVITY_CLI",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GITHUB_TOKEN",
-        "GEMINI_API_KEY",
-        "CURSOR_API_KEY",
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-    ]
-    .iter()
-    .map(|k| (k.to_string(), jcode_env::var(k).ok()))
-    .collect();
-    let mut saved = saved;
-    for profile in crate::provider_catalog::openai_compatible_profiles() {
-        saved.push((
-            profile.api_key_env.to_string(),
-            jcode_env::var(profile.api_key_env).ok(),
-        ));
-    }
+    let _env_vars = provider_init_serverless_tests::save_provider_init_env();
 
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
@@ -1014,9 +989,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     ] {
         crate::env::remove_var(key);
     }
-    for profile in crate::provider_catalog::openai_compatible_profiles() {
-        crate::env::remove_var(profile.api_key_env);
-    }
+    provider_init_serverless_tests::clear_openai_compatible_profile_keys();
 
     let opencode_path = crate::auth::claude::ExternalClaudeAuthSource::OpenCode
         .path()
@@ -1091,14 +1064,6 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "{message}"
     );
     assert!(!message.contains("validation"));
-
-    for (key, value) in saved {
-        if let Some(value) = value {
-            crate::env::set_var(&key, value);
-        } else {
-            crate::env::remove_var(&key);
-        }
-    }
 }
 
 #[test]
