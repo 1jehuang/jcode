@@ -253,3 +253,20 @@ fn swarm_agent_collapsed_rows_remain_single_line_and_cell_width_safe() {
         }
     }
 }
+
+#[test]
+fn long_swarm_headers_stay_on_one_row() {
+    markdown::set_center_code_blocks(false);
+    crate::tui::app::tests::with_temp_jcode_home(|| {
+        for title in [
+            "Plan graph · a swarm name that is much longer than the row",
+            "Legacy title that is much longer than the row",
+        ] {
+            let message = DisplayMessage::swarm(title, "body");
+            let rows = render_swarm_message(&message, 24, crate::config::DiffDisplayMode::Off);
+            assert!(rows[0].to_string().ends_with('…'), "{rows:?}");
+            assert!(rows[0].width() <= 24, "{rows:?}");
+            assert!(rows[1].to_string().contains("body"), "{rows:?}");
+        }
+    });
+}
