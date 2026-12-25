@@ -1,5 +1,57 @@
 use super::*;
 
+/// Restores the environment the provider init tests touch, on drop, so a test
+/// that clears or pins these keys cannot leak that into whatever runs next.
+pub(super) struct ProviderInitEnvGuard(Vec<(String, Option<std::ffi::OsString>)>);
+
+impl Drop for ProviderInitEnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            match value {
+                Some(value) => crate::env::set_var(&key, value),
+                None => crate::env::remove_var(&key),
+            }
+        }
+    }
+}
+
+const PROVIDER_INIT_ENV_KEYS: &[&str] = &[
+    "JCODE_HOME",
+    "JCODE_NON_INTERACTIVE",
+    "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+    "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+    "JCODE_ANTIGRAVITY_CLI",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GITHUB_TOKEN",
+    "GEMINI_API_KEY",
+    "CURSOR_API_KEY",
+    "JCODE_RUNTIME_PROVIDER",
+    "JCODE_ACTIVE_PROVIDER",
+    "JCODE_INITIAL_PROVIDER_EXPLICIT",
+];
+
+pub(super) fn save_provider_init_env() -> ProviderInitEnvGuard {
+    let mut saved: Vec<(String, Option<std::ffi::OsString>)> = PROVIDER_INIT_ENV_KEYS
+        .iter()
+        .map(|key| (key.to_string(), jcode_env::var_os(key)))
+        .collect();
+    for profile in crate::provider_catalog::openai_compatible_profiles() {
+        saved.push((
+            profile.api_key_env.to_string(),
+            jcode_env::var_os(profile.api_key_env),
+        ));
+    }
+    ProviderInitEnvGuard(saved)
+}
+
+pub(super) fn clear_openai_compatible_profile_keys() {
+    for profile in crate::provider_catalog::openai_compatible_profiles() {
+        crate::env::remove_var(profile.api_key_env);
+    }
+}
+
 struct ServerlessTestEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
 impl ServerlessTestEnv {
