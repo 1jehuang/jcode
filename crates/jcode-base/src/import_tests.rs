@@ -795,6 +795,31 @@ fn test_import_pi_session_creates_jcode_snapshot() {
 }
 
 #[test]
+fn resuming_a_long_pi_transcript_again_keeps_local_turns() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let path = temp.path().join("pi.jsonl");
+    let turn = r#"{"type":"message","message":{"role":"user","content":"external"}}"#;
+    let turns = format!("{turn}\n").repeat(IMPORT_HISTORY_MAX_MESSAGES + 40);
+    std::fs::write(&path, format!("{{\"type\":\"session\"}}\n{turns}")).unwrap();
+    let path = path.to_str().unwrap();
+
+    let id = import_external_resume_id(path).unwrap().unwrap();
+    let mut session = Session::load(&id).unwrap();
+    append_text_message(&mut session, Role::User, "local turn".to_string(), None);
+    session.save().unwrap();
+
+    assert_eq!(import_external_resume_id(path).unwrap(), Some(id.clone()));
+    let resumed = Session::load(&id).unwrap();
+    assert_eq!(resumed.messages.len(), session.messages.len());
+    assert_eq!(
+        resumed.messages.last().unwrap().content_preview(),
+        "local turn"
+    );
+}
+
+#[test]
 fn test_import_opencode_session_creates_jcode_snapshot() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
