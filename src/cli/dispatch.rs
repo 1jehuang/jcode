@@ -827,14 +827,13 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             stable,
             set_channel_only,
         }) => {
-            let resolved_channel = if prerelease {
-                Some("preview")
-            } else if stable {
-                Some("stable")
-            } else {
-                channel.as_deref()
+            let channel = match (prerelease, stable) {
+                (true, _) => Some("preview".to_owned()),
+                (_, true) => Some("stable".to_owned()),
+                _ => channel,
             };
-            hot_exec::run_update(resolved_channel, set_channel_only)?;
+            let update = move || hot_exec::run_update(channel.as_deref(), set_channel_only);
+            tokio::task::spawn_blocking(update).await??;
         }
         Some(Command::Version { json }) => {
             commands::run_version_command(json)?;
