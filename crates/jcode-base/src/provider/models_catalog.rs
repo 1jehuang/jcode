@@ -177,6 +177,9 @@ pub(crate) fn parse_openai_model_catalog(data: &serde_json::Value) -> OpenAIMode
                     efforts.push(effort.to_string());
                 }
             }
+            efforts.sort_by_key(|effort| {
+                jcode_provider_core::reasoning::reasoning_effort_rank(effort).unwrap_or(usize::MAX)
+            });
             if !efforts.is_empty() {
                 reasoning_efforts.insert(slug, efforts);
             }
@@ -470,5 +473,22 @@ mod status_error_tests {
             err.to_string()
                 .contains("Failed to fetch model context limits")
         );
+    }
+
+    #[test]
+    fn advertised_reasoning_ladder_is_sorted_from_both_response_schemas() {
+        for field in ["supported_reasoning_efforts", "supported_reasoning_levels"] {
+            let mut model = serde_json::json!({"slug": "future-ordering-model"});
+            model[field] = serde_json::json!([
+                "max", {"reasoning_effort": "medium"}, "minimal",
+                {"effort": "high"}, "medium", null, "unknown"
+            ]);
+            let catalog = parse_openai_model_catalog(&serde_json::json!({"models": [model]}));
+            assert_eq!(
+                catalog.reasoning_efforts["future-ordering-model"],
+                ["minimal", "medium", "high", "max"],
+                "schema {field}"
+            );
+        }
     }
 }
