@@ -41,6 +41,13 @@ use model::{
     progress_event_record, progress_wait_reason, push_task_event, task_dir, terminal_event_record,
 };
 
+/// Stopping the owner of a receipt need not stop the underlying process.
+pub enum CancelOutcome {
+    NotRunning,
+    Cancelled,
+    StoppedWaiting,
+}
+
 /// Manages background task execution
 pub struct BackgroundTaskManager {
     tasks: Arc<RwLock<HashMap<String, RunningTask>>>,
@@ -1237,7 +1244,8 @@ impl BackgroundTaskManager {
         Ok(Some(status))
     }
 
-    /// Cancel a running task
+    /// Stop tracking a running task. A true result is not proof that a
+    /// remote shell stopped. Use cancel_outcome_with_grace for user feedback.
     pub async fn cancel(&self, task_id: &str) -> Result<bool> {
         self.cancel_with_grace(task_id, std::time::Duration::from_millis(400))
             .await
@@ -1248,8 +1256,20 @@ impl BackgroundTaskManager {
     pub async fn cancel_with_grace(
         &self,
         task_id: &str,
-        _graceful_timeout: std::time::Duration,
+        graceful_timeout: std::time::Duration,
     ) -> Result<bool> {
+        Ok(!matches!(
+            self.cancel_outcome_with_grace(task_id, graceful_timeout)
+                .await?,
+            CancelOutcome::NotRunning
+        ))
+    }
+
+    pub async fn cancel_outcome_with_grace(
+        &self,
+        task_id: &str,
+        _graceful_timeout: std::time::Duration,
+    ) -> Result<CancelOutcome> {
         // Never hold the map or status lock while awaiting the task: completion
         // needs both locks before it can exit.
         let task = {
@@ -1259,7 +1279,7 @@ impl BackgroundTaskManager {
             {
                 // The wrapper has the actual result. It must finish saving,
                 // pruning and notifying, especially for a lost receipt.
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             }
             tasks.remove(task_id)
         };
@@ -1268,8 +1288,19 @@ impl BackgroundTaskManager {
             let _ = (&mut task.handle).await;
             let _status_guard = self.progress_updates.lock().await;
 
-            // Update status file
-            let (notify_flag, wake_flag) = *task.delivery_flags.borrow();
+            // Hosted Bash owns a receipt, not the shell. Cancel is best effort
+            // without a worker acknowledgement. After a device handoff only
+            // a read may still be in flight. Never wake on an unknown effect.
+            let (notify_flag, wake) = *task.delivery_flags.borrow();
+            let remote_bash = task.tool_name == "bash" && task.session_id.contains("::");
+            let wake_flag = wake && !remote_bash;
+            let message = if remote_bash {
+                jcode_tool_types::UnknownToolOutcome::new(
+                    "Stopped waiting. The command may still be running on the device. Do not rerun it.",
+                ).to_string()
+            } else {
+                "Cancelled by user".to_owned()
+            };
             let mut final_status = TaskStatusFile {
                 task_id: task.task_id,
                 tool_name: task.tool_name,
@@ -1277,7 +1308,7 @@ impl BackgroundTaskManager {
                 session_id: task.session_id,
                 status: BackgroundTaskStatus::Failed,
                 exit_code: None,
-                error: Some("Cancelled by user".to_string()),
+                error: Some(message.clone()),
                 started_at: task.started_at_rfc3339,
                 completed_at: Some(chrono::Utc::now().to_rfc3339()),
                 duration_secs: Some(task.started_at.elapsed().as_secs_f64()),
@@ -1307,30 +1338,34 @@ impl BackgroundTaskManager {
                 session_id: final_status.session_id,
                 status: final_status.status,
                 exit_code: final_status.exit_code,
-                output_preview: "Cancelled by user".to_string(),
+                output_preview: message,
                 output_file: output_path,
                 duration_secs: final_status.duration_secs.unwrap_or_default(),
                 notify: notify_flag,
                 wake: wake_flag,
             }));
 
-            Ok(true)
+            Ok(if remote_bash {
+                CancelOutcome::StoppedWaiting
+            } else {
+                CancelOutcome::Cancelled
+            })
         } else {
             let _status_guard = self.progress_updates.lock().await;
 
             let status_path = self.status_path_for(task_id);
             let Some(mut status) = self.read_status_file(&status_path).await else {
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             };
             status = self
                 .finalize_detached_status_if_needed(status, &status_path)
                 .await;
             if status.status != BackgroundTaskStatus::Running || !status.detached {
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             }
 
             let Some(pid) = status.pid else {
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             };
 
             #[cfg(unix)]
@@ -1374,7 +1409,7 @@ impl BackgroundTaskManager {
                 notify: status.notify,
                 wake: status.wake,
             }));
-            Ok(true)
+            Ok(CancelOutcome::Cancelled)
         }
     }
 

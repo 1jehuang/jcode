@@ -209,6 +209,62 @@ async fn confirmed_running_hands_off_only_a_gateway_id_and_keeps_the_same_observ
     Ok(())
 }
 
+#[tokio::test]
+async fn cancelling_a_receipt_read_does_not_claim_the_command_stopped() -> Result<()> {
+    use crate::bus::{Bus, BusEvent};
+    let registry = registry().await;
+    registry
+        .register("bg".into(), Arc::new(tool::bg::BgTool::new()))
+        .await;
+    let session = "tenant::legacy-cancel";
+    let (client, mut peer) = attach(session).await;
+    let mut cmd = input();
+    cmd["run_in_background"] = true.into();
+    let out = registry.execute("bash", cmd, context(session)).await?;
+    let meta = out.metadata.unwrap();
+    let task = meta["task_id"].as_str().unwrap();
+    promote(&mut peer, promotion()).await;
+    let read_request = read_id(&mut peer, session, STATUS).await;
+    let mut events = Bus::global().subscribe();
+    let bg = |action: &str| {
+        registry.execute(
+            "bg",
+            json!({"action":action,"intent":"check task","task_id":task}),
+            context(session),
+        )
+    };
+    let cancel = bg("cancel").await?;
+    assert!(
+        cancel.output.contains("may still be running") && cancel.output.contains("Do not rerun")
+    );
+    let meta = cancel.metadata.unwrap();
+    assert_eq!(meta["cancelled"], false);
+    assert_eq!(meta["outcome_unknown"], true);
+    assert!(matches!(read(&mut peer).await, Frame::Cancel { id } if id == read_request));
+    let saved = crate::background::global().status(task).await.unwrap();
+    assert!(
+        saved.outcome_unknown() && saved.notify && !saved.wake,
+        "{saved:?}"
+    );
+    timeout(LIMIT, async {
+        loop {
+            if let Ok(BusEvent::BackgroundTaskCompleted(ev)) = events.recv().await
+                && ev.task_id == task
+            {
+                assert!(ev.notify && !ev.wake && ev.exit_code.is_none());
+                assert!(ev.output_preview.contains("Do not rerun"));
+                break;
+            }
+        }
+    })
+    .await?;
+    unknown(bg("wait").await);
+    assert_eq!(client.pending_count(), 0);
+    bash::clean(task);
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn rejects_unowned_stale_or_nonterminal_evidence_before_reading_output() {
     let registry = registry().await;
