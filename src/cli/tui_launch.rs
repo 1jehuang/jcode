@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 
 const MAX_INTERACTIVE_SWARM_REPLAY_PANES: usize = 16;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::Command as ProcessCommand;
 
 use crate::{
@@ -53,19 +53,22 @@ pub async fn run_client() -> Result<()> {
         }
 
         match client.send_message(input).await {
-            Ok(msg_id) => loop {
-                match client.read_event().await {
-                    Ok(event) => {
-                        if emit_terminal_client_event(&mut io::stdout(), event, msg_id)? {
+            Ok(msg_id) => {
+                let mut turn = TerminalClientTurn::new(msg_id, io::stderr().is_terminal());
+                loop {
+                    match client.read_event().await {
+                        Ok(event) => {
+                            if turn.emit(event, &mut io::stdout(), &mut io::stderr())? {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("Event error: {}", e);
                             break;
                         }
                     }
-                    Err(e) => {
-                        eprintln!("Event error: {}", e);
-                        break;
-                    }
                 }
-            },
+            }
             Err(e) => {
                 eprintln!("Error: {}", e);
             }
@@ -77,25 +80,74 @@ pub async fn run_client() -> Result<()> {
     Ok(())
 }
 
-fn emit_terminal_client_event(
-    output: &mut impl Write,
-    event: crate::protocol::ServerEvent,
+struct TerminalClientTurn {
     message_id: u64,
-) -> Result<bool> {
-    use crate::protocol::ServerEvent;
-    match super::commands::unwrap_turn_event(event) {
-        ServerEvent::TextDelta { text } => {
-            write!(output, "{}", crate::output_style::terminal_text(&text))?;
-            output.flush()?;
+    stderr_is_terminal: bool,
+    // A typed stop may be followed by an Error without its stop reason.
+    // Remember only the diagnostic actually replaced on this turn's TTY.
+    shown_block: Option<String>,
+}
+
+impl TerminalClientTurn {
+    fn new(message_id: u64, stderr_is_terminal: bool) -> Self {
+        Self {
+            message_id,
+            stderr_is_terminal,
+            shown_block: None,
         }
-        ServerEvent::Done { id } if id == message_id => return Ok(true),
-        ServerEvent::Error { message, .. } => {
-            eprintln!("Error: {}", message);
-            return Ok(true);
-        }
-        _ => {}
     }
-    Ok(false)
+
+    fn emit(
+        &mut self,
+        event: crate::protocol::ServerEvent,
+        output: &mut impl Write,
+        errors: &mut impl Write,
+    ) -> Result<bool> {
+        use crate::output_style::terminal_provider_block;
+        use crate::protocol::{ServerEvent, TurnStopReason};
+        match super::commands::unwrap_turn_event(event) {
+            ServerEvent::TextDelta { text } => {
+                write!(output, "{}", crate::output_style::terminal_text(&text))?;
+                output.flush()?;
+            }
+            ServerEvent::Done { id } if id == self.message_id => return Ok(true),
+            ServerEvent::ProviderGuardrail {
+                stop_reason,
+                message,
+            }
+            | ServerEvent::TurnStopped {
+                reason: TurnStopReason::ProviderGuardrail | TurnStopReason::Failure,
+                provider_stop_reason: stop_reason,
+                message,
+            } => {
+                if self.shown_block.as_ref() != Some(&message)
+                    && let Some(notice) = terminal_provider_block(
+                        stop_reason.as_deref(),
+                        &message,
+                        self.stderr_is_terminal,
+                    )
+                {
+                    writeln!(errors, "\n{notice}")?;
+                    self.shown_block = Some(message);
+                }
+            }
+            ServerEvent::Error { message, .. } => {
+                if self.shown_block.as_ref() == Some(&message) {
+                    return Ok(true);
+                }
+                if let Some(notice) =
+                    terminal_provider_block(None, &message, self.stderr_is_terminal)
+                {
+                    writeln!(errors, "\n{notice}")?;
+                } else {
+                    writeln!(errors, "Error: {message}")?;
+                }
+                return Ok(true);
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -115,30 +167,56 @@ mod turn_envelope_tests {
 
     #[test]
     fn terminal_client_prints_wrapped_text_and_honors_wrapped_done() {
+        let mut turn = TerminalClientTurn::new(42, true);
         let mut output = Vec::new();
-        assert!(
-            !emit_terminal_client_event(
-                &mut output,
-                envelope(ServerEvent::TextDelta {
-                    text: "hello".into()
-                }),
-                42
-            )
-            .unwrap()
-        );
-        assert_eq!(output, b"hello");
-        assert!(
-            !emit_terminal_client_event(&mut output, envelope(ServerEvent::Done { id: 41 }), 42)
+        let mut errors = Vec::new();
+        let mut emit = |event| {
+            turn.emit(envelope(event), &mut output, &mut errors)
                 .unwrap()
-        );
-        assert!(
-            emit_terminal_client_event(
-                &mut output,
-                envelope(envelope(ServerEvent::Done { id: 42 })),
-                42
-            )
-            .unwrap()
-        );
+        };
+        assert!(!emit(ServerEvent::TextDelta {
+            text: "hello".into()
+        }));
+        assert!(!emit(ServerEvent::Done { id: 41 }));
+        assert!(emit(envelope(ServerEvent::Done { id: 42 })));
+        assert_eq!(output, b"hello");
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn terminal_client_redacts_only_the_matching_provider_block_error_on_a_tty() {
+        use crate::protocol::TurnStopReason;
+        let raw = "opaque private diagnostic";
+        for (tty, reason, error) in [
+            (true, TurnStopReason::ProviderGuardrail, raw),
+            (true, TurnStopReason::Failure, raw),
+            (true, TurnStopReason::Failure, "connection refused"),
+            (false, TurnStopReason::ProviderGuardrail, raw),
+        ] {
+            let mut turn = TerminalClientTurn::new(7, tty);
+            let mut errors = Vec::new();
+            let mut emit = |event| {
+                turn.emit(envelope(event), &mut io::sink(), &mut errors)
+                    .unwrap()
+            };
+            assert!(!emit(ServerEvent::TurnStopped {
+                reason,
+                provider_stop_reason: Some("refusal".into()),
+                message: raw.into(),
+            }));
+            assert!(emit(ServerEvent::Error {
+                id: 7,
+                message: error.into(),
+                retry_after_secs: None,
+            }));
+            let text = String::from_utf8(errors).unwrap();
+            assert_eq!(
+                text.matches("⊘ Provider content block").count(),
+                usize::from(tty)
+            );
+            assert_eq!(text.contains(raw), !tty);
+            assert_eq!(text.contains("connection refused"), error != raw);
+        }
     }
 }
 

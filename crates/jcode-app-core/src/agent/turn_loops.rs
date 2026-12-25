@@ -1039,7 +1039,20 @@ impl Agent {
                         stop_reason
                     ));
                     if print_output {
-                        println!("\n[provider guardrail] {}", notice);
+                        use std::io::IsTerminal;
+                        let terminal = std::io::stdout().is_terminal();
+                        if let Some(block) = crate::output_style::terminal_provider_block(
+                            stop_reason.as_deref(),
+                            &notice,
+                            terminal,
+                        ) {
+                            println!("\n{block}");
+                        } else if terminal {
+                            // An ordinary empty response is not a refusal.
+                            println!("\n{notice}");
+                        } else {
+                            println!("\n[provider guardrail] {notice}");
+                        }
                     }
                     if text_content.trim().is_empty() {
                         text_content = format!("[provider guardrail] {}", notice);
