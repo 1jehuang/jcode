@@ -973,6 +973,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "JCODE_HOME",
         "JCODE_NON_INTERACTIVE",
         "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
         "JCODE_ANTIGRAVITY_CLI",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",

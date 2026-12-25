@@ -292,9 +292,13 @@ fn serverless_test_env_ignores_an_installed_antigravity_cli() {
             std::env::split_paths(&jcode_env::var_os("PATH").unwrap_or_default()),
         ))
         .expect("join PATH");
-        let name = std::thread::current().name().expect("test name").to_owned();
+        // The harness only names the test thread when it runs tests on
+        // worker threads, so `--test-threads=1` would yield `main` and the
+        // `--exact` filter would match nothing.
+        let name = "cli::provider_init::tests::provider_init_serverless_tests::\
+                    serverless_test_env_ignores_an_installed_antigravity_cli";
         let output = jcode_env::command(std::env::current_exe().unwrap())
-            .args(["--exact", &name, "--nocapture"])
+            .args(["--exact", name, "--nocapture"])
             .env(ANTIGRAVITY_CHILD_ENV, "1")
             .env_remove("JCODE_ANTIGRAVITY_CLI")
             .env("PATH", path)
@@ -305,6 +309,11 @@ fn serverless_test_env_ignores_an_installed_antigravity_cli() {
             "{}\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child test did not run:\n{}",
+            String::from_utf8_lossy(&output.stdout)
         );
         return;
     }
