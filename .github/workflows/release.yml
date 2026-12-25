@@ -653,9 +653,13 @@ jobs:
           )
 
           foreach ($testName in $tests) {
-            & cargo test --locked --target x86_64-pc-windows-msvc --test e2e $testName -- --exact --nocapture
+            & cargo test --locked --target x86_64-pc-windows-msvc --test e2e $testName -- --exact --nocapture | Tee-Object -Variable output
             if ($LASTEXITCODE -ne 0) {
               throw "Windows smoke test failed: $testName"
+            }
+            # A renamed test matches nothing, and cargo still exits 0.
+            if (-not ($output -match '^test result: ok\. [1-9]')) {
+              throw "Windows smoke test matched no test: $testName"
             }
           }
 
