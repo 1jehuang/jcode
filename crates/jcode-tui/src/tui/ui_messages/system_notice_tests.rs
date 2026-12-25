@@ -58,3 +58,48 @@ fn assert_one_line_reminder(reminder: &str, expected: &str) {
         }
     }
 }
+
+#[test]
+fn scheduled_and_background_boxes_fit_narrow_terminals() {
+    let due = DisplayMessage::system(
+        "[Scheduled task]\nA scheduled task for this session is now due.\n\nTask: Follow up on the scheduler test",
+    );
+    let mut created =
+        DisplayMessage::system("Scheduled task 'Follow up' for in 1m (id: sched_abc123)");
+    created.role = "tool".to_string();
+    created.title = Some("scheduled: Follow up".to_string());
+    created.tool_data = Some(crate::message::ToolCall {
+        id: "call_schedule_narrow".to_string(),
+        name: "schedule".to_string(),
+        input: serde_json::json!({ "task": "Follow up" }),
+        intent: None,
+        thought_signature: None,
+    });
+    let running = DisplayMessage::background_task(
+        "**Background task** `bg123` · `bash` · running · 7.1s · exit n/a\n\n_No output captured._\n\n_Full output:_ `bg action=\"output\" task_id=\"bg123\"`",
+    );
+    let progress = DisplayMessage::background_task(
+        "**Background task progress** `bg123` · `bash`\n\n[#####-------] 42% · Running tests (reported)",
+    );
+    let mode = crate::config::DiffDisplayMode::Off;
+
+    crate::tui::app::tests::with_temp_jcode_home(|| {
+        for width in 10..40 {
+            for lines in [
+                render_system_message(&due, width, mode),
+                render_tool_message(&created, width, mode),
+                render_background_task_message(&running, width, mode),
+                render_background_task_message(&progress, width, mode),
+            ] {
+                assert!(
+                    extract_line_text(&lines[0]).contains('╭'),
+                    "{width}: {lines:?}"
+                );
+                assert!(
+                    lines.iter().all(|line| line.width() <= width as usize),
+                    "{width}: {lines:?}"
+                );
+            }
+        }
+    });
+}

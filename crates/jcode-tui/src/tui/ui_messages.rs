@@ -787,7 +787,7 @@ pub(crate) fn render_overnight_message(
     } else {
         (width.saturating_sub(2) as usize).min(100)
     }
-    .max(28);
+    .max(10);
     let inner_width = max_box_width.saturating_sub(4).max(1);
     let short_run_id = compact_run_id(&card.run_id);
     let title = format!("{} overnight · {} · {}", icon, card.phase, short_run_id);
@@ -2590,7 +2590,7 @@ fn render_scheduled_session_message(
     } else {
         (width.saturating_sub(2) as usize).min(88)
     }
-    .max(20);
+    .max(10);
     let inner_width = max_box_width.saturating_sub(4).max(1);
 
     let border_style = Style::default().fg(rgb(120, 180, 255));
@@ -2734,7 +2734,7 @@ fn render_scheduled_tool_message(msg: &DisplayMessage, width: u16) -> Option<Vec
     } else {
         (width.saturating_sub(2) as usize).min(88)
     }
-    .max(20);
+    .max(10);
     let inner_width = max_box_width.saturating_sub(4).max(1);
 
     let border_style = Style::default().fg(rgb(140, 180, 255));
@@ -3030,7 +3030,7 @@ pub(crate) fn render_background_task_message(
     } else {
         (width.saturating_sub(2) as usize).min(96)
     }
-    .max(16);
+    .max(10);
     let inner_width = max_box_width.saturating_sub(4).max(1);
 
     let mut box_content: Vec<Line<'static>> = vec![Line::from(vec![
@@ -3270,7 +3270,7 @@ fn render_background_task_progress_message(
     } else {
         (width.saturating_sub(2) as usize).min(96)
     }
-    .max(16);
+    .max(10);
     let inner_width = max_box_width.saturating_sub(4).max(1);
     let task_label = crate::message::background_task_display_label(
         &progress.tool_name,

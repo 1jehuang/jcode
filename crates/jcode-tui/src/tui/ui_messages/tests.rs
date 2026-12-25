@@ -1208,6 +1208,16 @@ fn render_overnight_message_uses_rounded_progress_card() {
     assert!(plain.contains("Verify provider reload"));
     assert!(plain.contains("medium risk"));
     assert!(plain.contains("review.html"));
+
+    crate::tui::app::tests::with_temp_jcode_home(|| {
+        for width in 10..40 {
+            let lines = render_overnight_message(&msg, width, crate::config::DiffDisplayMode::Off);
+            assert!(
+                lines.iter().all(|line| line.width() <= width as usize),
+                "{width}: {lines:?}"
+            );
+        }
+    });
 }
 
 #[test]
