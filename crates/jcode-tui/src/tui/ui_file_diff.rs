@@ -250,35 +250,55 @@ fn build_file_diff_cache_entry(
     let file_lines_vec: Vec<&str> = file_content.lines().collect();
     let mut used_file_lines: std::collections::HashSet<usize> = std::collections::HashSet::new();
 
+    let mut line_index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, line) in file_lines_vec.iter().enumerate() {
+        line_index.entry(line.trim()).or_default().push(index);
+    }
+    let mut next_line = 0;
+
     for hunk in &hunks {
-        if hunk.adds.is_empty() {
-            orphan_dels.extend(hunk.dels.clone());
-            continue;
-        }
-
-        let first_add_trimmed = hunk.adds[0].trim();
-        if first_add_trimmed.is_empty() {
-            orphan_dels.extend(hunk.dels.clone());
-            continue;
-        }
-
-        let mut found_idx = None;
-        for (fi, fl) in file_lines_vec.iter().enumerate() {
-            if !used_file_lines.contains(&fi) && fl.trim() == first_add_trimmed {
-                found_idx = Some(fi);
-                break;
+        let mut dels = Some(&hunk.dels);
+        let mut adds = hunk.adds.as_slice();
+        while let Some(first) = adds.first() {
+            // The longest match wins. On a tie, the first one after the previous match.
+            let starts = line_index.get(first.trim()).map_or(&[][..], Vec::as_slice);
+            let (before, after) = starts.split_at(starts.partition_point(|&at| at < next_line));
+            let (mut start, mut len) = (0, 0);
+            for &candidate in after.iter().chain(before) {
+                let run = adds
+                    .iter()
+                    .zip(&file_lines_vec[candidate..])
+                    .zip(candidate..)
+                    .take_while(|((add, line), at)| {
+                        add.trim() == line.trim() && !used_file_lines.contains(at)
+                    })
+                    .count();
+                // Part of the lines can match by chance if the file changed since.
+                let trusted = run == hunk.adds.len()
+                    || (dels.is_none() && candidate >= next_line)
+                    || adds[..run].iter().any(|add| {
+                        let add = add.trim();
+                        !add.is_empty() && line_index[add].len() == 1
+                    });
+                if trusted && run > len {
+                    (start, len) = (candidate, run);
+                }
+                if len == adds.len() {
+                    break;
+                }
             }
+            // Blank lines alone do not identify a place.
+            if adds[..len].iter().any(|add| !add.trim().is_empty()) {
+                used_file_lines.extend(start..start + len);
+                if let Some(dels) = dels.take() {
+                    add_to_dels.insert(start, dels.clone());
+                }
+                next_line = start + len;
+            }
+            adds = &adds[len.max(1)..];
         }
-
-        if let Some(idx) = found_idx {
-            for (ai, _) in hunk.adds.iter().enumerate() {
-                used_file_lines.insert(idx + ai);
-            }
-            if !hunk.dels.is_empty() {
-                add_to_dels.insert(idx, hunk.dels.clone());
-            }
-        } else {
-            orphan_dels.extend(hunk.dels.clone());
+        if let Some(dels) = dels {
+            orphan_dels.extend(dels.iter().cloned());
         }
     }
 
@@ -646,5 +666,30 @@ mod tests {
             )
         });
         assert_eq!(rows, ["│- old", "2 │+ new"]);
+    }
+
+    #[test]
+    fn added_lines_are_marked_where_the_whole_run_matches() {
+        // The first added line also occurs earlier, and context splits the run.
+        let rows = changed_rows("{\nx\n}\n{\ny\n}\nlast\n", |path| {
+            format!(
+                "*** Begin Patch\n*** Update File: {path}\n@@\n-gone\n+{{\n+y\n }}\n+last\n*** End Patch\n"
+            )
+        });
+        assert_eq!(rows, ["│- gone", "4 │+ {", "5 │+ y", "7 │+ last"]);
+    }
+
+    #[test]
+    fn a_common_line_left_from_a_changed_edit_is_not_marked() {
+        // `two();` was edited away later, and the `}` could be any of them.
+        let rows = changed_rows(
+            "fn a() {\n    one();\n}\nfn b() {\n    three();\n}\n",
+            |path| {
+                format!(
+                    "*** Begin Patch\n*** Update File: {path}\n@@\n+    two();\n+}}\n*** End Patch\n"
+                )
+            },
+        );
+        assert!(rows.is_empty(), "{rows:?}");
     }
 }
