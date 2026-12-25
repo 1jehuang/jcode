@@ -55,7 +55,12 @@ pub(super) fn diff_change_counts_for_tool(tool: &ToolCall, content: &str) -> (us
             diff_counts_from_strings("", content)
         }
         "multiedit" => diff_counts_from_multiedit(&tool.input).unwrap_or((0, 0)),
-        "patch" => diff_counts_from_unified_patch_input(&tool.input).unwrap_or((0, 0)),
+        "patch" => tool
+            .input
+            .get("patch_text")
+            .and_then(|v| v.as_str())
+            .map(diff_change_counts)
+            .unwrap_or((0, 0)),
         "apply_patch" => diff_counts_from_apply_patch_input(&tool.input).unwrap_or((0, 0)),
         _ => (additions, deletions),
     }
@@ -91,31 +96,6 @@ fn diff_counts_from_multiedit(input: &serde_json::Value) -> Option<(usize, usize
         let (add, del) = diff_counts_from_strings(old, new);
         additions += add;
         deletions += del;
-    }
-
-    Some((additions, deletions))
-}
-
-fn diff_counts_from_unified_patch_input(input: &serde_json::Value) -> Option<(usize, usize)> {
-    let patch_text = input.get("patch_text")?.as_str()?;
-    let mut additions = 0usize;
-    let mut deletions = 0usize;
-
-    for line in patch_text.lines() {
-        if line.starts_with("+++")
-            || line.starts_with("---")
-            || line.starts_with("@@")
-            || line.starts_with("diff --git")
-            || line.starts_with("index ")
-            || line.starts_with("\\ No newline")
-        {
-            continue;
-        }
-        if line.starts_with('+') {
-            additions += 1;
-        } else if line.starts_with('-') {
-            deletions += 1;
-        }
     }
 
     Some((additions, deletions))
@@ -286,8 +266,35 @@ fn split_attached_file_diff(content: &str) -> (&str, Option<&str>) {
 fn collect_diff_lines_from_slice(content: &str) -> Vec<ParsedDiffLine> {
     let mut file_path = None;
     let mut lines = Vec::new();
+    let mut in_envelope = false;
+    let (mut old_left, mut new_left) = (0usize, 0usize);
 
     for raw_line in content.lines() {
+        // In a hunk only the first character counts: a deleted "-- x" reads "--- x".
+        if in_envelope || old_left > 0 || new_left > 0 {
+            let sign = raw_line.chars().next().unwrap_or(' ');
+            if matches!(sign, '+' | '-' | ' ') {
+                if sign != '+' {
+                    old_left = old_left.saturating_sub(1);
+                }
+                if sign != '-' {
+                    new_left = new_left.saturating_sub(1);
+                }
+                if let Some(mut line) = parse_signed_line(raw_line) {
+                    line.file_path = file_path.clone();
+                    lines.push(line);
+                }
+                continue;
+            }
+        }
+        if !raw_line.starts_with('\\') {
+            (old_left, new_left) = hunk_line_counts(raw_line);
+        }
+        match raw_line.trim() {
+            "*** Begin Patch" => in_envelope = true,
+            "*** End Patch" => in_envelope = false,
+            _ => {}
+        }
         if let Some(path) = diff_file_path(raw_line) {
             file_path = Some(path);
             continue;
@@ -299,6 +306,19 @@ fn collect_diff_lines_from_slice(content: &str) -> Vec<ParsedDiffLine> {
     }
 
     lines
+}
+
+/// Old and new line counts of a unified hunk header, zero for any other line.
+fn hunk_line_counts(line: &str) -> (usize, usize) {
+    let Some(ranges) = line.strip_prefix("@@ -") else {
+        return (0, 0);
+    };
+    let mut counts = ranges.split_whitespace().map(|range| {
+        range
+            .split_once(',')
+            .map_or(1, |(_, count)| count.parse().unwrap_or(0))
+    });
+    (counts.next().unwrap_or(0), counts.next().unwrap_or(0))
 }
 
 fn diff_file_path(raw_line: &str) -> Option<String> {
@@ -385,6 +405,10 @@ fn parse_diff_line(raw_line: &str) -> Option<ParsedDiffLine> {
         }
     }
 
+    parse_signed_line(raw_line)
+}
+
+fn parse_signed_line(raw_line: &str) -> Option<ParsedDiffLine> {
     if let Some(rest) = raw_line.strip_prefix('+') {
         return Some(ParsedDiffLine {
             kind: DiffLineKind::Add,
@@ -523,6 +547,37 @@ mod tests {
                 .iter()
                 .all(|line| line.file_path.as_deref() == Some("b.txt"))
         );
+    }
+
+    #[test]
+    fn changed_lines_that_look_like_file_headers_stay_changes() {
+        let unified = "--- a/a.sql\n+++ b/a.sql\n@@ -1,2 +1,2 @@\n--- old note\n+++ counter\n same\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        let envelope = "*** Begin Patch\n*** Update File: a.sql\n@@\n--- old note\n+++ counter\n same\n*** Update File: b.txt\n@@\n-old\n+new\n*** End Patch\n";
+        for patch in [unified, envelope] {
+            let lines = collect_diff_lines(patch);
+            let seen: Vec<_> = lines
+                .iter()
+                .map(|line| (line.file_path.as_deref(), line.content.as_str()))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (Some("a.sql"), "-- old note"),
+                    (Some("a.sql"), "++ counter"),
+                    (Some("b.txt"), "old"),
+                    (Some("b.txt"), "new"),
+                ],
+                "{patch}"
+            );
+        }
+        let tool = ToolCall {
+            id: "tool_patch".to_string(),
+            name: "patch".to_string(),
+            input: json!({ "patch_text": unified }),
+            intent: None,
+            thought_signature: None,
+        };
+        assert_eq!(diff_change_counts_for_tool(&tool, ""), (2, 2));
     }
 
     #[test]
