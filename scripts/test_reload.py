@@ -29,6 +29,7 @@ import os
 import pathlib
 import socket
 import sys
+import tempfile
 import time
 
 TIMEOUT_SECS = 10
@@ -212,10 +213,6 @@ def test_selfdev_socket_info():
 
 @test("6. Reload context file: write and load roundtrip")
 def test_reload_context_roundtrip():
-    jcode_dir = pathlib.Path.home() / ".jcode"
-    ctx_path = jcode_dir / "reload-context.json"
-
-    original = ctx_path.read_text() if ctx_path.exists() else None
     test_ctx = {
         "task_context": "test reload roundtrip",
         "version_before": "v0.0.1-test",
@@ -223,7 +220,8 @@ def test_reload_context_roundtrip():
         "session_id": "test_session_roundtrip_99999",
         "timestamp": "2025-01-01T00:00:00Z"
     }
-    try:
+    with tempfile.TemporaryDirectory() as home:
+        ctx_path = pathlib.Path(home) / "reload-context.json"
         with open(ctx_path, "w") as f:
             json.dump(test_ctx, f)
         assert ctx_path.exists()
@@ -232,19 +230,10 @@ def test_reload_context_roundtrip():
         assert loaded["session_id"] == "test_session_roundtrip_99999"
         assert loaded["version_after"] == "deadbeef"
         assert loaded["task_context"] == "test reload roundtrip"
-    finally:
-        if original is not None:
-            ctx_path.write_text(original)
-        elif ctx_path.exists():
-            ctx_path.unlink()
 
 
 @test("7. Reload context: session_id filtering (peek_for_session)")
 def test_reload_context_session_filter():
-    jcode_dir = pathlib.Path.home() / ".jcode"
-    ctx_path = jcode_dir / "reload-context.json"
-
-    original = ctx_path.read_text() if ctx_path.exists() else None
     test_ctx = {
         "task_context": None,
         "version_before": "v0.0.1",
@@ -252,7 +241,8 @@ def test_reload_context_session_filter():
         "session_id": "session_should_match",
         "timestamp": "2025-01-01T00:00:00Z"
     }
-    try:
+    with tempfile.TemporaryDirectory() as home:
+        ctx_path = pathlib.Path(home) / "reload-context.json"
         ctx_path.write_text(json.dumps(test_ctx))
         # Simulate peek_for_session: load and check session_id
         loaded = json.loads(ctx_path.read_text())
@@ -261,30 +251,17 @@ def test_reload_context_session_filter():
         # Non-matching session should not consume
         if loaded["session_id"] != "session_other":
             pass  # correct - would not consume
-    finally:
-        if original is not None:
-            ctx_path.write_text(original)
-        elif ctx_path.exists():
-            ctx_path.unlink()
 
 
 @test("8. Reload-info file: write and verify format")
 def test_reload_info_file():
-    jcode_dir = pathlib.Path.home() / ".jcode"
-    info_path = jcode_dir / "reload-info"
-
-    original = info_path.read_text() if info_path.exists() else None
-    try:
+    with tempfile.TemporaryDirectory() as home:
+        info_path = pathlib.Path(home) / "reload-info"
         info_path.write_text("reload:abc1234test")
         assert info_path.exists()
         content = info_path.read_text()
         assert content.startswith("reload:")
         assert "abc1234test" in content
-    finally:
-        if original is not None:
-            info_path.write_text(original)
-        elif info_path.exists():
-            info_path.unlink()
 
 
 @test("9. Canary binary path exists (build manifest)")
