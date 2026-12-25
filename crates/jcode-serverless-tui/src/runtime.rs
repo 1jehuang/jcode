@@ -1,6 +1,7 @@
 //! Dashboard startup, background polling, and terminal lifecycle.
 
 use super::*;
+use jcode_serverless::gateway::oplog::LogLine;
 use std::sync::mpsc;
 use std::task::Waker;
 
@@ -503,15 +504,17 @@ fn parse_dump_size(size: &str) -> Result<(u16, u16)> {
 
 /// `--logs [--follow]`: print the gateway's operator log via the admin API.
 fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Result<()> {
-    let mut after = 0;
+    let fetch = |after: u64| -> Result<Vec<LogLine>> {
+        let path = format!("/v1/admin/logs?after={after}&limit=2000");
+        let body = admin_get(gateway_url, admin_token, &path, 10)?;
+        Ok(serde_json::from_slice(&body)?)
+    };
+    // A wrong URL or token fails here. Later failures are outages.
+    let mut lines = fetch(0)?;
+    let mut last = None;
+    let mut failing = false;
     loop {
-        let body = admin_get(
-            gateway_url,
-            admin_token,
-            &format!("/v1/admin/logs?after={after}&limit=2000"),
-            10,
-        )?;
-        for l in serde_json::from_slice::<Vec<jcode_serverless::gateway::oplog::LogLine>>(&body)? {
+        for l in lines {
             let at = chrono::DateTime::from_timestamp(l.at_unix_s as i64, 0)
                 .map(|t| {
                     t.with_timezone(&chrono::Local)
@@ -520,13 +523,41 @@ fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Res
                 })
                 .unwrap_or_default();
             println!("{at}  {}", l.line);
-            after = l.seq;
+            last = Some(l);
         }
         if !follow {
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(2));
+        lines = match unseen_logs(last.as_ref(), fetch) {
+            Ok(lines) => {
+                failing = false;
+                lines
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut failing, true) {
+                    eprintln!("gateway log fetch failed, retrying: {error:#}");
+                }
+                Vec::new()
+            }
+        };
     }
+}
+
+/// Lines after `last`. A restarted gateway numbers its lines from 1 again, so
+/// read everything it has unless `last` is still there under its number.
+fn unseen_logs(
+    last: Option<&LogLine>,
+    fetch: impl Fn(u64) -> Result<Vec<LogLine>>,
+) -> Result<Vec<LogLine>> {
+    if let Some(last) = last {
+        let mut lines = fetch(last.seq.saturating_sub(1))?;
+        if lines.first() == Some(last) {
+            lines.remove(0);
+            return Ok(lines);
+        }
+    }
+    fetch(0)
 }
 
 #[cfg(test)]
@@ -538,6 +569,33 @@ mod tests {
         assert_eq!(parse_dump_size("120x34").unwrap(), (120, 34));
         for invalid in ["wide", "1x", "0x24", "60x0", "-1x24", "65536x24"] {
             assert!(parse_dump_size(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn followed_logs_continue_after_a_gateway_restart_without_repeats() {
+        let line = |seq: u64, text: &str| LogLine {
+            seq,
+            at_unix_s: 1,
+            line: text.into(),
+        };
+        let unseen = |last: Option<&LogLine>, ring: &[LogLine]| {
+            unseen_logs(last, |after| {
+                Ok(ring.iter().filter(|l| l.seq > after).cloned().collect())
+            })
+            .unwrap()
+        };
+        let old = [line(1, "a"), line(2, "b"), line(3, "c")];
+        assert_eq!(unseen(None, &old), old);
+        assert_eq!(unseen(Some(&old[1]), &old), [line(3, "c")]);
+        assert!(unseen(Some(&old[2]), &old).is_empty());
+        // The last printed line fell out of the ring, so all of it is newer.
+        assert_eq!(unseen(Some(&old[0]), &old[1..]), old[1..]);
+
+        let restarted = [line(1, "d"), line(2, "e"), line(3, "f"), line(4, "g")];
+        assert!(unseen(Some(&old[2]), &[]).is_empty());
+        for lines in [&restarted[..1], &restarted[..]] {
+            assert_eq!(unseen(Some(&old[2]), lines), lines);
         }
     }
 
