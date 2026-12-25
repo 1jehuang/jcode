@@ -1440,7 +1440,7 @@ pub(crate) fn away_host(session_ref: Option<&str>) -> Result<(String, String)> {
         .filter(|h| {
             !matches!(
                 h.as_str(),
-                "returned" | "return-pending" | "returned-complete"
+                "returned" | "return-pending" | "returned-complete" | "group-activation-pending"
             )
         })
         .context("session lives on this machine")?;
