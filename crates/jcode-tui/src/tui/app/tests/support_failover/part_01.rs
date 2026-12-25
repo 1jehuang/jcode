@@ -480,7 +480,7 @@ impl Drop for EnvRestoreGuard {
     }
 }
 
-fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     let _provider_env = ProviderEnvGuard::clear();
     let temp = tempfile::tempdir().expect("tempdir");

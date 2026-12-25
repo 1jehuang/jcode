@@ -4257,11 +4257,14 @@ pub(crate) fn render_swarm_message(
 
 fn edit_tool_inline_diff_lines(tc: &ToolCall, content: &str) -> Option<Vec<ParsedDiffLine>> {
     let from_content = collect_diff_lines(content);
-    let change_lines = if !from_content.is_empty() {
+    let mut change_lines = if !from_content.is_empty() {
         from_content
     } else {
         generate_diff_lines_from_tool_input(tc)
     };
+    for line in &mut change_lines {
+        line.content = crate::tui::ui_diff::expand_tabs(&line.content);
+    }
     (!change_lines.is_empty()).then_some(change_lines)
 }
 
@@ -4365,19 +4368,7 @@ fn expanded_diff_row(
     let mut rows = Vec::new();
     let mut spans = gutter;
     let mut used = 0;
-    // Expand tabs in source-column coordinates, independent of the gutter.
-    let mut column = 0usize;
-    let mut source = String::new();
-    for ch in line.content.chars() {
-        if ch == '\t' {
-            let spaces = 4 - column % 4;
-            source.push_str(&" ".repeat(spaces));
-            column += spaces;
-        } else {
-            source.push(ch);
-            column += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        }
-    }
+    let source = crate::tui::ui_diff::expand_tabs(&line.content);
     for span in markdown::highlight_line(&source, file_ext) {
         let span = tint_span_with_diff_color(span, color);
         let mut text = String::new();

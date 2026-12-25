@@ -23,6 +23,24 @@ pub(super) struct ParsedDiffLine {
     pub file_path: Option<String>,
 }
 
+/// Expand tabs in source-column coordinates, independent of the gutter.
+/// The terminal buffer would drop them.
+pub(super) fn expand_tabs(text: &str) -> String {
+    let mut column = 0usize;
+    let mut source = String::new();
+    for ch in text.chars() {
+        if ch == '\t' {
+            let spaces = 4 - column % 4;
+            source.push_str(&" ".repeat(spaces));
+            column += spaces;
+        } else {
+            source.push(ch);
+            column += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        }
+    }
+    source
+}
+
 pub(super) fn diff_change_counts(content: &str) -> (usize, usize) {
     let lines = collect_diff_lines(content);
     let additions = lines
