@@ -63,6 +63,7 @@ pub(super) async fn live_or_revived_agent(
         crate::logging::warn("Refusing worker revival through a non-canonical session manager");
         return None;
     }
+    let _ownership = crate::session::deletion::guard_session_read(session_id).ok()?;
     let restored = sessions
         .get_or_start(session_id, || async {
             let session = crate::session::Session::load(session_id)?;

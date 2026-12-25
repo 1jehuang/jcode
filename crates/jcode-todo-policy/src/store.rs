@@ -244,6 +244,7 @@ fn running_dependencies(
 
 /// Apply the persistent side effects of a follow-up decision.
 pub fn apply_effects(home: &Path, session_id: &str, effects: TodoEffects) -> std::io::Result<()> {
+    let _writer = jcode_storage::guard_sidecar_write(home, session_id)?;
     if effects.clear_gate_observations {
         match std::fs::remove_file(todo_file_path(home, session_id, TodoFile::GateObservations)) {
             Ok(()) => {}

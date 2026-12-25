@@ -72,6 +72,7 @@ pub fn append_cancellations(
     session_id: &str,
     entries: &[TodoCancellation],
 ) -> io::Result<()> {
+    let _writer = jcode_storage::guard_sidecar_write(home, session_id)?;
     let path = path(home, session_id)?;
     if entries.is_empty() {
         return Ok(());

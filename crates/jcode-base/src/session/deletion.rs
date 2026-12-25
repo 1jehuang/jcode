@@ -101,17 +101,24 @@ pub fn delete_closed(
     }
     let _guard = session_lock(&dir, id, true)?;
     let snapshot = dir.join(format!("{id}.json"));
-    if !regular(&snapshot)? {
-        return Err("No local transcript".into());
-    }
+    let marker = home.join("session-locks").join(format!("{id}.deleted"));
+    let retry = regular(&marker)? && !regular(&snapshot)?;
     let journal = dir.join(format!("{id}.journal.jsonl"));
     let stamps = || -> io::Result<_> { Ok((stamp(&snapshot)?, stamp(&journal)?)) };
     let before = stamps()?;
-    let record = Session::load_snapshot(&snapshot, true)?;
-    if record.id != id || record.status != SessionStatus::Closed {
-        return Err("Only closed sessions can be deleted".into());
-    }
-
+    let epoch = if retry {
+        fs::read_to_string(&marker)?.parse::<u64>()?
+    } else {
+        if before.0.is_none() {
+            return Err("No local transcript".into());
+        }
+        let record = Session::load_snapshot(&snapshot, true)?;
+        if record.id != id || record.status != SessionStatus::Closed {
+            return Err("Only closed sessions can be deleted".into());
+        }
+        record.migration_epoch
+    };
+    let _writers = crate::storage::sidecar_lock(home, true)?;
     let mut files = vec![
         snapshot.with_extension("bak"),
         dir.join(format!("{id}.agent-models.meta")),
@@ -135,6 +142,28 @@ pub fn delete_closed(
         let parent = cancellations.parent().unwrap();
         if parent.try_exists()? && !parent.symlink_metadata()?.is_dir() {
             return Err("Expected a local cancellation directory".into());
+        }
+        // A primary todo file and another session's suffixed sidecar can alias.
+        for kind in [
+            TodoFile::Plan,
+            TodoFile::Goals,
+            TodoFile::ReviewState,
+            TodoFile::GateObservations,
+            TodoFile::LaneLinks,
+        ] {
+            let example = todo_file_path(home, "x", kind);
+            let suffix = &example.file_stem().unwrap().to_str().unwrap()[1..];
+            for other in [
+                Some(format!("{id}{suffix}")),
+                id.strip_suffix(suffix).map(str::to_owned),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if dir.join(format!("{other}.json")).try_exists()? {
+                    return Err("Ambiguous todo ownership with another session".into());
+                }
+            }
         }
         for path in [
             TodoFile::Todos,
@@ -180,6 +209,35 @@ pub fn delete_closed(
         files.push(cache.join("session_search_jcode_index_v2.bin"));
     }
     files.push(journal.clone());
+    // Match only storage's exact <stem>.tmp.<pid>.<nonce> format.
+    let mut stems = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
+    for path in files.iter().chain([&snapshot]) {
+        if path.parent() != Some(cache.as_path()) {
+            stems
+                .entry(path.parent().unwrap().to_owned())
+                .or_default()
+                .insert(path.file_stem().unwrap().to_owned());
+        }
+    }
+    for (parent, names) in stems {
+        if !parent.try_exists()? {
+            continue;
+        }
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((stem, tail)) = name.to_str().and_then(|s| s.rsplit_once(".tmp.")) else {
+                continue;
+            };
+            if names.contains(std::ffi::OsStr::new(stem))
+                && tail
+                    .split_once('.')
+                    .is_some_and(|(pid, n)| pid.parse::<u32>().is_ok() && n.parse::<u64>().is_ok())
+            {
+                files.push(entry.path());
+            }
+        }
+    }
     let mut remove = Vec::new();
     for path in files {
         if regular(&path)? {
@@ -212,10 +270,7 @@ pub fn delete_closed(
             let path = leases.join(format!("{id}.json"));
             if regular(&path)? {
                 let lease: crate::storage::SessionLease = serde_json::from_slice(&fs::read(path)?)?;
-                if lease.session_id != id
-                    || !lease.is_here()
-                    || lease.epoch != record.migration_epoch
-                {
+                if lease.session_id != id || !lease.is_here() || lease.epoch != epoch {
                     return Err("Session has migrated or changed ownership".into());
                 }
             }
@@ -229,63 +284,37 @@ pub fn delete_closed(
         Ok(())
     };
     validate()?;
-    // Rename on the same filesystem. Nothing is unlinked until the complete
-    // transcript is staged and the metadata transaction has committed.
-    remove.insert(0, snapshot);
-    stage_and_commit(home, id, &remove, || {
-        if let Some(tx) = tx {
-            tx.commit()?;
-        } else if db.try_exists()? {
-            // A first bootstrap raced the preflight. Retry with its write lock.
-            return Err("Session index appeared during deletion. Please retry.".into());
-        }
-        Ok(())
-    })
-}
-
-type DeleteResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
-
-fn stage_and_commit(
-    home: &Path,
-    id: &str,
-    files: &[std::path::PathBuf],
-    commit: impl FnOnce() -> DeleteResult,
-) -> DeleteResult {
-    let stage = home.join("session-locks").join(format!("{id}.deleting"));
-    fs::create_dir(&stage)?;
-    let mut moved = Vec::new();
-    let result = (|| -> DeleteResult {
-        for (index, path) in files.iter().enumerate() {
-            let target = stage.join(path.strip_prefix(home)?);
-            fs::create_dir_all(target.parent().unwrap())?;
-            match fs::rename(path, &target) {
-                Ok(()) => moved.push((path, target)),
-                Err(e) if index != 0 && e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        commit()
-    })();
-    if let Err(error) = result {
-        for (path, target) in moved.iter().rev() {
-            if path.try_exists()? || fs::rename(target, path).is_err() {
-                return Err(format!(
-                    "Rollback incomplete. Recover files from {}: {error}",
-                    stage.display()
-                )
-                .into());
-            }
-        }
-        fs::remove_dir_all(stage)?;
-        return Err(error);
+    // Keep every file in place until commit succeeds. A durable fence
+    // permits cleanup retries even after the snapshot has disappeared.
+    if let Some(tx) = tx {
+        tx.commit()?;
     }
-    fs::remove_dir_all(&stage).map_err(|e| {
-        format!(
-            "Deleted session but could not purge {}: {e}",
-            stage.display()
-        )
-    })?;
-
+    validate()?;
+    if !retry {
+        use std::io::Write;
+        let mut file = fs::File::create(&marker)?;
+        write!(file, "{epoch}")?;
+        file.sync_all()?;
+        drop(file);
+        if let Err(error) = fs::remove_file(&snapshot) {
+            fs::remove_file(&marker)?;
+            return Err(error.into());
+        }
+    }
+    // Bootstrap may have started in the interval between commit and unlink.
+    // Its immediate transaction rechecks the snapshot before inserting, so
+    // this final DELETE also fences a database created during that interval.
+    if regular(&db)? {
+        let db = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.execute("DELETE FROM recent_sessions WHERE session_id = ?1", [id])?;
+    }
+    for path in remove {
+        match fs::remove_file(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(())
 }
 
@@ -373,6 +402,9 @@ mod tests {
         assert!(!local_id("imported_cc_../a"));
         let tmp = fixture();
         let home = tmp.path();
+        let writer = crate::storage::guard_sidecar_write(home, "session_a").unwrap();
+        assert!(delete_closed(home, "session_a").is_err());
+        drop(writer);
         let guard = guard_catalog(home).unwrap();
         assert!(delete_closed(home, "session_a").is_err());
         drop(guard);
@@ -391,20 +423,37 @@ mod tests {
     }
 
     #[test]
-    fn failed_commit_restores_snapshot_and_journal() {
+    fn retries_cleanup_after_snapshot_removal() {
         let tmp = fixture();
         let home = tmp.path();
         let dir = home.join("sessions");
-        let _guard = session_lock(&dir, "session_a", true).unwrap();
-        let snapshot = dir.join("session_a.json");
-        let journal = dir.join("session_a.journal.jsonl");
-        fs::write(&journal, "latest").unwrap();
-        let files = [snapshot.clone(), journal.clone(), dir.join("missing.bak")];
-        assert!(
-            stage_and_commit(home, "session_a", &files, || Err("commit failed".into())).is_err()
-        );
-        assert!(snapshot.exists());
-        assert_eq!(fs::read_to_string(journal).unwrap(), "latest");
+        fs::create_dir(home.join("session-locks")).unwrap();
+        fs::write(home.join("session-locks/session_a.deleted"), "0").unwrap();
+        fs::remove_file(dir.join("session_a.json")).unwrap();
+        fs::write(dir.join("session_a.journal.jsonl"), "private").unwrap();
+        fs::write(dir.join("session_a.tmp.123.456"), "private").unwrap();
+        fs::write(dir.join("session_a.tmp.123.other"), "keep").unwrap();
+        delete_closed(home, "session_a").unwrap();
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        assert!(crate::storage::guard_sidecar_write(home, "session_a").is_err());
+    }
+
+    #[test]
+    fn rejects_ambiguous_todo_ownership_in_both_directions() {
+        let tmp = fixture();
+        let home = tmp.path();
+        fs::create_dir(home.join("todos")).unwrap();
+        let other = Session::create_with_id("session_a-plan".into(), None, None);
+        let mut other = other;
+        other.status = SessionStatus::Closed;
+        fs::write(
+            home.join("sessions/session_a-plan.json"),
+            serde_json::to_vec(&other).unwrap(),
+        )
+        .unwrap();
+        for id in ["session_a", "session_a-plan"] {
+            assert!(delete_closed(home, id).is_err());
+        }
     }
 
     #[test]
