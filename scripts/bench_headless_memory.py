@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -47,6 +48,24 @@ TURNS = [
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", file=sys.stderr, flush=True)
+
+
+def read_line(session, deadline: float) -> bytes | None:
+    """Next stdout line of a session's process, b"" once it has exited, None at the deadline.
+
+    readline() would block past the deadline on a silent tool.
+    """
+    stdout = session.proc.stdout.fileno()
+    while b"\n" not in session.buffer:
+        left = deadline - time.time()
+        if left <= 0 or not select.select([stdout], [], [], left)[0]:
+            return None
+        chunk = os.read(stdout, 65536)
+        if not chunk:
+            break
+        session.buffer += chunk
+    line, newline, session.buffer = session.buffer.partition(b"\n")
+    return line + newline
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +219,7 @@ class ClaudeSession:
             stderr=subprocess.DEVNULL, preexec_fn=os.setsid, text=True, bufsize=1,
         )
         self.pgid = os.getpgid(self.proc.pid)
+        self.buffer = b""
         self.tool_uses = 0
         self.last_result = ""
 
@@ -209,7 +229,9 @@ class ClaudeSession:
         self.proc.stdin.flush()
         deadline = time.time() + timeout
         while time.time() < deadline:
-            line = self.proc.stdout.readline()
+            line = read_line(self, deadline)
+            if line is None:
+                break
             if not line:
                 return "claude exited"
             try:
@@ -332,6 +354,7 @@ class JsonLineProc:
             stderr=subprocess.DEVNULL, preexec_fn=os.setsid, text=True, bufsize=1,
         )
         self.pgid = os.getpgid(self.proc.pid)
+        self.buffer = b""
         self.tool_uses = 0
         self.last_result = ""
 
@@ -342,7 +365,9 @@ class JsonLineProc:
     def read_until(self, done, timeout: float = 600) -> str | None:
         deadline = time.time() + timeout
         while time.time() < deadline:
-            line = self.proc.stdout.readline()
+            line = read_line(self, deadline)
+            if line is None:
+                break
             if not line:
                 return "process exited"
             try:
