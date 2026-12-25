@@ -10,9 +10,12 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
-// Retirement is best-effort, not a second I/O deadline. Bound both large
-// frames spanning many socket reads and many tiny replies in one buffer.
-const FINAL_READ_POLLS: usize = 4;
+// Retirement is best-effort, not a second I/O deadline. With 8 KiB reads a
+// full Tokio budget currently covers about 1 MiB. Allow enough cooperative
+// yields for a buffered 20 MiB image after base64 expansion and trailing
+// receipts. A real I/O Pending still stops the drain immediately.
+const FINAL_READ_POLLS: usize = 32;
+// Independently bound tiny replies sharing the same read buffer.
 const FINAL_READ_FRAMES: usize = 4096;
 pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 // A fresh upgrade or valid reply is sufficient for a burst of tools. Only
