@@ -1,5 +1,53 @@
 use super::*;
 
+// The requested alias can differ from the backend named in metadata.raw.
+// Match only explicit upstream throttling; an ordinary 429 may be account-wide.
+pub fn is_openrouter_upstream_limit(error: &str) -> bool {
+    error.contains("temporarily rate-limited upstream") && has_http_status(error, "429")
+}
+
+/// `status: 429` may start a line or sit inside an error chain joined with `: `.
+fn has_http_status(error: &str, code: &str) -> bool {
+    error.match_indices("status:").any(|(i, _)| {
+        error[i + "status:".len()..]
+            .trim_start()
+            .strip_prefix(code)
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+fn openrouter_model_key(model: &str) -> String {
+    // A pinned request carries an `@<pin>` suffix in provider_model() while the
+    // request guard uses the bare model. Key the cooldown by the bare model so
+    // both paths agree.
+    let model = model.trim();
+    let base = match model.split_once('@') {
+        Some((base, pin)) if !base.is_empty() && !pin.is_empty() => base,
+        _ => model,
+    };
+    format!("openrouter::model::{}", base)
+}
+
+const ROUTER_COOLDOWN: &str = "OpenRouter model cooldown:";
+
+pub fn is_openrouter_model_cooldown(error: &str) -> bool {
+    error.contains(ROUTER_COOLDOWN)
+}
+
+pub fn record_openrouter_upstream_limit(model: &str) {
+    record_provider_unavailable_for_key(
+        openrouter_model_key(model),
+        &format!(
+            "{ROUTER_COOLDOWN} {model} was rate-limited upstream (HTTP 429). Other models can still be used."
+        ),
+    );
+}
+
+pub fn openrouter_model_cooldown(model: &str) -> Option<String> {
+    runtime_provider_unavailability_for_key(&openrouter_model_key(model))
+        .map(format_provider_unavailability_detail)
+}
+
 pub(super) fn runtime_provider_unavailability(
     provider: &str,
 ) -> Option<RuntimeProviderUnavailability> {

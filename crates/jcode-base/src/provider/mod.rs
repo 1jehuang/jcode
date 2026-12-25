@@ -696,6 +696,17 @@ impl MultiProvider {
                 continue;
             }
 
+            let router_model = (candidate == ActiveProvider::OpenRouter
+                && ProviderRegistry::new(self)
+                    .active_compatible_profile_id()
+                    .is_none())
+            .then(|| self.model());
+            if let Some(reason) = router_model
+                .as_deref()
+                .and_then(models::openrouter_model_cooldown)
+            {
+                return Err(anyhow::anyhow!(reason));
+            }
             let attempt_started = Instant::now();
             let attempt = self
                 .complete_with_auto_reset(candidate, messages, tools, mode, resume_session_id)
@@ -726,6 +737,12 @@ impl MultiProvider {
                     return Ok(stream);
                 }
                 Err(err) => {
+                    if let Some(model) = router_model.as_deref()
+                        && models::is_openrouter_upstream_limit(&crate::util::format_error_chain(&err))
+                    {
+                        models::record_openrouter_upstream_limit(model);
+                        return Err(err);
+                    }
                     if parse_failover_prompt_message(&err.to_string()).is_some() {
                         return Err(err);
                     }

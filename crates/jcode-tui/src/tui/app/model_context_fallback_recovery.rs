@@ -359,6 +359,14 @@ impl App {
             return false;
         }
         let mut routes = self.fallback_candidate_routes();
+        // A model-scoped OpenRouter cooldown leaves sibling models usable, but a
+        // cooled model must not be offered as the fallback target.
+        routes.retain(|route| {
+            let is_openrouter = route.api_method.eq_ignore_ascii_case("openrouter")
+                || route.provider.to_ascii_lowercase().contains("openrouter");
+            !(is_openrouter
+                && crate::provider::models::openrouter_model_cooldown(&route.model).is_some())
+        });
         if self.is_serverless_session() && !self.automatic_failover_targets.is_empty() {
             // Filter before ranking, so a spent first choice cannot hide a
             // healthy third account, even under a different model name.
@@ -374,9 +382,11 @@ impl App {
         // the exclusion set: offering a sibling model on the same broken
         // credential would fail identically.
         let failover_decision = jcode_provider_core::classify_failover_error_message(error);
+        let model_only = crate::provider::models::is_openrouter_model_cooldown(error)
+            || crate::provider::models::is_openrouter_upstream_limit(error);
         let options = crate::provider::FallbackPickOptions {
             credential_failure: crate::provider::error_looks_like_credential_failure(error)
-                || failover_decision.should_mark_provider_unavailable()
+                || (!model_only && failover_decision.should_mark_provider_unavailable())
                 || crate::provider::parse_failover_prompt_message(error).is_some(),
         };
         // Antigravity reports its official ACP transport as "acp"; the
@@ -385,6 +395,7 @@ impl App {
         // different account and fails over to them.
         let source_identity = Self::fallback_pool_identity(&current_api_method, &current_provider);
         if !self.is_remote
+            && !model_only
             && failover_decision.should_mark_provider_unavailable()
             && let Some((key, _)) = source_identity.as_ref()
         {
