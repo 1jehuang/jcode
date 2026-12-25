@@ -242,8 +242,14 @@ fn account() -> Result<Account> {
         .filter(|k| !k.trim().is_empty())
         .with_context(crate::subscription_catalog::cloud_account_required_message)?;
     let base = crate::subscription_catalog::configured_api_base()
-        .filter(|b| b.starts_with("https://"))
         .unwrap_or_else(|| DEFAULT_API_BASE.into());
+    // The account key goes with every request, so never pick another server for it.
+    if !base.starts_with("https://") {
+        bail!(
+            "{} must be an https:// address for Jcode Cloud. Correct it, or remove it to use {DEFAULT_API_BASE}",
+            crate::subscription_catalog::JCODE_API_BASE_ENV
+        );
+    }
     Ok(Account {
         key: key.trim().to_string(),
         base: base.trim_end_matches('/').to_string(),
@@ -941,6 +947,20 @@ mod tests {
         assert!(signed_out.starts_with(catalog::CLOUD_ACCOUNT_REQUIRED));
         assert!(signed_out.contains("`jcode account login`"));
         assert_eq!(describe_error(409, "busy", "try later"), "try later");
+    }
+
+    #[test]
+    fn an_api_address_without_https_is_refused_instead_of_replaced() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let _key = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "offline-test-account");
+        let base = jcode_env::EnvVarGuard::set("JCODE_API_BASE", "http://127.0.0.1:9/v1");
+        let error = account().err().expect("http must be refused");
+        assert!(error.to_string().contains("JCODE_API_BASE"), "{error:#}");
+        drop(base);
+        let _base = jcode_env::EnvVarGuard::set("JCODE_API_BASE", "https://127.0.0.1:9/v1/");
+        assert_eq!(account().unwrap().base, "https://127.0.0.1:9/v1");
     }
 
     #[test]
