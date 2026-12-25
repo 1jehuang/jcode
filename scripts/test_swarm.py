@@ -21,7 +21,10 @@ import os
 import sys
 import time
 
-DEBUG_SOCKET = f"/run/user/{os.getuid()}/jcode-debug.sock"
+_RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or (
+    os.environ.get("TMPDIR", "/tmp") if sys.platform == "darwin" else f"/run/user/{os.getuid()}"
+)
+DEBUG_SOCKET = os.path.join(_RUNTIME_DIR, "jcode-debug.sock")
 TEST_DIR = "/tmp/swarm-test"
 
 

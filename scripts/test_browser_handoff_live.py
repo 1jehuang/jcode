@@ -60,7 +60,9 @@ def main():
     test_executable = executables.pop()
     if not Path(test_executable).is_file():
         parser.error("Cargo's library test executable is missing")
-    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    # benchmark_browser_handoff.py locks the same file.
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or (
+        os.environ.get("TMPDIR", "/tmp") if sys.platform == "darwin" else f"/run/user/{os.getuid()}"))
     lock_fd = os.open(runtime / f"jcode-browser-acceptance-tab-{args.tab_id}.lock",
                       os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
