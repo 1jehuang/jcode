@@ -154,6 +154,29 @@ fn test_input_ctrl_c_with_selection_copies_without_clearing_or_quitting() {
 }
 
 #[test]
+fn test_masked_api_key_selection_is_never_copied_or_cut() {
+    let clipboard = CapturedClipboard::new();
+    let mut app = create_test_app();
+    app.start_auto_api_key_login();
+    app.input = "masked-selection-probe value".to_string();
+    app.cursor_pos = app.input.len();
+
+    app.set_input_selection(0, 22);
+    app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL)
+        .unwrap();
+    app.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL)
+        .unwrap();
+
+    // Other tests write to the same capture, so only this selection is checked.
+    assert_ne!(clipboard.text().as_deref(), Some("masked-selection-probe"));
+    assert_eq!(app.input, "masked-selection-probe value");
+    assert_eq!(
+        app.status_notice(),
+        Some("Copy is off while the API key is hidden".to_string())
+    );
+}
+
+#[test]
 fn test_input_ctrl_c_without_selection_still_clears_input() {
     let mut app = create_test_app();
     app.input = "draft".to_string();
