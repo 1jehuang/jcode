@@ -1,7 +1,7 @@
 //! Routed tool admission and foreground-to-background receipt handoff.
 use super::{
-    BACKGROUND_COMMAND_TIMEOUT_MS, BASH_WIRE_BUDGET, receive_call, reserved_worker_scope, sandbox,
-    submit_call, submit_with_budget, transport, worker_foreground,
+    BACKGROUND_COMMAND_TIMEOUT_MS, BASH_WIRE_BUDGET, legacy_bash, receive_call, receive_watched,
+    reserved_worker_scope, sandbox, submit_call, submit_with_budget, transport, worker_foreground,
 };
 use crate::tool::{BACKGROUND_WAIT_GUIDANCE, Registry, ToolContext, ToolOutput, bash, codemode};
 use anyhow::Result;
@@ -50,7 +50,7 @@ pub(crate) async fn execute_registered(
             "invalid Bash background flag"
         );
         if background.and_then(Value::as_bool) == Some(true) {
-            return execute_background(input, ctx, None, None, None).await;
+            return execute_background(registry, input, ctx, None, None, None).await;
         }
         let timeout_ms = bash::foreground_timeout_ms(requested.and_then(Value::as_u64));
         // Both frame writes are outside the worker's own foreground timer.
@@ -62,7 +62,15 @@ pub(crate) async fn execute_registered(
         if reserved_worker_scope(&ctx.session_id) && input.is_object() {
             let handoff = manual_handoff(registry, &ctx.session_id);
             if !sandbox::managed(&ctx.session_id) || handoff.is_some() {
-                return execute_background(input, ctx, Some(timeout_ms), start_by, handoff).await;
+                return execute_background(
+                    registry,
+                    input,
+                    ctx,
+                    Some(timeout_ms),
+                    start_by,
+                    handoff,
+                )
+                .await;
             }
         }
         start_by
@@ -75,6 +83,7 @@ pub(crate) async fn execute_registered(
 /// Keep Bash in the foreground on the worker. Only the gateway can hand its
 /// receipt to a task that this session can actually inspect, wait on or cancel.
 async fn execute_background(
+    registry: &Registry,
     mut input: Value,
     ctx: &ToolContext,
     foreground_ms: Option<u64>,
@@ -120,6 +129,7 @@ async fn execute_background(
     let mut legacy = false;
     let mut user_ack = None;
     let handle = if scoped {
+        let watch = legacy_bash::Watch::permitted(registry, &ctx.session_id);
         // Never report a background task, or let it follow a later binding,
         // if there was no worker when the model actually requested Bash.
         let request = admit(
@@ -128,17 +138,26 @@ async fn execute_background(
         )
         .await?;
         legacy = terminal_ms.is_some() && request.terminal_ms.is_none();
+        let mut watch = watch.filter(|_| legacy);
         let full_wait = legacy && foreground_ms == Some(BACKGROUND_COMMAND_TIMEOUT_MS);
+        let running = if full_wait {
+            // Preserve the wire reserve. At the legacy maximum only promote
+            // automatically when the device confirms it still owns live work.
+            watch.as_mut().map(legacy_bash::Watch::on_running)
+        } else {
+            None
+        };
         let session = ctx.session_id.clone();
         // Keep ownership until the foreground budget expires. Moving this
         // *same* future preserves both the issuing socket and the original
         // reply deadline. Dropping it before adoption still sends Cancel.
-        let mut receipt = Box::pin(async move { receive_call(request, &session).await });
+        let mut receipt = Box::pin(async move { receive_watched(request, &session, watch).await });
         if let Some(ms) = foreground_ms {
             tokio::select! {
                 biased;
                 result = &mut receipt => return result,
                 Some(ack) = async { handoff?.requested(&ctx.session_id, &ctx.tool_call_id).await } => user_ack = Some(ack),
+                Some(()) = async { running?.await.ok() } => {},
                 _ = tokio::time::sleep(std::time::Duration::from_millis(ms)), if !managed && !full_wait => {},
             }
         }
