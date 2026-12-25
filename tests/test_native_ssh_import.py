@@ -677,8 +677,10 @@ class HarnessSelfTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if "--self-test" in sys.argv:
+    if sys.argv[1:] == ["--self-test"]:
         unittest.main(argv=[sys.argv[0]], verbosity=2)
+    elif len(sys.argv) != 1:
+        sys.exit("Usage: test_native_ssh_import.py [--self-test]")
     else:
         try:
             configuration = configured()
