@@ -37,6 +37,51 @@ pub fn proc_pidpath(pid: i32) -> io::Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsString::from_vec(buffer)))
 }
 
+/// Preserved native argc, executable path and NUL-delimited argv for `pid`.
+pub fn proc_args(pid: u32) -> io::Result<Vec<u8>> {
+    let pid = i32::try_from(pid)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "PID exceeds i32"))?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size = 0;
+    // SAFETY: the MIB and length pointers are valid and no data is written yet.
+    if unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut bytes = vec![0u8; size];
+    // SAFETY: bytes has size writable bytes, and sysctl updates size to the used length.
+    if unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            bytes.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if size > bytes.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "process arguments grew",
+        ));
+    }
+    bytes.truncate(size);
+    Ok(bytes)
+}
+
 /// PID of the process on the other end of a connected Unix socket.
 pub fn peer_pid(socket: impl AsFd) -> io::Result<i32> {
     let mut pid: libc::pid_t = 0;
@@ -144,6 +189,11 @@ mod tests {
         let pid = std::process::id() as i32;
         assert!(sysctl_u64(c"hw.memsize").unwrap() > 0);
         assert!(proc_pidpath(pid).unwrap().is_absolute());
+        assert!(proc_args(pid as u32).unwrap().len() >= 4);
+        assert_eq!(
+            proc_args(u32::MAX).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
         assert_eq!(peer_pid(&a).unwrap(), pid);
         assert!(proc_list_fds(pid, 256).iter().any(|(fd, _)| *fd == 0));
