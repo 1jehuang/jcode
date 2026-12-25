@@ -337,7 +337,11 @@ fn claim_update_fetch_slot() -> bool {
         return false;
     }
     // Touch before fetching so a spawn burst collapses to ~one fetch.
-    std::fs::write(&marker, b"1").is_ok()
+    if let Err(error) = std::fs::write(&marker, b"1") {
+        // Fetch anyway: skipping would report "up to date" from old refs forever.
+        crate::logging::warn(&format!("Could not write {}: {error}", marker.display()));
+    }
+    true
 }
 
 /// `None` means this local checkout has no tracking branch, not a failed check.
@@ -788,5 +792,23 @@ mod tests {
     #[test]
     fn hot_exec_blank_runtime_command_stays_local() {
         assert_reexec_mode(Some("  "), "--no-serverless");
+    }
+
+    #[test]
+    fn update_fetch_slot_is_granted_when_the_stamp_cannot_be_written() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        // The home directory does not exist, so the stamp write fails.
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", temp.path().join("missing"));
+        assert!(claim_update_fetch_slot());
+    }
+
+    #[test]
+    fn update_fetch_slot_is_throttled_after_a_written_stamp() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", temp.path());
+        assert!(claim_update_fetch_slot());
+        assert!(!claim_update_fetch_slot());
     }
 }
