@@ -385,17 +385,16 @@ pub fn is_invalid_thinking_signature_error(error: &str) -> bool {
 ///
 /// Anthropic names the first bad block (`messages.N.content.M`). Blocks up to
 /// and including message `N` are dropped, later ones are kept so the current
-/// model keeps its own recent reasoning. If the index is missing or nothing
-/// changes, every thinking block is dropped. Visible text and tool calls are
-/// never touched. Returns true when anything changed.
-pub fn strip_rejected_thinking(messages: &mut [ApiMessage], error: &str) -> bool {
-    let bad_index = error
-        .split("messages.")
-        .nth(1)
-        .and_then(|rest| {
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            digits.parse::<usize>().ok()
-        });
+/// model keeps its own recent reasoning. If the index is missing, nothing
+/// changes, or `strip_all` is set (callers set it after a first partial repair
+/// was still rejected, so retries cannot run out one message at a time), every
+/// thinking block is dropped. Visible text and tool calls are never touched.
+/// Returns true when anything changed.
+pub fn strip_rejected_thinking(messages: &mut [ApiMessage], error: &str, strip_all: bool) -> bool {
+    let bad_index = error.split("messages.").nth(1).and_then(|rest| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<usize>().ok()
+    });
     let strip = |messages: &mut [ApiMessage], upto: usize| {
         let mut changed = false;
         for message in messages.iter_mut().take(upto) {
@@ -415,7 +414,8 @@ pub fn strip_rejected_thinking(messages: &mut [ApiMessage], error: &str) -> bool
         }
         changed
     };
-    if let Some(index) = bad_index
+    if !strip_all
+        && let Some(index) = bad_index
         && strip(messages, index.saturating_add(1))
     {
         return true;
