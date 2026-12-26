@@ -114,6 +114,50 @@ async fn byok_primary_without_rotation_obeys_its_previous_cooldown() {
 }
 
 #[tokio::test]
+async fn pinned_account_preserves_a_verified_plan_reset_across_gateway_generations() -> Result<()> {
+    // Same HTTP status and human text, but only the first response actually
+    // confirms an account-wide plan reset. Never infer it from a 429 alone.
+    for (kind, expected) in [
+        ("usage_limit_reached", VaultRouteError::Exhausted),
+        ("rate_limit_error", VaultRouteError::CoolingDown),
+    ] {
+        let root = tempfile::tempdir()?;
+        let store =
+            || jcode_serverless::TenantStore::for_tenant(root.path(), TenantId::remote("plan")?);
+        let error = serde_json::json!({"error": {
+            "type": kind, "message": "The usage limit has been reached", "resets_in_seconds": 3600
+        }});
+        let (mut provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (PRIMARY_SECRET, 429, error.to_string()),
+            // A new turn may refresh metadata, but must not fetch a second
+            // secret, rerun inference, or silently spend a different account.
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+        ])
+        .await;
+        provider.routing_state = Arc::new(routing::Health::Shared(store()?));
+        provider.set_model("openai-oauth@a:gpt-future-native-2077")?;
+        let first = provider.complete(&[], &[], "", None).await.err().unwrap();
+        assert_eq!(
+            jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(&first).is_some(),
+            kind == "usage_limit_reached",
+            "{first}"
+        );
+        provider.routing_state = Arc::new(routing::Health::Shared(store()?));
+        let next = provider.complete(&[], &[], "", None).await.err().unwrap();
+        server.await?;
+        assert_eq!(next.downcast_ref(), Some(&expected), "{next}");
+        assert!(provider.serving_account_key().is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn other_generation_cooldown_prevents_pinned_and_pooled_lookup() -> Result<()> {
     let root = tempfile::tempdir()?;
     let store =

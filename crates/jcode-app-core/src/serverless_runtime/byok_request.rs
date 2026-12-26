@@ -234,7 +234,7 @@ impl ByokTenantProvider {
         let request_started_at = routing::now_unix_ms();
         let health = self.routing_state.read().await?;
         anyhow::ensure!(
-            !route.quota_exhausted_at(request_started_at),
+            !health.quota_exhausted(route, request_started_at),
             VaultRouteError::Exhausted
         );
         anyhow::ensure!(
@@ -261,9 +261,7 @@ impl ByokTenantProvider {
         match &result {
             Ok(_) => self.record_success(route, request_started_at).await,
             Err(error) if byok_error_should_rotate(error) => {
-                let observed_at = routing::now_unix_ms();
-                let until = byok_failure_deadline(error, observed_at);
-                self.record_failure(route, until, observed_at).await?;
+                self.record_failure(route, error).await?;
             }
             Err(_) => {}
         }
