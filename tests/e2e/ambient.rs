@@ -38,9 +38,8 @@ fn test_ambient_state_lifecycle() {
 fn test_ambient_scheduled_queue() {
     use jcode::ambient::{Priority, ScheduledItem, ScheduledQueue};
 
-    let tmp = std::env::temp_dir().join("jcode-test-queue.json");
-    let _ = std::fs::remove_file(&tmp); // Clean up from previous runs
-    let mut queue = ScheduledQueue::load(tmp);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut queue = ScheduledQueue::load(dir.path().join("queue.json"));
     assert!(queue.is_empty());
 
     // Push items with different priorities
