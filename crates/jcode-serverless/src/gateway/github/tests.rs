@@ -159,5 +159,36 @@ async fn relay_denies_foreign_expired_and_non_git_requests_and_never_follows_red
     );
 }
 
+#[tokio::test]
+async fn short_git_advertisement_cannot_look_like_a_complete_pack() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let upstream = TcpListener::bind("127.0.0.1:0").await?;
+    let relay = Relay {
+        upstream: Some(upstream.local_addr()?),
+        ..Relay::default()
+    };
+    let addr = listener(root.path(), relay.clone()).await;
+    let (_, access) = relay.open(envelope().to_string().as_bytes()).unwrap();
+    let ticket = access
+        .configure(&mut String::new(), "https://runtime.jcode.sh")
+        .unwrap();
+    let auth = format!("Authorization: Bearer {TICKET}{}\r\n", ticket.id.simple());
+    let short_reply = async {
+        let (stream, _) = upstream.accept().await?;
+        let mut reader = BufReader::new(stream);
+        let mut request = String::new();
+        while !request.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut request).await?, 0);
+        }
+        reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-advertisement\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc").await
+    };
+    let (reply, sent) = tokio::join!(send(addr, REFS, &auth), short_reply);
+    sent?;
+    assert!(reply.starts_with("HTTP/1.1 200"));
+    assert!(!reply.ends_with("\r\n0\r\n\r\n"));
+    assert!(!reply.contains(TICKET) && !reply.contains(TOKEN));
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 mod git;

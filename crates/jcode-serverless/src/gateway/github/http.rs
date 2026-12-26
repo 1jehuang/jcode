@@ -1,6 +1,7 @@
 //! Translate only the four Git smart HTTP operations. Never forward arbitrary
 //! headers, non-Git responses, redirects, cookies or an unvalidated URL.
 use super::*;
+use anyhow::Context;
 use tokio::time::timeout;
 
 type Client<'a> = BufReader<&'a mut TcpStream>;
@@ -57,26 +58,30 @@ struct Headers {
 }
 
 impl Headers {
-    async fn read(input: &mut Client<'_>) -> Option<Self> {
+    async fn read(input: &mut Client<'_>) -> Result<Self> {
         let mut limited = input.take(16 * 1024);
         let mut h = Self::default();
         for _ in 0..MAX_HEADER_LINES {
             let mut line = String::new();
-            limited.read_line(&mut line).await.ok()?;
+            limited.read_line(&mut line).await?;
             if line == "\r\n" {
-                return Some(h);
+                return Ok(h);
             }
-            let (key, raw) = line.strip_suffix("\r\n")?.split_once(':')?;
+            let (key, raw) = line
+                .strip_suffix("\r\n")
+                .and_then(|line| line.split_once(':'))
+                .context("malformed Git header")?;
             let value = raw.trim();
             match key.to_ascii_lowercase().as_str() {
                 "authorization" if h.ticket.is_none() => {
-                    let ticket = value.strip_prefix("Bearer ")?.strip_prefix(TICKET)?;
-                    if ticket.len() != 32 {
-                        return None;
-                    }
-                    h.ticket = Some(Uuid::parse_str(ticket).ok()?);
+                    let ticket = value
+                        .strip_prefix("Bearer ")
+                        .and_then(|s| s.strip_prefix(TICKET))
+                        .filter(|s| s.len() == 32)
+                        .context("invalid Git ticket")?;
+                    h.ticket = Some(Uuid::parse_str(ticket)?);
                 }
-                "content-length" if h.length.is_none() => h.length = Some(value.parse().ok()?),
+                "content-length" if h.length.is_none() => h.length = Some(value.parse()?),
                 "content-type" if h.content_type.is_none() => {
                     h.content_type = Some(value.to_owned())
                 }
@@ -87,11 +92,11 @@ impl Headers {
                 "content-encoding" if !h.gzip && value == "gzip" => h.gzip = true,
                 "authorization" | "content-length" | "content-type" | "content-encoding"
                 | "git-protocol" | "transfer-encoding" | "expect" | GRANT_HEADER
-                | ADMIN_TOKEN_HEADER => return None,
+                | ADMIN_TOKEN_HEADER => anyhow::bail!("duplicate or unsupported Git header"),
                 _ => (),
             }
         }
-        None
+        anyhow::bail!("too many Git headers")
     }
 }
 
@@ -111,7 +116,7 @@ impl Relay {
             )
             .await;
         };
-        let Ok(Some(h)) = timeout(REQUEST_READ_TIMEOUT, Headers::read(&mut input)).await else {
+        let Ok(Ok(h)) = timeout(REQUEST_READ_TIMEOUT, Headers::read(&mut input)).await else {
             return respond(
                 input.into_inner(),
                 "400 Bad Request",
@@ -174,7 +179,7 @@ impl Relay {
             return Ok(());
         }
         let stream = input.into_inner();
-        let Ok(Some(mut reply)) = timeout(LIMIT, self.forward(&route, &h, id, body)).await else {
+        let Ok(Ok(mut reply)) = timeout(LIMIT, self.forward(&route, &h, id, body)).await else {
             return respond(
                 stream,
                 "502 Bad Gateway",
@@ -190,20 +195,20 @@ impl Relay {
         }
         // Stream packs without buffering an entire repository. A failed read
         // closes the socket without the terminal chunk, never a false success.
-        let _ = timeout(LIMIT, async {
+        timeout(LIMIT, async {
             let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", route.response);
-            stream.write_all(head.as_bytes()).await.ok()?;
+            stream.write_all(head.as_bytes()).await?;
             let mut remaining = 1024 * 1024 * 1024usize;
-            while let Some(chunk) = reply.chunk().await.ok()? {
+            while let Some(chunk) = reply.chunk().await.map_err(|_| anyhow::anyhow!("Git pack response interrupted"))? {
                 if chunk.is_empty() { continue; }
-                remaining = remaining.checked_sub(chunk.len())?;
-                stream.write_all(format!("{:x}\r\n", chunk.len()).as_bytes()).await.ok()?;
-                stream.write_all(&chunk).await.ok()?;
-                stream.write_all(b"\r\n").await.ok()?;
+                remaining = remaining.checked_sub(chunk.len()).context("Git response exceeds pack limit")?;
+                stream.write_all(format!("{:x}\r\n", chunk.len()).as_bytes()).await?;
+                stream.write_all(&chunk).await?;
+                stream.write_all(b"\r\n").await?;
             }
-            stream.write_all(b"0\r\n\r\n").await.ok()
-        }).await;
-        Ok(())
+            stream.write_all(b"0\r\n\r\n").await?;
+            Ok(())
+        }).await.context("Git response transfer timed out")?
     }
 
     async fn forward(
@@ -212,7 +217,7 @@ impl Relay {
         h: &Headers,
         id: Uuid,
         body: Vec<u8>,
-    ) -> Option<reqwest::Response> {
+    ) -> Result<reqwest::Response> {
         let origin = GITHUB.to_owned();
         #[cfg(test)]
         let origin = self.upstream.map_or(origin, |a| format!("http://{a}"));
@@ -224,7 +229,7 @@ impl Relay {
             .timeout(LIMIT)
             .user_agent("git/jcode-mobile")
             .build()
-            .ok()?;
+            .map_err(|_| anyhow::anyhow!("Git client unavailable"))?;
         let url = format!("{origin}{}", route.path);
         let mut request = match &route.request {
             None => client.get(url),
@@ -238,9 +243,12 @@ impl Relay {
         }
         // Recheck after upload. Never hold a strong reference to the turn
         // across network I/O, and never include upstream errors in diagnostics.
-        let access = self.lookup(id)?;
+        let access = self.lookup(id).context("Git access expired")?;
         let request = request.basic_auth("x-access-token", Some(access.token.expose()));
         drop(access);
-        request.send().await.ok()
+        request
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Git operation unconfirmed"))
     }
 }

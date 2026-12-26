@@ -60,7 +60,10 @@ struct Login<'a> {
 
 impl Relay {
     pub(super) fn open<'a>(&self, body: &'a [u8]) -> Option<(&'a [u8], Arc<Access>)> {
-        let envelope = serde_json::from_slice::<Envelope>(body).ok()?;
+        let Ok(envelope) = serde_json::from_slice::<Envelope>(body) else {
+            // Reject the entire envelope without logging the private login.
+            return None;
+        };
         let Login { token, login, id } = envelope.github;
         let suffix = token.strip_prefix("github_pat_")?;
         // GitHub, not the claimed identity, authorizes each fetch or push.
@@ -84,7 +87,11 @@ impl Relay {
     }
 
     fn lookup(&self, id: Uuid) -> Option<Arc<Access>> {
-        self.commands.lock().ok()?.get(&id)?.upgrade()
+        let Ok(commands) = self.commands.lock() else {
+            oplog::log("Git access registry unavailable");
+            return None;
+        };
+        commands.get(&id)?.upgrade()
     }
 }
 
@@ -118,7 +125,13 @@ impl Access {
     fn configure(self: &Arc<Self>, command: &mut String, origin: &str) -> Option<GitHubCommand> {
         let id = Uuid::new_v4();
         let relay = self.relay.clone();
-        relay.commands.lock().ok()?.insert(id, Arc::downgrade(self));
+        {
+            let Ok(mut commands) = relay.commands.lock() else {
+                oplog::log("Cannot grant Git access: registry unavailable");
+                return None;
+            };
+            commands.insert(id, Arc::downgrade(self));
+        }
         let guard = GitHubCommand { relay, id };
         let url = format!("{origin}{PREFIX}");
         // Neither the URL nor the stored remote contains credentials. Limit
@@ -151,12 +164,9 @@ impl Access {
             settings.len()
         );
         for (i, (key, value)) in settings.iter().enumerate() {
-            use std::fmt::Write;
-            write!(
-                exports,
+            exports.push_str(&format!(
                 " GIT_CONFIG_KEY_{i}='{key}' GIT_CONFIG_VALUE_{i}='{value}'"
-            )
-            .unwrap();
+            ));
         }
         exports.push('\n');
         command.insert_str(0, &exports);
