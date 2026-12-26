@@ -73,6 +73,20 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Watching an active native reply on mobile
+
+The authenticated mobile `/continuity` history includes the active reply in
+stream order. Consecutive text deltas share a row. Each tool keeps one row at
+its first appearance, even if several calls finish out of order. The roles
+`tool_start`, `tool_running`, `tool` and `tool_failed` mean preparing, executing,
+succeeded and failed. Only the tool name and call ID are included during the
+turn, not arguments, output or private reasoning. A status change invalidates
+the history cursor even without new text. Replace the displayed snapshot on a
+changed read, including on commit. These rows are never execution receipts.
+After a rolling switch the new gateway can make one private, passive progress
+read from the pinned lease holder. It applies the same display filter locally.
+The separate phone progress endpoint still returns only injection receipts.
+
 #### Follow up during an active native reply
 
 An active continuity snapshot is not a writable inbox. A phone must check
