@@ -159,6 +159,15 @@ impl Fixture {
                                 .into(),
                         });
                         report(LiveTurnEvent::ToolExec { id: "check".into() });
+                        if request.prompt == "follow" {
+                            // Exceeds the live relay limit. The peer must preserve
+                            // the original UTF-8 size without sending the result.
+                            report(LiveTurnEvent::ToolDone {
+                                id: "other".into(),
+                                output: "private界".repeat(8000),
+                                is_error: false,
+                            });
+                        }
                         let mut inbox = live_interleave_receiver().unwrap();
                         entered.notify_one();
                         let messages = inbox.recv().await;
@@ -220,6 +229,14 @@ impl Fixture {
                         ensure!(context.history[4]["content"][0]["text"] == "local addition");
                     }
                     context.history.push(context.current_message.take().unwrap_or_else(|| json!({"role":"user", "content":[{"type":"text","text":request.prompt}]})));
+                    if request.prompt == "failed-check" {
+                        context.history.push(json!({"role":"assistant", "content":[
+                            {"type":"tool_use", "id":"x", "name":"edit", "input":{"intent":"Check file"}}
+                        ]}));
+                        context.history.push(json!({"role":"user", "content":[
+                            {"type":"tool_result", "tool_use_id":"x", "is_error":true, "content":"Not applied"}
+                        ]}));
+                    }
                     context.history.push(json!({"role":"assistant", "content":[{"type":"text","text":"done on gateway"}]}));
                     Ok(TurnResult {
                         context: Some(context),
@@ -381,30 +398,65 @@ async fn observes_same_turn_after_stream_loss_without_replay() -> Result<()> {
 }
 
 #[tokio::test]
-async fn tool_intents_are_only_negotiated_on_mobile_history_reads() -> Result<()> {
+async fn tool_details_are_only_negotiated_on_mobile_history_reads() -> Result<()> {
     let f = Fixture::start().await?;
-    let header = "x-jcode-phone-tool-intents";
-    for invalid in [
-        f.read(ID).header(header, "1"),
-        f.view().header(header, "1").header(header, "1"),
-        f.view().header(header, "other"),
-        f.client
-            .get(f.url(&format!("/v1/sessions/{ID}/turns/{FIRST}/progress")))
-            .header("x-jcode-continuity-view", "mobile")
-            .header(header, "1"),
-    ] {
-        assert_eq!(invalid.send().await?.status(), 400);
+    for header in ["x-jcode-phone-tool-intents", "x-jcode-phone-tool-metrics"] {
+        for invalid in [
+            f.read(ID).header(header, "1"),
+            f.view().header(header, "1").header(header, "1"),
+            f.view().header(header, "other"),
+            f.client
+                .get(f.url(&format!("/v1/sessions/{ID}/turns/{FIRST}/progress")))
+                .header("x-jcode-continuity-view", "mobile")
+                .header(header, "1"),
+        ] {
+            assert_eq!(invalid.send().await?.status(), 400);
+        }
+        assert_eq!(
+            f.read(ID)
+                .header("x-jcode-continuity-view", "mobile")
+                .header(header, "1")
+                .send()
+                .await?
+                .status(),
+            401
+        );
+        assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mobile_keeps_the_failure_glyph_on_reopening_a_committed_turn() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "failed-check")
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let legacy = f.wait_for("ready").await?;
+    let saved = &legacy["history"]["messages"][1];
+    assert_eq!(saved["role"], "tool");
+    let current: Value = f
+        .view()
+        .header("x-jcode-phone-tool-metrics", "1")
+        .header(
+            "x-jcode-continuity-known",
+            legacy["cursor"].as_str().unwrap(),
+        )
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut expected = saved.clone();
+    expected["role"] = "tool_error".into();
+    assert_eq!(current["history"]["messages"][1], expected);
     assert_eq!(
-        f.read(ID)
-            .header("x-jcode-continuity-view", "mobile")
-            .header(header, "1")
-            .send()
-            .await?
-            .status(),
-        401
+        current["history"]["messages"][2]["content"],
+        "done on gateway"
     );
-    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     Ok(())
 }
 
@@ -459,6 +511,17 @@ async fn mobile_follows_tools_in_place_before_a_native_turn_finishes() -> Result
     );
     assert_eq!(tools[3], messages[3]); // The second JSON object is incomplete.
     assert!(!first.to_string().contains("private"));
+    let with_metrics = |cursor: &Value| detailed(cursor).header("x-jcode-phone-tool-metrics", "1");
+    let running: Value = with_metrics(&first["cursor"])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        running["history"], first["history"],
+        "inputs never count as output"
+    );
     f.finish.notify_one();
     started().await?;
     // Only the intent changed. The legacy cursor remains valid.
@@ -507,6 +570,26 @@ async fn mobile_follows_tools_in_place_before_a_native_turn_finishes() -> Result
         assert_eq!(row["content"], "");
     }
     assert!(!done.to_string().contains("private"));
+    let results: Value = with_metrics(&done["cursor"])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut expected = done["history"].clone();
+    for index in [2, 3] {
+        expected["messages"][index]["tool"]["input"]["output_bytes"] =
+            json!("private output".len());
+    }
+    assert_eq!(results["history"], expected);
+    assert!(!results.to_string().contains("private"));
+    let hit: Value = with_metrics(&results["cursor"])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(hit.get("history").is_none());
     assert_eq!(f.wait_for("active").await?["history"], next["history"]);
     f.finish.notify_one();
     started().await?;

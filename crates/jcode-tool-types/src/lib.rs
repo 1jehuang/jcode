@@ -1,7 +1,10 @@
 #![deny(unsafe_code)]
 
+mod changes;
 pub mod failure;
 pub mod recovery;
+
+pub use changes::confirmed_line_changes;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutput {

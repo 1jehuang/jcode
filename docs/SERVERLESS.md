@@ -106,6 +106,17 @@ role. Missing or invalid descriptions keep the original name-only shape.
 Status and visible intent changes invalidate the history cursor even without
 new assistant text. Replace the displayed snapshot on a changed read, including
 on commit. These rows are never execution receipts.
+
+A separate mobile continuity opt-in, `X-Jcode-Phone-Tool-Metrics: 1`, asks for
+numeric display data. A completed live call uses `tool_succeeded` or `tool_failed`
+and carries `output_bytes` in the same display object, even without an intent.
+This is the original UTF-8 size of that result before live relay truncation,
+not input size, provider usage or billing. Only a successful, verified file
+receipt can also carry `changes: [added, removed]`. A missing size (including
+an older owner with a cropped result) is unknown, not zero. Committed failed
+calls use `tool_error` instead of `tool` for these clients. Stored results and
+legacy clients otherwise keep their normal representation.
+
 After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.
 The separate phone progress endpoint still returns only injection receipts.
