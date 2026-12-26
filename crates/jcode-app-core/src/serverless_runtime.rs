@@ -219,14 +219,6 @@ fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(5 * 60))
 }
 
-fn byok_failure_deadline(error: &anyhow::Error, observed_at: u64) -> u64 {
-    // The bounded retry hint controls transport backoff. It must not replace
-    // a plan reset that can legitimately be hours or days away.
-    jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error).unwrap_or_else(|| {
-        observed_at.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
-    })
-}
-
 fn require_supported_byok_provider(provider: &str) -> Result<()> {
     anyhow::ensure!(
         matches!(provider, "anthropic" | "openai"),
@@ -292,11 +284,24 @@ impl ByokTenantProvider {
     async fn record_failure(
         &self,
         route: &jcode_provider_core::VaultAccountRoute,
-        until: u64,
-        observed: u64,
+        error: &anyhow::Error,
     ) -> Result<routing::RoutingState> {
+        let observed = routing::now_unix_ms();
+        // Transport retry hints and account-wide plan resets are not
+        // interchangeable. Only the provider's structured denial establishes
+        // a quota reset, which can be hours or days away.
+        let reset = jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error);
+        let until = reset.unwrap_or_else(|| {
+            observed.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
+        });
         self.routing_state
-            .update(|state| state.mark_unavailable(route, until, observed))
+            .update(|state| {
+                if let Some(reset) = reset {
+                    state.mark_exhausted(route, reset, observed);
+                } else {
+                    state.mark_unavailable(route, until, observed);
+                }
+            })
             .await
     }
 
@@ -474,9 +479,7 @@ impl ByokTenantProvider {
                     return Err(byok_request::legacy_plan_offer(&route, request.messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    let observed_at = routing::now_unix_ms();
-                    let until = byok_failure_deadline(&error, observed_at);
-                    let state = self.record_failure(&route, until, observed_at).await?;
+                    let state = self.record_failure(&route, &error).await?;
                     // A changed manifest may have enrolled new billing identities.
                     // Do not undo the revision pin by rebuilding its pool on error.
                     if resuming {
