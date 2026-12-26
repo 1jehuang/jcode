@@ -1,51 +1,55 @@
 #[test]
 fn test_handle_server_event_available_models_updated_replaces_remote_model_catalog() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    // Handling the event persists the remote model catalog cache, which must
+    // not leak into other tests that hydrate from a shared test home.
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    app.is_remote = true;
-    app.remote_available_entries = vec!["old-model".to_string()];
-    app.remote_model_options = vec![crate::provider::ModelRoute {
-        model: "old-model".to_string(),
-        provider: "OldProvider".to_string(),
-        api_method: "old-api".to_string(),
-        available: false,
-        detail: "old".to_string(),
-        usage: None,
-        cheapness: None,
-    }];
+        app.is_remote = true;
+        app.remote_available_entries = vec!["old-model".to_string()];
+        app.remote_model_options = vec![crate::provider::ModelRoute {
+            model: "old-model".to_string(),
+            provider: "OldProvider".to_string(),
+            api_method: "old-api".to_string(),
+            available: false,
+            detail: "old".to_string(),
+            usage: None,
+            cheapness: None,
+        }];
 
-    let needs_redraw = app.handle_server_event(
-        crate::protocol::ServerEvent::AvailableModelsUpdated {
-            provider_name: Some("OpenAI".to_string()),
-            provider_model: Some("new-model".to_string()),
-            available_models: vec!["new-model".to_string(), "second-model".to_string()],
-            available_model_routes: vec![crate::provider::ModelRoute {
-                model: "new-model".to_string(),
-                provider: "OpenAI".to_string(),
-                api_method: "openai-oauth".to_string(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-            }],
-        },
-        &mut remote,
-    );
+        let needs_redraw = app.handle_server_event(
+            crate::protocol::ServerEvent::AvailableModelsUpdated {
+                provider_name: Some("OpenAI".to_string()),
+                provider_model: Some("new-model".to_string()),
+                available_models: vec!["new-model".to_string(), "second-model".to_string()],
+                available_model_routes: vec![crate::provider::ModelRoute {
+                    model: "new-model".to_string(),
+                    provider: "OpenAI".to_string(),
+                    api_method: "openai-oauth".to_string(),
+                    available: true,
+                    detail: String::new(),
+                    usage: None,
+                    cheapness: None,
+                }],
+            },
+            &mut remote,
+        );
 
-    assert!(needs_redraw, "catalog replacement must redraw immediately");
-    assert_eq!(
-        app.remote_available_entries,
-        vec!["new-model".to_string(), "second-model".to_string()]
-    );
-    assert_eq!(app.remote_model_options.len(), 1);
-    assert_eq!(app.remote_model_options[0].model, "new-model");
-    assert_eq!(app.remote_model_options[0].provider, "OpenAI");
-    assert!(app.remote_model_options[0].available);
-    assert_eq!(app.remote_provider_name.as_deref(), Some("OpenAI"));
-    assert_eq!(app.remote_provider_model.as_deref(), Some("new-model"));
+        assert!(needs_redraw, "catalog replacement must redraw immediately");
+        assert_eq!(
+            app.remote_available_entries,
+            vec!["new-model".to_string(), "second-model".to_string()]
+        );
+        assert_eq!(app.remote_model_options.len(), 1);
+        assert_eq!(app.remote_model_options[0].model, "new-model");
+        assert_eq!(app.remote_model_options[0].provider, "OpenAI");
+        assert!(app.remote_model_options[0].available);
+        assert_eq!(app.remote_provider_name.as_deref(), Some("OpenAI"));
+        assert_eq!(app.remote_provider_model.as_deref(), Some("new-model"));
+    });
 }
 
 #[test]
@@ -118,75 +122,79 @@ fn test_refresh_model_list_command_shows_summary_and_status_notice() {
 
 #[test]
 fn test_remote_available_models_updated_after_refresh_shows_summary_and_updates_catalog() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    // Handling the event persists the remote model catalog cache, which must
+    // not leak into other tests that hydrate from a shared test home.
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    app.is_remote = true;
-    app.pending_remote_model_refresh_snapshot = Some((
-        vec!["old-model".to_string()],
-        vec![crate::provider::ModelRoute {
-            model: "old-model".to_string(),
-            provider: "OpenAI".to_string(),
-            api_method: "responses".to_string(),
-            available: true,
-            detail: "old detail".to_string(),
-            usage: None,
-            cheapness: None,
-        }],
-    ));
+        app.is_remote = true;
+        app.pending_remote_model_refresh_snapshot = Some((
+            vec!["old-model".to_string()],
+            vec![crate::provider::ModelRoute {
+                model: "old-model".to_string(),
+                provider: "OpenAI".to_string(),
+                api_method: "responses".to_string(),
+                available: true,
+                detail: "old detail".to_string(),
+                usage: None,
+                cheapness: None,
+            }],
+        ));
 
-    let needs_redraw = app.handle_server_event(
-        crate::protocol::ServerEvent::AvailableModelsUpdated {
-            provider_name: None,
-            provider_model: None,
-            available_models: vec!["old-model".to_string(), "new-model".to_string()],
-            available_model_routes: vec![
-                crate::provider::ModelRoute {
-                    model: "old-model".to_string(),
-                    provider: "OpenAI".to_string(),
-                    api_method: "responses".to_string(),
-                    available: true,
-                    detail: "new detail".to_string(),
-                    usage: None,
-                    cheapness: None,
-                },
-                crate::provider::ModelRoute {
-                    model: "new-model".to_string(),
-                    provider: "OpenRouter".to_string(),
-                    api_method: "chat".to_string(),
-                    available: true,
-                    detail: String::new(),
-                    usage: None,
-                    cheapness: None,
-                },
-            ],
-        },
-        &mut remote,
-    );
+        let needs_redraw = app.handle_server_event(
+            crate::protocol::ServerEvent::AvailableModelsUpdated {
+                provider_name: None,
+                provider_model: None,
+                available_models: vec!["old-model".to_string(), "new-model".to_string()],
+                available_model_routes: vec![
+                    crate::provider::ModelRoute {
+                        model: "old-model".to_string(),
+                        provider: "OpenAI".to_string(),
+                        api_method: "responses".to_string(),
+                        available: true,
+                        detail: "new detail".to_string(),
+                        usage: None,
+                        cheapness: None,
+                    },
+                    crate::provider::ModelRoute {
+                        model: "new-model".to_string(),
+                        provider: "OpenRouter".to_string(),
+                        api_method: "chat".to_string(),
+                        available: true,
+                        detail: String::new(),
+                        usage: None,
+                        cheapness: None,
+                    },
+                ],
+            },
+            &mut remote,
+        );
 
-    assert!(
-        needs_redraw,
-        "model refresh completion must redraw immediately"
-    );
-    assert_eq!(
-        app.status_notice(),
-        Some("Model list refreshed: +1 models, +1 routes, ~1 changed".to_string())
-    );
-    assert_eq!(
-        app.remote_available_entries,
-        vec!["old-model".to_string(), "new-model".to_string()]
-    );
-    assert_eq!(app.remote_model_options.len(), 2);
-    assert!(app.pending_remote_model_refresh_snapshot.is_none());
+        assert!(
+            needs_redraw,
+            "model refresh completion must redraw immediately"
+        );
+        assert_eq!(
+            app.status_notice(),
+            Some("Model list refreshed: +1 models, +1 routes, ~1 changed".to_string())
+        );
+        assert_eq!(
+            app.remote_available_entries,
+            vec!["old-model".to_string(), "new-model".to_string()]
+        );
+        assert_eq!(app.remote_model_options.len(), 2);
+        assert!(app.pending_remote_model_refresh_snapshot.is_none());
 
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(last.content.contains("Model List Refresh Complete"));
-    assert!(last.content.contains("Models: 1 → 2  (+1 / -0)"));
-    assert!(last.content.contains("Routes: 1 → 2  (+1 / -0 / ~1)"));
-    assert!(last.content.contains("Added models: new-model"));
+        let last = app.display_messages.last().expect("display message");
+        assert_eq!(last.role, "system");
+        assert!(last.content.contains("Model List Refresh Complete"));
+        assert!(last.content.contains("Models: 1 → 2  (+1 / -0)"));
+        assert!(last.content.contains("Routes: 1 → 2  (+1 / -0 / ~1)"));
+        assert!(last.content.contains("Added models: new-model"));
+    });
 }
 
 #[test]
@@ -399,6 +407,7 @@ fn test_remote_catalog_activity_notification_upserts_compact_row() {
 
 #[test]
 fn test_model_picker_copilot_models_have_copilot_route() {
+    let _env_lock = picker_env_guard();
     let mut app = create_test_app();
     configure_test_remote_models_with_copilot(&mut app);
 

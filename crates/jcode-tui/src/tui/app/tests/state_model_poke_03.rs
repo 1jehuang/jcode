@@ -535,10 +535,7 @@ fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
 fn test_model_picker_reuses_cached_entries_until_invalidated() {
     // The cache key includes account/config paths. Keep them stable while
     // account-selection regressions scope their own temporary homes.
-    let _env_lock = crate::storage::lock_test_env();
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    let _env_lock = picker_env_guard();
 
     let calls = StdArc::new(AtomicUsize::new(0));
     let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
@@ -854,7 +851,9 @@ fn test_tui_cerebras_paste_key_lifecycle_has_no_degraded_success_messages() {
                         Ok(crate::bus::BusEvent::UiActivity(activity)),
                     );
                 }
-                Ok(Ok(event @ crate::bus::BusEvent::ProviderModelActivated { .. })) => {
+                Ok(Ok(event @ crate::bus::BusEvent::ProviderModelActivated { .. }))
+                    if !is_foreign_activation(&event, &app.session.id) =>
+                {
                     activation_events += 1;
                     if let crate::bus::BusEvent::ProviderModelActivated {
                         model,
@@ -904,11 +903,12 @@ fn test_tui_cerebras_paste_key_lifecycle_has_no_degraded_success_messages() {
                 );
             }
             crate::bus::BusEvent::ProviderModelActivated {
+                session_id,
                 model,
                 provider_key,
                 message,
                 ..
-            } => {
+            } if session_id == app.session.id => {
                 activation_events += 1;
                 assert_eq!(model, "qwen-3-235b-a22b-instruct-2507");
                 assert_eq!(provider_key.as_deref(), Some("cerebras"));
@@ -1231,9 +1231,7 @@ fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
 
 #[test]
 fn test_model_picker_state_space_preserves_provider_labels_after_route_hydration() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    let _env_lock = picker_env_guard();
 
     let provider: Arc<dyn Provider> = Arc::new(MixedModelRoutesProvider {
         model: StdArc::new(StdMutex::new("gpt-5.5".to_string())),
@@ -1405,9 +1403,7 @@ fn test_login_completed_spawns_auth_refresh_when_runtime_is_available() {
 
 #[test]
 fn test_model_picker_waits_for_async_post_login_catalog_activation() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    let _env_lock = picker_env_guard();
 
     let logged_in = StdArc::new(StdMutex::new(false));
     let provider: Arc<dyn Provider> = Arc::new(AuthRefreshingMockProvider {
@@ -1490,6 +1486,7 @@ fn test_model_picker_waits_for_async_post_login_catalog_activation() {
 
 #[test]
 fn test_login_completed_surfaces_new_provider_models_in_local_model_picker() {
+    let _env_lock = picker_env_guard();
     let mut app = create_auth_refresh_test_app();
 
     app.handle_login_completed(crate::bus::LoginCompleted {
@@ -1708,6 +1705,7 @@ fn test_azure_login_completion_switches_local_model_without_completion() {
 
 #[test]
 fn test_local_model_picker_surfaces_antigravity_models_from_multiprovider() {
+    let _env_lock = picker_env_guard();
     let mut app = create_antigravity_picker_test_app();
     app.open_model_picker();
     wait_for_model_picker_load(&mut app);
@@ -1782,6 +1780,7 @@ fn select_openrouter_openai_effort(app: &mut App) {
 
 #[test]
 fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
+    let _env_lock = picker_env_guard();
     let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
     app.open_model_picker();
     wait_for_model_picker_load(&mut app);
@@ -1817,6 +1816,7 @@ fn check_saved_openrouter_agent_model() {
 
 #[test]
 fn test_local_model_picker_render_shows_antigravity_models_exactly_as_user_sees_them() {
+    let _env_lock = picker_env_guard();
     let mut app = create_antigravity_picker_test_app();
     app.display_messages = vec![DisplayMessage::system("seed render state")];
     app.bump_display_messages_version();
