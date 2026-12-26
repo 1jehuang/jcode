@@ -110,7 +110,7 @@ fn socket_path(
         config.timeout_secs,
         env,
     ))?);
-    let dir = crate::storage::runtime_dir().join("jcode-mcp-v1");
+    let dir = crate::storage::runtime_dir().join(MCP_SOCKET_DIR);
     if let Err(error) = fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -126,6 +126,11 @@ fn socket_path(
     );
     Ok(dir.join(format!("{}.sock", hex::encode(&digest[..16]))))
 }
+
+/// Directory of the shared MCP sockets inside the runtime dir. Kept short: a
+/// Unix socket path must fit `sun_path` (104 bytes with the NUL on macOS), and
+/// the macOS runtime dir is already `/var/folders/xx/.../T/jcode`.
+const MCP_SOCKET_DIR: &str = "mcp-v1";
 
 fn same_user(stream: &UnixStream) -> bool {
     stream
@@ -292,5 +297,24 @@ impl McpClient {
         };
         client.refresh_tools().await?;
         Ok(client)
+    }
+}
+
+#[cfg(test)]
+mod socket_path_tests {
+    use super::MCP_SOCKET_DIR;
+
+    /// The longest socket this module binds must fit `sun_path` under the
+    /// default runtime dir, or every pool silently starts its own server.
+    #[test]
+    fn shared_socket_path_fits_sun_path_in_the_default_runtime_dir() {
+        let _lock = crate::storage::lock_test_env();
+        let _a = jcode_env::EnvVarGuard::remove("JCODE_RUNTIME_DIR");
+        let _b = jcode_env::EnvVarGuard::remove("XDG_RUNTIME_DIR");
+        let path = crate::storage::runtime_dir()
+            .join(MCP_SOCKET_DIR)
+            .join(format!("{}.sock", "0".repeat(32)));
+        let len = path.as_os_str().len();
+        assert!(len < 104, "{} is {len} bytes", path.display());
     }
 }
