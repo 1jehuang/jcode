@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 pub(super) struct Driver {
     pub(super) steps: Mutex<VecDeque<(&'static str, Value)>>,
     pub(super) observed: Mutex<Vec<String>>,
+    pub(super) capture_history: bool,
     pub(super) before_list: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     pub(super) offered: Mutex<Vec<bool>>,
     pub(super) native_guidance: Mutex<Vec<bool>>,
@@ -49,10 +50,13 @@ impl Provider for Driver {
             .lock()
             .unwrap()
             .push(system.contains(worker::DEVICE_RECOVERY));
-        self.observed
-            .lock()
-            .unwrap()
-            .push(serde_json::to_string(messages.last().unwrap())?);
+        // A system reminder can follow a receipt in the same provider call.
+        // Privacy assertions must inspect the entire provider input.
+        self.observed.lock().unwrap().push(if self.capture_history {
+            serde_json::to_string(messages)?
+        } else {
+            serde_json::to_string(messages.last().unwrap())?
+        });
         if self.serial.load(Ordering::SeqCst) == 1
             && let Some(gate) = &self.pause_after_first
         {

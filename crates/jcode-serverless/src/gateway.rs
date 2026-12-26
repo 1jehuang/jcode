@@ -25,6 +25,8 @@ mod continuity;
 mod disk;
 mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
+mod github;
+pub use github::GitHubCommand;
 pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
@@ -245,10 +247,11 @@ pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1,
     CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
     CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1,
-    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
-    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
-    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_SANDBOX_GITHUB_V1,
+    CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
+    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
+    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
+    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -607,6 +610,17 @@ async fn handle_request(
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
 
+    // This is not a tenant API. Only a currently executing sandbox command
+    // has a relay ticket. Never interpret it as a Jcode account or vault grant.
+    if let Some(route) = path.strip_prefix(github::PREFIX) {
+        let relay = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .github
+            .clone();
+        return relay.serve(reader, method, route).await;
+    }
+
     let mut grant_token: Option<String> = None;
     let mut turn_account = None;
     let mut device_headers = mobile_device::Headers::default();
@@ -835,7 +849,7 @@ async fn handle_request(
                 CAP_MOBILE_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
-                CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 => {
+                CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 | CAP_SANDBOX_GITHUB_V1 => {
                     sandbox && handlers.mobile_models.is_some()
                 }
                 _ => true,
@@ -1464,6 +1478,10 @@ async fn handle_request(
                 native,
                 account: turn_account,
                 inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
+                github: capabilities_header.as_deref().is_some_and(|raw| {
+                    raw.split(',')
+                        .any(|cap| cap.trim() == CAP_SANDBOX_GITHUB_V1)
+                }),
                 turn_id: turn_id_header,
                 stream: stream_turn,
                 client_version: version_header,

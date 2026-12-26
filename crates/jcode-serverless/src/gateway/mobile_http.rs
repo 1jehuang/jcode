@@ -30,6 +30,7 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 pub(super) struct Submission {
     pub(super) native: bool,
     pub(super) inline_html: bool,
+    pub(super) github: bool,
     pub(super) account: Option<SecretString>,
     pub(super) turn_id: Option<String>,
     pub(super) client_version: Option<String>,
@@ -43,6 +44,7 @@ pub(super) struct Submission {
 #[derive(Debug, Clone)]
 pub struct MobileWorkspace {
     account: Weak<SecretString>,
+    pub(super) github: Weak<github::Access>,
     tenant: TenantId,
     session_id: String,
     scoped_session: String,
@@ -62,6 +64,7 @@ impl MobileWorkspace {
     pub(super) fn native(ctx: &TenantContext, session: &str, account: &Arc<SecretString>) -> Self {
         Self {
             account: Arc::downgrade(account),
+            github: Weak::new(),
             tenant: ctx.tenant_id().clone(),
             session_id: session.to_owned(),
             scoped_session: ctx.execution_scope(session),
@@ -308,6 +311,7 @@ pub(super) async fn handle(
     let Some(Submission {
         native,
         inline_html,
+        github,
         account,
         turn_id,
         stream: stream_events,
@@ -424,6 +428,27 @@ pub(super) async fn handle(
         )
         .await;
     }
+    // The envelope is an HTTP-only side channel. Only the original inner
+    // request can reach prepare_turn, the checkpoint, the SDK or a provider.
+    let (body, access) = if github {
+        let relay = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .github
+            .clone();
+        let Some((inner, access)) = relay.open(body) else {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid GitHub envelope",
+            )
+            .await;
+        };
+        (inner, Some(access))
+    } else {
+        (body, None)
+    };
     let prepared = if native {
         continuity::message(provider, body)
             .map(|(id, req, revision)| (id, req, WorkspaceOrigin::Continuation { revision }))
@@ -459,6 +484,7 @@ pub(super) async fn handle(
     let mut ctx = ctx.clone();
     ctx.sandbox = Some(MobileWorkspace {
         account: Arc::downgrade(&owner),
+        github: access.as_ref().map(Arc::downgrade).unwrap_or_default(),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),
         // External IDs cannot contain ':'. In particular, no reverse-attached
