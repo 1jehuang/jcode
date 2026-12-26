@@ -51,17 +51,33 @@ def send_cmd(cmd: str, session_id: str = None, timeout: float = 30) -> tuple:
     return resp.get('ok', False), resp.get('output', ''), resp.get('error', '')
 
 
+OPEN_SESSIONS = []
+
+
 def create_session(working_dir: str = TEST_DIR) -> str:
     """Create a new session and return its ID."""
     ok, output, err = send_cmd(f"create_session:{working_dir}")
     if not ok:
         raise RuntimeError(f"Failed to create session: {err or output}")
-    return json.loads(output)['session_id']
+    session_id = json.loads(output)['session_id']
+    OPEN_SESSIONS.append(session_id)
+    return session_id
 
 
 def destroy_session(session_id: str):
     """Destroy a session."""
     send_cmd(f"destroy_session:{session_id}")
+    OPEN_SESSIONS.remove(session_id)
+
+
+def destroy_leftover_sessions():
+    """Destroy the sessions of a test that stopped early."""
+    while OPEN_SESSIONS:
+        session_id = OPEN_SESSIONS.pop()
+        try:
+            send_cmd(f"destroy_session:{session_id}")
+        except Exception as e:
+            print(f"  Could not destroy {session_id}: {e}")
 
 
 def get_swarm_id(path: str = TEST_DIR) -> str:
@@ -497,6 +513,8 @@ def main():
             import traceback
             traceback.print_exc()
             results.append((name, False))
+        finally:
+            destroy_leftover_sessions()
 
     # Summary
     print("\n" + "=" * 60)
