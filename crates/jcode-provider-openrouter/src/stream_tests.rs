@@ -1,6 +1,29 @@
 use super::*;
 use futures::StreamExt;
 
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn eof_without_finish_does_not_complete_open_tools() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let mut stream = test_stream();
+    let frame = serde_json::json!({"choices":[{"delta":{"tool_calls":[{
+        "index":0,"id":"a","function":{"name":"read","arguments":"{}"}
+    }]}}]});
+    stream.buffer = format!("data: {frame}");
+    let events = futures::executor::block_on(stream.collect::<Vec<_>>());
+    assert!(
+        matches!(events.as_slice(), [
+            Ok(StreamEvent::ToolUseStart { .. }),
+            Ok(StreamEvent::ToolInputDeltaFor { .. }),
+            Err(error)
+        ] if error.to_string().contains("Unexpected EOF")),
+        "{events:?}"
+    );
+}
+
 fn drain_text(stream: &mut OpenRouterStream) -> String {
     let mut text = String::new();
     while let Some(event) = stream.parse_next_event() {

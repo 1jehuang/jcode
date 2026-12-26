@@ -17,5 +17,8 @@ jcode-message-types = { path = "../jcode-message-types" }
 jcode-tool-types = { path = "../jcode-tool-types" }
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 
+[dev-dependencies]
+tempfile = "3"
+
 [lints]
 workspace = true
