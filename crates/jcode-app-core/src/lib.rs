@@ -28,6 +28,7 @@ pub mod serverless_runtime;
 mod serverless_todos;
 
 // Upper layer (server / tool / agent and supporting leaves).
+pub mod a2a;
 pub mod agent;
 pub mod ambient;
 pub mod ambient_runner;

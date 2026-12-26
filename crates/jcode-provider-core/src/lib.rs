@@ -728,6 +728,16 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
     prompt: &str,
     system: &str,
 ) -> Result<(String, SimpleCompletionUsage)> {
+    collect_bounded_completion(provider, prompt, system, usize::MAX).await
+}
+
+/// Drop the provider stream before copying a delta that would exceed the text budget.
+pub async fn collect_bounded_completion<P: Provider + ?Sized>(
+    provider: &P,
+    prompt: &str,
+    system: &str,
+    max_bytes: usize,
+) -> Result<(String, SimpleCompletionUsage)> {
     use futures::StreamExt;
 
     let messages = vec![Message {
@@ -767,8 +777,19 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
             }
         };
         match event {
-            Ok(StreamEvent::TextDelta(text)) => result.push_str(&text),
+            Ok(StreamEvent::TextDelta(text)) => {
+                if text.len() > max_bytes - result.len() {
+                    break anyhow::anyhow!("completion exceeds {max_bytes} bytes");
+                }
+                result.push_str(&text);
+            }
             Ok(StreamEvent::TextSuffixReplace { old_text, new_text }) => {
+                if !old_text.is_empty()
+                    && let Some(prefix) = result.strip_suffix(&old_text)
+                    && new_text.len() > max_bytes - prefix.len()
+                {
+                    break anyhow::anyhow!("completion exceeds {max_bytes} bytes");
+                }
                 jcode_message_types::replace_text_suffix(&mut result, &old_text, &new_text);
             }
             Ok(StreamEvent::TokenUsage {

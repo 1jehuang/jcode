@@ -1,5 +1,7 @@
 pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to make progress on other useful work that does not depend on its result.";
 
+mod a2a_worker;
+pub use a2a_worker::{list_peers as list_a2a_peers, resolve_peer as resolve_a2a_peer};
 mod agentgrep;
 pub mod ambient;
 mod apply_patch;
@@ -586,6 +588,7 @@ impl Registry {
         // definition (and provider KV cache), while newly created agents see
         // prompt edits immediately.
         Self::insert_tool(&mut tools, "swarm", communicate::CommunicateTool::new());
+        Self::insert_tool(&mut tools, "a2a", a2a_worker::A2aTool);
         tools
     }
 
@@ -1005,7 +1008,9 @@ impl Registry {
         let accepted =
             accepts_large_output(&input) | take_repeated_withheld_call(&ctx.session_id, call_key);
         let already_marked = output.output.starts_with(OUTPUT_WITHHELD_MARKER);
-        output = self.guard_context_overflow(name, output, accepted).await;
+        output = self
+            .guard_context_overflow(resolved_name, output, accepted)
+            .await;
         if !already_marked && output.output.starts_with(OUTPUT_WITHHELD_MARKER) {
             remember_withheld_call(&ctx.session_id, call_key);
         }
@@ -1065,6 +1070,32 @@ impl Registry {
 
         if !needs_truncation {
             return output;
+        }
+
+        if tool_name == "a2a"
+            && let Some(mut receipt) = a2a_worker::withheld_receipt(&output)
+        {
+            // Direct messages cannot be fetched again. Honor acceptance on the
+            // original invocation, reserving room for the no-resubmit notice.
+            if accept_large_output {
+                let available = threshold_tokens
+                    .saturating_sub(current_tokens)
+                    .min(single_max_tokens);
+                let room = available
+                    .saturating_mul(4)
+                    .saturating_sub(receipt.len() + 32);
+                let end = output
+                    .output
+                    .floor_char_boundary(room.min(output.output.len()));
+                if end > 0 {
+                    receipt.push_str("\nTruncated response:\n");
+                    receipt.push_str(&output.output[..end]);
+                }
+            }
+            return ToolOutput {
+                output: receipt,
+                ..output
+            };
         }
 
         // Past the safety threshold there is no room left to spend, so opting in

@@ -508,6 +508,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             ));
             server.run().await?;
         }
+        Some(Command::A2a { action }) => {
+            super::a2a_cli::run(action, &args.provider, args.model.as_deref()).await?;
+        }
         Some(Command::Acp) => {
             acp::run_acp_command(
                 args.provider,

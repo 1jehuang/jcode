@@ -748,3 +748,20 @@ fn antigravity_acp_api_method_parses_as_antigravity_only_in_provider_context() {
         ModelRouteApiMethod::ClaudeOAuth
     );
 }
+
+#[tokio::test]
+async fn a2a_completion_stops_before_reading_later_events() {
+    let provider = SimpleFailureProvider {
+        fail: true,
+        ..Default::default()
+    };
+    let error = collect_bounded_completion(&provider, "", "", 6)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("exceeds 6 bytes"));
+    let provider = SimpleFailureProvider::default();
+    let (text, _) = collect_bounded_completion(&provider, "", "", 7)
+        .await
+        .unwrap();
+    assert_eq!(text, "partial");
+}
