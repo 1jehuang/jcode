@@ -1,4 +1,4 @@
-use super::render_support::highlight_code;
+use super::render_support::{highlight_code, push_link_url};
 use super::*;
 
 thread_local! {
@@ -39,7 +39,7 @@ pub fn render_markdown_with_width_and_prose_color(
 }
 
 #[cfg(test)]
-fn render_markdown_with_link_urls(
+pub(super) fn render_markdown_with_link_urls(
     text: &str,
     max_width: Option<usize>,
     show_link_urls: bool,
@@ -276,10 +276,8 @@ fn render_markdown_with_options(
                     && show_link_urls
                     && !url.is_empty()
                 {
-                    current_spans.push(Span::styled(
-                        format!(" ({})", url),
-                        Style::default().fg(md_dim_color()),
-                    ));
+                    let cell = in_table.then_some(&mut current_cell);
+                    push_link_url(&mut current_spans, cell, &url);
                 }
             }
 
