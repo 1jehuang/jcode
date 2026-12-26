@@ -375,12 +375,10 @@ fn render_agentgrep_output_body(content: &str, row_width: usize) -> Vec<Line<'st
 
     let mut out: Vec<Line<'static>> = Vec::new();
     let source_lines: Vec<&str> = content.split('\n').collect();
-    let total = source_lines.len();
-    let mut truncated_extra = 0usize;
+    let mut hidden = source_lines.len(); // Lines not shown completely.
 
-    for raw_line in source_lines {
+    'source: for raw_line in source_lines {
         if out.len() >= MAX_BODY_LINES {
-            truncated_extra = total.saturating_sub(out.len());
             break;
         }
         let raw_line = raw_line.trim_end_matches('\r');
@@ -389,6 +387,7 @@ fn render_agentgrep_output_body(content: &str, row_width: usize) -> Vec<Line<'st
                 border.to_string(),
                 Style::default().fg(dim_color()),
             )));
+            hidden -= 1;
             continue;
         }
         if UnicodeWidthStr::width(raw_line) <= avail {
@@ -399,7 +398,7 @@ fn render_agentgrep_output_body(content: &str, row_width: usize) -> Vec<Line<'st
         } else {
             for chunk in split_by_display_width(raw_line, avail) {
                 if out.len() >= MAX_BODY_LINES {
-                    break;
+                    break 'source;
                 }
                 out.push(Line::from(vec![
                     Span::styled(border.to_string(), Style::default().fg(dim_color())),
@@ -407,11 +406,12 @@ fn render_agentgrep_output_body(content: &str, row_width: usize) -> Vec<Line<'st
                 ]));
             }
         }
+        hidden -= 1;
     }
 
-    if truncated_extra > 0 {
+    if hidden > 0 {
         out.push(Line::from(Span::styled(
-            format!("    │ … {} more lines …", truncated_extra),
+            format!("    │ … {} more lines …", hidden),
             Style::default().fg(dim_color()),
         )));
     }
