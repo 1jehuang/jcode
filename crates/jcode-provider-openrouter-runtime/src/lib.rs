@@ -56,6 +56,9 @@ use tokio_stream::wrappers::ReceiverStream;
 mod catalog_fetch;
 use catalog_fetch::fetch_models_from_api;
 
+mod endpoint_url;
+use endpoint_url::endpoint_url;
+
 mod openai_compatible_runtime;
 mod reasoning_support;
 
@@ -2574,7 +2577,7 @@ impl OpenRouterProvider {
         }
 
         // Fetch from API
-        let url = format!("{}/models/{}/endpoints", self.api_base, model);
+        let url = endpoint_url(&self.api_base, &format!("models/{model}/endpoints"))?;
         let response = (self.auth)()?
             .apply(self.client.get(&url))
             .await?
@@ -2628,7 +2631,7 @@ impl OpenRouterProvider {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let url = format!("{}/models/{}/endpoints", self.api_base, model);
+        let url = endpoint_url(&self.api_base, &format!("models/{model}/endpoints"))?;
         let response = (self.auth)()?
             .apply(self.client.get(&url))
             .await?
