@@ -652,20 +652,18 @@ async fn stream_response(
         }))
         .await;
 
+    // SSE comments and status frames yield no event, but they prove that the
+    // server is still working, so measure silence on the received bytes.
+    let last_bytes = Arc::new(Mutex::new(tokio::time::Instant::now()));
+    let body = note_received_bytes(response.bytes_stream(), Arc::clone(&last_bytes));
     let mut stream: Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>> = if azure_responses {
         Box::pin(jcode_provider_openai::stream::OpenAIResponsesStream::new(
-            response.bytes_stream(),
+            body,
         ))
     } else if responses_api {
-        Box::pin(super::opencode_go_responses::ResponsesStream::new(
-            response.bytes_stream(),
-        ))
+        Box::pin(super::opencode_go_responses::ResponsesStream::new(body))
     } else {
-        Box::pin(OpenRouterStream::new(
-            response.bytes_stream(),
-            model.clone(),
-            provider_pin,
-        ))
+        Box::pin(OpenRouterStream::new(body, model.clone(), provider_pin))
     };
 
     // Idle timeout between streamed chunks. Configurable so slow reasoning
@@ -679,7 +677,7 @@ async fn stream_response(
     loop {
         let Some(next) = while_consumer_open(
             &tx,
-            tokio::time::timeout(stream_idle_timeout, stream.next()),
+            next_event(&mut stream, &last_bytes, stream_idle_timeout),
         )
         .await
         else {
@@ -833,6 +831,43 @@ fn azure_response_failure(message: &str, retry_after_secs: Option<u64>) -> anyho
         ),
     })
 }
+
+/// Record in `last_bytes` when each non-empty chunk of the body arrives.
+fn note_received_bytes<E>(
+    body: impl Stream<Item = std::result::Result<bytes::Bytes, E>>,
+    last_bytes: Arc<Mutex<tokio::time::Instant>>,
+) -> impl Stream<Item = std::result::Result<bytes::Bytes, E>> {
+    body.inspect(move |chunk| {
+        if chunk.as_ref().is_ok_and(|bytes| !bytes.is_empty()) {
+            *last_bytes.lock().unwrap_or_else(|p| p.into_inner()) = tokio::time::Instant::now();
+        }
+    })
+}
+
+/// Wait for the next parsed event, and give up once no bytes came in for `limit`.
+async fn next_event(
+    stream: &mut (impl Stream<Item = Result<StreamEvent>> + Unpin),
+    last_bytes: &Mutex<tokio::time::Instant>,
+    limit: std::time::Duration,
+) -> std::result::Result<Option<Result<StreamEvent>>, tokio::time::error::Elapsed> {
+    // Time the consumer spent on earlier events is not server silence.
+    let waiting_since = tokio::time::Instant::now();
+    let silence = || {
+        let last_bytes = *last_bytes.lock().unwrap_or_else(|p| p.into_inner());
+        last_bytes.max(waiting_since).elapsed()
+    };
+    loop {
+        let wait = limit.saturating_sub(silence());
+        match tokio::time::timeout(wait, stream.next()).await {
+            Err(_) if silence() < limit => {}
+            next => return next,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "stream_idle_tests.rs"]
+mod stream_idle_tests;
 
 #[cfg(test)]
 #[path = "azure_retry_tests.rs"]
