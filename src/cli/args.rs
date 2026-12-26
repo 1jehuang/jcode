@@ -979,8 +979,8 @@ pub(crate) enum CloudCommand {
     /// Move a live session (transcript, repo state, env notes) to a cloud host
     /// and keep working there. Your local files stay editable. Git reconciles
     /// both sides when the session comes back with `jcode cloud return`.
-    /// Copies the session's Jcode-owned OpenAI/Claude OAuth login securely to
-    /// the chosen host. Other accounts and external credentials stay local.
+    /// Copies all provider logins and API keys saved in Jcode, and small ignored
+    /// .env files, to the chosen host over SSH. Logins of other tools stay local.
     Move {
         /// Session ID or name. Defaults to the session this command runs in.
         #[arg(long)]
