@@ -29,16 +29,20 @@ pub(crate) use tokio_tungstenite::tungstenite::Message as WsMessage;
 pub(crate) use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 static JCODE_HOME_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+static SHORT_RUNTIME_DIRS: Mutex<Vec<tempfile::TempDir>> = Mutex::new(Vec::new());
 
 pub(crate) fn short_runtime_dir(name: String) -> std::path::PathBuf {
     #[cfg(unix)]
-    {
-        std::path::PathBuf::from("/tmp").join(name)
-    }
+    let root = std::path::PathBuf::from("/tmp");
     #[cfg(not(unix))]
-    {
-        std::env::temp_dir().join(name)
-    }
+    let root = std::env::temp_dir();
+    let dir = tempfile::Builder::new()
+        .prefix(&name)
+        .tempdir_in(root)
+        .expect("create short runtime directory");
+    let path = dir.path().to_owned();
+    SHORT_RUNTIME_DIRS.lock().unwrap().push(dir);
+    path
 }
 
 fn lock_jcode_home() -> std::sync::MutexGuard<'static, ()> {
@@ -111,6 +115,7 @@ impl TestEnvGuard {
 
 impl Drop for TestEnvGuard {
     fn drop(&mut self) {
+        SHORT_RUNTIME_DIRS.lock().unwrap().clear();
         if let Some(prev_home) = &self.prev_home {
             jcode::env::set_var("JCODE_HOME", prev_home);
         } else {
@@ -156,6 +161,17 @@ impl Drop for TestEnvGuard {
             jcode::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
         }
     }
+}
+
+#[test]
+fn short_runtime_dirs_are_removed_with_the_test_home() -> Result<()> {
+    let env = setup_test_env()?;
+    let dir = short_runtime_dir(format!("jcode-cleanup-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("marker"), b"")?;
+    drop(env);
+    assert!(!dir.exists(), "leaked {}", dir.display());
+    Ok(())
 }
 
 pub(crate) fn setup_test_env() -> Result<TestEnvGuard> {
