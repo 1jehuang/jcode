@@ -629,11 +629,11 @@ impl McpClient {
             #[cfg(unix)]
             Backend::Peer(writer) => writer.abort(),
             Backend::Stdio(child) => {
+                // Never wait here: a full queue means the server stopped reading.
                 let _ = self
                     .handle
                     .writer_tx
-                    .send("{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}\n".to_string())
-                    .await;
+                    .try_send("{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}\n".to_string());
 
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -870,6 +870,32 @@ done
         .expect("connect must not hang on a server that exited");
         let err = format!("{:#}", result.err().expect("connect must fail"));
         assert!(err.contains("exited"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn shutdown_does_not_wait_for_a_server_that_stopped_reading() {
+        let mut config = fake_server_config();
+        config.args[1] =
+            config.args[1].replace("\"tools\":[]}}\\n'", "\"tools\":[]}}\\n'; exec sleep 60");
+        assert!(config.args[1].contains("exec sleep"));
+        let mut client = McpClient::connect("stuck".to_string(), &config)
+            .await
+            .expect("connect");
+        // Larger than a pipe buffer, so the writer blocks and the queue fills up.
+        let message = "x".repeat(1 << 18);
+        while let Ok(sent) = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            client.handle.writer_tx.send(message.clone()),
+        )
+        .await
+        {
+            sent.expect("server is still running");
+        }
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), client.shutdown())
+            .await
+            .expect("shutdown must not wait for queue space");
+        assert!(!client.is_running());
     }
 
     #[tokio::test]
