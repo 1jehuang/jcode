@@ -160,7 +160,10 @@ telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
   the same row to the next database.
 - If the main database passes 8 GB, new `turn_end`, `session_start` and
   `onboarding_step` rows go to the shards too, so usage reports and rollups
-  always have room in main.
+  always have room in main. `prompt-users` and the 24h tiers of `dau` add those
+  users back from `daily_active_users`, which always stays in main. Event totals
+  and `release_users_sofar*` read raw main rows only, and the dashboard runner
+  prints how many rows have spilled.
 - `GET /v1/health` lists every shard and `bulk_free_bytes`. Add a database when
   that gets low: create it, apply the bulk schema, bind it in `wrangler.toml` and
   append the binding to `BULK_SHARDS`.
@@ -620,8 +623,8 @@ node --test test/token-value.test.mjs test/model-pricing.test.mjs
 `npm run prompt-users` uses the strict product definition requested for user
 metrics: one distinct non-CI machine that ran at least one prompt. It reports
 rolling prompt DAU and WAU from the union of `turn_end` and prompted lifecycle
-rows, including in-flight or unclosed sessions. Since raw `turn_end` rows have
-30-day retention, monthly growth and the all-time lower bound use durable
+rows, including in-flight or unclosed sessions. Since raw `turn_end` rows were
+kept for only 30 days before 2026-12-26, monthly growth and the all-time lower bound use durable
 `session_end` / `session_crash` rows with `had_user_prompt > 0` so both monthly
 windows have equivalent coverage.
 

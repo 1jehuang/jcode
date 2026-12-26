@@ -70,6 +70,15 @@ WITH today AS (
     LEFT JOIN turn_details td ON td.event_id = e.event_id
     WHERE e.event IN ('session_start', 'turn_end', 'session_end', 'session_crash')
       AND e.created_at > datetime('now', '-1 day')
+    UNION ALL
+    -- Spilled turn_end and session_start rows (see README, telemetry storage):
+    -- the rollup stays in this database and still counts them.
+    SELECT telemetry_id, 'rollup', last_build_channel, last_is_ci,
+        CASE WHEN turn_end_count > 0 AND meaningful_active > 0 THEN 1 ELSE 0 END
+    FROM daily_active_users
+    WHERE (turn_end_count > 0 OR session_start_count > 0)
+      AND activity_date >= date('now', '-1 day')
+      AND last_seen_at > datetime('now', '-1 day')
 ), trailing_24h AS (
     SELECT
         COUNT(DISTINCT telemetry_id) AS raw_24h,

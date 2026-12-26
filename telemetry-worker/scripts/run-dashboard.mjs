@@ -37,10 +37,34 @@ function queryRows(sql) {
   // with its store. D1 cannot join databases: event counts can be added up,
   // distinct installations and averages cannot.
   const db = sql.match(/^--\s*db:\s*(\S+)/m)?.[1] ?? "jcode-telemetry";
-  if (db !== "bulk") return queryDatabase(db, sql);
+  if (db !== "bulk") {
+    warnIfSpilled(sql);
+    return queryDatabase(db, sql);
+  }
+  return bulkStores().flatMap((store) => queryDatabase(store, sql).map((row) => ({ store, ...row })));
+}
+
+function bulkStores() {
   const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
-  const stores = [...config.matchAll(/^database_name = "(jcode-telemetry-bulk[^"]*)"/gm)].map(([, name]) => name);
-  return stores.flatMap((store) => queryDatabase(store, sql).map((row) => ({ store, ...row })));
+  return [...config.matchAll(/^database_name = "(jcode-telemetry-bulk[^"]*)"/gm)].map(([, name]) => name);
+}
+
+// Past 8 GB the main database hands new turn_end, session_start and
+// onboarding_step rows to the bulk databases, which this query cannot see.
+function warnIfSpilled(sql) {
+  if (!/turn_end|session_start|onboarding_step/.test(sql.replace(/--.*$/gm, ""))) return;
+  const count = "SELECT COUNT(*) AS n FROM events WHERE event IN ('turn_end', 'session_start', 'onboarding_step')";
+  let spilled = 0;
+  for (const store of bulkStores().filter((name) => name !== "jcode-telemetry-bulk")) {
+    try {
+      spilled += queryDatabase(store, count)[0].n;
+    } catch {
+      console.error(`Could not check ${store} for spilled rows.`);
+    }
+  }
+  if (spilled > 0) {
+    console.error(`${spilled.toLocaleString("en-US")} turn_end, session_start and onboarding_step rows are in the bulk databases, not in the event counts below. User counts in prompt-users and the 24h tiers of dau include them through daily_active_users.`);
+  }
 }
 
 function queryDatabase(db, sql) {
