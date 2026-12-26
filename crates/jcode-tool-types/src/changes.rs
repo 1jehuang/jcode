@@ -43,10 +43,13 @@ pub fn confirmed_line_changes(name: &str, output: &str) -> Option<(usize, usize)
 /// distinguishes +/- source lines that look like ---/+++ file headers.
 fn unified(diff: &str) -> Option<(usize, usize)> {
     fn length(range: &str, sign: char) -> Option<usize> {
-        let mut parts = range.strip_prefix(sign)?.split(',');
-        parts.next()?.parse::<usize>().ok()?;
-        let count = parts.next().unwrap_or("1").parse().ok()?;
-        parts.next().is_none().then_some(count)
+        let range = range.strip_prefix(sign)?;
+        // Unified diffs may omit a count of one, but never the start line.
+        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+        match (start.parse::<usize>(), count.parse::<usize>()) {
+            (Ok(_), Ok(count)) => Some(count),
+            _ => None,
+        }
     }
 
     let (mut added, mut removed) = (0, 0);
@@ -94,7 +97,11 @@ fn numbered(output: &str) -> Option<(usize, usize)> {
         && let Some(prefix) = header.strip_suffix(" lines):")
         && let Some((_, lines)) = prefix.rsplit_once(" (")
     {
-        return Some((lines.parse().ok()?, 0));
+        // Never fall back to a partial preview if the declared size is invalid.
+        let Ok(count) = lines.parse::<usize>() else {
+            return None;
+        };
+        return Some((count, 0));
     }
     if header.starts_with("Edited ")
         && header.ends_with(" occurrence(s)")
@@ -140,6 +147,18 @@ fn numbered(output: &str) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::confirmed_line_changes;
+
+    #[test]
+    fn invalid_receipt_numbers_do_not_fall_back_to_preview_counts() {
+        for range in ["x,1", "1,x", "1,1,1", "1,", "18446744073709551616,1"] {
+            let output = format!("@@ -{range} +1 @@\n-old\n+new");
+            assert_eq!(confirmed_line_changes("patch", &output), None, "{range}");
+        }
+        for size in ["many", "-1", "18446744073709551616"] {
+            let output = format!("Created file ({size} lines):\n1+ preview");
+            assert_eq!(confirmed_line_changes("write", &output), None, "{size}");
+        }
+    }
 
     #[test]
     fn authoritative_diff_beats_preview_and_ignores_headers_and_context() {
