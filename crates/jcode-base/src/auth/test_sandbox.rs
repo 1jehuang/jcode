@@ -4,6 +4,8 @@ use std::sync::MutexGuard;
 use crate::provider_catalog::{OpenAiCompatibleProfile, openai_compatible_profiles};
 
 pub struct AuthTestSandbox {
+    // Declared first: restores JCODE_RUNTIME_DIR before the env lock is released.
+    _runtime: crate::storage::TestRuntimeDir,
     _lock: MutexGuard<'static, ()>,
     temp: tempfile::TempDir,
     saved_env: Vec<(String, Option<String>)>,
@@ -33,7 +35,11 @@ impl AuthTestSandbox {
         crate::provider_catalog::force_apply_openai_compatible_profile_env(None);
         reset_global_auth_state();
 
+        // Code under test reaches the runtime dir; the test-support guard
+        // refuses the real one, so every sandbox brings its own.
+        let _runtime = crate::storage::test_runtime_dir();
         Ok(Self {
+            _runtime,
             _lock: lock,
             temp,
             saved_env,
@@ -175,6 +181,18 @@ mod tests {
         assert!(sandbox.config_dir().starts_with(sandbox.root()));
         assert!(sandbox.external_dir().starts_with(sandbox.root()));
         assert!(sandbox.external_dir().exists());
+    }
+
+    #[test]
+    fn sandbox_gives_a_private_runtime_dir() {
+        let sandbox = AuthTestSandbox::new().expect("sandbox");
+        let dir = crate::storage::ensure_runtime_dir().expect("runtime dir");
+        assert!(dir.exists());
+        let _ = &sandbox;
+        assert_eq!(
+            jcode_env::var("JCODE_RUNTIME_DIR").ok().as_deref(),
+            dir.to_str()
+        );
     }
 
     #[test]

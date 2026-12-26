@@ -533,7 +533,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .map(InterleaveForwarder::new);
-        tokio::spawn(async move {
+        let panic_tx = tx.clone();
+        let turn = tokio::spawn(async move {
             let _heartbeat = mobile_relay::heartbeat();
             let interleaves_fwd = interleaves.clone();
             let (progress_tx, mut progress_rx) = live_relay::progress_channel();
@@ -694,6 +695,21 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         crate::logging::debug("Hosted turn stopped before error delivery");
                     }
                 }
+            }
+        });
+        // A panicking turn task must reach the consumer as a terminal error,
+        // never leave it awaiting a stream nobody will finish. The payload
+        // can hold private turn text, so only the fact is reported.
+        tokio::spawn(async move {
+            if let Err(error) = turn.await
+                && error.is_panic()
+            {
+                crate::logging::warn("Hosted turn task panicked");
+                let _ = panic_tx
+                    .send(RelayItem::Event(Err(anyhow::anyhow!(
+                        "hosted turn task panicked"
+                    ))))
+                    .await;
             }
         });
         Ok(stream)

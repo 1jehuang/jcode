@@ -549,3 +549,42 @@ fn hosted_vault_repair_requires_the_exact_saved_account() {
     assert!(!present("openai-api-key"));
     assert!(!present("claude-oauth@work"));
 }
+
+// A panic inside the detached turn task (here the test-support runtime-dir
+// guard) must surface as a stream error. Before, the consumer awaited forever
+// while holding the process-wide test env lock.
+#[tokio::test]
+async fn panicking_turn_task_fails_the_stream_instead_of_hanging() {
+    let _lock = crate::storage::lock_test_env();
+    let saved = jcode_env::var("JCODE_RUNTIME_DIR").ok();
+    crate::env::remove_var("JCODE_RUNTIME_DIR");
+    let provider = ServerlessGatewayProvider {
+        inference: None,
+        gateway_url: "http://127.0.0.1:9".into(),
+        grant: "grant".into(),
+        grant_lifecycle: None,
+        selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
+        serving: Default::default(),
+        interrupts: Default::default(),
+        execution: exec_worker::ExecutionWorker::new(std::env::temp_dir()),
+    };
+    provider.set_session_id("panic-session");
+    let mut events = provider
+        .complete(&[crate::message::Message::user("hello")], &[], "sys", None)
+        .await
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = events.next().await {
+            if let Err(error) = event {
+                return Some(error.to_string());
+            }
+        }
+        None
+    })
+    .await;
+    if let Some(value) = saved {
+        crate::env::set_var("JCODE_RUNTIME_DIR", value);
+    }
+    let error = outcome.expect("stream hung after a task panic");
+    assert!(error.expect("stream ended silently").contains("panicked"));
+}
