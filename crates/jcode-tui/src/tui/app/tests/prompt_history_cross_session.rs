@@ -335,6 +335,29 @@ fn test_submit_input_records_prompt_history() {
 }
 
 #[test]
+fn test_history_search_keeps_the_selected_match_visible_on_short_terminals() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let _lock = crate::tui::ui::render_state_test_lock();
+        app.persisted_prompt_history = Some((0..12).map(|n| format!("prompt {n:02}")).collect());
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .unwrap();
+        for c in "prompt".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+                .unwrap();
+        }
+        for _ in 0..7 {
+            app.handle_key(KeyCode::Up, KeyModifiers::empty()).unwrap();
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
+        terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
+        let text = buffer_to_text(&terminal);
+        assert!(text.contains(&format!("▸ {}", app.input)), "{text}");
+    });
+}
+
+#[test]
 fn test_history_search_overlay_renders_matches_in_frame() {
     // Create the app before taking the render lock: create_test_app acquires
     // the same non-reentrant lock internally to clear render state.
