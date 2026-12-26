@@ -160,7 +160,7 @@ pub(crate) fn ensure_model_allowed_for_subscription(model: &str) -> Result<()> {
     Ok(())
 }
 
-/// Dynamic cache of model context window sizes, populated from API at startup.
+/// Fallback context windows for unscoped models and configured profiles.
 static CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -253,17 +253,15 @@ pub fn format_account_model_availability_detail(
 
 #[path = "models/model_catalog_state.rs"]
 mod model_catalog_state;
-pub(crate) use model_catalog_state::normalize_model_id;
-pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
 pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
     cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,
     cached_openai_model_ids_for_scope, cached_openai_reasoning_efforts,
     cached_openai_reasoning_efforts_for_scope, cached_openai_service_tiers_for_scope,
-    clear_model_unavailable_for_account, clear_model_unavailable_for_scope,
-    openai_catalog_scope_for_credential, persist_anthropic_model_catalog,
-    persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
-    persist_openai_model_catalog_for_scope, populate_account_models,
+    claude_context_limit_for_scope, clear_model_unavailable_for_account,
+    clear_model_unavailable_for_scope, openai_catalog_scope_for_credential,
+    persist_anthropic_model_catalog, persist_anthropic_model_catalog_for_scope,
+    persist_openai_model_catalog, persist_openai_model_catalog_for_scope, populate_account_models,
     populate_account_models_for_scope, populate_anthropic_models,
     populate_anthropic_models_for_scope, populate_context_limits,
     populate_context_limits_from_config, populate_context_limits_from_config_value,
@@ -275,6 +273,9 @@ use model_catalog_state::{
     anthropic_static_model_ids, configured_openai_api_key_catalog_scope,
     current_anthropic_catalog_scope, current_openai_account_scope,
     current_provider_runtime_scope_key, openai_static_model_ids, provider_runtime_scope_key,
+};
+pub(crate) use model_catalog_state::{
+    claude_route_context_limit, normalize_model_id, openai_route_context_limit_resolver,
 };
 #[cfg(test)]
 use model_catalog_state::{
@@ -290,7 +291,6 @@ use model_catalog_state::{
 pub fn reset_model_catalog_services_for_tests() {
     OPENAI_MODEL_CATALOG_SERVICE.reset_for_tests();
     ANTHROPIC_MODEL_CATALOG_SERVICE.reset_for_tests();
-    // Scoped catalog hydration also seeds the unscoped context fallback.
     CONTEXT_LIMIT_CACHE.write().unwrap().clear();
 }
 
@@ -613,11 +613,9 @@ pub fn context_limit_for_model_with_provider(
     model: &str,
     provider_hint: Option<&str>,
 ) -> Option<usize> {
-    context_limit_for_model_with_provider_and_cache(
-        model,
-        provider_hint,
-        cached_context_limit_for_model,
-    )
+    context_limit_for_model_with_provider_and_cache(model, provider_hint, |id| {
+        model_catalog_state::context_limit_for_route(id, provider_hint)
+    })
 }
 
 pub fn resolve_model_capabilities(model: &str, provider_hint: Option<&str>) -> ModelCapabilities {
@@ -1106,6 +1104,7 @@ mod catalog_ownership_tests {
     fn hydration_moves_only_selected_scope_without_mutating_disk() {
         let _env = crate::storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
         let path = dir.path().join("catalog.json");
         let file_name = path.to_str().unwrap();
         let selected = "catalog-ownership-selected".to_string();
@@ -1151,7 +1150,9 @@ mod catalog_ownership_tests {
         );
         assert_eq!(service.observed_at("account::selected"), Some(observed_at));
         assert_eq!(service.model_ids("endpoint::other"), None);
-        assert_eq!(cached_context_limit_for_model(&selected), Some(1_000_000));
+        let limit = service.context_limit("account::selected", &selected);
+        assert_eq!(limit, Some(1_000_000));
+        assert_eq!(cached_context_limit_for_model(&selected), None);
         assert_eq!(cached_context_limit_for_model(&other), None);
         for scope in ["missing", "empty", "invalid"] {
             assert_eq!(
@@ -1176,7 +1177,6 @@ mod catalog_ownership_tests {
                 .len(),
             4
         );
-        CONTEXT_LIMIT_CACHE.write().unwrap().remove(&selected);
     }
 }
 

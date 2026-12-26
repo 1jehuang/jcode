@@ -145,6 +145,130 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
     );
 }
 
+#[test]
+fn context_window_follows_the_bound_account_and_credential_route() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    let _key = jcode_env::EnvVarGuard::set("ANTHROPIC_API_KEY", "direct-key");
+    let personal = save_account("new-personal", "personal-access", "personal-refresh");
+    let work = save_account("new-work", "work-access", "work-refresh");
+    auth::claude::set_active_account(&personal).unwrap();
+    let model = "claude-future-bound";
+    let direct = jcode_base::provider::anthropic_catalog_scope_for_route(false);
+    for (scope, limit) in [
+        (format!("oauth::{work}"), Some(1_000_000)),
+        (format!("oauth::{personal}"), Some(64_000)),
+        (direct, None),
+    ] {
+        jcode_base::provider::persist_anthropic_model_catalog_for_scope(
+            &scope,
+            &jcode_base::provider::AnthropicModelCatalog {
+                available_models: vec![model.into()],
+                context_limits: limit
+                    .map(|limit| (model.into(), limit))
+                    .into_iter()
+                    .collect(),
+            },
+        );
+    }
+    // Start from the saved catalogs, as a new process does.
+    jcode_base::provider::models::reset_model_catalog_services_for_tests();
+
+    let provider = AnthropicProvider::new();
+    *provider.model.write().unwrap() = model.into();
+    provider.set_oauth_account(Some(&work)).unwrap();
+    for mode in [
+        AnthropicCredentialMode::OAuth,
+        AnthropicCredentialMode::Auto,
+    ] {
+        provider.set_credential_mode(mode).unwrap();
+        assert_eq!(provider.context_window(), 1_000_000, "{mode:?}");
+    }
+    // Auto fell back to the direct key for its last request.
+    provider.request_credential.store(2, Ordering::Release);
+    assert_eq!(
+        provider.context_window(),
+        jcode_provider_core::DEFAULT_CONTEXT_LIMIT
+    );
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    provider.set_oauth_account(None).unwrap();
+    assert_eq!(provider.context_window(), 64_000);
+    jcode_base::provider::models::reset_model_catalog_services_for_tests();
+}
+
+#[test]
+fn profile_session_keeps_its_configured_window_over_a_catalog() {
+    use jcode_base::{config::Config, provider as base, provider_catalog};
+    let _lock = jcode_base::storage::lock_test_env();
+    let sandbox = AccountSandbox::new();
+    let _clean = [
+        "ANTHROPIC_AUTH_TOKEN",
+        "JCODE_ANTHROPIC_API_BASE",
+        "JCODE_ANTHROPIC_API_KEY_NAME",
+        "JCODE_ANTHROPIC_AUTH",
+        "JCODE_ANTHROPIC_AUTH_HEADER",
+        "JCODE_ANTHROPIC_ENV_FILE",
+        "JCODE_ANTHROPIC_HEADERS",
+        "JCODE_ANTHROPIC_MODEL",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+    ]
+    .map(jcode_env::EnvVarGuard::remove);
+    let _keys = ["ANTHROPIC_API_KEY", "GATE_KEY"].map(|key| jcode_env::EnvVarGuard::set(key, key));
+    let model = "claude-opus-7";
+    std::fs::write(
+        sandbox._home.path().join("config.toml"),
+        r#"
+        [providers.gate]
+        type = "anthropic-compatible"
+        base_url = "https://gate.example/v1"
+        api_key_env = "GATE_KEY"
+
+        [[providers.gate.models]]
+        id = "claude-opus-7"
+        context_window = 32000
+        "#,
+    )
+    .unwrap();
+    Config::invalidate_cache();
+    base::models::reset_model_catalog_services_for_tests();
+    base::populate_context_limits_from_config();
+    let login = save_account("login", "login-access", "login-refresh");
+    for (scope, limit) in [
+        (base::anthropic_catalog_scope_for_route(false), 1_000_000),
+        (format!("oauth::{login}"), 64_000),
+    ] {
+        base::persist_anthropic_model_catalog_for_scope(
+            &scope,
+            &base::AnthropicModelCatalog {
+                available_models: vec![model.into()],
+                context_limits: [(model.into(), limit)].into(),
+            },
+        );
+    }
+
+    // Selecting a profile clears its environment after building the runtime.
+    provider_catalog::apply_named_provider_profile_env("gate").unwrap();
+    let profile = AnthropicProvider::new();
+    provider_catalog::clear_anthropic_profile_env();
+    profile.set_model(model).unwrap();
+    assert_eq!(profile.context_window(), 32_000);
+
+    // Other sessions still follow the catalog of their key or login.
+    let direct = AnthropicProvider::new();
+    direct.set_model(model).unwrap();
+    assert_eq!(direct.context_window(), 1_000_000);
+    profile
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(profile.context_window(), 64_000);
+
+    base::models::reset_model_catalog_services_for_tests();
+    drop(sandbox);
+    Config::invalidate_cache();
+}
+
 /// Switching to a saved account must identify it immediately, before the
 /// first request repopulates the token cache.
 #[test]

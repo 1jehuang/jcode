@@ -16,19 +16,22 @@ pub(super) fn cached_default_model(mode: AnthropicCredentialMode) -> Option<Stri
     let oauth = match mode {
         AnthropicCredentialMode::OAuth => true,
         AnthropicCredentialMode::ApiKey => false,
-        AnthropicCredentialMode::Auto => auth::claude::load_credentials().is_ok_and(|creds| {
-            let can_infer =
-                creds.scopes.is_empty() || oauth::claude_scopes_have_inference(&creds.scopes);
-            can_infer
-                && (creds.expires_at > chrono::Utc::now().timestamp_millis()
-                    || (!creds.refresh_token.is_empty()
-                        && !auth::refresh_state::refresh_token_is_known_rejected(
-                            "claude",
-                            &creds.refresh_token,
-                        )))
-        }),
+        AnthropicCredentialMode::Auto => {
+            auth::claude::load_credentials().is_ok_and(|creds| oauth_is_usable(&creds))
+        }
     };
     cached_default_for_scope(&local_scope_for_route(oauth, None))
+}
+
+pub(super) fn oauth_is_usable(creds: &auth::claude::ClaudeCredentials) -> bool {
+    let can_infer = creds.scopes.is_empty() || oauth::claude_scopes_have_inference(&creds.scopes);
+    can_infer
+        && (creds.expires_at > chrono::Utc::now().timestamp_millis()
+            || (!creds.refresh_token.is_empty()
+                && !auth::refresh_state::refresh_token_is_known_rejected(
+                    "claude",
+                    &creds.refresh_token,
+                )))
 }
 
 fn cached_default_for_scope(scope: &str) -> Option<String> {
@@ -88,9 +91,6 @@ impl AnthropicProvider {
         // Persist so the rest of the process benefits from the warm catalog,
         // exactly like the runtime's own prefetch.
         jcode_base::provider::persist_anthropic_model_catalog_for_scope(&scope, &catalog);
-        if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits.clone());
-        }
         if !catalog.available_models.is_empty() {
             jcode_base::provider::populate_anthropic_models_for_scope(
                 &scope,
@@ -172,9 +172,6 @@ impl AnthropicProvider {
             jcode_base::provider::fetch_anthropic_model_catalog(&self.direct_api_key()?).await?
         };
         jcode_base::provider::persist_anthropic_model_catalog_for_scope(scope, &catalog);
-        if !catalog.context_limits.is_empty() {
-            jcode_base::provider::populate_context_limits(catalog.context_limits);
-        }
         jcode_base::provider::populate_anthropic_models_for_scope(scope, catalog.available_models);
         Ok(())
     }

@@ -1836,7 +1836,7 @@ impl Provider for AnthropicProvider {
             )
             .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT);
         }
-        context_window::resolve(&self.model())
+        self.catalog_context_window()
     }
 
     fn supports_image_input(&self) -> bool {

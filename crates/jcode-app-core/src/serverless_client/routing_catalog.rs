@@ -422,7 +422,6 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
             );
             provider::persist_anthropic_model_catalog_for_scope(&scope, &catalog);
             provider::populate_anthropic_models_for_scope(&scope, catalog.available_models);
-            provider::populate_context_limits(catalog.context_limits);
         }
         "openai" | "openai-api" => {
             let oauth = base == "openai";
@@ -464,7 +463,6 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
             );
             provider::persist_openai_model_catalog_for_scope(&scope, &catalog);
             provider::populate_account_models_for_scope(&scope, catalog.available_models);
-            provider::populate_context_limits(catalog.context_limits);
         }
         _ => {}
     }
