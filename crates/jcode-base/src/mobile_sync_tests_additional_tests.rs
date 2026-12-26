@@ -1,6 +1,43 @@
 use super::*;
 
 #[tokio::test]
+async fn destination_changes_fence_previous_uploads() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _key = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "fixture-one");
+    let _base = jcode_env::EnvVarGuard::set("JCODE_API_BASE", "http://127.0.0.1:1");
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    let client = reqwest::Client::new();
+    save_state(&MobileSyncState {
+        enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    set_phone_messages_off(true).unwrap();
+    let updates = BTreeMap::from([("previous".to_string(), SessionProgress::default())]);
+    for (name, value) in [
+        ("JCODE_API_KEY", "fixture-two"),
+        ("JCODE_API_BASE", "http://127.0.0.1:2"),
+    ] {
+        sync_once(&client).await.unwrap();
+        let generation = load_state().generation;
+        commit_progress(generation, &updates).unwrap();
+        sync_once(&client).await.unwrap();
+        assert_eq!(load_state().sessions, updates);
+        let _changed = jcode_env::EnvVarGuard::set(name, value);
+        sync_once(&client).await.unwrap();
+        commit_progress(generation, &updates).unwrap();
+        let current = load_state();
+        assert!(current.sessions.is_empty());
+        assert_ne!(current.generation, generation);
+        assert!(current.phone_messages_off);
+        let saved = std::fs::read_to_string(state_path().unwrap()).unwrap();
+        assert!(!saved.contains("fixture-") && !saved.contains("127.0.0.1"));
+    }
+}
+
+#[tokio::test]
 #[ignore = "manual local filesystem reconciliation benchmark"]
 async fn benchmark_unchanged_reconciliation() {
     let _lock = storage::lock_test_env();
@@ -39,7 +76,15 @@ async fn benchmark_unchanged_reconciliation() {
     }
     save_state(&state).unwrap();
     // Enabling increments the fence, so seed progress in the current generation.
-    state.generation = load_state().generation;
+    let bound = bind_destination(
+        load_state_snapshot(),
+        &subscription_api::configured_api_base(),
+        "benchmark-no-network",
+    )
+    .unwrap()
+    .unwrap();
+    state.generation = bound.generation;
+    state.destination.clone_from(&bound.destination);
     save_state(&state).unwrap();
     let client = reqwest::Client::new();
     let mut elapsed = Vec::new();
@@ -119,6 +164,12 @@ async fn unchanged_pass_and_identical_commit_do_not_rewrite_state() {
         ..Default::default()
     })
     .unwrap();
+    bind_destination(
+        load_state_snapshot(),
+        &subscription_api::configured_api_base(),
+        "no-network",
+    )
+    .unwrap();
     let generation = load_state().generation;
     let updates = BTreeMap::from([(
         "unchanged".into(),
@@ -178,6 +229,7 @@ async fn disable_reenable_during_upload_fences_remaining_chunks_and_progress() {
     })
     .unwrap();
     let mut session = Session::create_with_id("generation-cycle".into(), None, None);
+    session.is_debug = false;
     session.messages = (0..MAX_MESSAGES_PER_UPLOAD + 1)
         .map(|index| {
             let mut message = msg(
@@ -385,6 +437,7 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
     // Consume the initial reconciliation while disabled.
     tokio::time::sleep(Duration::from_millis(30)).await;
     let mut session = Session::create_with_id("event-sync".into(), None, None);
+    session.is_debug = false;
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -478,6 +531,7 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
     // backlog. Block the first old upload, then durably save a fresh session.
     for id in ["old-a", "old-b", "old-c"] {
         let mut old = Session::create_with_id(id.into(), None, None);
+        old.is_debug = false;
         old.custom_title = Some(id.into());
         old.messages = vec![msg(
             Role::User,
@@ -496,6 +550,7 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
     let old_id = old["title"].as_str().unwrap().to_owned();
     assert!(old_id.starts_with("old-"));
     let mut fresh = Session::create_with_id("fresh-save".into(), None, None);
+    fresh.is_debug = false;
     fresh.custom_title = Some("fresh-save".into());
     fresh.messages = vec![msg(
         Role::User,
