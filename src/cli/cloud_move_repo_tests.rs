@@ -100,6 +100,82 @@ fn cloud_unreturned_work_is_rescued_and_move_proceeds() {
 }
 
 #[test]
+fn cloud_restore_keeps_a_folder_that_is_not_a_checkout() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let (_root, stage, mut repo) = repository();
+    let parent = tempfile::tempdir().unwrap();
+    let dest = parent.path().join("project");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("file.txt"), "only copy\n").unwrap();
+    repo.root = dest.to_string_lossy().into_owned();
+    // The second run finds the restored checkout and must not set it aside.
+    for _ in 0..2 {
+        restore_repo(
+            &repo,
+            &stage.path().join("repo.bundle"),
+            &stage.path().join("missing.tar"),
+            "earlier-session",
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(dest.join("file.txt")).unwrap(),
+        "original\n"
+    );
+    let saved: Vec<_> = std::fs::read_dir(parent.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| *path != dest)
+        .collect();
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(
+        std::fs::read_to_string(saved[0].join("file.txt")).unwrap(),
+        "only copy\n"
+    );
+}
+
+#[test]
+fn cloud_restore_refuses_a_folder_that_holds_a_live_session() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let (_root, stage, mut repo) = repository();
+    let parent = tempfile::tempdir().unwrap();
+    let dest = parent.path().join("project");
+    let nested = dest.join(".worktrees/feature");
+    std::fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]).unwrap();
+    std::fs::write(nested.join("file.txt"), "cloud work\n").unwrap();
+    storage::write_session_lease(&storage::SessionLease {
+        session_id: "live-session".into(),
+        epoch: 1,
+        away_host: None,
+        repo_root: Some(nested.to_string_lossy().into_owned()),
+        last_sync_snapshot: None,
+        last_sync_head: None,
+        updated_at: String::new(),
+    })
+    .unwrap();
+    repo.root = dest.to_string_lossy().into_owned();
+    let result = restore_repo(
+        &repo,
+        &stage.path().join("repo.bundle"),
+        &stage.path().join("missing.tar"),
+        "earlier-session",
+    );
+    let error = format!("{:#}", result.expect_err("a live session owns the folder"));
+    assert!(error.contains("live-session"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(nested.join("file.txt")).unwrap(),
+        "cloud work\n"
+    );
+    assert!(!dest.join(".git").exists());
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn cloud_restore_accepts_unchanged_snapshot_on_retry() {
     let (root, stage, _) = repository();
     std::fs::write(root.path().join("file.txt"), "local uncommitted work\n").unwrap();
