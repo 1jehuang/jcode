@@ -14,7 +14,10 @@ tokio::task_local! {
 
 // The user action must not make a task that the turn is forbidden to access.
 fn manual_handoff(registry: &Registry, session: &str) -> Option<LiveBashHandoff> {
-    let handoff = LIVE_BASH_HANDOFF.try_with(std::cell::Cell::take).ok()??;
+    let Ok(Some(handoff)) = LIVE_BASH_HANDOFF.try_with(std::cell::Cell::take) else {
+        // A call outside the issuing turn, or a second take, has no authority.
+        return None;
+    };
     (registry.turn_allows("bg")
         && registry
             .tools
@@ -157,7 +160,8 @@ async fn execute_background(
                 biased;
                 result = &mut receipt => return result,
                 Some(ack) = async { handoff?.requested(&ctx.session_id, &ctx.tool_call_id).await } => user_ack = Some(ack),
-                Some(()) = async { running?.await.ok() } => {},
+                // A dropped watcher is not confirmation. Keep awaiting the receipt.
+                Some(Ok(())) = async { Some(running?.await) } => {},
                 _ = tokio::time::sleep(std::time::Duration::from_millis(ms)), if !managed && !full_wait => {},
             }
         }
@@ -177,9 +181,11 @@ async fn execute_background(
         )
         .await;
     let manual = user_ack.is_some();
-    if let Some(ack) = user_ack {
-        // A dropped HTTP response must not cancel or reissue the adopted call.
-        let _ = ack.send(());
+    // A dropped HTTP response must not cancel or reissue the adopted call.
+    if let Some(ack) = user_ack
+        && ack.send(()).is_err()
+    {
+        crate::logging::debug("Bash handoff response closed after task adoption");
     }
     if start_by.is_some() {
         // Report the trusted manager ID, not text supplied by JS or a worker.

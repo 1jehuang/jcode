@@ -133,8 +133,15 @@ pub(super) async fn join_bash_handoff(
     tokio::select! {
         biased;
         result = &mut *work => Some(joined_tool(result)),
-        _ = shutdown.notified() => tokio::time::timeout(Duration::from_millis(750), work)
-            .await.ok().map(joined_tool),
+        _ = shutdown.notified() => {
+            match tokio::time::timeout(Duration::from_millis(750), work).await {
+                Ok(result) => Some(joined_tool(result)),
+                Err(_) => {
+                    crate::logging::debug("Bash handoff exceeded the reload grace period");
+                    None
+                }
+            }
+        },
     }
 }
 
@@ -180,7 +187,11 @@ async fn execute_with_background_budget(
     if let Some(request) = bash_handoff {
         // An explicit launch or a concurrent completion may already have won.
         // In all cases the original call returns the authoritative result.
-        let _ = request.send(reason);
+        if request.send(reason).is_err() {
+            crate::logging::debug(
+                "Bash handoff listener closed, awaiting the original tool result",
+            );
+        }
         return joined_tool(work.await);
     }
     let info = crate::background::global()

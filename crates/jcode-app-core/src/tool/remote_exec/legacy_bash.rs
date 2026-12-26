@@ -87,16 +87,23 @@ impl Watch {
         if Instant::now() >= self.deadline || !can_read(&self.registry, session) {
             return None;
         }
-        let mut read = dispatch::submit_receipt_read(session, client, path, limit)?;
-        let Frame::Result {
+        // The command has already run or may be running. An unavailable read
+        // is missing evidence, not a "not run" error for the original call.
+        // Keep device paths, transport details and file contents private.
+        let Ok(mut read) = dispatch::submit_receipt_read(session, client, path, limit) else {
+            crate::logging::debug("Cannot submit Bash receipt read on the original connection");
+            return None;
+        };
+        let Ok(Frame::Result {
             output,
             error: None,
             title: None,
             metadata: None,
             images,
             ..
-        } = read.recv(Duration::from_secs(15)).await.ok()?
+        }) = read.recv(Duration::from_secs(15)).await
         else {
+            crate::logging::debug("Missing or invalid Bash receipt read response");
             return None;
         };
         if !images.is_empty() || output.len() > MAX_READ_BYTES {
@@ -135,12 +142,18 @@ impl Watch {
             return None;
         }
         let files = Files::from_metadata(promotion.metadata.as_ref()?)?;
-        tokio::time::timeout_at(
+        match tokio::time::timeout_at(
             self.deadline,
             self.observe(&request.client, session, bound, files, promotion),
         )
         .await
-        .ok()?
+        {
+            Ok(receipt) => receipt,
+            Err(_) => {
+                crate::logging::debug("Legacy Bash receipt observation deadline elapsed");
+                None
+            }
+        }
     }
 
     async fn observe(
@@ -157,7 +170,10 @@ impl Watch {
             let json = self
                 .read(client, session, files.status, STATUS_LINES)
                 .await?;
-            let row: TaskStatusFile = serde_json::from_str(&json).ok()?;
+            let Ok(row) = serde_json::from_str::<TaskStatusFile>(&json) else {
+                crate::logging::debug("Malformed legacy Bash status file");
+                return None;
+            };
             // Native reverse workers substitute their bound, unscoped session
             // for tenant::session. Never accept a suffix match or a swarm alias.
             if row.task_id != files.id
@@ -171,7 +187,9 @@ impl Watch {
             {
                 return None;
             }
-            let started = chrono::DateTime::parse_from_rfc3339(&row.started_at).ok()?;
+            let Ok(started) = chrono::DateTime::parse_from_rfc3339(&row.started_at) else {
+                return None; // Cannot prove freshness or continuity of ownership.
+            };
             let instance = row.owner_instance?;
             let identity = (instance, row.owner_pid, started);
             if let Some(first) = &owner {
@@ -193,20 +211,28 @@ impl Watch {
                 BackgroundTaskStatus::Running
                     if row.exit_code.is_none() && row.completed_at.is_none() =>
                 {
-                    if let Some(tx) = self.running.take() {
-                        let _ = tx.send(());
+                    if let Some(tx) = self.running.take()
+                        && tx.send(()).is_err()
+                    {
+                        // Manual handoff can move this same observer to the manager first.
+                        crate::logging::debug(
+                            "Bash foreground listener already left, continuing receipt observation",
+                        );
                     }
                     tokio::time::sleep(interval).await;
                     interval = (interval * 2).min(Duration::from_secs(15));
                 }
                 BackgroundTaskStatus::Completed if row.exit_code == Some(0) => {
                     let event = row.event_history.last()?;
+                    let Ok(completed) =
+                        chrono::DateTime::parse_from_rfc3339(row.completed_at.as_deref()?)
+                    else {
+                        return None; // A terminal event alone is not sufficient evidence.
+                    };
                     if event.kind != BackgroundTaskEventKind::Completed
                         || event.status != Some(BackgroundTaskStatus::Completed)
                         || event.exit_code != row.exit_code
-                        || chrono::DateTime::parse_from_rfc3339(row.completed_at.as_deref()?)
-                            .ok()?
-                            < started
+                        || completed < started
                     {
                         return None;
                     }
