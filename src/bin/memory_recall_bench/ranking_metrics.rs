@@ -1,5 +1,24 @@
 use super::*;
 
+pub(super) fn rerank_output_size(rows: &[(String, Vec<String>, String, usize, usize)]) -> usize {
+    rows.iter().map(|(_, _, _, _, output)| output).sum()
+}
+
+#[test]
+fn rerank_cost_counts_the_whole_reply() -> Result<()> {
+    let _lock = jcode::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let reply = r#"{"used":[1],"note":"yes"}"#;
+    let (_, note) = parse_synth_response(reply, 1);
+    let rows = [
+        ("q1".into(), vec![], String::new(), 100, "[1]".len()),
+        ("q2".into(), vec![], note, 100, reply.len()),
+    ];
+    assert_eq!(rerank_output_size(&rows), "[1]".len() + reply.len());
+    Ok(())
+}
+
 pub(super) fn is_empty_gold(record: Option<&Vec<String>>) -> bool {
     record.is_some_and(Vec::is_empty)
 }

@@ -110,8 +110,7 @@ pub(super) async fn rerank_jobs(
                     }
                 }
             }
-            let note_chars = note.len();
-            Some((qid, ranked_ids, note, prompt_chars, note_chars))
+            Some((qid, ranked_ids, note, prompt_chars, resp.len()))
         })
         .buffer_unordered(concurrency)
         .filter_map(futures::future::ready)

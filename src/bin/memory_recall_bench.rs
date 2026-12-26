@@ -1218,16 +1218,16 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
             let mut out = String::new();
             let mut total_prompt = 0usize;
             let mut total_note = 0usize;
-            for (qid, used, note, pchars, nchars) in &raw {
+            for (qid, used, note, pchars, _) in &raw {
                 total_prompt += *pchars;
-                total_note += *nchars;
+                total_note += note.len();
                 out.push_str(
                     &serde_json::to_string(&serde_json::json!({
                         "qid": qid,
                         "used": used,
                         "note": note,
                         "prompt_chars": pchars,
-                        "note_chars": nchars,
+                        "note_chars": note.len(),
                     }))
                     .unwrap_or_default(),
                 );
@@ -1250,7 +1250,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         {
             let nq = raw.len().max(1);
             let total_prompt: usize = raw.iter().map(|(_, _, _, p, _)| *p).sum();
-            let total_out: usize = raw.iter().map(|(_, _, n, _, _)| n.len()).sum();
+            let total_out = ranking_metrics::rerank_output_size(&raw);
             eprintln!(
                 "{config}: {} LLM calls | avg prompt ~{} tok, avg output ~{} tok (1 call/turn)",
                 raw.len(),
