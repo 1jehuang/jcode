@@ -183,7 +183,9 @@ pub(super) fn wait(reference: &str, timeout: u64, messages: usize, json: bool) -
     let started = Instant::now();
     let limit = Duration::from_secs(timeout);
     loop {
-        let report = remote_report(&id, &host, messages, 40)?;
+        let report = super::retry_ssh(&host, "status check", || {
+            remote_report(&id, &host, messages, 40)
+        })?;
         if report.state != "running" {
             print_report(&report, json)?;
             if report.state == "failed" {
@@ -517,6 +519,38 @@ mod tests {
         assert_eq!(out.status.code(), Some(7));
         assert_eq!(std::fs::read_to_string(exit).unwrap(), "7\n");
         assert_eq!(String::from_utf8(out.stdout).unwrap(), prompt);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_survives_a_dropped_connection() {
+        let _lock = storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let script = home.path().join("transport.sh");
+        // The first call drops, the second one answers.
+        std::fs::write(
+            &script,
+            r#"[ -f "$0.seen" ] || { : > "$0.seen"; exit 255; }
+echo '{"session_id":"away-session","state":"idle"}'
+"#,
+        )
+        .unwrap();
+        let _transport = jcode_env::EnvVarGuard::set(
+            "JCODE_CLOUD_TRANSPORT",
+            format!("/bin/sh {}", script.display()),
+        );
+        storage::write_session_lease(&storage::SessionLease {
+            session_id: "away-session".into(),
+            epoch: 1,
+            away_host: Some("unused".into()),
+            repo_root: None,
+            last_sync_snapshot: None,
+            last_sync_head: None,
+            updated_at: String::new(),
+        })
+        .unwrap();
+        wait("away-session", 60, 0, true).unwrap();
     }
 
     #[test]
