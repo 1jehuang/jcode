@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Optional offline item launch and simulated checkout. Run with python3 -B checkout.py."""
 
+import select
 import shutil
+import struct
 from contextlib import contextmanager
 
 from acceptance import (
@@ -12,6 +14,24 @@ from acceptance import (
 LAUNCH = b"L" + bytes(4)
 ITEM = b"item/v1/homedepot/329867052/1"
 DEMO = b"item/v1/sandbox/flat-stone-34-white/1"
+
+
+def hold_and_resume(phone):
+    # Return to agent stops frame requests without handing over the socket.
+    # Stay idle past the helper's four-second input deadline, not the lease.
+    events = list(Page.events)
+    conn = phone.conn
+    assert not conn.pending() and not select.select([conn], [], [], 4.25)[0]
+    assert browser_running() and Page.events == events
+    down = struct.pack(">HHb", 400, 520, 3)  # PrivateFirefoxHandoff.scroll
+    phone.frame(b"W", down, status=1)  # The old view is no longer actionable.
+    phone.frame()  # Fresh read after the simulated phone unlocks.
+    assert phone.host == "www.homedepot.com" and phone.flags == 9
+    assert Page.events == events
+    phone.frame(b"W", down)
+    wait_event("scrolled")
+    phone.stable("www.homedepot.com", flags=9)
+    assert Page.events == [*events, "scrolled"]
 
 
 def listing(key, pin):
@@ -32,6 +52,7 @@ def listing(key, pin):
         wait_event("ready")
         phone.stable("www.homedepot.com", flags=9)
         assert "/s/329867052" in Page.events
+        hold_and_resume(phone)
         send(conn, LAUNCH + DEMO)  # Never transition from a live page to checkout.
         closed(conn)
     wait_browser_closed()
@@ -116,4 +137,4 @@ def checkout(tmp, cmd, key, pin):
 if __name__ == "__main__":
     with isolated(__file__) as args:
         checkout(*args)
-    print("PASS: offline listing, exact sandbox approval, replay and recovery. No payment.")
+    print("PASS: offline listing, held tab, resumed scroll, sandbox approval, replay and recovery. No payment.")
