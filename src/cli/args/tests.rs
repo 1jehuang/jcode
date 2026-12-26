@@ -53,7 +53,7 @@ fn terminal_parser_falls_back_for_subcommands_help_and_errors() {
     }
 }
 
-fn on_cli_parser_stack(check: fn()) {
+pub(super) fn on_cli_parser_stack(check: fn()) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(check)

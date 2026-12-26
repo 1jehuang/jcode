@@ -355,7 +355,7 @@ where
 
     /// ratatui-jcode: borrow the working buffer and read-only diff baseline
     /// together so partial renders can seed the former without a third buffer.
-    pub fn current_and_previous_buffers(&mut self) -> (&mut Buffer, &Buffer) {
+    pub const fn current_and_previous_buffers(&mut self) -> (&mut Buffer, &Buffer) {
         let [first, second] = &mut self.buffers;
         if self.current == 0 {
             (first, second)

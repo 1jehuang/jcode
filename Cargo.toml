@@ -365,6 +365,25 @@ opt-level = 3
 [profile.test.package."jcode-fuzzy"]
 opt-level = 3
 
+# The root crate's clap command tree is the largest single derive in the
+# workspace. Unoptimized, its stack frames are dominated by per-arg temporary
+# slots that never get merged: measured on arm64 debug, Command's
+# augment_subcommands alone reserves ~970 KiB of stack, CloudCommand's adds
+# ~570 KiB, and the next subcommand's prologue hits the guard page just past
+# 2 MiB. Test threads inherit that 2 MiB default, so parser tests aborted
+# with "stack overflow" and an earlier workaround raised RUST_MIN_STACK for
+# every thread of every build. Optimizing just this crate in both profiles
+# that can run tests (the same treatment jcode-tui-anim and jcode-fuzzy get
+# above) lets LLVM merge those slots and the whole command tree fits in the
+# default stack. The selfdev entry also costs some root-crate iteration
+# speed, the same trade those two make; release builds stay untouched.
+
+[profile.selfdev.package."jcode"]
+opt-level = 1
+
+[profile.test.package."jcode"]
+opt-level = 1
+
 # Session snapshots can be tens of MB, and every reload re-parses them on the
 # resume path. Unoptimized, serde_json's tokenizer made a 40MB parse take
 # 0.7-1.7s in selfdev builds. It is a stable dependency, so optimizing it costs

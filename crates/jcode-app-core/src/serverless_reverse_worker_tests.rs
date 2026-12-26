@@ -65,6 +65,7 @@ impl Provider for WriteToolProvider {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // serializes the env overlay this test writes
 async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     let storage_dir = tempfile::tempdir().unwrap();
     let local_workspace = tempfile::tempdir().unwrap();
@@ -90,6 +91,13 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     let grant_str = grant.expose().to_string();
     let ws_path = local_workspace.path().to_path_buf();
     let client_env = uuid::Uuid::new_v4();
+    // `worker_env_name()` falls back to `/etc/hostname` and `HOSTNAME`, which
+    // exist on the Linux CI hosts but not on every dev OS (macOS has neither
+    // in a test process). The usage record pairs `execution_env_local` with
+    // the worker's announced name, so pin one through the env overlay.
+    let _env_guard = crate::storage::lock_test_env();
+    let _env_name_guard =
+        crate::env::EnvVarGuard::set(remote_exec::ENV_NAME_ENV, "test-reverse-host");
     let worker_task = tokio::spawn(async move {
         let _ = remote_exec::connect_worker_to_gateway_ready(
             &gw_addr,
@@ -102,16 +110,18 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         .await;
     });
 
-    // Wait briefly for the reverse worker handshake to register.
+    // Wait briefly for the reverse worker handshake to attach. `has_remote_worker`
+    // only reserves the tenant-scoped namespace (it is true before any worker
+    // binds), so poll the live environment list instead.
     let scoped = scoped_session_id(&tenant, "s-reverse");
-    for _ in 0..50 {
-        if remote_exec::has_remote_worker(&scoped) {
+    for _ in 0..500 {
+        if remote_exec::list_envs(&scoped).iter().any(|e| e.online) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(
-        remote_exec::has_remote_worker(&scoped),
+        remote_exec::list_envs(&scoped).iter().any(|e| e.online),
         "reverse worker did not attach"
     );
 
@@ -336,14 +346,18 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
 
     let scoped_a = scoped_session_id(&tenant_a, "s-shared");
     let scoped_b = scoped_session_id(&tenant_b, "s-shared");
-    for _ in 0..50 {
-        if remote_exec::has_remote_worker(&scoped_a) && remote_exec::has_remote_worker(&scoped_b) {
+    // `has_remote_worker` reserves the tenant-scoped namespace before any
+    // worker binds, so wait for both live environments instead.
+    for _ in 0..500 {
+        if remote_exec::list_envs(&scoped_a).iter().any(|e| e.online)
+            && remote_exec::list_envs(&scoped_b).iter().any(|e| e.online)
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(remote_exec::has_remote_worker(&scoped_a));
-    assert!(remote_exec::has_remote_worker(&scoped_b));
+    assert!(remote_exec::list_envs(&scoped_a).iter().any(|e| e.online));
+    assert!(remote_exec::list_envs(&scoped_b).iter().any(|e| e.online));
 
     async fn post_turn(addr: SocketAddr, grant: &str, body: &str) -> String {
         let mut sock = TcpStream::connect(addr).await.unwrap();
@@ -439,14 +453,14 @@ async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
             factory.clone(),
         )
     };
-    let original = jcode_env::var_os("JCODE_ADMIN_TOKEN");
-    crate::env::set_var("JCODE_ADMIN_TOKEN", "roll-admin");
-    let old = start().await?;
-    let new = start().await?;
-    if let Some(value) = original {
-        crate::env::set_var("JCODE_ADMIN_TOKEN", value)
-    } else {
-        crate::env::remove_var("JCODE_ADMIN_TOKEN")
+    // Hold the admin token only across the two gateway starts that read it, as
+    // the manual save/restore did, so a panic cannot leak it into a sibling.
+    let old;
+    let new;
+    {
+        let _admin_guard = crate::env::EnvVarGuard::set("JCODE_ADMIN_TOKEN", "roll-admin");
+        old = start().await?;
+        new = start().await?;
     }
     let client = reqwest::Client::builder().no_proxy().build()?;
     let drain = format!("http://{}/v1/admin/drain", old.addr());
