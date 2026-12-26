@@ -1,0 +1,20 @@
+# Jcode project tool environment (mise).
+#
+# Keep toolchain and build tools out of the global environment. Developers run
+# `mise install` (or `mise trust && mise install`) in this checkout to pin the
+# exact toolset used to build, test, and cross-compile jcode.
+#
+# After installing, prefix cargo/rustc/clippy invocations with `mise x`:
+#   mise x cargo build --profile selfdev -p jcode --bin jcode
+
+[tools]
+rust = "stable"
+
+# Cross-compilation helper (installed separately via cargo, e.g. `cargo install cross`).
+# Use it directly for cross builds:
+#   cross build --profile selfdev --target aarch64-unknown-linux-gnu -p jcode --bin jcode
+
+[env]
+# Keep cargo home stable within the project for offline/selfdev flows.
+CARGO_HOME = "{root}/.cargo"
+RUSTUP_HOME = "{root}/.rustup"
