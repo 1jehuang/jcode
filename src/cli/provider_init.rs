@@ -797,9 +797,10 @@ fn ensure_openai_auth_allowed_for_explicit_choice() -> Result<()> {
         return Ok(());
     }
 
+    let shared = auth::external::preferred_unconsented_openai_oauth_source();
     if maybe_prompt_for_generic_oauth_source(
         "OpenAI/Codex",
-        auth::external::preferred_unconsented_openai_oauth_source(),
+        shared,
         "jcode login --provider openai",
         false,
         || auth::codex::load_credentials().is_ok(),
@@ -808,6 +809,10 @@ fn ensure_openai_auth_allowed_for_explicit_choice() -> Result<()> {
     }
 
     if !auth::codex::has_unconsented_legacy_credentials() {
+        anyhow::ensure!(
+            shared.is_none(),
+            "Skipped trusting external OpenAI/Codex credentials. Run `jcode login --provider openai` to authenticate jcode directly."
+        );
         return Ok(());
     }
 
@@ -883,9 +888,10 @@ fn ensure_claude_auth_allowed_for_explicit_choice() -> Result<()> {
         return Ok(());
     }
 
+    let shared = auth::external::preferred_unconsented_anthropic_oauth_source();
     if maybe_prompt_for_generic_oauth_source(
         "Claude",
-        auth::external::preferred_unconsented_anthropic_oauth_source(),
+        shared,
         "jcode login --provider claude",
         false,
         || auth::claude::load_credentials().is_ok(),
@@ -894,6 +900,11 @@ fn ensure_claude_auth_allowed_for_explicit_choice() -> Result<()> {
     }
 
     let Some(source) = auth::claude::has_unconsented_external_auth() else {
+        // A configured API key still serves Claude after a declined sign-in.
+        anyhow::ensure!(
+            shared.is_none() || provider::anthropic::has_anthropic_api_key(),
+            "Skipped trusting external Claude credentials. Run `jcode login --provider claude` to authenticate jcode directly."
+        );
         return Ok(());
     };
     let path = source.path()?;
@@ -966,9 +977,10 @@ fn ensure_gemini_auth_allowed_for_explicit_choice() -> Result<()> {
         return Ok(());
     }
 
+    let shared = auth::external::preferred_unconsented_gemini_oauth_source();
     if maybe_prompt_for_generic_oauth_source(
         "Gemini",
-        auth::external::preferred_unconsented_gemini_oauth_source(),
+        shared,
         "jcode login --provider gemini",
         false,
         || auth::gemini::load_tokens().is_ok(),
@@ -977,6 +989,10 @@ fn ensure_gemini_auth_allowed_for_explicit_choice() -> Result<()> {
     }
 
     if !auth::gemini::has_unconsented_cli_auth() {
+        anyhow::ensure!(
+            shared.is_none(),
+            "Skipped trusting external Gemini credentials. Run `jcode login --provider gemini` to authenticate jcode directly."
+        );
         return Ok(());
     }
     let path = auth::gemini::gemini_cli_oauth_path()?;
