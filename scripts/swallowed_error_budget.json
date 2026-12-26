@@ -1,9 +1,9 @@
 {
-  "total": 3949,
+  "total": 3953,
   "totals_by_pattern": {
-    "dot_ok": 1697,
+    "dot_ok": 1700,
     "let_underscore": 1294,
-    "unwrap_or_default": 958
+    "unwrap_or_default": 959
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -2049,7 +2049,7 @@
     "crates/jcode-serverless/src/gateway/cancellation.rs": {
       "dot_ok": 3,
       "let_underscore": 1,
-      "unwrap_or_default": 2
+      "unwrap_or_default": 3
     },
     "crates/jcode-serverless/src/gateway/environments.rs": {
       "dot_ok": 0,
@@ -3424,6 +3424,11 @@
     "crates/jcode-serverless/src/gateway/github/http.rs": {
       "dot_ok": 11,
       "let_underscore": 1,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-tool-types/src/changes.rs": {
+      "dot_ok": 3,
+      "let_underscore": 0,
       "unwrap_or_default": 0
     }
   },
