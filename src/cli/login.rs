@@ -824,9 +824,17 @@ fn login_openai_compatible_flow(
         eprintln!(
             "You can point this at a hosted OpenAI-compatible API or a local server such as LM Studio or Ollama."
         );
+        let prompt = |message: &str| {
+            if options.json {
+                eprint!("{message}");
+                read_line_trimmed("")
+            } else {
+                read_line_trimmed(message)
+            }
+        };
         let api_base_input = match options.openai_compatible_api_base.as_deref() {
             Some(value) => value.trim().to_string(),
-            None => read_line_trimmed(&format!("API base URL [{}]: ", resolved.api_base))?,
+            None => prompt(&format!("API base URL [{}]: ", resolved.api_base))?,
         };
         if !api_base_input.is_empty() {
             let normalized = crate::provider_catalog::normalize_api_base(&api_base_input)
@@ -863,7 +871,7 @@ fn login_openai_compatible_flow(
         let default_model_input = match options.openai_compatible_default_model.as_deref() {
             Some(value) => value.trim().to_string(),
             None if !io::stdin().is_terminal() => String::new(),
-            None => read_line_trimmed("Default model name (optional, press Enter to skip): ")?,
+            None => prompt("Default model name (optional, press Enter to skip): ")?,
         };
         if !default_model_input.is_empty() {
             crate::provider_catalog::save_env_value_to_env_file(
@@ -974,7 +982,7 @@ fn login_openai_compatible_flow(
         eprintln!("Default model hint: {}", default_model);
     }
     crate::telemetry::record_auth_success(&resolved.id, auth_method);
-    Ok(())
+    emit_key_login_success(options, &resolved.id, &resolved.env_file)
 }
 
 pub use jcode_terminal_prompt::read_secret_line;
