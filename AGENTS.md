@@ -93,6 +93,10 @@ the user's normal session storage. On Unix, also give the server and clients the
 same private `TMPDIR`: background task status and output use the OS temp
 folder (`$TMPDIR/jcode-bg-tasks`), not `JCODE_HOME`. Without this, an isolated
 benchmark and the regular daemon can see each other's background tasks.
+`TMPDIR` does not move the runtime dir (sockets, daemon lock, reload and
+swarm state): that is `JCODE_RUNTIME_DIR`, which must be a 0700 directory
+owned by you. Run `jcode debug socket-path` to see which runtime dir and
+socket a process resolves.
 
 `cargo build` alone proves nothing about behavior. `jcode run` and interactive
 sessions are served by the long-lived daemon at
@@ -109,7 +113,8 @@ cargo build --profile selfdev
 (
   root=$(mktemp -d) || exit 1
   export JCODE_HOME="$root/home" TMPDIR="$root/tmp" JCODE_TEST_SESSION=1
-  mkdir -m 700 "$JCODE_HOME" "$TMPDIR" || exit 1
+  export JCODE_RUNTIME_DIR="$root/run"
+  mkdir -m 700 "$JCODE_HOME" "$TMPDIR" "$JCODE_RUNTIME_DIR" || exit 1
   printf 'Isolated run directory: %s\n' "$root"
   ./target/selfdev/jcode run --no-update --socket "$root/server.sock" '<prompt>'
 )
