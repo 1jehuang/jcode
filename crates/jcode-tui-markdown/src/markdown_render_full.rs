@@ -1,4 +1,4 @@
-use super::render_support::highlight_code;
+use super::render_support::{extend_table_lines, highlight_code};
 use super::*;
 
 thread_local! {
@@ -923,8 +923,13 @@ fn render_markdown_with_options(
             Event::End(TagEnd::Table) => {
                 // Render the collected table
                 if !table_rows.is_empty() {
-                    let rendered = render_table_aligned(&table_rows, max_width, &table_alignments);
-                    lines.extend(rendered);
+                    extend_table_lines(
+                        &mut lines,
+                        &table_rows,
+                        max_width,
+                        &table_alignments,
+                        blockquote_depth,
+                    );
                     exit_centered_structured_block(&mut centered_blocks, lines.len());
                     if blockquote_depth == 0
                         && list_stack.is_empty()
