@@ -56,7 +56,8 @@ def prepare(tmp):
         "version": "1.0",
         "browser_action": {"default_popup": "menu.html"},
         "commands": {
-            "demo": {"description": "Test command (no data)"},
+            "card": {"description": "Card test (no data)"},
+            "identity": {"description": "Identity test (no data)"},
             "_execute_browser_action": {"suggested_key": {"default": "Ctrl+Shift+U"}},
         },
         "background": {"scripts": ["demo.js"]},
@@ -64,14 +65,17 @@ def prepare(tmp):
     (demo / "manifest.json").write_text(json.dumps(manifest))
     (demo / "demo.js").write_text(
         'browser.commands.onCommand.addListener(name => {\n'
-        '  if (name === "demo") browser.tabs.create({url: browser.runtime.getURL("received.html")});\n'
+        '  if (["card", "identity"].includes(name)) browser.tabs.create({url: browser.runtime.getURL(name + ".html")});\n'
         '});\n'
     )
     (demo / "menu.html").write_text(
         "<!doctype html><style>body{width:290px;height:300px;background:#148c64}</style>Test menu"
     )
-    (demo / "received.html").write_text(
-        "<!doctype html><style>body{background:#fa11de}</style>Test command received"
+    (demo / "card.html").write_text(
+        "<!doctype html><style>body{background:#fa11de}</style>Card command received"
+    )
+    (demo / "identity.html").write_text(
+        "<!doctype html><style>body{background:#1166fa}</style>Identity command received"
     )
     wrapper = tmp / "fixture-launcher"
     wrapper.write_text(LAUNCHER)
@@ -88,7 +92,7 @@ def marker(phone, point, expected):
 def exercise(tmp, key, pin):
     with connect(pin) as conn:
         phone = Phone(conn, key)
-        phone.frame()
+        phone.frame(b"Q")
         deadline = time.monotonic() + 25
         while not (tmp / "state/demo/loaded").exists():
             assert time.monotonic() < deadline, "temporary add-on setup timed out"
@@ -110,26 +114,36 @@ def exercise(tmp, key, pin):
         visit(b"about:addons")
         tap(766, 160)  # Tools
         tap(563, 433)  # Manage Extension Shortcuts
-        tap(565, 327, flags=4)  # Unassigned demo command below Activate toolbar button
-        phone.frame(b"V", status=2)  # Never bind a menu key to a fill action.
-        phone.frame(b"C", status=2)
-        send(conn, proof(key, phone.challenge(setup=True)))
-        phone.frame(None, status=3)
-        phone.stable("", flags=0)
+        # Two unassigned commands below Activate toolbar button.
+        for y, identity in [(327, False), (369, True)]:
+            tap(565, y, flags=20)
+            phone.frame(b"V", status=2)  # Never bind a menu key to a fill action.
+            phone.frame(b"C", status=2)
+            phone.frame(b"D", status=2)
+            phone.frame(b"A" if identity else b"B", seq=0, status=1)
+            send(conn, proof(key, phone.challenge(setup=True, identity=identity)))
+            phone.frame(None, status=3)
+            phone.stable("", flags=0)
 
-        visit(b"https://pay.example/plain", "pay.example", flags=3)
+        visit(b"https://pay.example/plain", "pay.example", flags=11)
         phone.frame(b"V", status=3)
         # The extension popup owns focus. Its content must not inherit
         # the HTTPS tab's verified identity or either shortcut capability.
         phone.stable("", flags=0)
         marker(phone, (610, 250), (20, 140, 100))
         phone.frame(b"C", status=2)  # No Quick Fill through a popup.
+        phone.frame(b"D", status=2)
         phone.frame(b"K", b"\x04")  # Escape
-        phone.stable("pay.example", flags=3)
+        phone.stable("pay.example", flags=11)
         send(conn, proof(key, phone.challenge()))
         phone.frame(None, status=3)
         phone.stable("", flags=0)
         marker(phone, (415, 507), (250, 17, 222))
+        visit(b"https://pay.example/plain", "pay.example", flags=11)
+        send(conn, proof(key, phone.challenge(identity=True)))
+        phone.frame(None, status=3)
+        phone.stable("", flags=0)
+        marker(phone, (415, 507), (17, 102, 250))
         assert not Page.events
         send(conn, b"X")
         closed(conn)
