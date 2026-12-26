@@ -857,3 +857,43 @@ mod env_file_tests {
         );
     }
 }
+
+/// Serialize deletion with sidecar publication, including lane mirroring.
+pub fn sidecar_lock(home: &Path, exclusive: bool) -> std::io::Result<std::fs::File> {
+    let locks = home.join("session-locks");
+    ensure_dir(&locks).map_err(std::io::Error::other)?;
+    if !locks.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::other("Invalid lock directory"));
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(locks.join("sidecars.lock"))?;
+    if exclusive {
+        file.try_lock().map_err(std::io::Error::from)?;
+    } else {
+        file.lock_shared()?;
+    }
+    Ok(file)
+}
+
+pub fn guard_sidecar_write(home: &Path, id: &str) -> std::io::Result<std::fs::File> {
+    let guard = sidecar_lock(home, false)?;
+    if id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && home
+            .join("session-locks")
+            .join(format!("{id}.deleted"))
+            .try_exists()?
+        && !home
+            .join("sessions")
+            .join(format!("{id}.json"))
+            .try_exists()?
+    {
+        return Err(std::io::Error::other("Session was deleted"));
+    }
+    Ok(guard)
+}

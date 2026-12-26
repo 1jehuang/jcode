@@ -3235,16 +3235,29 @@ impl BridgeState {
     }
 
     fn write_bootstrap_recent_session_index(ids: &[(SystemTime, String)]) {
+        let Some(home) = Self::jcode_home() else {
+            return;
+        };
         let Some(path) = Self::recent_session_index_path() else {
             return;
         };
         let Ok(mut connection) = Connection::open(path) else {
             return;
         };
-        let Ok(transaction) = connection.transaction() else {
+        // Serialize the snapshot recheck and publication with deletion's DELETE.
+        let Ok(transaction) =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        else {
             return;
         };
         for (modified, session_id) in ids.iter().take(500) {
+            if !home
+                .join("sessions")
+                .join(format!("{session_id}.json"))
+                .is_file()
+            {
+                continue;
+            }
             let metadata = Self::resolve_session_metadata(session_id).unwrap_or_default();
             let updated_at_ms = modified
                 .duration_since(UNIX_EPOCH)

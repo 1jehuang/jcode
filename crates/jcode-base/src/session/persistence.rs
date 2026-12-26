@@ -411,7 +411,7 @@ impl Session {
         Ok(session)
     }
 
-    fn load_snapshot(path: &Path, strict: bool) -> Result<Self> {
+    pub(super) fn load_snapshot(path: &Path, strict: bool) -> Result<Self> {
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(path);
         let snapshot_start = Instant::now();
@@ -750,6 +750,11 @@ impl Session {
             return Ok(());
         }
 
+        let _guard = super::deletion::session_lock(path.parent().unwrap(), &self.id, false)?;
+        // A stale in-memory copy must not recreate a deleted transcript.
+        if self.persist_state.snapshot_exists && !path.try_exists()? {
+            bail!("Cannot save a session whose stored snapshot was removed");
+        }
         let start = std::time::Instant::now();
         let snapshot_bytes_before = file_len_or_zero(&path);
         let journal_bytes_before = file_len_or_zero(&journal_path);

@@ -187,6 +187,9 @@ pub(crate) fn backfill_resume_session(
     session: &Session,
     fingerprint: &SessionFingerprint,
 ) -> Result<()> {
+    // Lock before SQLite, in the same order as deletion. The fingerprint
+    // check inside the transaction must run after any deletion has finished.
+    let _guard = crate::session::deletion::guard_session_read(&session.id)?;
     index_session(session, Some(fingerprint), true)
 }
 

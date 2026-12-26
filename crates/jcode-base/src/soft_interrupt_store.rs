@@ -128,6 +128,7 @@ pub fn take(session_id: &str) -> Result<Vec<SoftInterruptMessage>> {
 }
 
 pub fn overwrite(session_id: &str, interrupts: &[SoftInterruptMessage]) -> Result<()> {
+    let _writer = crate::storage::guard_sidecar_write(&crate::storage::jcode_dir()?, session_id)?;
     let path = path_for_session(session_id)?;
     if interrupts.is_empty() {
         if path.exists() {

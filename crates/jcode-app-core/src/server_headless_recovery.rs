@@ -60,6 +60,16 @@ impl Server {
                 continue;
             }
             stats.candidates += 1;
+            let _ownership = match crate::session::deletion::guard_session_read(&session_id) {
+                Ok(guard) => guard,
+                Err(error) => {
+                    stats.failed_to_load += 1;
+                    crate::logging::warn(&format!(
+                        "Cannot guard recovery of {session_id}: {error}"
+                    ));
+                    continue;
+                }
+            };
             let session = match crate::session::Session::load_for_startup_recovery(&session_id) {
                 Ok(session) => session,
                 Err(error) => {
