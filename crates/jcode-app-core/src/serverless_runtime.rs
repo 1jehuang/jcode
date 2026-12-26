@@ -676,20 +676,7 @@ impl Provider for ByokTenantProvider {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|route| route.model.clone())
-            .unwrap_or_else(|| {
-                let (key, fallback) = if self.provider_name == "openai" {
-                    (
-                        "JCODE_SERVERLESS_OPENAI_MODEL",
-                        jcode_provider_core::DEFAULT_OPENAI_MODEL,
-                    )
-                } else {
-                    (
-                        "JCODE_SERVERLESS_ANTHROPIC_MODEL",
-                        jcode_provider_core::DEFAULT_CLAUDE_MODEL,
-                    )
-                };
-                jcode_env::var(key).unwrap_or_else(|_| fallback.to_string())
-            })
+            .unwrap_or_else(|| jcode_serverless::gateway::byok_default_model(&self.provider_name))
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
