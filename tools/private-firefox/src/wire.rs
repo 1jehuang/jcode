@@ -68,12 +68,15 @@ pub enum Input<'a> {
     Vault,
     Card,
     AssignCard,
+    Identity,
+    AssignIdentity,
 }
 
 pub enum Request<'a> {
     Frame,
     Close,
     Open(&'a str),
+    IdentityStart(Option<&'a str>),
     OnFrame(u32, Input<'a>),
 }
 
@@ -83,6 +86,7 @@ pub fn request(packet: &[u8]) -> Result<Request<'_>> {
         .ok_or_else(|| anyhow::anyhow!("empty packet"))?;
     match packet {
         b"F" => return Ok(Request::Frame),
+        b"Q" => return Ok(Request::IdentityStart(None)),
         b"X" => return Ok(Request::Close),
         _ => {}
     }
@@ -108,14 +112,20 @@ pub fn request(packet: &[u8]) -> Result<Request<'_>> {
             Input::Text(std::str::from_utf8(text)?)
         }
         (b'K', [key @ 1..=7]) => Input::Key(*key),
-        (b'N', bytes) => {
+        (b'N' | b'H', bytes) => {
             let host = std::str::from_utf8(bytes)?;
             ensure!(valid_host(host), "invalid host");
             ensure!(*seq == [0; 4], "navigation only allowed at startup");
-            return Ok(Request::Open(host));
+            return Ok(if kind == b'H' {
+                Request::IdentityStart(Some(host))
+            } else {
+                Request::Open(host)
+            });
         }
         (b'V', []) => Input::Vault,
         (b'C', []) => Input::Card,
+        (b'D', []) => Input::Identity,
+        (b'A', []) => Input::AssignIdentity,
         (b'B', []) => Input::AssignCard,
         _ => bail!("unsupported request"),
     };
@@ -132,11 +142,10 @@ pub enum Status {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Shortcut {
-    Off = 0,
-    Card = 2,
-    AssignCard = 4,
+    Off,
+    Page { card: bool, identity: bool },
+    Setup { card: bool, identity: bool },
 }
 
 pub fn frame(
@@ -148,24 +157,26 @@ pub fn frame(
     jpeg: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(
-        host.is_none_or(valid_host)
-            && (!vault || host.is_some())
-            && match shortcut {
-                Shortcut::Card => host.is_some(),
-                Shortcut::AssignCard => host.is_none(),
-                Shortcut::Off => true,
-            },
+        host.is_none_or(valid_host) && (!vault || host.is_some()),
         "invalid capabilities"
     );
+    let flags = vault as u8
+        | match shortcut {
+            Shortcut::Off => 0,
+            Shortcut::Page { card, identity } => {
+                ensure!(host.is_some(), "missing page host");
+                2 * card as u8 | 8 * identity as u8
+            }
+            Shortcut::Setup { card, identity } => {
+                ensure!(host.is_none(), "setup on page");
+                4 * card as u8 | 16 * identity as u8
+            }
+        };
     let host = host.unwrap_or_default();
     let mut bytes = Zeroizing::new(Vec::with_capacity(8 + host.len() + jpeg.len()));
     bytes.push(b'J');
     bytes.extend(seq.to_be_bytes());
-    bytes.extend([
-        status as u8,
-        (vault as u8) | (shortcut as u8),
-        host.len() as u8,
-    ]);
+    bytes.extend([status as u8, flags, host.len() as u8]);
     bytes.extend_from_slice(host.as_bytes());
     bytes.extend_from_slice(jpeg);
     Ok(bytes)
@@ -253,7 +264,11 @@ mod tests {
             b"I1234\n",
             b"I1234",
             b"N1234evil.com/path",
-            b"D1234",
+            b"D1234x",
+            b"A1234x",
+            b"Q1234",
+            b"H1234pay.example",
+            b"H\0\0\0\0pay.example/path",
             &[b'I'; 134],
         ] {
             assert!(request(cmd).is_err());
@@ -270,27 +285,40 @@ mod tests {
             request(b"N\0\0\0\0shop.example"),
             Ok(Request::Open("shop.example"))
         ));
-        assert!(frame(1, Status::Sent, false, Shortcut::Card, None, b"fake").is_err());
-        assert!(
-            frame(
-                1,
-                Status::Sent,
-                false,
-                Shortcut::AssignCard,
-                Some("a.example"),
-                b"fake"
-            )
-            .is_err()
-        );
+        assert!(matches!(request(b"Q"), Ok(Request::IdentityStart(None))));
         assert!(matches!(
-            request(b"B\0\0\0\x04"),
-            Ok(Request::OnFrame(4, Input::AssignCard))
+            request(b"H\0\0\0\0shop.example"),
+            Ok(Request::IdentityStart(Some("shop.example")))
         ));
-        for shortcut in [Shortcut::Off, Shortcut::AssignCard] {
-            assert!(frame(1, Status::Ready, true, shortcut, None, b"jpeg").is_err());
+        for (kind, expected) in [
+            (b'B', Input::AssignCard),
+            (b'A', Input::AssignIdentity),
+            (b'D', Input::Identity),
+            (b'C', Input::Card),
+        ] {
+            assert!(
+                matches!(request(&[kind,0,0,0,4]), Ok(Request::OnFrame(4, actual)) if actual == expected)
+            );
         }
-        let setup = frame(1, Status::Ready, false, Shortcut::AssignCard, None, b"jpeg").unwrap();
-        assert_eq!(&*setup, b"J\0\0\0\x01\0\x04\0jpeg");
+        let host = Some("a.example");
+        for (card, identity, page_flags, setup_flags) in [
+            (true, false, 3, 4),
+            (false, true, 9, 16),
+            (true, true, 11, 20),
+        ] {
+            let page = Shortcut::Page { card, identity };
+            let setup = Shortcut::Setup { card, identity };
+            let encode =
+                |vault, shortcut, host| frame(1, Status::Ready, vault, shortcut, host, b"jpeg");
+            assert!(encode(false, page, None).is_err());
+            assert!(encode(false, setup, host).is_err());
+            assert!(encode(true, setup, None).is_err());
+            assert_eq!(encode(true, page, host).unwrap()[6], page_flags);
+            let packet = encode(false, setup, None).unwrap();
+            assert_eq!(packet[6], setup_flags);
+            assert_eq!(&packet[7..], b"\0jpeg");
+        }
+        assert!(frame(1, Status::Ready, true, Shortcut::Off, None, b"jpeg").is_err());
         let data = frame(
             256,
             Status::Stale,

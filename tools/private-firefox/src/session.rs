@@ -26,6 +26,9 @@ pub struct Options {
     /// Enable Ctrl+Shift+7 setup on about:addons and last-card fill on this exact HTTPS hostname. Repeat for multiple sites.
     #[arg(long, value_parser=crate::parse_host, value_name="HOST")]
     pub last_card_on: Vec<String>,
+    /// Enable Ctrl+Shift+8 setup on about:addons and last-identity fill on this exact HTTPS hostname. Repeat for multiple sites.
+    #[arg(long, value_parser=crate::parse_host, value_name="HOST")]
+    pub last_identity_on: Vec<String>,
 }
 
 /// Separate a small bounded set of TLS handshakes from the exclusive browser.
@@ -99,24 +102,32 @@ impl Target {
             Site::Addons(_) => None,
         }
     }
-    fn shortcuts(&self, options: &Options, sole_browser: bool) -> (bool, Shortcut) {
+    fn shortcuts(
+        &self,
+        options: &Options,
+        sole_browser: bool,
+        supports_identity: bool,
+    ) -> (bool, Shortcut) {
         // Never send the menu chord into the shortcut editor. That would
         // bind a command to a key that does not require a fresh approval.
         let Some(doc) = self.document.as_ref().filter(|_| sole_browser) else {
             return (false, Shortcut::Off);
         };
         match &doc.site {
-            Site::Https(host) if doc.focused => {
-                let card = if options.last_card_on.contains(host) {
-                    Shortcut::Card
-                } else {
-                    Shortcut::Off
-                };
-                (options.vault_menu, card)
-            }
-            Site::Addons(Some(_)) if !doc.focused && !options.last_card_on.is_empty() => {
-                (false, Shortcut::AssignCard)
-            }
+            Site::Https(host) if doc.focused => (
+                options.vault_menu,
+                Shortcut::Page {
+                    card: options.last_card_on.contains(host),
+                    identity: supports_identity && options.last_identity_on.contains(host),
+                },
+            ),
+            Site::Addons(Some(_)) if !doc.focused => (
+                false,
+                Shortcut::Setup {
+                    card: !options.last_card_on.is_empty(),
+                    identity: supports_identity && !options.last_identity_on.is_empty(),
+                },
+            ),
             _ => (false, Shortcut::Off),
         }
     }
@@ -142,13 +153,21 @@ impl View {
         }
         let mut end = end;
         match cmd {
-            Input::Card | Input::AssignCard => {
+            Input::Card | Input::AssignCard | Input::Identity | Input::AssignIdentity => {
                 let phone = session.phone;
                 let seq = self.seq;
                 let proof = match (cmd, self.shortcut, self.target.host()) {
-                    (Input::Card, Shortcut::Card, Some(host)) => Purpose::Card { phone, seq, host },
-                    (Input::AssignCard, Shortcut::AssignCard, None) => {
+                    (Input::Card, Shortcut::Page { card: true, .. }, Some(host)) => {
+                        Purpose::Card { phone, seq, host }
+                    }
+                    (Input::AssignCard, Shortcut::Setup { card: true, .. }, None) => {
                         Purpose::AssignCard { phone, seq }
+                    }
+                    (Input::Identity, Shortcut::Page { identity: true, .. }, Some(host)) => {
+                        Purpose::Identity { phone, seq, host }
+                    }
+                    (Input::AssignIdentity, Shortcut::Setup { identity: true, .. }, None) => {
+                        Purpose::AssignIdentity { phone, seq }
                     }
                     _ => return Ok(Status::Unavailable),
                 };
@@ -177,7 +196,14 @@ impl View {
             return Ok(Status::Stale);
         }
         Ok(
-            if matches!(cmd, Input::Card | Input::AssignCard | Input::Vault) {
+            if matches!(
+                cmd,
+                Input::Card
+                    | Input::AssignCard
+                    | Input::Identity
+                    | Input::AssignIdentity
+                    | Input::Vault
+            ) {
                 Status::Sent
             } else {
                 Status::Ready
@@ -195,9 +221,10 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
     let mut last_input = start;
     conn.send(b"K", start + MAX_SESSION)?;
     let first = conn.receive(start + IDLE)?;
-    let visit = match wire::request(&first)? {
-        Request::Frame => None,
-        Request::Open(host) => Some(host),
+    let (visit, supports_identity) = match wire::request(&first)? {
+        Request::Frame => (None, false),
+        Request::Open(host) => (Some(host), false),
+        Request::IdentityStart(host) => (host, true),
         _ => return Ok(()),
     };
     // An optional nominated site is passed at *startup*, never typed into
@@ -231,7 +258,8 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
             {
                 status = Status::Stale;
             }
-            let (vault, shortcut) = target.shortcuts(options, snapshot.sole_browser);
+            let (vault, shortcut) =
+                target.shortcuts(options, snapshot.sole_browser, supports_identity);
             let response =
                 wire::frame(seq, status, vault, shortcut, target.host(), &snapshot.jpeg)?;
             session.conn.send(&response, end)?;
@@ -248,7 +276,7 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
         let packet = session.conn.receive(end)?;
         status = match wire::request(&packet)? {
             Request::Close => return Ok(()),
-            Request::Open(_) => anyhow::bail!("already started"),
+            Request::Open(_) | Request::IdentityStart(_) => anyhow::bail!("already started"),
             Request::Frame => {
                 poll_target = Some(previous.target);
                 if previous.stable {
