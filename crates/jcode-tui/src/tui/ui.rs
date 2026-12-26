@@ -95,6 +95,7 @@ mod onboarding;
 mod output_style;
 #[path = "ui_overlays.rs"]
 mod overlays;
+pub(crate) use overlays::clamp_model_status_scroll;
 #[path = "ui_panel_image_preview.rs"]
 pub(crate) mod panel_image_preview;
 #[path = "ui_pinned.rs"]

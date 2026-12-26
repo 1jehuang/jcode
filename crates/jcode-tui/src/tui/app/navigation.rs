@@ -946,6 +946,7 @@ impl App {
                 let Some(current) = self.model_status_scroll else {
                     return false;
                 };
+                let current = crate::tui::ui::clamp_model_status_scroll(current);
                 self.model_status_scroll = Some(if direction < 0 {
                     current.saturating_sub(1)
                 } else {
