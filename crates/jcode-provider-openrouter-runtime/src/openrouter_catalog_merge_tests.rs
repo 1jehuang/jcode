@@ -401,6 +401,7 @@ async fn martllm_profile_discovers_future_model_routes_refresh_and_keeps_last_go
     let _lock = ENV_LOCK.lock();
     let temp = tempfile::TempDir::new().expect("create temp home");
     let _home = EnvVarGuard::set("HOME", temp.path());
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
     let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
     let _base = EnvVarGuard::remove("JCODE_OPENROUTER_API_BASE");
