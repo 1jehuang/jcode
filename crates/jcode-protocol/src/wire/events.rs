@@ -780,6 +780,10 @@ pub enum ServerEvent {
         /// Active compaction mode for this session
         #[serde(default)]
         compaction_mode: jcode_config_types::CompactionMode,
+        /// Whether the live provider supports compaction. `compaction_mode` is a
+        /// setting and is sent either way. Absent from older servers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supports_compaction: Option<bool>,
         /// Current live processing state for this session, if known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<SessionActivitySnapshot>,

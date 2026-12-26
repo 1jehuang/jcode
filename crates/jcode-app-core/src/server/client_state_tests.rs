@@ -388,6 +388,10 @@ impl Provider for MockProvider {
         "mock-model".to_string()
     }
 
+    fn supports_compaction(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn available_service_tiers(&self) -> Vec<&'static str> {
         if self.0.is_some() {
             vec!["priority", "flex"]
@@ -675,6 +679,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
                 reasoning_effort,
                 service_tier,
                 available_service_tiers,
+                supports_compaction,
                 activity,
                 all_sessions,
                 client_count,
@@ -688,6 +693,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
                 assert_eq!(provider_oauth_account_label.as_deref(), Some("daemon-work"));
                 assert_eq!(reasoning_effort.as_deref(), Some("high"));
                 assert_eq!(service_tier.as_deref(), Some("priority"));
+                assert_eq!(supports_compaction, Some(true));
                 assert_eq!(
                     available_service_tiers,
                     Some(vec!["priority".to_string(), "flex".to_string()])
@@ -791,11 +797,12 @@ async fn assert_history_service_tier_and_pdf_capability(
     // older transcript rather than a metadata-only journal update.
     session.replace_messages(session.messages.clone());
     session.save().expect("restore persisted history snapshot");
-    let busy_guard = if busy { Some(agent.lock().await) } else { None };
 
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.to_string(), Arc::clone(&agent))]),
     ));
+    // Publication captures the running provider from an idle Agent.
+    let busy_guard = if busy { Some(agent.lock().await) } else { None };
     let client_connections = Arc::new(RwLock::new(HashMap::<String, ClientConnectionInfo>::new()));
     let client_count = Arc::new(RwLock::new(1usize));
 
@@ -920,6 +927,7 @@ async fn assert_history_service_tier_and_pdf_capability(
             activity,
             service_tier,
             available_service_tiers,
+            supports_compaction,
             side_panel,
             provider_oauth_account_label,
             ..
@@ -940,6 +948,7 @@ async fn assert_history_service_tier_and_pdf_capability(
                 }
             );
             assert_eq!(service_tier.as_deref(), tier);
+            assert_eq!(supports_compaction, Some(tier.is_some()));
             assert_eq!(
                 available_service_tiers,
                 Some(if tier.is_some() {
@@ -980,6 +989,9 @@ mod model_catalog;
 
 #[path = "client_state_tests/hosted_identity.rs"]
 mod hosted_identity;
+
+#[path = "client_state_tests/busy_compaction.rs"]
+mod busy_compaction;
 
 struct ReloadHistoryEnvGuard {
     prev_home: Option<std::ffi::OsString>,

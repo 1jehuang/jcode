@@ -567,6 +567,7 @@ fn history_event_for_session(session_id: &str) -> crate::protocol::ServerEvent {
         service_tier: None,
         available_service_tiers: None,
         compaction_mode: crate::config::CompactionMode::Reactive,
+        supports_compaction: None,
         activity: None,
         side_panel: crate::side_panel::SidePanelSnapshot::default(),
     }

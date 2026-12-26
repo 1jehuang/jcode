@@ -433,6 +433,7 @@ fn test_remote_rewind_completion_shows_undo_hint_after_history_refresh() {
             service_tier: None,
             available_service_tiers: None,
             compaction_mode: crate::config::CompactionMode::Reactive,
+            supports_compaction: None,
             activity: None,
             side_panel: crate::side_panel::SidePanelSnapshot::default(),
             applets: Default::default(),

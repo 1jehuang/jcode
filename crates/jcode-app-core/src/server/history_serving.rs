@@ -9,6 +9,20 @@ pub(super) fn busy_provider(session_id: &str, connection: &Arc<dyn Provider>) ->
         .unwrap_or_else(|| Arc::clone(connection))
 }
 
+/// Compaction support of the provider running a busy session. The connection's
+/// own provider may be a placeholder for a different one, so report unknown
+/// rather than answer from it. `sessions` also covers headless sessions.
+pub(super) fn busy_supports_compaction(
+    session_id: &str,
+    sessions: Option<&SessionAgents>,
+) -> Option<bool> {
+    sessions
+        .and_then(|sessions| sessions.mobile_observer(session_id))
+        .map(|(provider, _)| provider)
+        .or_else(|| provider_for_session(session_id))
+        .map(|provider| provider.supports_compaction())
+}
+
 pub(super) fn snapshot_model(provider: &dyn Provider, persisted: Option<String>) -> String {
     if provider.name() == "serverless" && provider.serving_account_key().is_some() {
         return provider.model();
