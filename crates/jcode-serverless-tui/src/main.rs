@@ -635,7 +635,7 @@ fn render_workers(
                 ));
                 let age = tenant_age(snap, &client.tenant_id);
                 let age_fg = session_columns::age_color(&age);
-                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), age_fg));
+                row.push(s(format!(" {}", pad_str(tenant_label, 24)), age_fg));
                 row.push(s(format!(" {:<7}", age), age_fg));
                 row.push(s(
                     format!(" {:<16} ", clip_str(&client.session_id, 16)),
@@ -677,7 +677,7 @@ fn render_workers(
                 let tenant_label = snap.email(&worker.tenant_id);
                 let age = tenant_age(snap, &worker.tenant_id);
                 let age_fg = session_columns::age_color(&age);
-                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), age_fg));
+                row.push(s(format!(" {}", pad_str(tenant_label, 24)), age_fg));
                 row.push(s(format!(" {:<7}", age), age_fg));
                 row.push(s(
                     format!(" {:<16} ", clip_str(&worker.session_id, 16)),
@@ -911,7 +911,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                     let label = snap.email(&entry.tenant_id);
                     let age = tenant_age(snap, &entry.tenant_id);
                     let age_fg = session_columns::age_color(&age);
-                    let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), age_fg)];
+                    let mut spans = vec![s(format!("{} ", pad_str(label, 36)), age_fg)];
                     spans.push(s(format!("{:<7} ", age), age_fg));
                     for (i, provider) in entry.providers.iter().enumerate() {
                         if i > 0 {

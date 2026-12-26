@@ -207,7 +207,7 @@ pub(super) fn render(
                     MUTED,
                 ),
                 s(
-                    format!("{:<20} ", clip_str(snap.email(&item.tenant_id), 20)),
+                    format!("{} ", pad_str(snap.email(&item.tenant_id), 20)),
                     HEADER,
                 ),
                 s(
