@@ -364,10 +364,20 @@ impl AuthExchangeRequest {
     }
 }
 
+/// Called under the tenant's shared account-health lock. Only the credential
+/// kind crosses this boundary, not the name of the selected vault account.
+pub type MobileOAuth = fn(
+    &crate::TenantStore,
+    &jcode_provider_core::VaultRoutingManifest,
+    &str,
+) -> Result<Option<bool>>;
+
 #[derive(Clone, Default)]
 pub struct GatewayHandlers {
     /// Discover provider-default models only for slots reported by this tenant's vault.
     pub mobile_models: Option<MobileModelDiscoverer>,
+    /// Preview the unpinned route without fetching a credential or starting a turn.
+    pub mobile_oauth: Option<MobileOAuth>,
     pub turn_admission: Option<TurnAdmission>,
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,
@@ -1537,6 +1547,7 @@ async fn handle_request(
         #[cfg(target_os = "linux")]
         if method == "GET"
             && body.is_empty()
+            && !viewer.local_only
             && let Some((session, tail)) = rest.split_once("/turns/")
             && let Some((turn, endpoint)) = tail.split_once('/')
             && worker::owner::route_read(
@@ -1550,7 +1561,7 @@ async fn handle_request(
             return continuity::observe(
                 &mut stream,
                 &ctx,
-                &grant_provider,
+                (&grant_provider, &token),
                 method,
                 id,
                 viewer,

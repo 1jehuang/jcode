@@ -51,6 +51,52 @@ impl Fixture {
                 Box::pin(async move {
                     ensure!(id == ID && ctx.tenant_id().as_key() == "owner");
                     let mut context = request.context.unwrap();
+                    if request.prompt == "tools" {
+                        let report = live_event_reporter().unwrap();
+                        report(LiveTurnEvent::Text {
+                            text: "Checking".into(),
+                        });
+                        report(LiveTurnEvent::Text {
+                            text: " now.".into(),
+                        });
+                        report(LiveTurnEvent::Reasoning {
+                            text: "private thought".into(),
+                        });
+                        for (id, name) in [("one", "read"), ("two", "bash")] {
+                            report(LiveTurnEvent::ToolStart {
+                                id: id.into(),
+                                name: name.into(),
+                            });
+                            report(LiveTurnEvent::ToolInput {
+                                id: Some(id.into()),
+                                delta: "private arguments".into(),
+                            });
+                        }
+                        report(LiveTurnEvent::ToolExec { id: "one".into() });
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::ToolExec { id: "two".into() });
+                        for (id, is_error) in [("two", true), ("one", false)] {
+                            report(LiveTurnEvent::ToolDone {
+                                id: id.into(),
+                                output: "private output".into(),
+                                is_error,
+                            });
+                        }
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::Text {
+                            text: "Continuing.".into(),
+                        });
+                        entered.notify_one();
+                        release.notified().await;
+                        ensure!(
+                            !cancellation::current_progress()
+                                .unwrap()
+                                .snapshot()
+                                .delivery_lost
+                        );
+                    }
                     if request.prompt == "moving" {
                         if let Some(state) = handoff::take_resume() {
                             ensure!(state == json!({"completed": 1}));
@@ -93,6 +139,15 @@ impl Fixture {
                         report(LiveTurnEvent::Text {
                             text: "still working".into(),
                         });
+                        report(LiveTurnEvent::ToolStart {
+                            id: "check".into(),
+                            name: "read".into(),
+                        });
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("check".into()),
+                            delta: "private arguments".into(),
+                        });
+                        report(LiveTurnEvent::ToolExec { id: "check".into() });
                         let mut inbox = live_interleave_receiver().unwrap();
                         entered.notify_one();
                         let messages = inbox.recv().await;
@@ -309,6 +364,80 @@ async fn observes_same_turn_after_stream_loss_without_replay() -> Result<()> {
     assert_eq!(
         desktop["committed"],
         json!([{"turn_id":FIRST,"mobile":false,"prompt":"pause","response":"done on gateway"}])
+    );
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mobile_follows_tools_in_place_before_a_native_turn_finishes() -> Result<()> {
+    let f = Fixture::start().await?;
+    let stream = f
+        .desktop(FIRST, "tools")
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await?
+        .error_for_status()?;
+    let started = || tokio::time::timeout(Duration::from_secs(3), f.started.notified());
+    started().await?;
+    let active = f.wait_for("active").await?;
+    let messages = &active["history"]["messages"];
+    assert_eq!(messages[1]["content"], "Checking now.");
+    assert_eq!(
+        messages[2],
+        json!({"role":"tool_running", "content":"", "tool":{"id":"one","name":"read"}})
+    );
+    assert_eq!(
+        messages[3],
+        json!({"role":"tool_start", "content":"", "tool":{"id":"two","name":"bash"}})
+    );
+    assert!(!active.to_string().contains("private"));
+    let read = || {
+        f.view().header(
+            "x-jcode-continuity-known",
+            active["cursor"].as_str().unwrap(),
+        )
+    };
+    let same: Value = read().send().await?.error_for_status()?.json().await?;
+    assert!(same.get("history").is_none());
+    f.finish.notify_one();
+    started().await?;
+    let next: Value = read().send().await?.error_for_status()?.json().await?;
+    assert_eq!(next["state"], "active");
+    assert_ne!(next["cursor"], active["cursor"]);
+    let rows = next["history"]["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[2]["tool"], messages[2]["tool"]);
+    assert_eq!(rows[2]["role"], "tool");
+    assert_eq!(rows[3]["tool"], messages[3]["tool"]);
+    assert_eq!(rows[3]["role"], "tool_failed");
+    assert!(!next.to_string().contains("private"));
+    assert_eq!(f.wait_for("active").await?["history"], next["history"]);
+    f.finish.notify_one();
+    started().await?;
+    let continuing = f.wait_for("active").await?;
+    let continued = continuing["history"]["messages"].as_array().unwrap();
+    assert_eq!(&continued[..4], rows);
+    assert_eq!(continued[4]["content"], "Continuing.");
+    let desktop: Value = f
+        .read(ID)
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(desktop.get("history").is_none());
+    f.finish.notify_one();
+    let _ = stream.bytes().await?;
+    let committed = f.wait_for("ready").await?;
+    assert_eq!(
+        committed["history"]["messages"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        committed["history"]["messages"][1]["content"],
+        "done on gateway"
     );
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     Ok(())

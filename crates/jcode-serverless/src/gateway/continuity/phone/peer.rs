@@ -102,6 +102,50 @@ impl Peers {
         Ok((self.owner(ctx, session).await == Some(peer)).then_some(stream))
     }
 
+    /// Private, passive read of the exact owner's timeline. The marked phone
+    /// /progress route is receipt-only. Never give the phone this connection,
+    /// a raw response or a /result lookup (which would suppress handoff).
+    pub(in crate::gateway::continuity) async fn display(
+        &self,
+        ctx: &TenantContext,
+        session: &str,
+        turn: &str,
+        grant: &str,
+    ) -> Result<Option<crate::gateway::LiveTurnProgress>> {
+        let read = async {
+            let Some(mut stream) = self.connect_owner(ctx, session).await? else {
+                return Ok(None);
+            };
+            ensure!(
+                super::native_id(session)
+                    && super::valid_id(turn)
+                    && grant.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid viewer"
+            );
+            let header = format!(
+                "GET /v1/sessions/{session}/turns/{turn}/progress HTTP/1.1\r\n\
+                Host: 127.0.0.1\r\n{GRANT_HEADER}: {grant}\r\nX-Jcode-Phone-Local: 1\r\n\
+                Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(header.as_bytes()).await?;
+            let mut bytes = Vec::new();
+            stream
+                .take((MAX_BODY_BYTES + 4097) as u64)
+                .read_to_end(&mut bytes)
+                .await?;
+            tokio::task::spawn_blocking(move || {
+                let (status, kind, body) = response_parts("GET", &bytes, MAX_BODY_BYTES)?;
+                ensure!(
+                    status == "HTTP/1.1 200 OK" && kind == Some("Content-Type: application/json"),
+                    "turn transitioning"
+                );
+                Ok(Some(serde_json::from_slice(body)?))
+            })
+            .await?
+        };
+        tokio::time::timeout(Duration::from_secs(4), read).await?
+    }
+
     /// Rolling compatibility with an owner that predates the Stop descriptor.
     /// None means no peer was selected and no request was sent. After a
     /// possible write there is no fallback, even if the reply was lost.
@@ -270,20 +314,11 @@ async fn exchange(
 
 // Only the gateway's small, fixed Connection: close response format. Don't
 // pipe private progress, untrusted bodies or arbitrary HTTP back to Mobile.
-fn response(method: &str, bytes: &[u8], limit: usize) -> Result<Reply> {
-    #[derive(serde::Deserialize)]
-    struct Progress {
-        seq: u64,
-        #[serde(default)]
-        events: Vec<Event>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Event {
-        kind: String,
-        display_role: Option<String>,
-        #[serde(default)]
-        client_ids: Vec<String>,
-    }
+fn response_parts<'a>(
+    method: &str,
+    bytes: &'a [u8],
+    limit: usize,
+) -> Result<(&'a str, Option<&'a str>, &'a [u8])> {
     let end = bytes
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -303,6 +338,24 @@ fn response(method: &str, bytes: &[u8], limit: usize) -> Result<Reply> {
             && lines.next().is_none(),
         "invalid owner reply"
     );
+    Ok((status, kind, body))
+}
+
+fn response(method: &str, bytes: &[u8], limit: usize) -> Result<Reply> {
+    #[derive(serde::Deserialize)]
+    struct Progress {
+        seq: u64,
+        #[serde(default)]
+        events: Vec<Event>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Event {
+        kind: String,
+        display_role: Option<String>,
+        #[serde(default)]
+        client_ids: Vec<String>,
+    }
+    let (status, kind, body) = response_parts(method, bytes, limit)?;
     match (method, status) {
         ("GET", "HTTP/1.1 404 Not Found") | ("POST", "HTTP/1.1 409 Conflict") => Ok(Reply::Missing),
         ("POST", "HTTP/1.1 400 Bad Request") => Ok(Reply::Rejected),

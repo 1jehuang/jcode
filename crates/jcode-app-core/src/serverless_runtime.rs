@@ -1183,6 +1183,7 @@ async fn start_gateway_with(
         signer,
         GatewayHandlers {
             mobile_models: Some(crate::serverless_client::mobile_models),
+            mobile_oauth: Some(routing::mobile_oauth),
             turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),

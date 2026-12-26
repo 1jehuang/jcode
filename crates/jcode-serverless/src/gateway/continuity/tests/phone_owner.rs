@@ -149,11 +149,31 @@ async fn check_from_new_gateway(root: PathBuf) -> Result<()> {
         .await?;
     assert_eq!(observed["state"], "active");
     assert_eq!(observed["active_turn_id"], FIRST);
+    let rows = &observed["history"]["messages"];
+    assert_eq!(rows[1]["content"], "still working");
+    assert_eq!(rows[2]["role"], "tool_running");
+    assert_eq!(rows[2]["tool"], json!({"id":"check", "name":"read"}));
+    assert!(!observed.to_string().contains("private"));
+    let same: Value = client
+        .get(format!("{session}/continuity"))
+        .header(GRANT_HEADER, grant.expose())
+        .header(VIEW, "mobile")
+        .header(
+            "x-jcode-continuity-known",
+            observed["cursor"].as_str().unwrap(),
+        )
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(same.get("history").is_none());
     // A desktop may have its own read bridge. Phone-local and malformed
     // marked reads cannot fall through to that bridge or claim its stream.
     let progress = || get(FIRST, "progress").header(VIEW, "mobile");
     for request in [
         progress().header("x-jcode-phone-local", "1"),
+        get(FIRST, "progress").header("x-jcode-phone-local", "1"),
         progress().header("x-jcode-continuity-known", "a".repeat(64)),
         progress().header(TURN_ID_HEADER, SECOND),
         progress().body("unexpected"),

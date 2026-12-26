@@ -244,6 +244,7 @@ mod tests {
             signer.clone(),
             GatewayHandlers {
                 mobile_models: None,
+                mobile_oauth: None,
                 account_verifier: Some(Arc::new(|token| {
                     Box::pin(async move {
                         anyhow::ensure!(token == "account", "invalid token");
