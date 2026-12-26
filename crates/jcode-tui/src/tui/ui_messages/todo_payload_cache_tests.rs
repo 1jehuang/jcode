@@ -146,3 +146,16 @@ fn benchmark_todo_payload_cache_footer() {
         );
     }
 }
+
+#[test]
+fn malformed_todo_plan_does_not_hide_the_goals_after_it() {
+    let todos = r#"[{"id":"a","content":"Keep me","status":"pending","priority":"high"}]"#;
+    // Not JSON, and JSON with a field type this version cannot read.
+    for plan in ["{oops}", r#"{"user_intention": 7}"#] {
+        let content = format!("{todos}\n\nPlan:\n{plan}\n\nGoals:\n[{{\"group\":\"release\"}}]");
+        let parsed = parse_todo_tool_output(&content).expect("todo payload");
+        assert_eq!(parsed.todos.len(), 1);
+        assert_eq!(parsed.goals.len(), 1, "{plan}");
+        assert_eq!(parsed.goals[0].group.as_deref(), Some("release"));
+    }
+}
