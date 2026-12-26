@@ -77,6 +77,9 @@ pub struct TurnCheckpoint {
     pub in_flight: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_turn_id: Option<String>,
+    // Display only. Retain the identity across seals that clear pending_turn_id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_clock: Option<(String, u64)>,
     /// A random queue identity, cleared durably before handing control to an
     /// executor. Legacy in-flight records cannot prove tools haven't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +100,11 @@ pub struct TurnCheckpoint {
 }
 
 impl TurnCheckpoint {
+    pub(super) fn started_at_ms(&self, token: &str) -> Option<u64> {
+        let (id, start) = self.turn_clock.as_ref()?;
+        (!token.is_empty() && id == token && *start > 0).then_some(*start)
+    }
+
     pub(super) fn can_dispatch(&self) -> bool {
         self.in_flight
             && self.provider != "worker"

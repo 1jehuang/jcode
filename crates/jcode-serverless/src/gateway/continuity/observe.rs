@@ -171,6 +171,11 @@ fn snapshot(
         reply["state"] = "active".into();
         reply["active_turn_id"] = token.into();
         if viewer.mobile
+            && let Some(ms) = cp.started_at_ms(token)
+        {
+            reply["active_turn_started_at_ms"] = ms.into();
+        }
+        if viewer.mobile
             && let Some(handle) = active.live_progress(tenant, id, token)
         {
             let p = handle.snapshot();

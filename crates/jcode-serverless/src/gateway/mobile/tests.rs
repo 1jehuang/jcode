@@ -259,14 +259,26 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
         b.request(attach.clone()).unwrap()["active_turn_id"],
         "b-turn"
     );
+    assert!(
+        b.request(attach.clone())
+            .unwrap()
+            .get("active_turn_started_at_ms")
+            .is_none()
+    );
     let _a = a.active.register("a", OLD, "a-turn").unwrap();
+    _a.progress.started_at_ms.set(1700000000123).unwrap();
     let attached = a.request(attach).unwrap();
     assert_eq!(attached["active_turn_id"], "a-turn");
+    assert_eq!(attached["active_turn_started_at_ms"], 1700000000123_u64);
     assert_eq!(attached["event"]["session"]["status"], "running");
     let history = a
         .request(json!({"req":"get_history", "session_id":OLD}))
         .unwrap();
     assert_eq!(history["active_turn_id"], "a-turn");
+    assert_eq!(
+        history["active_turn_started_at_ms"],
+        attached["active_turn_started_at_ms"]
+    );
     assert_eq!(
         history["event"]["messages"],
         json!([{"role":"user","content":"A only"}, {"role":"assistant","content":"reply"}])
@@ -275,6 +287,7 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
         .request(json!({"req":"peek_session", "session_id":OLD, "limit":1}))
         .unwrap();
     assert!(peek.get("active_turn_id").is_none());
+    assert!(peek.get("active_turn_started_at_ms").is_none());
     assert_eq!(peek["event"]["messages"].as_array().unwrap().len(), 1);
     drop(_different);
     let list = a.request(json!({"req":"list_sessions"})).unwrap();
