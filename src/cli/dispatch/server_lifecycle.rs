@@ -2,7 +2,6 @@ use super::*;
 use crate::serverless_client::daemon_pool;
 
 /// A serverless API endpoint must never poll the local daemon spawner.
-#[cfg(unix)]
 pub(super) async fn prepare_api_daemon(
     serverless: bool,
     ready: impl std::future::Future<Output = bool>,

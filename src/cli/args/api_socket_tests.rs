@@ -49,7 +49,6 @@ fn api_bridge_socket_flags_do_not_collide() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn api_stdio_accepts_alias_and_daemon_socket_but_not_api_socket() {
     std::thread::Builder::new()
@@ -61,7 +60,6 @@ fn api_stdio_accepts_alias_and_daemon_socket_but_not_api_socket() {
         .unwrap();
 }
 
-#[cfg(unix)]
 #[inline(never)]
 fn api_stdio_parser_assertions() {
     for command in ["api", "api-bridge"] {

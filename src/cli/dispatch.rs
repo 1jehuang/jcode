@@ -38,7 +38,6 @@ fn optional_env(key: &str) -> Option<String> {
     }
 }
 
-#[cfg(unix)]
 fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result<()> {
     anyhow::ensure!(
         !required || serverless,
@@ -47,8 +46,15 @@ fn validate_serverless_context_guard(required: bool, serverless: bool) -> Result
     Ok(())
 }
 
+fn ensure_api_bridge_stdio_supported(stdio: bool, platform_supports_stdio: bool) -> Result<()> {
+    anyhow::ensure!(
+        !stdio || platform_supports_stdio,
+        "api-bridge --stdio is only supported on Unix; use --api-socket on Windows"
+    );
+    Ok(())
+}
+
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
-    #[cfg(unix)]
     if let Some(Command::ApiBridge {
         require_serverless_context,
         ..
@@ -93,6 +99,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
         return boxed_command(|| super::ssh::run(args)).await;
+    }
+    // Reject a local Windows stdio bridge before serverless setup can exchange
+    // a grant or start a daemon for a mode that cannot run locally. `--ssh`
+    // returns above, so commands forwarded to a remote Unix host keep working.
+    if let Some(Command::ApiBridge { stdio, .. }) = &args.command {
+        ensure_api_bridge_stdio_supported(*stdio, cfg!(unix))?;
     }
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
@@ -283,7 +295,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // the critical path so the TUI renders immediately. Sessions run
             // on the local daemon, so nothing before first paint needs the
             // grant; the header picks up the grant env once it lands.
-            #[cfg(unix)]
             let mobile_relay = matches!(
                 &args.command,
                 Some(Command::ApiBridge {
@@ -291,8 +302,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     ..
                 })
             );
-            #[cfg(not(unix))]
-            let mobile_relay = false;
             let mobile_relay = mobile_relay
                 || (headless_serverless_run
                     && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() == Some("1"));
@@ -316,11 +325,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // Interactive launches run exchange and boot in the background so
             // the TUI paints immediately. API bridges await this same startup
             // before accepting clients.
-            #[cfg(unix)]
             let interactive_background_boot = !headless_serverless_run
                 && !matches!(&args.command, Some(Command::ApiBridge { .. }));
-            #[cfg(not(unix))]
-            let interactive_background_boot = !headless_serverless_run;
             let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
@@ -520,7 +526,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::Connect) => {
             tui_launch::run_client().await?;
         }
-        #[cfg(unix)]
         Some(Command::ApiBridge {
             api_socket,
             stdio,
@@ -528,7 +533,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             require_serverless_context,
         }) => {
             validate_serverless_context_guard(require_serverless_context, args.serverless)?;
+            #[cfg(not(unix))]
+            let _ = cleanup_on_eof;
             if stdio || args.serverless {
+                #[cfg(unix)]
                 if stdio {
                     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
                 }
@@ -545,6 +553,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 )
                 .await?;
             }
+            #[cfg(unix)]
             if stdio {
                 jcode_harness_api_server::run_bridge_stdio_with_cleanup(
                     jcode_harness_api_server::legacy_socket_path(),
@@ -1473,7 +1482,6 @@ fn print_provider_test_coverage_report(report: &str, colorize: bool) {
 }
 
 mod server_lifecycle;
-#[cfg(unix)]
 use server_lifecycle::prepare_api_daemon;
 #[cfg(test)]
 use server_lifecycle::{

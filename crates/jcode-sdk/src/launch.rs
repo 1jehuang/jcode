@@ -455,11 +455,13 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
     }
     progress("starting harness API bridge...");
     let standalone_bridge = sibling_exe("jcode-harness-api-bridge");
+    let cli_serves_bridge =
+        CLI_SERVES_API_BRIDGE && (!standalone_bridge.is_file() || cli_supports_api_bridge(&jcode));
     let (bridge, bridge_args) = shared_bridge_launch(
         &jcode,
         &standalone_bridge,
         options.binary.is_some(),
-        CLI_SERVES_API_BRIDGE,
+        cli_serves_bridge,
     );
     spawn_detached(bridge, bridge_args).map_err(|error| {
         Error::new(
@@ -471,17 +473,33 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
 }
 
 /// Whether the `jcode` CLI on this platform has the `api-bridge` subcommand.
-/// It is compiled for Unix only, so elsewhere `jcode api-bridge` exits on an
-/// unknown subcommand and no API socket ever appears.
-const CLI_SERVES_API_BRIDGE: bool = cfg!(unix);
+/// Both Unix and Windows builds include it; Windows listens on a named pipe.
+const CLI_SERVES_API_BRIDGE: bool = true;
+
+/// Older CLI builds predate the `api-bridge` subcommand and exit immediately
+/// when asked to serve one. Probe `--help` so a packaged standalone bridge can
+/// still be selected instead of waiting for a socket a dead child never binds.
+fn cli_supports_api_bridge(jcode: &Path) -> bool {
+    let mut command = jcode_env::command(jcode);
+    command
+        .args(["api-bridge", "--help"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(crate::process::CREATE_NO_WINDOW);
+    }
+    command.status().is_ok_and(|status| status.success())
+}
 
 /// Keep the bridge aligned with the selected runtime. An old standalone left
 /// beside Desktop must not silently disable newer routing and identity support.
 /// Standalone-only bundles remain supported when no CLI companion was selected.
 ///
-/// Where the CLI cannot serve the bridge (Windows), the packaged standalone is
-/// the only bridge there is, so it wins whenever it exists. Preferring the CLI
-/// there left Desktop waiting for a socket that nothing was going to create.
+/// Older CLI builds without the subcommand are filtered out by the probe above,
+/// so a packaged standalone bridge is still preferred when one exists.
 fn shared_bridge_launch<'a>(
     jcode: &'a Path,
     standalone: &'a Path,
@@ -786,6 +804,45 @@ mod executable_tests {
         assert_eq!(
             shared_bridge_launch(&runtime, &standalone, false, true),
             (runtime.as_path(), &["api-bridge"][..])
+        );
+    }
+
+    #[test]
+    fn cli_binary_serves_api_bridge_on_every_platform() {
+        assert!(CLI_SERVES_API_BRIDGE);
+    }
+
+    #[test]
+    fn cli_probe_rejects_missing_binary() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!cli_supports_api_bridge(&root.path().join("missing-jcode")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_probe_checks_api_bridge_help_status() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let supported = root.path().join("jcode-supported");
+        fs::write(
+            &supported,
+            "#!/bin/sh\n[ \"$1\" = api-bridge ] && [ \"$2\" = --help ] || exit 2\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&supported, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(cli_supports_api_bridge(&supported));
+
+        let unsupported = root.path().join("jcode-old");
+        fs::write(&unsupported, "#!/bin/sh\nexit 2\n").unwrap();
+        fs::set_permissions(&unsupported, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!cli_supports_api_bridge(&unsupported));
+
+        let standalone = root.path().join("jcode-harness-api-bridge");
+        fs::write(&standalone, b"packaged bridge").unwrap();
+        let cli_serves = CLI_SERVES_API_BRIDGE && cli_supports_api_bridge(&unsupported);
+        assert_eq!(
+            shared_bridge_launch(&unsupported, &standalone, true, cli_serves),
+            (standalone.as_path(), &[][..])
         );
     }
 
