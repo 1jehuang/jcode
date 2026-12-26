@@ -38,7 +38,7 @@ impl Row {
     }
 }
 
-fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
+fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
     let mut rows = Vec::new();
     let mut calls = HashMap::new();
     let mut compacted = false;
@@ -80,11 +80,18 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
                 ContentBlock::ToolResult {
                     tool_use_id,
                     content,
-                    ..
+                    is_error,
                 } if user => {
                     result = Some(rows.len());
                     if let Some(tool) = calls.remove(&tool_use_id) {
-                        rows.push(Row::new("tool", content, Some(tool)));
+                        // Legacy clients only understand "tool". Keep it distinct
+                        // from an active preview, which never carries a result.
+                        let role = if tool_metrics && is_error == Some(true) {
+                            "tool_error"
+                        } else {
+                            "tool"
+                        };
+                        rows.push(Row::new(role, content, Some(tool)));
                     }
                 }
                 ContentBlock::Image { media_type, data }
@@ -138,14 +145,16 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
     (rows, compacted)
 }
 
-fn display_rows(saved: StoredTranscript) -> Vec<Row> {
+fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
     let native = saved
         .context
         .map(|c| c.history)
         .filter(|h| !h.is_empty())
         .or(saved.relay_history.filter(|h| !h.is_empty()));
     let legacy = native.is_none();
-    let (tail, compacted) = native.map(native_rows).unwrap_or_default();
+    let (tail, compacted) = native
+        .map(|history| native_rows(history, tool_metrics))
+        .unwrap_or_default();
     // Compaction replaces the prefix with a private model summary. Recover
     // preceding display pairs only where the retained tail has a clear start.
     let prefix = if legacy || (compacted && tail.is_empty()) {
@@ -215,7 +224,7 @@ pub(in crate::gateway) fn event(
     saved: StoredTranscript,
     limit: usize,
 ) -> ApiEvent {
-    event_with_live(session_id, saved, limit, Vec::new())
+    event_with_live(session_id, saved, limit, Vec::new(), false)
 }
 
 /// Live display rows are not provider history. Include them in the same
@@ -225,8 +234,9 @@ pub(in crate::gateway) fn event_with_live(
     saved: StoredTranscript,
     limit: usize,
     live: Vec<HistoryMessage>,
+    tool_metrics: bool,
 ) -> ApiEvent {
-    let mut rows = display_rows(saved);
+    let mut rows = display_rows(saved, tool_metrics);
     rows.extend(live.into_iter().map(|message| Row {
         message,
         media: Vec::new(),

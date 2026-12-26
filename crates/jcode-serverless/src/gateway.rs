@@ -723,7 +723,9 @@ async fn handle_request(
             } else if key.starts_with("x-jcode-continuity-")
                 || matches!(
                     key.as_str(),
-                    "x-jcode-phone-local" | "x-jcode-phone-tool-intents"
+                    "x-jcode-phone-local"
+                        | "x-jcode-phone-tool-intents"
+                        | "x-jcode-phone-tool-metrics"
                 )
             {
                 if !viewer.record(&key, val) {
@@ -812,7 +814,7 @@ async fn handle_request(
             }
         }
     }
-    if viewer.tool_intents
+    if (viewer.tool_intents || viewer.tool_metrics)
         && !(viewer.mobile
             && method == "GET"
             && path.starts_with("/v1/sessions/")
