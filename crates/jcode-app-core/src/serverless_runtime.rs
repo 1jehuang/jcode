@@ -318,9 +318,9 @@ impl ByokTenantProvider {
             })
         });
         if let Some(exact) = exact.filter(|_| automatic_candidates.is_none()) {
-            let manifest = manifest.ok_or_else(|| {
-                anyhow::anyhow!("exact routes require a fresh vault routing manifest")
-            })?;
+            // Without a manifest we cannot prove an account is missing. Never
+            // ask a relay to repair and repost this turn or guess a primary.
+            let manifest = manifest.ok_or(VaultRouteError::ExactManifestMissing)?;
             let route = exact.account(&self.provider_name, manifest)?;
             anyhow::ensure!(
                 revision_pin

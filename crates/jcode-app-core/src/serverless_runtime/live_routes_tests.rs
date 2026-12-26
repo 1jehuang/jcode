@@ -449,6 +449,99 @@ async fn byok_mobile_blank_chat_skips_an_unrenewable_login_only_with_pool_consen
 }
 
 #[tokio::test]
+async fn byok_gateway_missing_exact_manifest_stops_before_credentials() -> Result<()> {
+    use jcode_serverless::auth_proxy::GRANT_HEADER;
+    use serde_json::json;
+
+    if !isolated_gateway_test("byok_gateway_missing_exact_manifest_stops_before_credentials")? {
+        return Ok(());
+    }
+    let missing = Some(VaultRouteError::ExactManifestMissing);
+    let cases = [
+        (
+            "bare",
+            200,
+            r#"{"routing_revision":0,"routing":null}"#,
+            missing,
+        ),
+        ("pin", 200, r#"{"routing_revision":1}"#, missing),
+        ("legacy", 404, PRIMARY_SECRET, missing),
+        ("automatic", 200, r#"{"routing_revision":1}"#, None),
+        // A present, empty manifest still supports the legacy account repair.
+        (
+            "account",
+            200,
+            r#"{"routing_revision":1,"routing":{}}"#,
+            Some(VaultRouteError::Missing),
+        ),
+        (
+            "unsupported",
+            200,
+            r#"{"routing_revision":1,"routing":{"version":0}}"#,
+            None,
+        ),
+        ("malformed", 200, PRIMARY_SECRET, None),
+        ("unavailable", 503, PRIMARY_SECRET, None),
+    ];
+    // Fence each case, including the last, against extra metadata reads,
+    // credential lookups or inference requests.
+    let mut steps: Vec<_> = cases
+        .iter()
+        .map(|&(_, status, body, _)| ("get /v1/vault/routing ", status, body.to_owned()))
+        .collect();
+    steps.push(("get /v1/vault/routing ", 200, routing_response()));
+    let (provider, server) = byok_mock(steps).await;
+    let serving = provider.fork();
+    let root = tempfile::tempdir()?;
+    let signer = TenantGrantSigner::new(SecretString::new("manifest-test"));
+    let grant = signer.issue(&TenantId::remote("manifest-test")?, "anthropic", 60);
+    let gateway = start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        root.path().to_owned(),
+        provider.proxy_endpoint.clone(),
+        signer,
+        Arc::new(move |_, _| Ok(serving.fork())),
+    )
+    .await?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    // Even the bare request restores the concrete provider default in Agent.
+    for (id, _, _, conflict) in cases {
+        let mut turn = json!({"prompt":"hello","provider":"anthropic"});
+        if id != "bare" {
+            turn["context"] = json!({
+                "route":{"model":"claude-sonnet-4-6","api_method":"claude-oauth@a"},
+                "allow_account_failover": id == "automatic",
+            });
+        }
+        let response = client
+            .post(format!("http://{}/v1/sessions/{id}/turn", gateway.addr()))
+            .header(GRANT_HEADER, grant.expose())
+            .json(&turn)
+            .send()
+            .await?;
+        let status = response.status();
+        let body = response.text().await?;
+        assert!(!body.contains(PRIMARY_SECRET) && !body.contains("claude-oauth@a"));
+        if let Some(reason) = conflict {
+            assert_eq!(status, reqwest::StatusCode::CONFLICT, "{id}: {body}");
+            assert_eq!(
+                body,
+                format!("turn execution or persistence failed: {reason}"),
+                "{id}"
+            );
+        } else {
+            assert_eq!(status, reqwest::StatusCode::BAD_GATEWAY, "{id}: {body}");
+        }
+    }
+    provider.fetch_routing().await?;
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<()> {
     use jcode_serverless::{
         auth_proxy::GRANT_HEADER,
