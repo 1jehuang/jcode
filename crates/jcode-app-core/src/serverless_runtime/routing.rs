@@ -438,7 +438,7 @@ mod tests {
         let mut m = manifest();
         m.routes.truncate(2);
         m.routes[1].account_key = "anthropic-api".into();
-        let preview = |m| mobile_oauth(&store, m, "anthropic");
+        let preview = |m: &VaultRoutingManifest| mobile_oauth(&store, m, "anthropic");
         assert_eq!(preview(&m)?, Some(true));
         assert_eq!(mobile_oauth(&store, &m, "openai")?, None);
         let now = now_unix_ms();
