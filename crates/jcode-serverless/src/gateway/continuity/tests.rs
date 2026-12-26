@@ -69,10 +69,20 @@ impl Fixture {
                             });
                             report(LiveTurnEvent::ToolInput {
                                 id: Some(id.into()),
-                                delta: "private arguments".into(),
+                                delta: r#"{"command":"private arguments","int"#.into(),
                             });
                         }
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("one".into()),
+                            delta: r#"ent":"Read the report"}"#.into(),
+                        });
                         report(LiveTurnEvent::ToolExec { id: "one".into() });
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("two".into()),
+                            delta: r#"ent":"Run the tests","env":"private"}"#.into(),
+                        });
                         entered.notify_one();
                         release.notified().await;
                         report(LiveTurnEvent::ToolExec { id: "two".into() });
@@ -145,7 +155,8 @@ impl Fixture {
                         });
                         report(LiveTurnEvent::ToolInput {
                             id: Some("check".into()),
-                            delta: "private arguments".into(),
+                            delta: r#"{"intent":"Check the map","path":"private arguments"}"#
+                                .into(),
                         });
                         report(LiveTurnEvent::ToolExec { id: "check".into() });
                         let mut inbox = live_interleave_receiver().unwrap();
@@ -370,6 +381,34 @@ async fn observes_same_turn_after_stream_loss_without_replay() -> Result<()> {
 }
 
 #[tokio::test]
+async fn tool_intents_are_only_negotiated_on_mobile_history_reads() -> Result<()> {
+    let f = Fixture::start().await?;
+    let header = "x-jcode-phone-tool-intents";
+    for invalid in [
+        f.read(ID).header(header, "1"),
+        f.view().header(header, "1").header(header, "1"),
+        f.view().header(header, "other"),
+        f.client
+            .get(f.url(&format!("/v1/sessions/{ID}/turns/{FIRST}/progress")))
+            .header("x-jcode-continuity-view", "mobile")
+            .header(header, "1"),
+    ] {
+        assert_eq!(invalid.send().await?.status(), 400);
+    }
+    assert_eq!(
+        f.read(ID)
+            .header("x-jcode-continuity-view", "mobile")
+            .header(header, "1")
+            .send()
+            .await?
+            .status(),
+        401
+    );
+    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn mobile_follows_tools_in_place_before_a_native_turn_finishes() -> Result<()> {
     let f = Fixture::start().await?;
     let stream = f
@@ -400,6 +439,49 @@ async fn mobile_follows_tools_in_place_before_a_native_turn_finishes() -> Result
     };
     let same: Value = read().send().await?.error_for_status()?.json().await?;
     assert!(same.get("history").is_none());
+    // Opting in must revalidate an older app's cursor, even mid-call.
+    let detailed = |cursor: &Value| {
+        f.view()
+            .header("x-jcode-phone-tool-intents", "1")
+            .header("x-jcode-continuity-known", cursor.as_str().unwrap())
+    };
+    let first: Value = detailed(&active["cursor"])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let tools = &first["history"]["messages"];
+    assert_eq!(tools[2]["role"], "tool_running");
+    assert_eq!(
+        tools[2]["tool"]["input"],
+        json!({"intent":"Read the report"})
+    );
+    assert_eq!(tools[3], messages[3]); // The second JSON object is incomplete.
+    assert!(!first.to_string().contains("private"));
+    f.finish.notify_one();
+    started().await?;
+    // Only the intent changed. The legacy cursor remains valid.
+    let same: Value = read().send().await?.error_for_status()?.json().await?;
+    assert!(same.get("history").is_none());
+    let preparing: Value = detailed(&first["cursor"])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let cards = &preparing["history"]["messages"];
+    assert_eq!(cards[2], tools[2]);
+    assert_eq!(cards[3]["role"], "tool_start");
+    assert_eq!(cards[3]["tool"]["input"], json!({"intent":"Run the tests"}));
+    assert!(!preparing.to_string().contains("private"));
+    let hit: Value = detailed(&preparing["cursor"])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(hit.get("history").is_none());
     f.finish.notify_one();
     started().await?;
     let next: Value = read().send().await?.error_for_status()?.json().await?;
@@ -412,6 +494,19 @@ async fn mobile_follows_tools_in_place_before_a_native_turn_finishes() -> Result
     assert_eq!(rows[3]["tool"], messages[3]["tool"]);
     assert_eq!(rows[3]["role"], "tool_failed");
     assert!(!next.to_string().contains("private"));
+    let done: Value = detailed(&preparing["cursor"])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    for (index, role) in [(2, "tool_succeeded"), (3, "tool_failed")] {
+        let row = &done["history"]["messages"][index];
+        assert_eq!(row["role"], role);
+        assert_eq!(row["tool"], cards[index]["tool"]);
+        assert_eq!(row["content"], "");
+    }
+    assert!(!done.to_string().contains("private"));
     assert_eq!(f.wait_for("active").await?["history"], next["history"]);
     f.finish.notify_one();
     started().await?;
