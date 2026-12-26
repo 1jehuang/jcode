@@ -1,6 +1,7 @@
 //! Existing reverse workers send the provider's HTTP error as a multiline
 //! diagnostic. Read the transport fields before whitespace folding, truncation
 //! or the legacy quota heuristic. Never act on a status quoted in the body.
+use jcode_provider_core::models::LOCAL_CHAT_MODEL_REQUIRED;
 use jcode_provider_core::recovery::{TurnStop, error_envelope_stop, turn_stop};
 use jcode_provider_core::transport::{
     BEDROCK_CREDENTIALS_NOT_LOADED, bedrock_credentials_not_loaded,
@@ -48,6 +49,7 @@ fn legacy(detail: &str) -> Option<(&'static str, String)> {
     match detail {
         COPILOT_EXCHANGE => return Some((CONFLICT, COPILOT_LOGIN.into())),
         MULTIMODAL_DISABLED => return Some((BAD_INPUT, MULTIMODAL.into())),
+        LOCAL_CHAT_MODEL_REQUIRED => return Some((BAD_INPUT, LOCAL_CHAT_MODEL_REQUIRED.into())),
         _ => {}
     }
     let Some(body) = detail.strip_prefix(COPILOT) else {
@@ -80,6 +82,7 @@ pub(super) fn needs_work_review(reason: &str) -> bool {
             | MISSING_MODEL
             | MISSING_TAG
             | NO_TOOLS
+            | LOCAL_CHAT_MODEL_REQUIRED
             | NOT_FOUND
     )
 }
@@ -91,6 +94,7 @@ pub(super) fn contains_legacy_diagnostic(detail: &str) -> bool {
         COPILOT,
         COPILOT_EXCHANGE,
         MULTIMODAL_DISABLED,
+        LOCAL_CHAT_MODEL_REQUIRED,
         COMPATIBLE,
         SEND_FAILED,
     ]
