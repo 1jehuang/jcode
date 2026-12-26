@@ -29,6 +29,30 @@ pub(crate) fn expand_badge_reserved_width(badge_text: &str) -> usize {
     UnicodeWidthStr::width(format!(" [{}⇧E]{badge_text}", copy_badge_alt_label()).as_str())
 }
 
+pub(super) fn append_expand_badge(
+    line: &mut Line<'_>,
+    margins: &mut info_widget::Margins,
+    top_band_lines: usize,
+    rel_idx: usize,
+    ui: &crate::tui::app::CopyBadgeUiState,
+    now: std::time::Instant,
+    expanded: bool,
+) {
+    let spans = expand_badge_spans(
+        &copy_badge_alt_label(),
+        ui.alt_is_active(now),
+        ui.shift_is_active(now),
+        ui.key_is_active('e', now),
+        expanded,
+    );
+    // Widget margins include the pinned band above the transcript.
+    if let Some(width) = margins.right_widths.get_mut(top_band_lines + rel_idx) {
+        let reserved = spans.iter().map(Span::width).sum::<usize>();
+        *width = width.saturating_sub(reserved as u16);
+    }
+    line.spans.extend(spans);
+}
+
 /// Choose the wrapped line that hosts an inline copy badge for a copy target
 /// spanning `block_start..block_end`.
 ///

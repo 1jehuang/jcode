@@ -695,26 +695,16 @@ pub(super) fn draw_messages(
                 let max_content_width = (content_area.width as usize).saturating_sub(reserved);
                 truncate_line_for_copy_badge(line, max_content_width);
 
-                // Reserve the badge's width in the info-widget margin profile so a
-                // floating widget (e.g. the KV cache panel) docks far enough left to
-                // clear the appended `[Alt⇧E] expand` block instead of being
-                // squeezed into a too-narrow slot that wraps/collides with it. The
-                // margin row for `visible_lines[rel_idx]` is offset by the synthetic
-                // top band (pinned todos + prompt preview), matching the
-                // image-region carve above.
-                let margin_row = top_band_lines as usize + rel_idx;
-                if let Some(width) = margins.right_widths.get_mut(margin_row) {
-                    *width = (*width).saturating_sub(reserved as u16);
-                }
-
                 let badge_start = line.width().saturating_add(1);
-                line.spans.extend(expand_badge_spans(
-                    &copy_badge_alt_label(),
-                    copy_badge_ui.alt_is_active(copy_badge_now),
-                    copy_badge_ui.shift_is_active(copy_badge_now),
-                    copy_badge_ui.key_is_active('e', copy_badge_now),
+                copy_badge_layout::append_expand_badge(
+                    line,
+                    &mut margins,
+                    top_band_lines as usize,
+                    rel_idx,
+                    &copy_badge_ui,
+                    copy_badge_now,
                     expand_feedback_active,
-                ));
+                );
 
                 let final_width = line.width();
                 let aligned_x = match line.alignment.unwrap_or(Alignment::Left) {
