@@ -44,6 +44,23 @@ pub(super) async fn admit_runtime_delivery(
     Some(activity)
 }
 
+/// Deliver completions that a reload kept for `session_id`, now that it is
+/// attached again. Waits a moment so that a turn interrupted by the same
+/// reload continues first and the completion joins it.
+pub(super) fn redeliver_after_reload(session_id: &str) {
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        for completed in crate::background::global()
+            .take_reload_pending_completions(&session_id)
+            .await
+        {
+            crate::bus::Bus::global()
+                .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
+        }
+    });
+}
+
 async fn emit_external_wake(
     session_id: &str,
     reason: &str,

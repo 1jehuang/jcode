@@ -177,3 +177,52 @@ async fn completion_before_the_session_returns_is_kept_for_it() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].task_id, info.task_id);
 }
+
+#[tokio::test]
+async fn sessions_that_reconnect_together_each_get_only_their_own_recent_completions() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = std::sync::Arc::new(BackgroundTaskManager::with_output_dir(dir.path().into()));
+    for n in 0..12 {
+        for (kind, age) in [("new", 1), ("old", 48)] {
+            let task_id = format!("{kind}{n}");
+            let at = (chrono::Utc::now() - chrono::Duration::hours(age)).to_rfc3339();
+            let status = json!({
+                "task_id": task_id, "tool_name": "bash", "session_id": format!("s{n}"),
+                "status": "completed", "exit_code": 0, "error": null, "started_at": at,
+                "completed_at": at, "duration_secs": 1.0
+            });
+            std::fs::write(manager.status_path_for(&task_id), status.to_string()).unwrap();
+            manager
+                .keep_completion_for_resume(crate::bus::BackgroundTaskCompleted {
+                    output_file: manager.output_path_for(&task_id),
+                    task_id,
+                    tool_name: "bash".into(),
+                    display_name: None,
+                    session_id: format!("s{n}"),
+                    status: BackgroundTaskStatus::Completed,
+                    exit_code: Some(0),
+                    output_preview: String::new(),
+                    duration_secs: 1.0,
+                    notify: true,
+                    wake: true,
+                })
+                .await;
+        }
+    }
+    let takes = (0..12).map(|n| {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            let session = format!("s{n}");
+            manager.take_reload_pending_completions(&session).await
+        })
+    });
+    let all = futures::future::join_all(takes);
+    let all = tokio::time::timeout(std::time::Duration::from_secs(20), all)
+        .await
+        .expect("sessions must not block each other");
+    for (n, take) in all.into_iter().enumerate() {
+        let taken = take.unwrap();
+        let ids: Vec<_> = taken.iter().map(|done| done.task_id.clone()).collect();
+        assert_eq!(ids, [format!("new{n}")]);
+    }
+}

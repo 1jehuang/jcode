@@ -174,6 +174,7 @@ impl Server {
                 continue;
             }
             drop(runtime_slot);
+            background_tasks::redeliver_after_reload(&session_id);
 
             {
                 let agent_guard = agent.lock().await;

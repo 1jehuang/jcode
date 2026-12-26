@@ -1782,6 +1782,8 @@ pub(super) async fn handle_client(
                 // instead of leaving the graph blank until the next plan
                 // mutation broadcast.
                 send_swarm_plan_to_session(&client_session_id, &swarm_members, &swarm_plans).await;
+                // Terminals reattach with Subscribe, then ask for History.
+                super::background_tasks::redeliver_after_reload(&client_session_id);
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
@@ -1925,16 +1927,7 @@ pub(super) async fn handle_client(
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
-                let resumed_id = client_session_id.clone();
-                tokio::spawn(async move {
-                    let pending = crate::background::global()
-                        .take_reload_pending_completions(&resumed_id)
-                        .await;
-                    for completed in pending {
-                        crate::bus::Bus::global()
-                            .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
-                    }
-                });
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::ResumeAllSessions { id } => {

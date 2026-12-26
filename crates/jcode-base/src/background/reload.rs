@@ -7,6 +7,27 @@ mod tests;
 /// before aborting them.
 const RELOAD_TASK_GRACE: Duration = Duration::from_secs(10);
 
+/// A completion nobody collected for this long no longer needs a session
+/// woken for it. The task's own status and output files remain.
+const PENDING_COMPLETION_MAX_AGE: chrono::Duration = chrono::Duration::hours(24);
+
+/// Many sessions reconnect at once after a reload, and servers share the
+/// file, so each read-modify-write needs the lock. The wait happens off the
+/// async threads: the holder needs those to finish and release it.
+async fn lock_pending_completions(path: &std::path::Path) -> Result<std::fs::File> {
+    let path = path.with_extension("lock");
+    tokio::task::spawn_blocking(move || {
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        lock.lock()?;
+        Ok(lock)
+    })
+    .await?
+}
+
 impl BackgroundTaskManager {
     /// Abort every live in-process task before an exec-based server reload.
     ///
@@ -151,6 +172,7 @@ impl BackgroundTaskManager {
     ) {
         let pending_path = self.output_dir.join("reload-pending-completions.json");
         let persist = async {
+            let _lock = lock_pending_completions(&pending_path).await?;
             let mut existing = read_pending_completions(&pending_path).await?;
             existing.extend(completions);
             crate::storage::write_json(&pending_path, &existing)
@@ -257,6 +279,16 @@ impl BackgroundTaskManager {
         session_id: &str,
     ) -> Vec<BackgroundTaskCompleted> {
         let pending_path = self.output_dir.join("reload-pending-completions.json");
+        if !pending_path.exists() {
+            return Vec::new();
+        }
+        let _lock = match lock_pending_completions(&pending_path).await {
+            Ok(lock) => lock,
+            Err(error) => {
+                crate::logging::warn(&format!("Cannot lock reload completions: {error:#}"));
+                return Vec::new();
+            }
+        };
         let entries = match read_pending_completions(&pending_path).await {
             Ok(entries) => entries,
             Err(error) => {
@@ -282,7 +314,25 @@ impl BackgroundTaskManager {
             crate::logging::warn(&format!("Cannot drain reload completions: {error:#}"));
             return Vec::new();
         }
-        matched
+        let mut current = Vec::with_capacity(matched.len());
+        for completed in matched {
+            let status = self
+                .read_status_file(&self.status_path_for(&completed.task_id))
+                .await;
+            let stale = status
+                .and_then(|status| status.completed_at)
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+                .is_some_and(|at| chrono::Utc::now() - at.to_utc() > PENDING_COMPLETION_MAX_AGE);
+            if stale {
+                crate::logging::info(&format!(
+                    "Dropping a day-old completion for background task {}",
+                    completed.task_id
+                ));
+            } else {
+                current.push(completed);
+            }
+        }
+        current
     }
 }
 
