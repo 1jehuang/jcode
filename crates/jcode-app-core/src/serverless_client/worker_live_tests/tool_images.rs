@@ -13,7 +13,17 @@ const CALL_ID: &str = "inspect-images-1";
 // Synthetic PNGs from the TUI image_regions tests, with distinct aspect ratios.
 const WIDE: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAACCAIAAAClqwlqAAAAEklEQVR4nGMQUDAYEMQwUBYDACXEHgHR+y+wAAAAAElFTkSuQmCC";
 const TALL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAADICAIAAABNp6ehAAAAGUlEQVR4nGMQUDAAIoZRapQapUapUYo+FAATfpYBTI1UPgAAAABJRU5ErkJggg==";
+// Only the container signature is needed. Delivery must not invoke a decoder.
+const MP4: &str = "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy";
 type Files = &'static [(&'static str, &'static str)];
+
+fn mime(path: &str) -> &'static str {
+    match path.rsplit_once('.').unwrap().1 {
+        "png" => "image/png",
+        "mp4" => "video/mp4",
+        _ => panic!("unexpected test file {path}"),
+    }
+}
 
 #[derive(Clone)]
 struct ImageModel {
@@ -21,11 +31,14 @@ struct ImageModel {
     files: Files,
 }
 
-fn pngs(blocks: &[ContentBlock]) -> Vec<&str> {
+fn media(blocks: &[ContentBlock]) -> Vec<&str> {
     blocks
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Image { media_type, data } if media_type == "image/png" => {
+                Some(data.as_str())
+            }
+            ContentBlock::Video { media_type, data } if media_type == "video/mp4" => {
                 Some(data.as_str())
             }
             _ => None,
@@ -43,6 +56,10 @@ impl Provider for ImageModel {
         Arc::new(self.clone())
     }
 
+    fn supports_video_input(&self) -> bool {
+        true
+    }
+
     async fn complete(
         &self,
         messages: &[Message],
@@ -54,7 +71,7 @@ impl Provider for ImageModel {
         let receipt = messages.iter().find(|m| m.content.iter().any(is_receipt));
         let events = if let Some(receipt) = receipt {
             anyhow::ensure!(
-                pngs(&receipt.content)
+                media(&receipt.content)
                     .into_iter()
                     .eq(self.files.iter().map(|&(_, data)| data)),
                 "hosted model did not receive the requested images: {receipt:?}"
@@ -107,6 +124,16 @@ impl Provider for ImageModel {
 #[tokio::test]
 async fn read_image_reaches_mobile_receipt_and_live_pane() -> Result<()> {
     check_images(&[("wide.png", WIDE)]).await
+}
+
+#[tokio::test]
+async fn read_video_reaches_mobile_receipt_and_live_pane() -> Result<()> {
+    check_images(&[("demo.mp4", MP4)]).await
+}
+
+#[tokio::test]
+async fn batch_read_keeps_video_between_photos_on_mobile() -> Result<()> {
+    check_images(&[("wide.png", WIDE), ("demo.mp4", MP4), ("tall.png", TALL)]).await
 }
 
 #[tokio::test]
@@ -186,7 +213,7 @@ async fn queued_image_reaches_hosted_model_and_reloaded_local_session_once() -> 
         // Both the immediate injection and a fresh hosted turn must see it once.
         for _ in 0..2 {
             let (messages, release) = model.recv().await.unwrap();
-            assert!(messages.iter().flat_map(|m| pngs(&m.content)).eq([WIDE]));
+            assert!(messages.iter().flat_map(|m| media(&m.content)).eq([WIDE]));
             let blocks = messages.iter().flat_map(|m| m.content.iter());
             assert_eq!(
                 blocks
@@ -252,7 +279,7 @@ async fn queued_image_reaches_hosted_model_and_reloaded_local_session_once() -> 
         saved
             .messages
             .iter()
-            .flat_map(|m| pngs(&m.content))
+            .flat_map(|m| media(&m.content))
             .eq([WIDE])
     );
     Ok(())
@@ -308,19 +335,16 @@ async fn check_images(files: Files) -> Result<()> {
         "(mobile, live) image counts for {CALL_ID}"
     );
     assert_eq!(
-        pngs(&persisted.messages[receipt.seq].content),
+        media(&persisted.messages[receipt.seq].content),
         files.iter().map(|&(_, data)| data).collect::<Vec<_>>()
     );
     // Mobile re-encodes PNGs. Project each original separately to check the
     // order of the thumbnails without freezing the encoder's output bytes.
     let mut reference = Session::create(None, None);
-    for &(_, data) in files {
+    for &(path, data) in files {
         reference.add_message(
             Role::User,
-            vec![ContentBlock::Image {
-                media_type: "image/png".into(),
-                data: data.into(),
-            }],
+            vec![ContentBlock::attachment(mime(path).into(), data.into())],
         );
     }
     let thumbnails: Vec<_> = wire_messages(&reference, 0)
@@ -329,8 +353,8 @@ async fn check_images(files: Files) -> Result<()> {
         .collect();
     assert_eq!(receipt.images, thumbnails, "mobile thumbnails out of order");
     let tool = if files.len() == 1 { "read" } else { "batch" };
-    for (image, &(_, data)) in live.iter().zip(files) {
-        assert_eq!(image.media_type, "image/png");
+    for (image, &(path, data)) in live.iter().zip(files) {
+        assert_eq!(image.media_type, mime(path));
         assert_eq!(image.data, data);
         assert!(
             matches!(&image.anchor, Some(RenderedImageAnchor::ToolCall { id }) if id == CALL_ID)
