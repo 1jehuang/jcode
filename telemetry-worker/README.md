@@ -164,6 +164,13 @@ telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
   users back from `daily_active_users`, which always stays in main. Event totals
   and `release_users_sofar*` read raw main rows only, and the dashboard runner
   prints how many rows have spilled.
+- `jcode-telemetry-bulk` dropped most new rows from about 16:00 UTC on 2026-12-23
+  until 15:29 UTC on 2026-12-26. 283,741 were restored into
+  `jcode-telemetry-bulk-2` from Analytics Engine, giving about 89% of the
+  estimated originals for that period. Another 253 rows lost from main around
+  15:54 UTC on 2026-12-26 were restored the same way. Restored rows have
+  `schema_version IS NULL`. Fields the copy lacks are missing, including todo
+  progress, or hold column defaults, so do not read them as measured zeros.
 - `GET /v1/health` lists every shard and `bulk_free_bytes`. Add a database when
   that gets low: create it, apply the bulk schema, bind it in `wrangler.toml` and
   append the binding to `BULK_SHARDS`.
