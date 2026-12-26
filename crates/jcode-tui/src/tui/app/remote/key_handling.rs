@@ -371,12 +371,20 @@ async fn dispatch_prepared(
         }
         // Jarvis belongs to this terminal, even when the agent runs elsewhere.
         if app.handle_jarvis_command(trimmed, Some(remote.jarvis_tools_configured)) {
-            app.prepare_local_tools(remote).await?;
+            if let Err(error) = app.prepare_local_tools(remote).await {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to update the voice setup: {error}"
+                )));
+            }
             return Ok(());
         }
         if app_mod::commands_dispatch::handle_ssh_presentation_command(app, trimmed) {
-            if matches!(trimmed.split_whitespace().next(), Some("/todos" | "/todo")) {
-                remote.request_todos().await?;
+            if matches!(trimmed.split_whitespace().next(), Some("/todos" | "/todo"))
+                && let Err(error) = remote.request_todos().await
+            {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to refresh todos: {error}"
+                )));
             }
             return Ok(());
         }
@@ -399,13 +407,14 @@ async fn dispatch_prepared(
             if matches!(trimmed, "/git" | "/git status") {
                 // The daemon resolves its own CWD. Never consult local git or
                 // interpolate the remote working directory into a shell string.
-                super::input_dispatch::submit_remote_input_shell(
-                    app,
-                    remote,
-                    prepared.raw_input,
-                    "git status --short --branch".to_string(),
+                let command = "git status --short --branch".to_string();
+                if !super::input_dispatch::submit_prepared_remote_shell(
+                    app, remote, prepared, command,
                 )
-                .await?;
+                .await
+                {
+                    *action = None;
+                }
             } else {
                 app.push_display_message(DisplayMessage::error("Usage: /git or /git status"));
             }

@@ -302,8 +302,9 @@ pub(super) async fn submit_with_receipt_check(
         return Ok(());
     }
 
-    if let Some(command) = input::extract_input_shell_command(&prepared.expanded) {
-        submit_remote_input_shell(app, remote, prepared.raw_input, command.to_string()).await?;
+    if let Some(command) = input::extract_input_shell_command(&prepared.expanded).map(str::to_owned)
+    {
+        submit_prepared_remote_shell(app, remote, prepared, command).await;
         return Ok(());
     }
 
@@ -673,16 +674,41 @@ async fn submit_remote_transcript_input(
     Ok(())
 }
 
-pub(super) async fn submit_remote_input_shell(
+pub(super) async fn submit_prepared_remote_shell(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+    command: String,
+) -> bool {
+    let sent = submit_remote_input_shell(app, remote, prepared.raw_input, command).await;
+    let Err(error) = sent else {
+        return true;
+    };
+    app.restore_failover_payload(super::super::FallbackResendPayload {
+        content: prepared.expanded,
+        images: prepared.images,
+        raw_input: None,
+        is_system: false,
+        system_reminder: None,
+        auto_retry: false,
+        retry_attempts: 0,
+    });
+    app.push_display_message(DisplayMessage::error(format!(
+        "Failed to send shell command: {error}"
+    )));
+    app.set_status_notice("Command not sent. Draft restored.");
+    false
+}
+
+async fn submit_remote_input_shell(
     app: &mut App,
     remote: &mut RemoteConnection,
     raw_input: String,
     command: String,
 ) -> Result<()> {
     app.commit_pending_streaming_assistant_message();
-    app.push_display_message(DisplayMessage::user(raw_input));
-
     if command.trim().is_empty() {
+        app.push_display_message(DisplayMessage::user(raw_input));
         app.push_display_message(DisplayMessage::system(
             "Shell command cannot be empty after !.",
         ));
@@ -691,6 +717,7 @@ pub(super) async fn submit_remote_input_shell(
     }
 
     let request_id = remote.send_input_shell(command.clone()).await?;
+    app.push_display_message(DisplayMessage::user(raw_input));
     app.note_client_action(crate::serverless::gateway::client_view::Action::Shell);
     app.current_message_id = Some(request_id);
     app.is_processing = true;
