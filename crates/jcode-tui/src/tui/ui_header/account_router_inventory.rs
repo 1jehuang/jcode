@@ -9,6 +9,11 @@ pub(super) fn reset_countdown(at: &str) -> Option<String> {
     (wait != at && wait != "now").then_some(wait)
 }
 
+/// Rounds a used percentage, but reaches 100 ("0% left") only at the limit.
+pub(super) fn whole_used_pct(used: f64) -> u8 {
+    (used.round() as u8).min(if used < 100.0 { 99 } else { 100 })
+}
+
 pub(super) struct Quota {
     bar: Line<'static>,
     used_pct: u8,
@@ -290,7 +295,7 @@ pub(super) fn inventory_lines(
             .pools
             .iter()
             .map(|(label, used_milli, reset)| {
-                let used_pct = ((*used_milli as u32 + 5) / 10).min(100) as u8;
+                let used_pct = whole_used_pct(f64::from(*used_milli) / 10.0);
                 Quota::new(label, used_pct, reset.as_deref(), display_used)
             })
             .collect::<Vec<_>>();
@@ -693,7 +698,7 @@ pub(super) fn remaining_bars(
             "7-day" | "7-day window" => "7d",
             label => label,
         };
-        let used_pct = (used * 100.0).round() as u8;
+        let used_pct = whole_used_pct(f64::from(used * 100.0));
         let mut quota = Quota::new(label, used_pct, reset, display_used);
         if usage.error.is_some() {
             quota.bar.spans[0].content = format!("{label} stale ").into();
