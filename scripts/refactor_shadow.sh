@@ -6,6 +6,8 @@ umask 077
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 user_name="${USER:-$(id -un)}"
+# Only a private shadow socket lives here, apart from jcode's own runtime dir
+# (`jcode debug socket-path`), so the shadow server never collides with it.
 runtime_dir="${XDG_RUNTIME_DIR:-/tmp}"
 default_home="${HOME}/.jcode-refactor"
 default_socket="${runtime_dir}/jcode-refactor-${user_name}.sock"

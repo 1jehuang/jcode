@@ -10,7 +10,11 @@
 
 set -e
 
-SIGNAL_DIR="${XDG_RUNTIME_DIR:-/tmp}/jcode-screenshots"
+# The TUI writes signals under jcode's runtime dir (never TMPDIR). Ask the
+# binary, so this follows macOS (<per-user temp>/jcode) and JCODE_RUNTIME_DIR.
+JCODE_BIN="${JCODE_BIN:-jcode}"
+RUNTIME_DIR="$("$JCODE_BIN" debug socket-path 2>/dev/null | sed -n 1p || true)"
+SIGNAL_DIR="${RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/tmp}}/jcode-screenshots"
 OUTPUT_DIR="$(dirname "$0")/../docs/screenshots"
 WINDOW_ID="${1:-}"
 
