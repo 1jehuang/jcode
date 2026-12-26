@@ -67,6 +67,12 @@ fn enable_fixture(home: &Path, listener: &TcpListener) -> [EnvVarGuard; 3] {
         ..Default::default()
     })
     .unwrap();
+    bind_destination(
+        load_state_snapshot(),
+        &subscription_api::configured_api_base(),
+        "fixture",
+    )
+    .unwrap();
     env
 }
 

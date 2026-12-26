@@ -854,6 +854,7 @@ async fn structured_wire_version_replays_unchanged_snapshots_once() {
         ("JCODE_API_BASE", std::ffi::OsStr::new(&base)),
     ]);
     let mut session = Session::create_with_id("schema-replay".into(), None, None);
+    session.is_debug = false;
     session.messages = vec![msg(
         Role::Assistant,
         vec![ContentBlock::ToolUse {
@@ -880,11 +881,9 @@ async fn structured_wire_version_replays_unchanged_snapshots_once() {
         ..Default::default()
     })
     .unwrap();
-    commit_progress(
-        load_state().generation,
-        &BTreeMap::from([(session.id.clone(), progress)]),
-    )
-    .unwrap();
+    bind_destination(load_state_snapshot(), &base, "test-key").unwrap();
+    let updates = BTreeMap::from([(session.id.clone(), progress)]);
+    commit_progress(load_state().generation, &updates).unwrap();
     assert_eq!(load_state().sessions[&session.id].revision, Some(revision));
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();

@@ -28,6 +28,7 @@ fn borrowed_commit_matches_materialized_merge_bytes() {
                 let state = MobileSyncState {
                     enabled: true,
                     generation: 7,
+                    destination: Some("example".into()),
                     phone_messages_off,
                     opted_out: false,
                     sessions: ["b", "d", "f"]

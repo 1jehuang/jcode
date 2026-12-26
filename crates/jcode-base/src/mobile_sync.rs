@@ -185,6 +185,8 @@ pub struct MobileSyncState {
     /// Fences uploads started before a disable/re-enable cycle.
     #[serde(default)]
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
     /// The user turned off messages from the phone to sessions running here
     /// (`jcode mobile messages off`). Transcript sync is unaffected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -446,10 +448,11 @@ pub fn save_state(state: &MobileSyncState) -> Result<()> {
     next.enabled = state.enabled;
     next.opted_out = state.opted_out && !state.enabled;
     if state.enabled {
-        if next.generation == state.generation {
+        if next.generation == state.generation && next.destination == state.destination {
             merge_progress(&mut next, &state.sessions);
         }
     } else {
+        next.destination = None;
         next.sessions.clear();
     }
     storage::write_json_secret(&state_path()?, &next)
@@ -984,6 +987,34 @@ pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
 pub(crate) mod commits;
 mod scheduler;
 
+fn bind_destination(
+    state: Arc<MobileSyncState>,
+    api_base: &str,
+    api_key: &str,
+) -> Result<Option<Arc<MobileSyncState>>> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(api_base)
+        .chain_update([0])
+        .chain_update(api_key)
+        .finalize();
+    let destination = format!("{digest:x}");
+    if state.destination.as_ref() == Some(&destination) {
+        return Ok(Some(state));
+    }
+    let _lock = state_lock()?;
+    let mut current = load_state();
+    if !current.enabled || current.generation != state.generation {
+        return Ok(None);
+    }
+    // Fence in-flight commits from the old destination, including unscoped legacy progress.
+    current.generation = current.generation.wrapping_add(1);
+    current.destination = Some(destination);
+    current.sessions.clear();
+    storage::write_json_secret(&state_path()?, &current)?;
+    Ok(Some(Arc::new(current)))
+}
+
 async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncReport> {
     let mut queue = SyncTiming::new("queue_wait");
     let _pass = SYNC_PASS.lock().await;
@@ -1006,6 +1037,10 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         "mobile sync needs a Jcode account: run `jcode account login`"
     })?;
     let api_base = subscription_api::configured_api_base();
+    let Some(state) = bind_destination(state, &api_base, &api_key)? else {
+        timing.outcome = "skipped_disabled";
+        return Ok(SyncReport::default());
+    };
     let mut credential_hash = std::collections::hash_map::DefaultHasher::new();
     api_key.hash(&mut credential_hash);
     let scope = (
