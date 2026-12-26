@@ -4092,8 +4092,10 @@ name = "jcode-embedding"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "http 1.4.0",
  "jcode-env",
  "reqwest 0.12.28",
+ "tempfile",
  "tokenizers",
  "tract-hir",
  "tract-onnx",
