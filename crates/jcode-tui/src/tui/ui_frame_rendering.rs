@@ -146,6 +146,47 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
     }
 }
 
+fn wrapped_sign_in_target(
+    message: &crate::tui::DisplayMessage,
+    lines: &[Line<'_>],
+    row: usize,
+    column: usize,
+) -> Option<String> {
+    use unicode_width::UnicodeWidthStr;
+
+    if !is_oauth_login_progress_card(message) {
+        return None;
+    }
+    let parsed = jcode_tui_messages::parse_collapsible_swarm_content(&message.content)?;
+    let (summary, _) = parsed.body.split_once(OAUTH_LOGIN_DETAILS_MARKER)?;
+    let (_, url) = summary.lines().find_map(parse_oauth_sign_in_link)?;
+    if !parsed.expanded
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !::url::Url::parse(url)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+    {
+        return None;
+    }
+    let mut remaining = url;
+    let mut hit = false;
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.to_string();
+        let part = text.trim();
+        if part.is_empty() || !remaining.starts_with(part) {
+            remaining = url;
+            hit = false;
+            continue;
+        }
+        let indent = text.width() - text.trim_start().width();
+        hit |= row == index && (indent..indent + part.width()).contains(&column);
+        remaining = &remaining[part.len()..];
+        if remaining.is_empty() {
+            return hit.then(|| url.to_owned());
+        }
+    }
+    None
+}
+
 /// Resolve styled markdown labels against their owning source before falling
 /// back to the existing bare-URL hit tester. No global label-to-URL registry is
 /// used, so repeated labels cannot leak destinations between messages.
@@ -176,6 +217,14 @@ pub(crate) fn link_target_from_screen_with_state(
                         .checked_sub(1)
                         .map(|i| boundaries[i].wrapped_len)
                         .unwrap_or(0);
+                    if let Some(target) = wrapped_sign_in_target(
+                        message,
+                        section.prepared.wrapped_lines.get(start..end)?,
+                        local - start,
+                        point.column,
+                    ) {
+                        return Some(target);
+                    }
                     (message.content.as_str(), start, end)
                 }
                 PreparedSectionKind::Streaming => (
