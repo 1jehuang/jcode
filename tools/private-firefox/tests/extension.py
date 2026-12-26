@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Optional Linux Firefox UI check. Only runs inside acceptance.py's offline jail.
 
-A disposable, permission-free extension shows different colors for an opened
-menu and an actual commands.onCommand event. No web page can draw either
-marker in this fixture. No screenshots or credentials are saved.
+A disposable extension fills only the offline fixture. CSS checks both
+dummy field values. No screenshots, credentials or real data are used.
 """
 
 import io
@@ -56,22 +55,28 @@ def prepare(tmp):
         "version": "1.0",
         "browser_action": {"default_popup": "menu.html"},
         "commands": {
-            "demo": {"description": "Test command (no data)"},
+            "card": {"description": "Card test (no data)"},
+            "identity": {"description": "Identity test (no data)"},
             "_execute_browser_action": {"suggested_key": {"default": "Ctrl+Shift+U"}},
         },
         "background": {"scripts": ["demo.js"]},
+        "content_scripts": [{"matches": ["https://pay.example/plain"], "js": ["fill.js"]}],
     }
     (demo / "manifest.json").write_text(json.dumps(manifest))
     (demo / "demo.js").write_text(
-        'browser.commands.onCommand.addListener(name => {\n'
-        '  if (name === "demo") browser.tabs.create({url: browser.runtime.getURL("received.html")});\n'
-        '});\n'
+        """browser.commands.onCommand.addListener(async name => {
+  const [tab] = await browser.tabs.query({active:true, currentWindow:true});
+  await browser.tabs.sendMessage(tab.id, name);
+});"""
+    )
+    (demo / "fill.js").write_text(
+        """browser.runtime.onMessage.addListener(name => {
+  if (name === 'identity') document.getElementById('identity').value = 'Fixture Street';
+  if (name === 'card') document.getElementById('card').value = 'NOT-A-CARD';
+});"""
     )
     (demo / "menu.html").write_text(
         "<!doctype html><style>body{width:290px;height:300px;background:#148c64}</style>Test menu"
-    )
-    (demo / "received.html").write_text(
-        "<!doctype html><style>body{background:#fa11de}</style>Test command received"
     )
     wrapper = tmp / "fixture-launcher"
     wrapper.write_text(LAUNCHER)
@@ -88,7 +93,7 @@ def marker(phone, point, expected):
 def exercise(tmp, key, pin):
     with connect(pin) as conn:
         phone = Phone(conn, key)
-        phone.frame()
+        phone.frame(b"Q")
         deadline = time.monotonic() + 25
         while not (tmp / "state/demo/loaded").exists():
             assert time.monotonic() < deadline, "temporary add-on setup timed out"
@@ -110,27 +115,44 @@ def exercise(tmp, key, pin):
         visit(b"about:addons")
         tap(766, 160)  # Tools
         tap(563, 433)  # Manage Extension Shortcuts
-        tap(565, 327, flags=4)  # Unassigned demo command below Activate toolbar button
-        phone.frame(b"V", status=2)  # Never bind a menu key to a fill action.
-        phone.frame(b"C", status=2)
-        send(conn, proof(key, phone.challenge(setup=True)))
-        phone.frame(None, status=3)
-        phone.stable("", flags=0)
+        # Two unassigned commands below Activate toolbar button.
+        for y, identity in [(327, False), (369, True)]:
+            tap(565, y, flags=20)
+            phone.frame(b"V", status=2)  # Never bind a menu key to a fill action.
+            phone.frame(b"C", status=2)
+            phone.frame(b"D", status=2)
+            phone.frame(b"A" if identity else b"B", seq=0, status=1)
+            send(conn, proof(key, phone.challenge(setup=True, identity=identity)))
+            phone.frame(None, status=3)
+            phone.stable("", flags=0)
 
-        visit(b"https://pay.example/plain", "pay.example", flags=3)
+        visit(b"https://pay.example/plain", "pay.example", flags=11)
         phone.frame(b"V", status=3)
         # The extension popup owns focus. Its content must not inherit
         # the HTTPS tab's verified identity or either shortcut capability.
         phone.stable("", flags=0)
         marker(phone, (610, 250), (20, 140, 100))
         phone.frame(b"C", status=2)  # No Quick Fill through a popup.
+        phone.frame(b"D", status=2)
         phone.frame(b"K", b"\x04")  # Escape
-        phone.stable("pay.example", flags=3)
+        phone.stable("pay.example", flags=11)
+        marker(phone, (415, 507), (221, 221, 221))
+        send(conn, proof(key, phone.challenge(identity=True)))
+        phone.frame(None, status=3)
+        phone.stable("pay.example", flags=11)
+        marker(phone, (415, 507), (17, 102, 250))
         send(conn, proof(key, phone.challenge()))
         phone.frame(None, status=3)
-        phone.stable("", flags=0)
+        phone.stable("pay.example", flags=11)
         marker(phone, (415, 507), (250, 17, 222))
         assert not Page.events
+        # Only the simulated phone's separate, explicit tap submits this
+        # offline form. No values have a name, so none can be sent.
+        phone.frame(b"T", struct.pack(">HH", 415, 507))
+        deadline = time.monotonic() + 5
+        while not Page.events and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert Page.events in (["manual-submit"], ["manual-submit?"]), Page.events
         send(conn, b"X")
         closed(conn)
 
@@ -138,4 +160,4 @@ def exercise(tmp, key, pin):
 if __name__ == "__main__":
     with fixture(__file__, prepare) as args:
         exercise(*args)
-    print("PASS: real extension menu, approved key binding and Firefox command receipt. No vault or payment.")
+    print("PASS: Firefox extension menu, two approved dummy fills and manual-only offline submit. No real vault or payment.")

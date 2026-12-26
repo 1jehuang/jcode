@@ -6,6 +6,50 @@ control channel. Your normal browser tab, cookies, clipboard and profile
 are not imported. You may need to sign in again. Disconnecting closes the
 private Firefox process, not necessarily your account or extension session.
 
+## Where the product, information and payment go
+
+1. **Find:** Jcode uses ordinary web search and public merchant pages, not a
+   commerce network. The model sees the shopping request and public listing.
+   A displayed price is an observation, not a binding order total.
+2. **Review:** A chat link carries a store, public item ID and suggested
+   quantity, or just a hostname. In Jcode Mobile, check these independently
+   of the link label. Choose **Take Control**, authenticate, then **Open
+   listing in Firefox** or choose a blank window. Nothing is added to a cart.
+3. **Fill:** From your phone, check the actual site, seller, variant, cart and
+   checkout form. Use your existing vault's picker in the private Linux
+   Firefox profile. Optional Quick Fill actions are separate for identity
+   and card. This is not a Jcode-hosted vault. The extension and browser
+   handle the information, and the paired phone receives the browser view.
+   The site or a payment frame may read filled fields **before** submission.
+4. **Pay:** Check the address, delivery, fees, currency and final total, then
+   submit **yourself** on the merchant's site. The store and its payment
+   provider process the order, not Jcode. The agent cannot see the private
+   checkout screen or obtain a receipt through this channel.
+
+### Give a shopping agent the public handoff
+
+Copy [the shopping skill](skills/private-checkout/SKILL.md) to
+`~/.jcode/skills/private-checkout/SKILL.md` on the computer running your
+agent, then refresh the skill list or restart Jcode. For example, ask
+`/private-checkout Find a flat 34-inch stone bath mat and send me the best match.`
+The skill works without access to the service account. You can also generate
+links directly with the unprivileged CLI:
+
+```sh
+jcode-private-firefox suggest homedepot 329867052 --quantity 1
+jcode-private-firefox request shop.example
+```
+
+`suggest` prints a Markdown link like
+`jcode-private://item/v1/homedepot/329867052/1`. US listing formats are
+Home Depot Internet number (9 digits, opens an item search), Amazon ASIN
+(10 uppercase ASCII letters or digits), Walmart item ID (5 to 15 digits),
+and Target TCIN (8 digits). Numeric IDs except ASIN cannot start with zero.
+Quantity 1 to 9 is a reminder only. The phone and helper independently check
+the identifier. The helper constructs the public destination, not a checkout
+URL, cart, sign-in link or token. Redirects, prices and available variants
+can change. For other stores use `request` to suggest only the HTTPS root.
+
 ## Before installing
 
 Trust the computer, phone, browser, extension and site. A filled site can
@@ -28,9 +72,9 @@ off to another process is not supported. Build with Rust, a C compiler and
 CMake from `tools/private-firefox`:
 
 ```sh
-cargo build --release --locked
-cargo test --release --locked
-cargo clippy --release --locked --all-targets -- -D warnings
+justrust build --remote --release --locked
+justrust test --locked
+justrust clippy --locked --all-targets -- -D warnings
 ```
 
 For a new installation, first confirm the account and paths are unused.
@@ -90,12 +134,15 @@ Include only the switches you need:
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/jcode-private-firefox serve --vault-menu --last-card-on checkout.example
+ExecStart=/usr/local/bin/jcode-private-firefox serve --vault-menu --last-card-on checkout.example --last-identity-on checkout.example
 ```
 
 Replace the example with an exact trusted HTTPS hostname. Do not include a
-scheme, wildcard, path or port. Repeat `--last-card-on` to add another site.
-Restart the service after editing, with no session open.
+scheme, wildcard, path or port. Repeat `--last-card-on` or `--last-identity-on`
+separately for each site. One does not grant the other. Restart the service
+after editing, with no session open. Updated phones can choose **Older
+computer (no identity)** for a blank window or hostname on an older helper.
+Product links require an updated helper. There is no automatic retry.
 
 - **Vault** sends Ctrl+Shift+U. Use `--vault-menu` only if that key opens
   your vault's menu and cannot fill or submit. Check the actual Linux profile.
@@ -105,15 +152,17 @@ Restart the service after editing, with no session open.
   from the phone. Never enable conflicting shortcuts to try them in sequence.
 - For **Quick Fill**, open `about:addons` in Firefox. Use the gear →
   [Manage Extension Shortcuts](https://support.mozilla.org/en-US/kb/manage-extension-shortcuts-firefox).
-  Select the field for the **last-used card** command. Verify the row,
-  choose **Set card shortcut** and authenticate. Check that Firefox saved
-  Ctrl+Shift+7 on that command with no conflicts. The helper confirms a
+  Select the field for the **last-used card** (Ctrl+Shift+7) or **last-used
+  identity** (Ctrl+Shift+8) command. Verify the row, choose the corresponding
+  setup action and authenticate. Verify each saved binding independently.
+  If your extension has no matching command or the key conflicts, leave that
+  option off and use the picker. The helper confirms a
   focused shortcut field, not what the selected extension will do. The
   menu command is disabled on that screen so it cannot record its key.
 - At the approved site, verify the whole tab address and form. Close any popups and
-  tap a blank area of the page, not a text box or the address bar. Both
-  shortcuts require a focused HTTPS page. **Quick Fill last card** requires
-  a fresh biometric check. The helper verifies the Firefox
+  tap a blank area of the page, not a text box or the address bar. Menu and
+  fill commands require a focused HTTPS page. Each Quick Fill requires
+  its own fresh biometric check. The helper verifies the Firefox
   security indicator, top-level host, target and displayed pixels. It does
   not certify the contents of embedded frames. Use the picker if unsure.
 - A sent shortcut is a request, not proof of a fill. A browser or site may
@@ -146,6 +195,19 @@ including possible sign-ins. Sign out or lock the vault separately. Revoke
 and pair again after an address change, lost acknowledgement, lost phone or
 biometric enrollment change. Never overwrite an existing pairing to retry.
 
+## Offline demo, not a payment adapter
+
+Only on a test installation, enable `serve --sandbox-checkout` and use
+`jcode-private-firefox suggest sandbox flat-stone-34-white`. It is disabled
+by default. The native screen displays one fixed fictitious order at
+`shop.example`, a $59.00 item plus $0 shipping and $5.31 tax. A separate
+biometric approval covers the exact one-time $64.31 USD offer, including its
+test delivery and test wallet. It does not start Firefox, open a vault,
+contact a payment service or spend money. A reused request checks the local
+record instead of placing another order. An interrupted dispatch without a
+receipt stays unknown and is never automatically repeated. No part of this
+test authorizes an order at a real store.
+
 ## Offline verification
 
 After building the release binary, run `python3 tests/acceptance.py` as an
@@ -155,10 +217,15 @@ loopback in a new network and PID namespace, a disposable profile, a
 simulated phone and a synthetic HTTPS page. It does not test a real card,
 physical phone or vendor vault.
 
+Run `python3 -B tests/checkout.py` for the listing startup, disabled demo,
+changed approval, replay, receipt recovery and uncertain outcome checks.
+The merchant hostname resolves only to the isolated local fixture.
+
 To also check actual WebExtension delivery, use `python3 -B tests/extension.py`
 with xdotool, the Linux Firefox launcher at `/usr/bin/firefox` and a separate
 native binary at `/usr/lib/firefox/firefox`. This optional UI test targets
 Firefox 161 en-US on the helper's fixed 800×1040 display. It loads a temporary,
-permission-free test extension in the jail. The browser menu and extension
-command produce different visible markers. The local page has no competing
-key handler. No remote debugging or test driver is added to the service.
+test extension limited to a synthetic HTTPS form in the jail. It checks
+the menu and both dummy field values, then verifies only the simulated
+phone's final tap submits the empty fixture request. No remote debugging
+or test driver is added to the service.
