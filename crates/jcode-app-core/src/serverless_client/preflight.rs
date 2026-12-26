@@ -17,6 +17,10 @@ use tokio_util::sync::CancellationToken;
 const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(20);
+// The worker writes from a spawned task and has more to initialize than
+// /health. Starting both in the same poll often costs a second full RTT.
+// Limit the head start to a fraction of a typical RTT, never a fixed sleep.
+const WORKER_LEAD: Duration = Duration::from_millis(8);
 
 pub(super) fn transient_http(error: &reqwest::Error) -> bool {
     if let Some(status) = error.status() {
@@ -192,9 +196,17 @@ impl NativeTurn<'_> {
             ) = if let Some(recovered) = recovered {
                 (worker.await?, recovered)
             } else if routed {
-                // Start the upgrade first so even cold TLS overlaps HTTP
-                // client construction. Neither task owns a prompt or ID.
-                tokio::try_join!(biased; worker, health(warm.turn))?
+                // Poll the same upgrade throughout. A quick success or refusal
+                // ends the lead immediately. Never delay a cold HTTP dial for
+                // an already warm worker, or relax the recheck below.
+                tokio::pin!(worker);
+                if warm_worker == warm_http
+                    && let Ok(ready) = tokio::time::timeout(WORKER_LEAD, &mut worker).await
+                {
+                    (ready?, health(warm.turn).await?)
+                } else {
+                    tokio::try_join!(biased; worker, health(warm.turn))?
+                }
             } else {
                 // A custom origin may pin the upstream at TCP accept.
                 (worker.await?, health(None).await?)

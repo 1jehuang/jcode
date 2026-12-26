@@ -14,6 +14,9 @@ use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
 const LIFETIME: Duration = Duration::from_secs(60);
+// If most of a dial's lifetime elapsed during streaming, leave room to type
+// after the terminal frame or a fresh interactive activity signal.
+const MIN_REMAINING: Duration = Duration::from_secs(15);
 
 #[cfg(test)]
 #[path = "prewarm_tests.rs"]
@@ -96,7 +99,7 @@ impl Warmup {
             || state
                 .attempt
                 .as_ref()
-                .is_some_and(|a| a.gateway == gateway && a.expires > Instant::now())
+                .is_some_and(|a| a.gateway == gateway && a.expires > Instant::now() + MIN_REMAINING)
         {
             return;
         }

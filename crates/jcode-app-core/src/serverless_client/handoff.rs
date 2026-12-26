@@ -747,6 +747,20 @@ impl Submission<'_> {
                 .and_then(|s| s.split(';').next())
                 .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
         let (status, body) = if streamed {
+            // A follow-up can arrive as soon as the final frame is shown.
+            // Prepare only the next independent transports during this body.
+            // These headers say nothing about the outcome of the current turn.
+            if !resumed
+                && resp.url().as_str() == url
+                && let Some(native) = self.native
+                && native.generation == native.execution.generation()
+            {
+                native.execution.warmup.replenish(
+                    self.gateway_url,
+                    native.grant_lifecycle,
+                    &self.request.provider,
+                );
+            }
             let can_lookup = resp
                 .headers()
                 .get("x-jcode-turn-result")

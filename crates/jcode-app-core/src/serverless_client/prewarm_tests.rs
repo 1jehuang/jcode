@@ -68,6 +68,10 @@ fn anonymous(request: &str) {
 async fn idle(warmup: &Warmup, listener: &TcpListener, url: &str) -> (Socket, Socket) {
     warmup.subscribe(url, None, "openai");
     warmup.subscribe(url, None, "openai");
+    accept_idle(warmup, listener).await
+}
+
+async fn accept_idle(warmup: &Warmup, listener: &TcpListener) -> (Socket, Socket) {
     let mut a = BufReader::new(listener.accept().await.unwrap().0);
     let mut b = BufReader::new(listener.accept().await.unwrap().0);
     let (mut turn, mut worker) = tokio::select! {
@@ -132,6 +136,7 @@ async fn idle_dials_are_consumed_once_but_both_admission_checks_are_live() {
                 reply(&mut http, if downgrade { r#"{"capabilities":[]}"# } else { SUPPORTED }).await;
                 if downgrade {
                     assert_eq!(http.read(&mut [0]).await.unwrap(), 0);
+                    None
                 } else {
                     let turn = headers(&mut http).await;
                     assert!(turn.starts_with("post /v1/sessions/session-warm/turn "));
@@ -140,20 +145,55 @@ async fn idle_dials_are_consumed_once_but_both_admission_checks_are_live() {
                     let mut body = vec![0; size];
                     http.read_exact(&mut body).await.unwrap();
                     assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["prompt"], "private prompt");
-                    reply(&mut http, r#"{"response":"ok"}"#).await;
+                    let end = serde_json::json!({"type":"end","status":"200 OK","body":r#"{"response":"ok"}"#});
+                    let body = format!("data: {end}\n\n");
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n", body.len());
+                    http.get_mut().write_all(head.as_bytes()).await.unwrap();
+                    // No terminal event yet. Only the next anonymous pair may
+                    // arrive, never another worker upgrade or another turn.
+                    let next = accept_idle(&execution.warmup, &listener).await;
+                    http.get_mut().write_all(body.as_bytes()).await.unwrap();
+                    Some(next)
                 }
             };
             let client = send_turn_detailed(&url, sid, "private-grant", "openai", "private prompt", None, Some(&native));
-            let ((), result) = tokio::join!(server, client);
+            let (next, result) = tokio::join!(server, client);
             if downgrade {
                 assert!(result.err().unwrap().to_string().contains("turn_context.v1"));
+                assert!(execution.warmup.0.lock().unwrap().attempt.is_none());
             } else {
                 assert_eq!(result.unwrap().response, "ok");
+                assert!(next.is_some());
+                execution.warmup.replenish(&url, None, "openai");
+                let ready = execution.warmup.take(&url);
+                assert!(ready.turn.is_some() && ready.worker.is_some());
+                let spent = execution.warmup.take(&url);
+                assert!(spent.turn.is_none() && spent.worker.is_none());
             }
-            assert!(execution.warmup.0.lock().unwrap().attempt.is_none());
             assert!(timeout(Duration::from_millis(25), listener.accept()).await.is_err());
         }).await.expect("preflight required an extra connection, or the turn stalled");
     }
+}
+
+#[tokio::test]
+async fn activity_after_a_long_stream_refreshes_nearly_expired_connections() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let warmup = Warmup::default();
+    let (mut http, mut worker) = timeout(Duration::from_secs(5), idle(&warmup, &listener, &url))
+        .await
+        .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(LIFETIME - MIN_REMAINING + Duration::from_secs(1)).await;
+    tokio::time::resume();
+    warmup.replenish(&url, None, "openai");
+    timeout(Duration::from_secs(5), async {
+        let _replacement = accept_idle(&warmup, &listener).await;
+        assert_eq!(worker.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(http.read(&mut [0]).await.unwrap(), 0);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
