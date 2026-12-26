@@ -237,21 +237,28 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamEnd {
+    Retry,
+    MissingExecutable,
+}
+
+// None while starting, then snapshots or a terminal status.
+type Update = Option<Result<Arc<Snapshot>, StreamEnd>>;
+
 /// One long-lived `justrust status --json --watch` per client. justrust
 /// prints a line only when the status changes and sleeps on inotify while no
 /// build runs, so an idle client costs nothing (a one-shot query per second
 /// used to spawn a process every second in every window).
-fn spawn_stream(
-    program: std::ffi::OsString,
-) -> tokio::sync::watch::Receiver<Option<Option<Arc<Snapshot>>>> {
+fn spawn_stream(program: std::ffi::OsString) -> tokio::sync::watch::Receiver<Update> {
     let (sender, receiver) = tokio::sync::watch::channel(None);
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         runtime.spawn(async move {
-            if let Err(error) = stream(&program, &sender).await {
+            let end = stream(&program, &sender).await.unwrap_or_else(|error| {
                 crate::logging::debug(&format!("Build status stream ended: {error:#}"));
-            }
-            // Some(None) tells the poller the stream is gone.
-            if sender.send(Some(None)).is_err() {
+                StreamEnd::Retry
+            });
+            if sender.send(Some(Err(end))).is_err() {
                 crate::logging::debug("Build status receiver closed");
             }
         });
@@ -261,18 +268,23 @@ fn spawn_stream(
 
 async fn stream(
     program: &std::ffi::OsStr,
-    sender: &tokio::sync::watch::Sender<Option<Option<Arc<Snapshot>>>>,
-) -> anyhow::Result<()> {
+    sender: &tokio::sync::watch::Sender<Update>,
+) -> anyhow::Result<StreamEnd> {
     use anyhow::Context;
     use tokio::io::AsyncBufReadExt;
-    let mut child = jcode_env::tokio_command(program)
+    let mut child = match jcode_env::tokio_command(program)
         .args(["status", "--json", "--watch", "1"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .context("start justrust status stream")?;
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(StreamEnd::MissingExecutable);
+        }
+        result => result.context("start justrust status stream")?,
+    };
     let stdout = child.stdout.take().context("stdout was not piped")?;
     let mut reader = tokio::io::BufReader::new(stdout);
     let mut line = Vec::new();
@@ -290,7 +302,7 @@ async fn stream(
             read = tokio::time::timeout(limit, next) => {
                 read.context("first status line timed out")?
             }
-            () = sender.closed() => return Ok(()),
+            () = sender.closed() => return Ok(StreamEnd::Retry),
         };
         first = false;
         let n = read.context("read justrust status stream")?;
@@ -301,15 +313,16 @@ async fn stream(
         );
         let snapshot: Snapshot =
             serde_json::from_slice(&line).context("decode justrust status line")?;
-        if sender.send(Some(Some(Arc::new(snapshot)))).is_err() {
-            return Ok(());
+        if sender.send(Some(Ok(Arc::new(snapshot)))).is_err() {
+            return Ok(StreamEnd::Retry);
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Poller {
-    stream: Option<tokio::sync::watch::Receiver<Option<Option<Arc<Snapshot>>>>>,
+    stream: Option<tokio::sync::watch::Receiver<Update>>,
+    missing_executable: bool,
     snapshot: Option<Arc<Snapshot>>,
     received: Option<Instant>,
     next_start: Option<Instant>,
@@ -338,12 +351,12 @@ impl Poller {
             return self.row != previous;
         }
         let now = Instant::now();
-        let mut ended = false;
+        let mut ended = None;
         if let Some(receiver) = &mut self.stream
             && receiver.has_changed().unwrap_or(true)
         {
             match receiver.borrow_and_update().clone() {
-                Some(Some(snapshot)) => {
+                Some(Ok(snapshot)) => {
                     if let Some(run) = snapshot.recent.as_ref()
                         && relevance(run.agent_session.as_deref(), &run.cwd, session, repo) > 0
                     {
@@ -352,14 +365,15 @@ impl Poller {
                     self.snapshot = Some(snapshot);
                     self.received = Some(now);
                 }
-                Some(None) => ended = true,
+                Some(Err(reason)) => ended = Some(reason),
                 None => {}
             }
         }
-        if ended {
+        if let Some(reason) = ended {
             self.stream = None;
             self.snapshot = None;
-            self.next_start = Some(now + RETRY_INTERVAL);
+            self.missing_executable = reason == StreamEnd::MissingExecutable;
+            self.next_start = (!self.missing_executable).then_some(now + RETRY_INTERVAL);
         }
         // A live stream's snapshot stays current until the next line: an
         // active build prints every second, an idle one never needs to.
@@ -380,7 +394,8 @@ impl Poller {
             }
             .row(session, repo, now.saturating_duration_since(*received));
         }
-        if self.stream.is_none()
+        if !self.missing_executable
+            && self.stream.is_none()
             && self.next_start.is_none_or(|next| now >= next)
             && tokio::runtime::Handle::try_current().is_ok()
         {
@@ -567,9 +582,9 @@ mod tests {
         assert_eq!(clean("evil\n\u{1b}[31m"), "evil[31m");
     }
 
-    fn feed(json: &str) -> tokio::sync::watch::Receiver<Option<Option<Arc<Snapshot>>>> {
+    fn feed(json: &str) -> tokio::sync::watch::Receiver<Update> {
         let snapshot = serde_json::from_str::<Snapshot>(json).unwrap();
-        let (sender, receiver) = tokio::sync::watch::channel(Some(Some(Arc::new(snapshot))));
+        let (sender, receiver) = tokio::sync::watch::channel(Some(Ok(Arc::new(snapshot))));
         std::mem::forget(sender);
         receiver
     }
@@ -634,18 +649,27 @@ mod tests {
         assert!(poller.stream.is_none());
     }
 
-    async fn first(program: &std::path::Path) -> Option<Option<Arc<Snapshot>>> {
+    async fn poll_after_stream_failure(program: &Path) -> Poller {
         let mut receiver = spawn_stream(program.as_os_str().to_owned());
-        receiver.changed().await.ok()?;
-        receiver.borrow().clone()
+        receiver.changed().await.unwrap();
+        receiver.mark_changed();
+        let mut poller = Poller {
+            stream: Some(receiver),
+            ..Default::default()
+        };
+        assert!(!poller.refresh(None, None, true));
+        assert!(poller.stream.is_none());
+        poller
     }
 
     #[tokio::test]
-    async fn missing_executable_is_optional() {
-        assert!(matches!(
-            first(std::path::Path::new("/nonexistent/justrust-status-test")).await,
-            Some(None) | None
-        ));
+    async fn missing_executable_stops_retries_for_this_poller() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut poller = poll_after_stream_failure(&dir.path().join("missing")).await;
+        // Simulate a later tick past the normal retry deadline.
+        poller.next_start = Some(Instant::now());
+        assert!(!poller.refresh(None, None, true));
+        assert!(poller.stream.is_none(), "retried an absent justrust");
     }
 
     #[cfg(unix)]
@@ -684,11 +708,16 @@ mod tests {
             1
         );
         drop(receiver);
-        write("echo 'not json'");
-        assert!(matches!(first(&program).await, Some(None)));
-        write("exec head -c 524289 /dev/zero");
-        assert!(matches!(first(&program).await, Some(None)));
-        write("exit 1");
-        assert!(matches!(first(&program).await, Some(None)));
+        for failure in ["echo 'not json'", "exec head -c 524289 /dev/zero", "exit 1"] {
+            write(failure);
+            let before = Instant::now();
+            let poller = poll_after_stream_failure(&program).await;
+            assert!(!poller.missing_executable);
+            assert!(
+                poller
+                    .next_start
+                    .is_some_and(|at| at >= before + RETRY_INTERVAL)
+            );
+        }
     }
 }
