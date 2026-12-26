@@ -71,7 +71,12 @@ pub(super) async fn generate_compaction_artifact(
     }
 
     let max_prompt_chars = provider.context_window().saturating_sub(4000) * CHARS_PER_TOKEN;
-    let prompt = build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
+    let (prompt, covered) =
+        build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
+    anyhow::ensure!(
+        covered > 0 || messages.is_empty(),
+        "the summary request cannot fit the first message and any required tool results"
+    );
 
     // Generate summary using simple completion
     let (summary, usage) = provider
@@ -98,9 +103,9 @@ pub(super) async fn generate_compaction_artifact(
     Ok(CompactionResult {
         summary_text: validate_compaction_summary(summary)?,
         openai_encrypted_content: None,
-        covers_up_to_turn: messages.len(),
+        covers_up_to_turn: covered,
         duration_ms: start.elapsed().as_millis() as u64,
-        summarized_messages: messages.len(),
+        summarized_messages: covered,
     })
 }
 

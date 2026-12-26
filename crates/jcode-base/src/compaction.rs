@@ -54,6 +54,12 @@ struct CompactionResult {
     summarized_messages: usize,
 }
 
+fn summarized_count(result: &Result<CompactionResult>) -> usize {
+    result
+        .as_ref()
+        .map_or(0, |result| result.summarized_messages)
+}
+
 struct CompactionOutcomeLog<'a> {
     trigger: &'a str,
     pre_tokens: u64,
@@ -995,7 +1001,6 @@ impl CompactionManager {
 
         // Snapshot messages to summarize (must clone for the async task)
         let messages_to_summarize: Vec<Message> = active[..cutoff].to_vec();
-        let msg_count = messages_to_summarize.len();
         let existing_summary = self.active_summary.clone();
         let mode_label = self.mode_trigger_label().to_string();
         let estimated_tokens = self.effective_token_count_with(all_messages);
@@ -1022,12 +1027,11 @@ impl CompactionManager {
                 "Compaction ({}) finished in {:.2}s ({} messages summarized)",
                 mode_label,
                 duration_ms as f64 / 1000.0,
-                msg_count,
+                summarized_count(&result),
             ));
             crate::bus::Bus::global().publish(crate::bus::BusEvent::CompactionFinished);
             result.map(|mut result| {
                 result.duration_ms = duration_ms;
-                result.summarized_messages = msg_count;
                 result
             })
         });
@@ -1210,7 +1214,6 @@ impl CompactionManager {
         }
 
         let messages_to_summarize: Vec<Message> = active[..cutoff].to_vec();
-        let msg_count = messages_to_summarize.len();
         let existing_summary = self.active_summary.clone();
 
         self.pending_cutoff = cutoff;
@@ -1225,12 +1228,11 @@ impl CompactionManager {
             crate::logging::info(&format!(
                 "Compaction finished in {:.2}s ({} messages summarized)",
                 duration_ms as f64 / 1000.0,
-                msg_count,
+                summarized_count(&result),
             ));
             crate::bus::Bus::global().publish(crate::bus::BusEvent::CompactionFinished);
             result.map(|mut result| {
                 result.duration_ms = duration_ms;
-                result.summarized_messages = msg_count;
                 result
             })
         });
@@ -1292,11 +1294,13 @@ impl CompactionManager {
                     text: result.summary_text,
                     openai_encrypted_content: result.openai_encrypted_content.map(Into::into),
                     covers_up_to_turn: result.covers_up_to_turn,
-                    original_turn_count: self.pending_cutoff,
+                    original_turn_count: result.summarized_messages,
                 };
 
-                // Advance the compacted count — these messages are now summarized
-                self.compacted_count = self.compacted_count.saturating_add(self.pending_cutoff);
+                // Advance only over the messages that the summary represents.
+                self.compacted_count = self
+                    .compacted_count
+                    .saturating_add(result.summarized_messages);
                 if !all_messages.is_empty() {
                     self.compacted_count = self.compacted_count.min(all_messages.len());
                 }
