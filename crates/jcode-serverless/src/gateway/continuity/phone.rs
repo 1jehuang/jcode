@@ -200,14 +200,15 @@ impl<'a> Request<'a> {
                 None => return Reply::Rejected,
             },
             Operation::Background(raw) => {
-                let Some(request) = (raw.len() <= 4096)
-                    .then(|| serde_json::from_slice::<Background>(raw).ok())
-                    .flatten()
-                    .filter(|req| LiveBashHandoff::valid_id(&req.tool_call_id))
-                else {
+                if raw.len() > 4096 {
                     return Reply::Rejected;
-                };
-                Some(Write::Background(request))
+                }
+                match serde_json::from_slice::<Background>(raw) {
+                    Ok(request) if LiveBashHandoff::valid_id(&request.tool_call_id) => {
+                        Some(Write::Background(request))
+                    }
+                    _ => return Reply::Rejected,
+                }
             }
             Operation::Progress => None,
         };

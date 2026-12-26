@@ -521,7 +521,7 @@ pub(super) async fn handle(
     let mut ctx = ctx.clone();
     ctx.sandbox = Some(MobileWorkspace {
         account: Arc::downgrade(&owner),
-        github: access.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        github: access.as_ref().map_or_else(Weak::new, Arc::downgrade),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),
         // External IDs cannot contain ':'. In particular, no reverse-attached

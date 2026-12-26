@@ -320,11 +320,15 @@ pub(super) async fn handle_live_turn(
             && continuity::uuid(id)
     });
     // A handoff continues the original clock, never the new executor's leg.
-    let submitted_at_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .filter(|ms| *ms > 0);
+    let submitted_at_ms = if let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH)
+        && let Ok(ms) = u64::try_from(elapsed.as_millis())
+        && ms > 0
+    {
+        Some(ms)
+    } else {
+        oplog::log("gateway: invalid clock, omitting turn start");
+        None
+    };
     let registered = if let Some(previous) = supersede_stale {
         if !continuity::can_supersede(ctx, session_id, token) {
             return errors
@@ -423,7 +427,7 @@ pub(super) async fn handle_live_turn(
         submitted_at_ms.filter(|_| !token.is_empty())
     };
     if let Some(ms) = started_at_ms {
-        let _ = active.progress.started_at_ms.set(ms);
+        active.progress.started_at_ms.get_or_init(|| ms);
     }
     let native_phone = ctx
         .mobile_workspace(session_id)

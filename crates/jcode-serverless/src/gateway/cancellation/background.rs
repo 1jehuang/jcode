@@ -49,7 +49,11 @@ impl LiveBashHandoff {
             calls.insert(self.call_id, Some(send));
             receive
         };
-        receive.await.ok().filter(|ack| !ack.is_closed())
+        match receive.await {
+            Ok(ack) if !ack.is_closed() => Some(ack),
+            // The caller went away or a duplicate invalidated this listener.
+            Ok(_) | Err(_) => None,
+        }
     }
 }
 
@@ -77,8 +81,8 @@ impl TurnCancellations {
             .get_mut(call_id)?
             .take()?;
         let (ack, confirmed) = oneshot::channel();
-        request.send(ack).ok()?;
-        Some(confirmed)
+        // An already completed foreground command cannot be adopted.
+        request.send(ack).is_ok().then_some(confirmed)
     }
 }
 

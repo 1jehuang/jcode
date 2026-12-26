@@ -139,7 +139,7 @@ pub(super) fn cell(error: &SessionErrorSnapshot, now: u64, width: usize) -> Stri
             }
         }
     }
-    format!("{prefix}{}", suffixes.last().unwrap())
+    format!("{prefix}{}", suffixes.last().copied().unwrap_or("?"))
 }
 
 fn short_id(error: &SessionErrorSnapshot) -> &str {
