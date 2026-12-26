@@ -21,6 +21,8 @@ import sys
 import json
 from collections import defaultdict
 
+from rust_safety_scan import code_only
+
 SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 SRC = os.path.normpath(SRC)
 
@@ -231,11 +233,27 @@ def outbound_refs(files: list[str], self_name: str, exclude_tests: bool = True):
             stripped = ln.strip()
             if exclude_tests and stripped.startswith("#[cfg(test)]"):
                 pending_cfg_test = True
-                continue
-            if exclude_tests and pending_cfg_test and "{" in ln:
-                in_test_block = True
-                test_block_depth = depth
-                pending_cfg_test = False
+                rest = stripped[len("#[cfg(test)]"):].strip()
+                if not rest:
+                    continue
+                stripped = rest
+            if exclude_tests and pending_cfg_test:
+                while stripped.startswith("#["):
+                    close = stripped.find("]")
+                    if close < 0:
+                        break
+                    stripped = stripped[close + 1:].strip()
+                if not stripped or stripped.startswith("//"):
+                    continue
+                if "{" in stripped:
+                    in_test_block = True
+                    test_block_depth = depth
+                    pending_cfg_test = False
+                elif code_only(stripped).rstrip().endswith(";"):
+                    pending_cfg_test = False
+                    continue
+                else:
+                    continue
             if in_test_block:
                 depth += ln.count("{") - ln.count("}")
                 if depth <= test_block_depth:
