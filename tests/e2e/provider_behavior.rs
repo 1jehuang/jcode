@@ -562,6 +562,29 @@ async fn test_resume_session_reports_reload_interruption_for_peer_sessions() -> 
     Ok(())
 }
 
+async fn subscribed_canary(client: &mut server::Client, subscribe_id: u64) -> Result<Option<bool>> {
+    collect_until_done_unix(client, subscribe_id).await?;
+
+    // GetHistory is the next request, but unrelated events can arrive before its reply.
+    let history_id = subscribe_id + 1;
+    timeout(Duration::from_secs(10), async {
+        let mut event = client.get_history_event().await?;
+        loop {
+            match event {
+                ServerEvent::History { id, is_canary, .. } if id == history_id => {
+                    return Ok(is_canary);
+                }
+                ServerEvent::Error { id, message, .. } if id == history_id => {
+                    anyhow::bail!(message)
+                }
+                _ => event = client.read_event().await?,
+            }
+        }
+    })
+    .await
+    .with_context(|| format!("timed out waiting for history event {history_id}"))?
+}
+
 /// Test that subscribe selfdev hint marks the session as canary
 #[tokio::test]
 async fn test_subscribe_selfdev_hint_marks_canary() -> Result<()> {
@@ -589,21 +612,10 @@ async fn test_subscribe_selfdev_hint_marks_canary() -> Result<()> {
         .subscribe_with_info(None, Some(true), None, false, false)
         .await?;
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        let event = tokio::time::timeout(Duration::from_secs(1), client.read_event()).await??;
-        if matches!(event, ServerEvent::Done { id } if id == subscribe_id) {
-            break;
-        }
-    }
-
-    let history_event = client.get_history_event().await?;
-    match history_event {
-        ServerEvent::History { is_canary, .. } => {
-            assert_eq!(is_canary, Some(true));
-        }
-        _ => anyhow::bail!("Expected history event after subscribe"),
-    }
+    assert_eq!(
+        subscribed_canary(&mut client, subscribe_id).await?,
+        Some(true)
+    );
 
     abort_server_and_cleanup(&server_handle, &socket_path, &debug_socket_path);
 
@@ -652,21 +664,10 @@ async fn test_subscribe_working_dir_without_selfdev_hint_stays_normal() -> Resul
         )
         .await?;
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        let event = tokio::time::timeout(Duration::from_secs(1), client.read_event()).await??;
-        if matches!(event, ServerEvent::Done { id } if id == subscribe_id) {
-            break;
-        }
-    }
-
-    let history_event = client.get_history_event().await?;
-    match history_event {
-        ServerEvent::History { is_canary, .. } => {
-            assert_eq!(is_canary, Some(false));
-        }
-        _ => anyhow::bail!("Expected history event after subscribe"),
-    }
+    assert_eq!(
+        subscribed_canary(&mut client, subscribe_id).await?,
+        Some(false)
+    );
 
     abort_server_and_cleanup(&server_handle, &socket_path, &debug_socket_path);
 
