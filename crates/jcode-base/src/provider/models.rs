@@ -351,12 +351,13 @@ pub(crate) fn merge_anthropic_model_ids(dynamic_models: Vec<String>) -> Vec<Stri
 }
 
 pub fn known_anthropic_model_ids() -> Vec<String> {
-    let api = cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(false))
-        .or_else(|| {
-            super::anthropic::load_anthropic_api_key()
-                .is_ok()
-                .then(anthropic_static_model_ids)
-        });
+    let has_key = super::anthropic::has_anthropic_api_key();
+    known_anthropic_model_ids_for_direct_scope(&anthropic_catalog_scope_for_route(false), has_key)
+}
+
+pub fn known_anthropic_model_ids_for_direct_scope(scope: &str, has_key: bool) -> Vec<String> {
+    let api = cached_anthropic_model_ids_for_scope(scope)
+        .or_else(|| has_key.then(anthropic_static_model_ids));
     let oauth = cached_anthropic_model_ids_for_scope(&anthropic_catalog_scope_for_route(true))
         .or_else(|| {
             auth::claude::load_credentials()
@@ -366,8 +367,7 @@ pub fn known_anthropic_model_ids() -> Vec<String> {
     if api.is_none() && oauth.is_none() {
         return anthropic_static_model_ids();
     }
-    let mut models = api.unwrap_or_default();
-    models.extend(oauth.unwrap_or_default());
+    let mut models: Vec<_> = [api, oauth].into_iter().flatten().flatten().collect();
     models.sort();
     models.dedup();
     models

@@ -285,6 +285,19 @@ pub fn provider_for_model(model: &str) -> Option<&'static str> {
     provider_for_model_with_hint(model, None)
 }
 
+/// OpenRouter catalog id for a bare model: claude models gain an `anthropic/`
+/// prefix, OpenAI models an `openai/` prefix, already-qualified ids pass
+/// through. Mirrors `jcode_base::provider::openrouter_catalog_model_id` but
+/// lives here so [`crate::RouteSelection::routed_model_spec`] has no upward dep.
+pub(crate) fn openrouter_catalog_model_id(model: &str) -> String {
+    let trimmed = model.trim();
+    match provider_for_model(trimmed) {
+        Some("claude") => format!("anthropic/{trimmed}"),
+        Some("openai") => format!("openai/{trimmed}"),
+        _ => trimmed.to_string(),
+    }
+}
+
 /// Whether `model` is a Claude id whose long-context behavior
 /// [`crate::anthropic::anthropic_context_mode`] can classify.
 ///

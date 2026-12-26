@@ -84,7 +84,8 @@ pub use route_builders::{
     is_listable_model_name, listable_model_names_from_routes, openrouter_catalog_model_id,
 };
 pub(crate) use routing::{
-    anthropic_api_key_route_availability, anthropic_oauth_route_availability,
+    anthropic_api_key_route_availability, anthropic_direct_route_availability,
+    anthropic_oauth_route_availability,
 };
 
 /// Process-wide handle to the live agent provider.
@@ -1071,16 +1072,7 @@ impl MultiProvider {
 
         match provider {
             ActiveProvider::Claude => {
-                let switching_from_named_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
-                    .ok()
-                    .and_then(|name| crate::config::config().providers.get(&name))
-                    .is_some_and(|profile| {
-                        matches!(
-                            profile.provider_type,
-                            crate::config::NamedProviderType::AnthropicCompatible
-                        )
-                    });
-                if switching_from_named_anthropic {
+                if Self::selection_leaves_anthropic_profile() {
                     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
@@ -2299,13 +2291,13 @@ impl Provider for MultiProvider {
 
     fn available_models_for_switching(&self) -> Vec<String> {
         match self.active_provider() {
-            ActiveProvider::Claude => {
-                if let Some(anthropic) = self.anthropic_provider() {
-                    anthropic.available_models_for_switching()
-                } else {
-                    Vec::new()
+            ActiveProvider::Claude => match self.anthropic_provider() {
+                Some(_) if Self::selection_leaves_anthropic_profile() => {
+                    known_anthropic_model_ids()
                 }
-            }
+                Some(anthropic) => anthropic.available_models_for_switching(),
+                None => Vec::new(),
+            },
             ActiveProvider::OpenAI => self
                 .openai_provider()
                 .map(|openai| openai.available_models_for_switching())
@@ -2339,6 +2331,12 @@ impl Provider for MultiProvider {
 
     fn available_models_display(&self) -> Vec<String> {
         self.fresh_routes_memo_entry().listable_models.clone()
+    }
+
+    fn custom_endpoint_catalog_scope(&self) -> Option<String> {
+        self.anthropic_provider()
+            .filter(|_| !Self::selection_leaves_anthropic_profile())?
+            .custom_endpoint_catalog_scope()
     }
 
     fn available_providers_for_model(&self, model: &str) -> Vec<String> {

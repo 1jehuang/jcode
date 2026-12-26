@@ -43,6 +43,14 @@ fn cached_default_for_scope(scope: &str) -> Option<String> {
 }
 
 impl AnthropicProvider {
+    /// Models of this runtime's own direct endpoint plus the OAuth route.
+    pub(super) fn known_model_ids(&self) -> Vec<String> {
+        jcode_base::provider::models::known_anthropic_model_ids_for_direct_scope(
+            &self.catalog_scope_for_route(false),
+            self.direct_api_key().is_ok(),
+        )
+    }
+
     /// Construction can precede prefetch or credential resolution. Commit the
     /// actual login's selection once, before either Messages request is built.
     pub(super) fn model_for_submission(

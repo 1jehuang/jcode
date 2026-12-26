@@ -387,6 +387,23 @@ pub(super) async fn refresh(keys: &[String], force: bool) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Hosted API-key turns use the uploaded key on the official endpoint, never a
+/// local gateway or its credential.
+fn hosted_anthropic_api_key() -> Option<String> {
+    crate::provider_catalog::load_api_key_from_env_or_config("ANTHROPIC_API_KEY", "anthropic.env")
+}
+
+fn anthropic_scope(oauth: bool, label: Option<&str>) -> String {
+    match label {
+        Some(label) if oauth => format!("oauth::{label}"),
+        _ if oauth => provider::anthropic_catalog_scope_for_route(true),
+        _ => provider::anthropic::direct_catalog_scope(
+            hosted_anthropic_api_key().as_deref().unwrap_or(""),
+            provider::anthropic::API_URL,
+        ),
+    }
+}
+
 async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
     let (base, label) = key
         .split_once(':')
@@ -394,13 +411,7 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
     match base {
         "claude" | "anthropic-api" => {
             let oauth = base == "claude";
-            let scope = if oauth {
-                label
-                    .map(|label| format!("oauth::{label}"))
-                    .unwrap_or_else(|| provider::anthropic_catalog_scope_for_route(true))
-            } else {
-                provider::anthropic_catalog_scope_for_route(false)
-            };
+            let scope = anthropic_scope(oauth, label);
             if !force && !provider::should_refresh_anthropic_model_catalog_for_scope(&scope) {
                 return Ok(());
             }
@@ -411,10 +422,9 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                 };
                 provider::fetch_anthropic_model_catalog_oauth(&credential.access_token).await?
             } else {
-                provider::fetch_anthropic_model_catalog(
-                    &provider::anthropic::load_anthropic_api_key()?,
-                )
-                .await?
+                let key = hosted_anthropic_api_key()
+                    .ok_or_else(|| anyhow::anyhow!("No Anthropic API key found"))?;
+                provider::fetch_anthropic_model_catalog(&key).await?
             };
             anyhow::ensure!(
                 !catalog.available_models.is_empty(),
@@ -476,15 +486,10 @@ pub(super) fn models_for_key(key: &str) -> Vec<String> {
         .split_once(':')
         .map_or((key, None), |(b, l)| (b, Some(l)));
     match base {
-        "claude" => {
-            let scope = label
-                .map(|label| format!("oauth::{label}"))
-                .unwrap_or_else(|| provider::anthropic_catalog_scope_for_route(true));
-            provider::known_anthropic_model_ids_for_scope(&scope)
+        "claude" => provider::known_anthropic_model_ids_for_scope(&anthropic_scope(true, label)),
+        "anthropic-api" => {
+            provider::known_anthropic_model_ids_for_scope(&anthropic_scope(false, None))
         }
-        "anthropic-api" => provider::known_anthropic_model_ids_for_scope(
-            &provider::anthropic_catalog_scope_for_route(false),
-        ),
         "openai" => {
             let scope = label
                 .map(str::to_owned)
@@ -1130,6 +1135,28 @@ mod tests {
                 .any(|route| route.model == "gpt-future-personal-2099"
                     && route.api_method == "openai-oauth@routing-work")
         );
+    }
+
+    #[tokio::test]
+    async fn hosted_api_key_catalog_stays_out_of_the_local_gateway_scope() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let _token = jcode_env::EnvVarGuard::remove("ANTHROPIC_AUTH_TOKEN");
+        let _name = jcode_env::EnvVarGuard::remove("JCODE_ANTHROPIC_API_KEY_NAME");
+        let _auth = jcode_env::EnvVarGuard::remove("JCODE_ANTHROPIC_AUTH");
+        let _standard = jcode_env::EnvVarGuard::remove("ANTHROPIC_BASE_URL");
+        let _base = jcode_env::EnvVarGuard::remove("JCODE_ANTHROPIC_API_BASE");
+        crate::env::set_var("ANTHROPIC_API_KEY", "hosted-key");
+        let official = provider::anthropic_catalog_scope_for_route(false);
+        provider::populate_anthropic_models_for_scope(&official, vec!["claude-hosted-2099".into()]);
+
+        let _gateway =
+            jcode_env::EnvVarGuard::set("JCODE_ANTHROPIC_API_BASE", "https://gate.example/v1");
+        let gateway = provider::anthropic_catalog_scope_for_route(false);
+        assert_ne!(gateway, official);
+        assert_eq!(models_for_key("anthropic-api"), ["claude-hosted-2099"]);
+        // The official snapshot is fresh, so this must not start a request.
+        refresh_key("anthropic-api", false).await.unwrap();
+        assert!(provider::cached_anthropic_model_ids_for_scope(&gateway).is_none());
     }
 
     #[tokio::test]
