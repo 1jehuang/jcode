@@ -65,30 +65,53 @@ fn receipt_model<'a>(provider: &str, model: &'a str) -> Option<&'a str> {
     (matches!(provider, "anthropic" | "openai") && valid_served_model(model)).then_some(model)
 }
 
+fn read_history(ctx: &TenantContext, session_id: &str) -> Result<Option<Vec<u8>>> {
+    ctx.store()
+        .read_optional(format!("sessions/{session_id}.json"))
+        .context("read stored transcript")
+}
+
+fn decode_history(bytes: Option<&[u8]>) -> serde_json::Result<StoredTranscript> {
+    let Some(bytes) = bytes else {
+        return Ok(StoredTranscript::default());
+    };
+    let mut transcript: StoredTranscript = serde_json::from_slice(bytes)?;
+    // The legacy session API also accepts arbitrary arrays. Only a
+    // named, gateway-reserved field can ever carry a response receipt.
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        transcript.last_response_usage = None;
+        transcript.last_execution_environments = None;
+        transcript.last_session_api_cost = None;
+        transcript.native_commits.clear();
+    }
+    Ok(transcript)
+}
+
 pub(super) fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTranscript> {
-    let rel = format!("sessions/{session_id}.json");
-    match ctx.store().read_scoped(&rel) {
-        Ok(bytes) => {
-            let mut transcript: StoredTranscript =
-                serde_json::from_slice(&bytes).context("decode stored transcript")?;
-            // The legacy session API also accepts arbitrary arrays. Only a
-            // named, gateway-reserved field can ever carry a response receipt.
-            if !bytes.trim_ascii_start().starts_with(b"{") {
-                transcript.last_response_usage = None;
-                transcript.last_execution_environments = None;
-                transcript.last_session_api_cost = None;
-                transcript.native_commits.clear();
-            }
-            Ok(transcript)
-        }
+    decode_history(read_history(ctx, session_id)?.as_deref()).context("decode stored transcript")
+}
+
+const UPLOAD_CONFLICT: &str =
+    "This session contains an uploaded file, not hosted chat history. Start a new session.";
+
+/// Under the turn lease, distinguish a conflicting legacy upload from damage
+/// to a hosted conversation. Never treat an unreadable file as empty history.
+fn load_submission_history(
+    ctx: &TenantContext,
+    session_id: &str,
+) -> std::result::Result<StoredTranscript, (&'static str, anyhow::Error)> {
+    let internal = |error| ("500 Internal Server Error", error);
+    let bytes = read_history(ctx, session_id).map_err(internal)?;
+    match decode_history(bytes.as_deref()) {
         Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            if error.is_data()
+                && bytes.as_deref().is_some_and(|bytes| {
+                    session_file::is_unmanaged_document(ctx, session_id, bytes)
+                }) =>
         {
-            Ok(StoredTranscript::default())
+            Err(("409 Conflict", anyhow::anyhow!(UPLOAD_CONFLICT)))
         }
-        Err(error) => Err(error).context("read stored transcript"),
+        result => result.context("decode stored transcript").map_err(internal),
     }
 }
 
@@ -447,14 +470,16 @@ pub(super) async fn handle_live_turn(
                 "{marker} The previous turn could not be verified. Reopen the original chat and check the workspace before continuing."
             )).await;
         }
-        let Ok(mut saved) = load_transcript(ctx, session_id) else {
-            return errors
-                .plain(
-                    stream,
-                    "500 Internal Server Error",
-                    "session history unavailable",
-                )
-                .await;
+        let mut saved = match load_submission_history(ctx, session_id) {
+            Ok(saved) => saved,
+            Err((status, _)) => {
+                let message = if status == "409 Conflict" {
+                    UPLOAD_CONFLICT
+                } else {
+                    "session history unavailable"
+                };
+                return errors.plain(stream, status, message).await;
+            }
         };
         let Ok(submitted) = continuity::admit(
             ctx,
@@ -646,6 +671,7 @@ pub(super) async fn handle_live_turn(
     let outcome_future = async {
         let mut transcript = match prepared {
             Some(saved) => saved,
+            None if migration.resume.is_none() => load_submission_history(ctx, session_id)?,
             None => load_transcript(ctx, session_id)
                 .map_err(|error| ("500 Internal Server Error", error))?,
         };
