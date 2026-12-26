@@ -65,7 +65,10 @@ pub const OPENROUTER_SELECTABLE_EFFORTS: &[&str] =
     &["none", "minimal", "low", "medium", "high", "xhigh", "swarm"];
 
 /// Direct DeepSeek effort levels, followed by Jcode's swarm mode.
-pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max", "swarm"];
+///
+/// DeepSeek documents `low`, `high`, and `max`; a requested `medium` maps to
+/// `high`, so it is not a distinct rung in the selectable ladder.
+pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "high", "max", "swarm"];
 
 /// Effort a provider runs with when the caller has not selected one.
 ///

@@ -159,6 +159,12 @@ pub(crate) fn parse_openai_model_catalog(data: &serde_json::Value) -> OpenAIMode
             .get("supported_reasoning_levels")
             .or_else(|| model.get("supported_reasoning_efforts"))
             .and_then(|value| value.as_array())
+            .or_else(|| {
+                model
+                    .get("effort")
+                    .and_then(|value| value.get("supported_levels"))
+                    .and_then(|value| value.as_array())
+            })
         {
             let mut efforts = Vec::new();
             for value in values {
@@ -420,6 +426,13 @@ mod tests {
                 {
                     "slug": "gpt-5.4",
                     "supported_reasoning_efforts": ["none", "low", "xhigh"]
+                },
+                {
+                    "id": "deepseek-flash",
+                    "effort": {
+                        "supported_levels": ["low", "high", "max"],
+                        "default_level": "high"
+                    }
                 }
             ]
         }));
@@ -438,6 +451,14 @@ mod tests {
                 "none".to_string(),
                 "low".to_string(),
                 "xhigh".to_string()
+            ])
+        );
+        assert_eq!(
+            catalog.reasoning_efforts.get("deepseek-flash"),
+            Some(&vec![
+                "low".to_string(),
+                "high".to_string(),
+                "max".to_string()
             ])
         );
     }
