@@ -686,8 +686,10 @@ fn content_has_markdown_formatting(content: &str) -> bool {
 /// source line on its own row instead of reflowing them into one paragraph.
 ///
 /// Blank-line paragraph boundaries are left untouched, and lines that already
-/// belong to block constructs (list items, headings, fenced code, blockquotes,
-/// tables) are not given a hard break since markdown already breaks on them.
+/// belong to block constructs (bullets, fenced code, blockquotes, tables) are
+/// not given a hard break since markdown already breaks on them. Lines before
+/// `#` or a number do get one: "#123" and "3.5" are plain text, and markdown
+/// drops the break before a real heading or numbered list.
 fn preserve_hard_line_breaks_for_markdown(content: &str) -> Cow<'_, str> {
     if !content.contains('\n') {
         return Cow::Borrowed(content);
@@ -714,15 +716,11 @@ fn preserve_hard_line_breaks_for_markdown(content: &str) -> Cow<'_, str> {
         // its own line.
         let current_blank = line.trim().is_empty();
         let next_blank = next.trim().is_empty();
-        let next_is_block = next_trimmed.starts_with('#')
-            || next_trimmed.starts_with("- ")
+        let next_is_block = next_trimmed.starts_with("- ")
             || next_trimmed.starts_with("* ")
             || next_trimmed.starts_with("+ ")
             || next_trimmed.starts_with("> ")
-            || next_trimmed.starts_with('|')
-            || next_trimmed
-                .split_once('.')
-                .is_some_and(|(num, _)| !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()));
+            || next_trimmed.starts_with('|');
         if in_fence || current_blank || next_blank || next_is_block {
             out.push('\n');
         } else {
