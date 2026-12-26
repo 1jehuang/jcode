@@ -71,14 +71,16 @@ async fn idle(warmup: &Warmup, listener: &TcpListener, url: &str) -> (Socket, So
     accept_idle(warmup, listener).await
 }
 
-async fn accept_idle(warmup: &Warmup, listener: &TcpListener) -> (Socket, Socket) {
+async fn accept_partial(listener: &TcpListener) -> (Socket, Socket) {
     let mut a = BufReader::new(listener.accept().await.unwrap().0);
     let mut b = BufReader::new(listener.accept().await.unwrap().0);
-    let (mut turn, mut worker) = tokio::select! {
+    tokio::select! {
         x = headers(&mut a) => { anonymous(&x); (a,b) },
         x = headers(&mut b) => { anonymous(&x); (b,a) },
-    };
-    reply(&mut turn, SUPPORTED).await;
+    }
+}
+
+async fn wait_for_dials(warmup: &Warmup, wait_http: bool) {
     loop {
         let ready = warmup
             .0
@@ -89,15 +91,21 @@ async fn accept_idle(warmup: &Warmup, listener: &TcpListener) -> (Socket, Socket
             .unwrap()
             .ready
             .clone();
-        let both = {
+        let complete = {
             let r = ready.lock().unwrap();
-            r.turn.is_some() && r.worker.is_some()
+            (!wait_http || r.http_ready) && r.worker.is_some()
         };
-        if both {
+        if complete {
             break;
         }
         tokio::task::yield_now().await;
     }
+}
+
+async fn accept_idle(warmup: &Warmup, listener: &TcpListener) -> (Socket, Socket) {
+    let (mut turn, mut worker) = accept_partial(listener).await;
+    reply(&mut turn, SUPPORTED).await;
+    wait_for_dials(warmup, true).await;
     assert!(
         timeout(Duration::from_millis(25), worker.read_u8())
             .await
@@ -109,6 +117,85 @@ async fn accept_idle(warmup: &Warmup, listener: &TcpListener) -> (Socket, Socket
             .is_err()
     );
     (turn, worker)
+}
+
+#[tokio::test]
+async fn late_idle_reply_returns_its_socket_but_not_its_capabilities() {
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let warmup = Warmup::default();
+        warmup.subscribe(&url, None, "openai");
+        let (mut http, _worker) = accept_partial(&listener).await;
+        let taken = warmup.take(&url);
+        assert!(!taken.http_ready);
+        let client = taken.turn.unwrap();
+        assert!(warmup.take(&url).turn.is_none());
+        reply(&mut http, SUPPORTED).await;
+        // Only the test waits, to force the idle return to win this race.
+        taken.priming.unwrap().await.unwrap();
+        let check = conversation::check_gateway(&client.http, &url, None, false);
+        let server = async {
+            anonymous(&headers(&mut http).await);
+            reply(&mut http, r#"{"capabilities":[]}"#).await;
+        };
+        let (result, ()) = tokio::join!(check, server);
+        assert!(result.is_err());
+    })
+    .await
+    .expect("a late idle socket should return to the foreground pool");
+}
+
+#[tokio::test]
+async fn unanswered_idle_probe_never_blocks_live_admission() {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let execution = ExecutionWorker::new(home.root().into());
+        execution.warmup.subscribe(&url, None, "openai");
+        let (mut idle, mut worker) = accept_partial(&listener).await;
+        wait_for_dials(&execution.warmup, false).await;
+        let sid = "session-partial";
+        execution.set_session_id(sid);
+        let (progress, _events) = progress_channel();
+        let native = NativeTurn {
+            execution: &execution,
+            generation: execution.generation(),
+            local_input: None,
+            grant_lifecycle: None,
+            progress: &progress,
+            interleaves: None,
+        };
+        let server = async {
+            let upgrade = headers(&mut worker).await;
+            assert!(upgrade.starts_with("post /v1/sessions/session-partial/worker "));
+            let mut http = BufReader::new(listener.accept().await.unwrap().0);
+            anonymous(&headers(&mut http).await);
+            reply(&mut http, r#"{"capabilities":[]}"#).await;
+            assert_eq!(idle.read(&mut [0]).await.unwrap(), 0);
+            assert_eq!(http.read(&mut [0]).await.unwrap(), 0);
+        };
+        let client = send_turn_detailed(
+            &url,
+            sid,
+            "private-grant",
+            "openai",
+            "private prompt",
+            None,
+            Some(&native),
+        );
+        let ((), result) = tokio::join!(server, client);
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("turn_context.v1")
+        );
+    })
+    .await
+    .expect("waiting for the speculative GET would block the live check");
 }
 
 #[tokio::test]

@@ -128,16 +128,6 @@ impl NativeTurn<'_> {
         let connect = async |retry: bool| -> Result<Prepared> {
             check_binding()?;
             let start = std::time::Instant::now();
-            // Take only completed dials. A retry always goes to a fresh endpoint,
-            // not a socket created on the network that just went away.
-            let warm = if retry {
-                Default::default()
-            } else {
-                self.execution.warmup.take(gateway)
-            };
-            let warm_worker = warm.worker.is_some();
-            let warm_http = warm.turn.is_some();
-            let routed = gateway == super::DEFAULT_SERVERLESS_URL || warm.request_routed;
             let candidate =
                 gateway == super::DEFAULT_SERVERLESS_URL && self.grant_lifecycle.is_some();
             let health = async |transport: Option<TurnClient>| -> Result<_> {
@@ -170,6 +160,17 @@ impl NativeTurn<'_> {
             };
             let grant_time = renewal.elapsed();
             check_binding()?;
+            // Allow dials to finish during renewal. A retry always goes to a
+            // fresh endpoint, not a socket from the network we just lost.
+            let warm = if retry {
+                Default::default()
+            } else {
+                self.execution.warmup.take(gateway)
+            };
+            let warm_worker = warm.worker.is_some();
+            let warm_http = warm.http_ready;
+            let priming_http = warm.priming.is_some();
+            let routed = gateway == super::DEFAULT_SERVERLESS_URL || warm.request_routed;
             let worker = async {
                 let dial = std::time::Instant::now();
                 let mut ready = self
@@ -211,6 +212,8 @@ impl NativeTurn<'_> {
                 // A custom origin may pin the upstream at TCP accept.
                 (worker.await?, health(None).await?)
             };
+            // The live GET has its own result. Cancel any slower idle probe.
+            drop(warm.priming);
             // A quick health reply must not authorize a turn after a slower
             // upgrade to a different generation. The edge chooses the active
             // upstream for each request, even on this same TLS connection.
@@ -261,6 +264,7 @@ impl NativeTurn<'_> {
                     ("session", session.to_owned()),
                     ("warm_worker", warm_worker.to_string()),
                     ("warm_http", warm_http.to_string()),
+                    ("priming_http", priming_http.to_string()),
                     ("retry", retry.to_string()),
                     ("grant_ms", grant_time.as_millis().to_string()),
                     ("worker_ms", worker_time.as_millis().to_string()),

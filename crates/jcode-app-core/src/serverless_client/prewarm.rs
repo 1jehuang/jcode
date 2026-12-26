@@ -56,6 +56,8 @@ impl TurnClient {
 pub(super) struct Connections {
     pub worker: Option<WorkerTransport>,
     pub turn: Option<TurnClient>,
+    pub http_ready: bool,
+    pub priming: Option<AbortOnDropHandle<()>>,
     pub request_routed: bool,
 }
 
@@ -63,7 +65,7 @@ struct Attempt {
     gateway: String,
     expires: Instant,
     ready: Arc<Mutex<Connections>>,
-    _task: AbortOnDropHandle<()>,
+    task: AbortOnDropHandle<()>,
 }
 
 #[derive(Default)]
@@ -125,17 +127,27 @@ impl Warmup {
                 let Ok(client) = TurnClient::new(&endpoint) else {
                     return;
                 };
-                let Ok(support) = conversation::check_gateway(
-                    &client.http,
-                    &endpoint,
-                    None,
-                    provider == "worker",
-                )
-                .await
-                else {
-                    return;
-                };
+                // Publish the pool, not the result. A foreground GET can use
+                // a multiplexed connection or race its own dial against this
+                // connection returning to the idle pool.
+                let http = client.http.clone();
                 slot.lock().unwrap_or_else(|e| e.into_inner()).turn = Some(client);
+                let result =
+                    conversation::check_gateway(&http, &endpoint, None, provider == "worker").await;
+                let support = {
+                    let mut ready = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    // A late speculative response must not start discovery
+                    // after the foreground has consumed this slot.
+                    if ready.turn.is_none() {
+                        return;
+                    }
+                    let Ok(support) = result else {
+                        ready.turn = None;
+                        return;
+                    };
+                    ready.http_ready = true;
+                    support
+                };
                 // This hint only permits the existing read-only enrollment
                 // query. Recheck capabilities AND the current login on send.
                 if support.sandbox
@@ -147,6 +159,14 @@ impl Warmup {
             let _ =
                 tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(dial, prime) })
                     .await;
+            // A handoff emptied this slot. Nothing left to expire.
+            if !slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .request_routed
+            {
+                return;
+            }
             tokio::time::sleep_until(expires).await;
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Connections::default();
         });
@@ -154,12 +174,12 @@ impl Warmup {
             gateway: gateway.into(),
             expires,
             ready,
-            _task: AbortOnDropHandle::new(task),
+            task: AbortOnDropHandle::new(task),
         });
     }
 
-    /// Never join a speculative dial. Take any already-ready transports once,
-    /// independently, and cancel all unfinished work when the attempt drops.
+    /// Never join a speculative dial. Transfer only the HTTP pool and any
+    /// completed worker socket, never a speculative admission decision.
     pub fn take(&self, gateway: &str) -> Connections {
         let Some(attempt) = self
             .0
@@ -173,6 +193,11 @@ impl Warmup {
         if attempt.gateway != gateway || Instant::now() >= attempt.expires {
             return Connections::default();
         }
-        std::mem::take(&mut *attempt.ready.lock().unwrap_or_else(|e| e.into_inner()))
+        let mut taken =
+            std::mem::take(&mut *attempt.ready.lock().unwrap_or_else(|e| e.into_inner()));
+        if taken.turn.is_some() && !taken.http_ready {
+            taken.priming = Some(attempt.task);
+        }
+        taken
     }
 }
