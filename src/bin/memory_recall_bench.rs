@@ -1585,11 +1585,10 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
             if !ranking_metrics::is_empty_gold(gold.get(&q.qid)) {
                 continue;
             }
-            empty_q += 1;
-            let q_emb = embedding::embed(&q.query)?;
             let origin: HashSet<&String> = q.origin_memory_ids.iter().collect();
             let injected: Vec<String> = match config.as_str() {
                 "hybrid_dyn" => {
+                    let q_emb = embedding::embed(&q.query)?;
                     let dense = dense_retrieve(&q_emb, &corpus, 0.0, 50, false);
                     let lex = bm25.search(&q.query, 50);
                     let pool = rrf(&[dense, lex], 60.0, 50);
@@ -1597,23 +1596,21 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                 }
                 "oracle_dyn" => Vec::new(), // gold is empty -> oracle injects nothing
                 "llm_scored" | "llm_scored_cached" | "llm_ensemble" => {
-                    let mut scored = llm_score_map.get(&q.qid).cloned().unwrap_or_default();
-                    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-                    scored
-                        .into_iter()
-                        .filter(|(_, s)| *s >= score_threshold)
-                        .take(gate_max)
-                        .map(|(id, _)| id)
-                        .collect()
+                    let Some(ids) = ranking_metrics::scored_injections(
+                        llm_score_map.get(&q.qid),
+                        score_threshold,
+                        gate_max,
+                    ) else {
+                        continue;
+                    };
+                    ids
                 }
                 // LLM keep/drop selectors: not precomputed for empty-gold queries
                 // (the rerank map only covers judged queries), so skip scoring them
                 // here rather than fire extra LLM calls.
-                _ => {
-                    empty_q -= 1;
-                    continue;
-                }
+                _ => continue,
             };
+            empty_q += 1;
             let injected: Vec<String> = injected
                 .into_iter()
                 .filter(|id| !origin.contains(id))
