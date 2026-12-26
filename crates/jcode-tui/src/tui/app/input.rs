@@ -323,6 +323,11 @@ where
     if app.input.is_empty() {
         return false;
     }
+    if crate::tui::TuiState::login_input_is_secret(app) && !app.input.trim_start().starts_with('/')
+    {
+        app.set_status_notice("Copy is off while the API key is hidden");
+        return false;
+    }
 
     if !copy_text(&app.input) {
         app.set_status_notice("Failed to copy input line");
