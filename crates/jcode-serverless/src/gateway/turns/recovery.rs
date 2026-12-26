@@ -290,6 +290,9 @@ async fn resume_under_lease(
         m.total_turns += 1;
         active
     };
+    if let Some(ms) = checkpoint.started_at_ms(token) {
+        let _ = active.progress.started_at_ms.set(ms);
+    }
     active
         .progress
         .begin_session_cost(&ctx, &checkpoint, &transcript, false);

@@ -262,10 +262,16 @@ async fn observes_same_turn_after_stream_loss_without_replay() -> Result<()> {
         .await?
         .json()
         .await?;
+    assert!(view["active_turn_started_at_ms"].as_u64().unwrap() > 1_000_000_000_000);
+    assert_eq!(
+        cached["active_turn_started_at_ms"],
+        view["active_turn_started_at_ms"]
+    );
     assert_eq!(cached["cursor"], view["cursor"]);
     assert!(cached.get("history").is_none());
     f.finish.notify_one();
     let final_view = f.wait_for("ready").await?;
+    assert!(final_view.get("active_turn_started_at_ms").is_none());
     assert_ne!(final_view["cursor"], view["cursor"]);
     assert_eq!(final_view["revision"], FIRST);
     assert_eq!(
@@ -463,6 +469,9 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
     let post = || f.desktop(SECOND, "moving").header("x-jcode-handoff", "v1");
     let first = tokio::spawn(post().send());
     tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let original = f.wait_for("active").await?["active_turn_started_at_ms"]
+        .as_u64()
+        .unwrap();
     f.client
         .post(f.url("/v1/admin/drain"))
         .header(ADMIN_TOKEN_HEADER, "drain-test")
@@ -481,7 +490,9 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
     assert_eq!(resume("invalid")?.await?.status(), 409);
     let continuing = tokio::spawn(resume(proof)?);
     tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
-    assert_eq!(f.wait_for("active").await?["active_turn_id"], SECOND);
+    let resumed = f.wait_for("active").await?;
+    assert_eq!(resumed["active_turn_id"], SECOND);
+    assert_eq!(resumed["active_turn_started_at_ms"], original);
     let successor = ServerlessGateway::start(
         "127.0.0.1:0".parse()?,
         f._root.path().to_owned(),
@@ -503,6 +514,7 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
         .await?;
     assert_eq!(remote["state"], "active");
     assert_eq!(remote["active_turn_id"], SECOND);
+    assert!(remote.get("active_turn_started_at_ms").is_none());
     let cp: TurnCheckpoint = serde_json::from_slice(&std::fs::read(&path)?)?;
     assert!(cp.in_flight && !cp.can_dispatch());
     assert!(cp.pending_dispatch.is_none() && cp.grant_provider.is_none());
