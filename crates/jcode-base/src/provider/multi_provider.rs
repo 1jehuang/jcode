@@ -159,10 +159,10 @@ impl MultiProvider {
         // Use the same eligibility policy for saved-account and catalog
         // candidates, without leaking Codex capacity into API-key routes.
         let model_fits = |model: &str, provider: &str, api_method: &str| {
-            let limit = if provider == "openai" {
-                openai_context_limit(model, api_method)
-            } else {
-                models::context_limit_for_model_with_provider(model, Some(provider))
+            let limit = match provider {
+                "openai" => openai_context_limit(model, api_method),
+                "claude" => models::claude_route_context_limit(model, api_method),
+                _ => models::context_limit_for_model_with_provider(model, Some(provider)),
             };
             models::is_agent_model_for_failover(model, provider)
                 && limit.is_some_and(|limit| limit >= required_context)

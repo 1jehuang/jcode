@@ -395,6 +395,55 @@ fn agent_failover_context_limits_follow_exact_saved_account() {
 }
 
 #[test]
+fn agent_failover_claude_limits_follow_the_route_account() {
+    with_clean_provider_test_env(|| {
+        let rt = enter_test_runtime();
+        let _guard = rt.enter();
+        let provider = agent_failover_fixture(&[]);
+        let model = "claude-opus-6";
+        let mut pool = crate::auth::account_pool::AccountPool::load();
+        let mut labels = Vec::new();
+        for (account, limit) in [("small", 500_000), ("large", 900_000)] {
+            let label = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+                label: account.into(),
+                access: format!("{account}-access"),
+                refresh: format!("{account}-refresh"),
+                expires: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                email: None,
+                subscription_type: Some("max".into()),
+                scopes: vec!["user:inference".into()],
+            })
+            .unwrap();
+            pool.members.push(format!("claude:{label}"));
+            persist_anthropic_model_catalog_for_scope(
+                &format!("oauth::{label}"),
+                &AnthropicModelCatalog {
+                    available_models: vec![model.into()],
+                    context_limits: [(model.into(), limit)].into(),
+                },
+            );
+            labels.push(label);
+        }
+        pool.save().unwrap();
+        agent_failover_catalog(
+            &provider,
+            labels
+                .iter()
+                .map(|label| ModelRoute {
+                    api_method: format!("claude-oauth@{label}"),
+                    ..build_anthropic_oauth_route(model, true, "")
+                })
+                .collect(),
+        );
+        assert_eq!(
+            agent_failover_target(&provider, 625_657, "429 rate limit exceeded"),
+            Some(format!("claude-oauth@{}:{model}", labels[1])),
+            "the smaller account must not borrow another limit"
+        );
+    });
+}
+
+#[test]
 fn agent_failover_configured_unknown_context_cannot_bypass_capacity_check() {
     with_clean_provider_test_env(|| {
         let rt = enter_test_runtime();
