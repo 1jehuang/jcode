@@ -1534,6 +1534,17 @@ async fn one_shot_cleanup_preserves_the_original_command_error() {
     }
 }
 
+#[test]
+fn pair_list_accepts_a_non_ascii_push_token() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    // Byte 16 falls inside a two-byte character.
+    let token = format!("a{}", "\u{e4}".repeat(20));
+    gateway::DeviceRegistry::default().pair_device("id".into(), "phone".into(), Some(token));
+    run_pair_command(true, None).unwrap();
+}
+
 #[path = "commands/tests/cloud_sessions_tests.rs"]
 mod cloud_sessions;
 #[path = "commands/tests/ndjson_metadata_tests.rs"]
