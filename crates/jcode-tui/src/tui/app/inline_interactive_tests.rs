@@ -328,6 +328,36 @@ fn agent_model_picker_keeps_effort_rows_and_fuzzy_matches() {
 }
 
 #[test]
+fn model_picker_tab_completes_only_whole_original_characters() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = crate::env::EnvVarGuard::set("JCODE_HOME", home.path());
+    for (filter, names, expected) in [
+        ("q", ["q東A", "q東B"], "q東"),
+        ("東", ["東西A", "東西B"], "東西"),
+        ("g", ["GPT-A", "gpt-B"], "GPT-"),
+        ("q", ["qİXA", "qi\u{307}xB"], "qİX"),
+        ("q", ["qİA", "qiB"], "q"),
+        ("qİ", ["qİA", "qiB"], "qİ"),
+    ] {
+        let mut picker = InlineInteractiveState {
+            kind: PickerKind::Model,
+            filtered: vec![0, 1],
+            entries: names
+                .iter()
+                .map(|name| picker_entry(name, "OpenAI", 0))
+                .collect(),
+            selected: 0,
+            column: 0,
+            filter: filter.into(),
+            preview: false,
+        };
+        App::tab_complete_inline_interactive_filter(&mut picker);
+        assert_eq!(picker.filter, expected, "{names:?}");
+    }
+}
+
+#[test]
 fn model_picker_fuzzy_filter_preserves_release_order_for_equal_matches() {
     let mut older = picker_entry("claude-opus-4.5", "Anthropic", 150);
     older.recommended = true;
