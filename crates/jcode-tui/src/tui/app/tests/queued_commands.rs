@@ -26,6 +26,34 @@ fn test_ctrl_enter_queues_slash_command_while_processing() {
 }
 
 #[test]
+fn remote_shell_command_returns_to_the_composer_when_server_writer_is_broken() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.input = "!ls".to_string();
+        app.cursor_pos = app.input.len();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            remote.mark_history_loaded();
+            drop(remote.take_dummy_peer().unwrap());
+            app.handle_remote_key(KeyCode::Enter, KeyModifiers::empty(), &mut remote)
+                .await
+                .unwrap();
+            assert_eq!(app.input, "!ls");
+            assert!(!app.is_processing);
+            let messages = app.display_messages();
+            assert!(messages.iter().all(|message| message.role != "user"));
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| message.content.contains("Failed to send shell command"))
+            );
+        });
+    });
+}
+
+#[test]
 fn test_ctrl_enter_queues_shell_command_while_processing() {
     let mut app = create_test_app();
     app.is_processing = true;
