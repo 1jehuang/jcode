@@ -496,6 +496,35 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
         assert_eq!(view.focus, panel);
         assert_eq!(panel.tabs()[view.tabs[panel as usize]], tab);
     }
+
+    let mut raw = demo_snapshot();
+    raw.vault.truncate(1);
+    let mut second = raw.vault[0].clone();
+    second.tenant_id = "second".into();
+    second.email = Some("second@example.com".into());
+    raw.vault.push(second);
+    let state = DashboardState {
+        snapshot: Some(Snapshot::prepare(raw)),
+        ..Default::default()
+    };
+    view.cursor[Panel::Runtime as usize] = 1;
+    for focus in [Panel::Runtime, Panel::Workers] {
+        view.focus = focus;
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal
+            .draw(|f| {
+                draw(f, &view, &state);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let highlighted = (0..40u16).any(|y| {
+            let row: String = (0..120u16).map(|x| buffer[(x, y)].symbol()).collect();
+            row.contains("second@example.com")
+                && (0..120u16)
+                    .any(|x| buffer[(x, y)].bg == SELECTION && buffer[(x, y)].symbol() == "s")
+        });
+        assert_eq!(highlighted, focus == Panel::Runtime);
+    }
 }
 
 #[test]

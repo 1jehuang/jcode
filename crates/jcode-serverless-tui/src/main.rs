@@ -907,7 +907,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 let height = inner.height.saturating_sub(2) as usize;
                 let selected = view.cursor[Panel::Runtime as usize].min(snap.vault.len() - 1);
                 let first = (selected + 1).saturating_sub(height);
-                for entry in snap.vault.iter().skip(first).take(height) {
+                for (idx, entry) in snap.vault.iter().enumerate().skip(first).take(height) {
                     let label = snap.email(&entry.tenant_id);
                     let age = tenant_age(snap, &entry.tenant_id);
                     let age_fg = session_columns::age_color(&age);
@@ -919,7 +919,11 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                         }
                         spans.push(bold(provider, provider_color(provider)));
                     }
-                    lines.push(fit_line(spans, w));
+                    let mut line = fit_line(spans, w);
+                    if view.focus == Panel::Runtime && idx == selected {
+                        line = line.style(Style::default().bg(SELECTION));
+                    }
+                    lines.push(line);
                 }
             }
         } else {
