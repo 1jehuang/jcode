@@ -37,7 +37,11 @@ async fn failed_completion_selects_the_cause_before_clipping_without_changing_th
     .await?;
     assert!(event.output_preview.len() <= 500);
     assert_eq!(
-        manager.output(&info.task_id).await.as_deref(),
+        manager
+            .output(&info.task_id)
+            .await
+            .as_ref()
+            .map(|o| o.text.as_str()),
         Some(output.as_str())
     );
     let message = format_background_task_notification_markdown(&event);

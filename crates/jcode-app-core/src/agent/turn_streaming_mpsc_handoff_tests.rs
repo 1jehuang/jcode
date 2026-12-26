@@ -154,7 +154,11 @@ async fn callback_paths_honor_custom_and_disabled_budgets() {
                 Some("Run parser tests")
             );
             assert_eq!(
-                crate::background::global().output(task_id).await.unwrap(),
+                crate::background::global()
+                    .output(task_id)
+                    .await
+                    .unwrap()
+                    .text,
                 "wait finished"
             );
         } else {
@@ -399,7 +403,7 @@ async fn asap_hands_off_live_work_and_leaves_input_for_injection() {
         .0;
     let bg = crate::background::global();
     bg.wait(id, Duration::from_secs(10), false).await.unwrap();
-    assert_eq!(bg.output(id).await.unwrap(), "wait finished");
+    assert_eq!(bg.output(id).await.unwrap().text, "wait finished");
 }
 
 #[tokio::test(start_paused = true)]

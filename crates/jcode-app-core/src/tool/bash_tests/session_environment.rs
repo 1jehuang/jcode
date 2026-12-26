@@ -144,7 +144,11 @@ async fn session_env_background_snapshots_before_deferred_launch() {
         })
         .await
         .unwrap();
-        let output = crate::background::global().output(task_id).await.unwrap();
+        let output = crate::background::global()
+            .output(task_id)
+            .await
+            .unwrap()
+            .text;
         assert!(
             output.contains(&format!("proxy-original:{sid}")),
             "{output}"

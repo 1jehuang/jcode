@@ -44,12 +44,25 @@ use model::{
 /// Cap output file reads so runaway detached or background commands cannot OOM the server.
 pub const MAX_OUTPUT_READ_BYTES: usize = 512 * 1024;
 
+/// A bounded tail excerpt of an output file.
+///
+/// `text` holds at most the last `MAX_OUTPUT_READ_BYTES` of the file, so it
+/// must not be presented as the whole output when `skipped_bytes > 0`:
+/// `total_bytes` is the file's original size and `skipped_bytes` is how many
+/// leading bytes were not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoundedTail {
+    pub text: String,
+    pub total_bytes: u64,
+    pub skipped_bytes: u64,
+}
+
 /// Read at most the last `max_bytes` of `path` as UTF-8, skipping any leading
 /// split multi-byte continuation bytes when seeking past byte 0.
 pub async fn read_bounded_tail(
     path: &std::path::Path,
     max_bytes: usize,
-) -> std::io::Result<String> {
+) -> std::io::Result<BoundedTail> {
     let mut file = File::open(path).await?;
     let len = file.metadata().await?.len();
     let max_u64 = max_bytes as u64;
@@ -67,7 +80,11 @@ pub async fn read_bounded_tail(
     } else {
         0
     };
-    Ok(String::from_utf8_lossy(&buf[skip..]).into_owned())
+    Ok(BoundedTail {
+        text: String::from_utf8_lossy(&buf[skip..]).into_owned(),
+        total_bytes: len,
+        skipped_bytes: start + skip as u64,
+    })
 }
 
 /// Manages background task execution
@@ -233,6 +250,7 @@ impl BackgroundTaskManager {
         let output_path = self.output_path_for(&status.task_id);
         let output = read_bounded_tail(&output_path, MAX_OUTPUT_READ_BYTES)
             .await
+            .map(|tail| tail.text)
             .unwrap_or_default();
         let exit_code = reaped_exit.or_else(|| Self::parse_exit_code_from_output(&output));
         let completed_at = Utc::now();
@@ -356,6 +374,7 @@ impl BackgroundTaskManager {
         let output_path = self.output_path_for(&status.task_id);
         let output = read_bounded_tail(&output_path, MAX_OUTPUT_READ_BYTES)
             .await
+            .map(|tail| tail.text)
             .unwrap_or_default();
         let output_preview = status.completion_preview(output);
         Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
@@ -640,6 +659,7 @@ impl BackgroundTaskManager {
             // Read output preview for notification
             let output = read_bounded_tail(&output_path_clone, MAX_OUTPUT_READ_BYTES)
                 .await
+                .map(|tail| tail.text)
                 .unwrap_or_default();
             let output_preview = final_status.completion_preview(output);
 
@@ -1067,8 +1087,9 @@ impl BackgroundTaskManager {
         Duration::from_secs(if local { 5 } else { 1 })
     }
 
-    /// Get full output of a task
-    pub async fn output(&self, task_id: &str) -> Option<String> {
+    /// Get a bounded tail excerpt of a task's output. Check
+    /// `skipped_bytes` before presenting it as the whole output.
+    pub async fn output(&self, task_id: &str) -> Option<BoundedTail> {
         let output_path = self.output_path_for(task_id);
         read_bounded_tail(&output_path, MAX_OUTPUT_READ_BYTES)
             .await

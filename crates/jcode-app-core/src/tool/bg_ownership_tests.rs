@@ -191,7 +191,10 @@ async fn hosted_bash_output_without_an_exit_is_not_confirmed_success() -> Result
         assert!(meta["is_success"].is_null());
         assert_eq!(meta["outcome_unknown"], false);
         assert_eq!(meta["status"], "completed");
-        assert_eq!(manager.output(&id).await.as_deref(), Some(text));
+        assert_eq!(
+            manager.output(&id).await.as_ref().map(|o| o.text.as_str()),
+            Some(text)
+        );
         ids.push(id);
     }
     for action in ["wait", "output", "tail", "status", "list"] {

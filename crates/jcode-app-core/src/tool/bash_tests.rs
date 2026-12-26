@@ -246,7 +246,7 @@ fn cloud_environment_hydrates_commands_without_transcript_values() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(completed, "background command did not finish");
-        let output = crate::background::global().output(id).await.unwrap();
+        let output = crate::background::global().output(id).await.unwrap().text;
         assert!(output.contains("resource-ready"));
         assert!(!output.contains(secret));
     });
@@ -450,7 +450,8 @@ async fn test_foreground_timeout_promotes_and_command_keeps_running() {
     let output = crate::background::global()
         .output(&task_id)
         .await
-        .expect("output should exist");
+        .expect("output should exist")
+        .text;
     assert!(
         output.contains("fg_promote_ok"),
         "command should have continued after foreground timeout: {output}"
@@ -505,7 +506,8 @@ async fn test_reload_persistable_bash_continues_in_background() {
     let output = crate::background::global()
         .output(&task_id)
         .await
-        .expect("output should exist");
+        .expect("output should exist")
+        .text;
     assert!(output.contains("reload_persist_ok"), "output was: {output}");
 
     let _ = tokio::fs::remove_file(output_file).await;
@@ -582,7 +584,8 @@ async fn test_reload_persistable_bash_timeout_promotes_to_background() {
     let output = crate::background::global()
         .output(&task_id)
         .await
-        .expect("output should exist");
+        .expect("output should exist")
+        .text;
     assert!(
         output.contains("timeout_promote_ok"),
         "command should have continued after foreground timeout: {output}"
@@ -688,7 +691,8 @@ async fn test_background_command_progress_marker_updates_status_and_stays_out_of
     let output = crate::background::global()
         .output(&task_id)
         .await
-        .expect("output should exist");
+        .expect("output should exist")
+        .text;
     assert!(output.contains("done"), "output was: {output}");
     assert!(
         !output.contains("JCODE_PROGRESS"),
@@ -857,7 +861,8 @@ async fn test_background_command_respects_timeout() {
     let output = crate::background::global()
         .output(&task_id)
         .await
-        .expect("output should exist");
+        .expect("output should exist")
+        .text;
     assert!(
         output.contains("timed out after 100ms"),
         "output was: {output}"
@@ -922,7 +927,8 @@ async fn test_background_command_without_timeout_keeps_running_past_default_fore
     let output = crate::background::global()
         .output(&task_id)
         .await
-        .expect("output should exist");
+        .expect("output should exist")
+        .text;
     assert!(
         output.contains("background_no_implicit_timeout_ok"),
         "output was: {output}"

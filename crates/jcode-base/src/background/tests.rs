@@ -188,7 +188,14 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
         BackgroundTaskStatus::Running
     );
     assert!(info.output_file.is_file());
-    assert_eq!(manager.output(&info.task_id).await.as_deref(), Some(""));
+    assert_eq!(
+        manager
+            .output(&info.task_id)
+            .await
+            .as_ref()
+            .map(|o| o.text.as_str()),
+        Some("")
+    );
 
     finish_tx.send(()).unwrap();
     let finished = manager
@@ -197,7 +204,11 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
         .expect("adopted task should exist");
     assert_eq!(finished.task.status, BackgroundTaskStatus::Completed);
     assert_eq!(
-        manager.output(&info.task_id).await.as_deref(),
+        manager
+            .output(&info.task_id)
+            .await
+            .as_ref()
+            .map(|o| o.text.as_str()),
         Some("complete output\n")
     );
     Ok(())
@@ -277,7 +288,14 @@ async fn adopted_bash_settles_from_receipt_not_stdout_or_worker_handoff() -> Res
         assert_eq!(event.status, status);
         assert_eq!(event.exit_code, code);
         assert!(event.notify && event.wake == !uncertain && saved.wake == event.wake);
-        assert_eq!(manager.output(&info.task_id).await.as_deref(), Some(stdout));
+        assert_eq!(
+            manager
+                .output(&info.task_id)
+                .await
+                .as_ref()
+                .map(|o| o.text.as_str()),
+            Some(stdout)
+        );
     }
     Ok(())
 }
@@ -1335,18 +1353,37 @@ async fn output_read_is_bounded_to_tail_and_preserves_utf8_and_exit_marker() -> 
         .await
         .ok_or_else(|| anyhow!("output should exist"))?;
     assert!(
-        output.len() <= 512 * 1024,
+        output.text.len() <= 512 * 1024,
         "output read must be bounded (got {} bytes)",
-        output.len()
+        output.text.len()
     );
-    assert!(output.contains("tail-marker-ok"));
+    assert!(output.text.contains("tail-marker-ok"));
     assert_eq!(
-        BackgroundTaskManager::parse_exit_code_from_output(&output),
+        BackgroundTaskManager::parse_exit_code_from_output(&output.text),
         Some(0)
     );
     assert!(
-        !output.starts_with('\u{FFFD}'),
+        !output.text.starts_with('\u{FFFD}'),
         "bounded tail seek must not leave a leading UTF-8 replacement char"
     );
+    // The excerpt must not masquerade as the whole file: callers need the
+    // original size and how many leading bytes were skipped.
+    assert_eq!(output.total_bytes, data.len() as u64);
+    assert!(output.skipped_bytes > 0);
+    assert_eq!(
+        output.skipped_bytes + output.text.len() as u64,
+        output.total_bytes
+    );
+
+    // A small output is returned whole, with nothing skipped.
+    let small_id = "bounded_tail_small_test";
+    tokio::fs::write(manager.output_path_for(small_id), "hello\n").await?;
+    let small = manager
+        .output(small_id)
+        .await
+        .ok_or_else(|| anyhow!("output should exist"))?;
+    assert_eq!(small.text, "hello\n");
+    assert_eq!(small.total_bytes, 6);
+    assert_eq!(small.skipped_bytes, 0);
     Ok(())
 }

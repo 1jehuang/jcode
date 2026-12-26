@@ -343,23 +343,37 @@ fn tail_lines(output: &str, lines: usize) -> String {
     collected.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
-fn output_preview(output: &str, tail: Option<usize>) -> (String, bool) {
+fn output_preview(output: &background::BoundedTail, tail: Option<usize>) -> (String, bool) {
+    // A bounded tail excerpt must not be presented as the whole file: label
+    // how much of the start was skipped before any further preview cut.
+    let excerpt_label = if output.skipped_bytes > 0 {
+        format!(
+            "[Output excerpt: skipped first {} of {} bytes; only the last {} bytes were read]\n",
+            output.skipped_bytes,
+            output.total_bytes,
+            output.text.len()
+        )
+    } else {
+        String::new()
+    };
+    let excerpt_truncated = output.skipped_bytes > 0;
+
     if let Some(lines) = tail {
-        let tailed = tail_lines(output, lines);
-        let truncated = tailed.len() < output.len();
-        return (tailed, truncated);
+        let tailed = tail_lines(&output.text, lines);
+        let truncated = excerpt_truncated || tailed.len() < output.text.len();
+        return (format!("{excerpt_label}{tailed}"), truncated);
     }
 
-    if output.len() > MAX_OUTPUT_BYTES {
+    if output.text.len() > MAX_OUTPUT_BYTES {
         (
             format!(
-                "{}...\n\n(Output truncated. Use `read` tool on the output file for full content, or `bg action=\"tail\"` for recent lines.)",
-                crate::util::truncate_str(output, MAX_OUTPUT_BYTES)
+                "{excerpt_label}{}...\n\n(Output truncated. Use `read` tool on the output file for full content, or `bg action=\"tail\"` for recent lines.)",
+                crate::util::truncate_str(&output.text, MAX_OUTPUT_BYTES)
             ),
             true,
         )
     } else {
-        (output.to_string(), false)
+        (format!("{excerpt_label}{}", output.text), excerpt_truncated)
     }
 }
 
@@ -617,7 +631,7 @@ impl BgTool {
                     .and_then(|task| missing_receipt_notice(&ctx, task));
                 let output = match output {
                     Some(output) => output,
-                    None if notice.is_some() => String::new(),
+                    None if notice.is_some() => background::BoundedTail::default(),
                     None => anyhow::bail!(
                         "Output not found for task: {}. Task may not exist or output file was deleted.",
                         task_id
@@ -628,7 +642,8 @@ impl BgTool {
                     // Adopted tasks store the transport error in lieu of stdout.
                     // Keep any actual partial output, but not that synthetic reply.
                     if rendered.is_empty()
-                        || status.as_ref().and_then(|s| s.error.as_deref()) == Some(output.as_str())
+                        || status.as_ref().and_then(|s| s.error.as_deref())
+                            == Some(output.text.as_str())
                     {
                         notice
                     } else {
@@ -661,7 +676,8 @@ impl BgTool {
                         "task": status.as_ref().map(|task| task_metadata(manager, task)),
                         "tail_lines": tail,
                         "truncated": truncated,
-                        "output_bytes": output.len(),
+                        "output_bytes": output.total_bytes,
+                        "skipped_bytes": output.skipped_bytes,
                     })))
             }
 
@@ -885,7 +901,7 @@ impl BgTool {
                         });
                         let mut preview_meta = Value::Null;
                         if include_preview
-                            && let Some(full_output) = manager.output(&task.task_id).await
+                            && let Some(output_excerpt) = manager.output(&task.task_id).await
                         {
                             let tail = Some(
                                 params
@@ -893,7 +909,7 @@ impl BgTool {
                                     .or(params.lines)
                                     .unwrap_or(DEFAULT_WAIT_PREVIEW_LINES),
                             );
-                            let (preview, truncated) = output_preview(&full_output, tail);
+                            let (preview, truncated) = output_preview(&output_excerpt, tail);
                             if !preview.trim().is_empty() {
                                 output.push_str("\nOutput preview:\n```text\n");
                                 output.push_str(&preview);
@@ -905,7 +921,8 @@ impl BgTool {
                             preview_meta = json!({
                                 "tail_lines": tail,
                                 "truncated": truncated,
-                                "output_bytes": full_output.len(),
+                                "output_bytes": output_excerpt.total_bytes,
+                                "skipped_bytes": output_excerpt.skipped_bytes,
                             });
                         }
 
@@ -1145,6 +1162,42 @@ mod tests {
 
         assert_eq!(resolve_action(&params)?, "wait");
         Ok(())
+    }
+
+    #[test]
+    fn output_preview_labels_bounded_tail_excerpt() {
+        // A >512 KiB log read back as a bounded tail must say its start was
+        // skipped, even when the excerpt itself fits the preview cap.
+        let excerpt = background::BoundedTail {
+            text: "tail-marker-ok\n".to_string(),
+            total_bytes: 600_000,
+            skipped_bytes: 600_000 - 15,
+        };
+        let (rendered, truncated) = output_preview(&excerpt, None);
+        assert!(truncated);
+        assert!(
+            rendered.contains("skipped first 599985 of 600000 bytes"),
+            "rendered={rendered}"
+        );
+        assert!(rendered.contains("tail-marker-ok"));
+
+        // Tail-line previews of an excerpt are labeled too.
+        let (rendered, truncated) = output_preview(&excerpt, Some(40));
+        assert!(truncated);
+        assert!(
+            rendered.contains("skipped first 599985 of 600000 bytes"),
+            "rendered={rendered}"
+        );
+
+        // A whole, small output gets no excerpt label and is not truncated.
+        let whole = background::BoundedTail {
+            text: "hello\n".to_string(),
+            total_bytes: 6,
+            skipped_bytes: 0,
+        };
+        let (rendered, truncated) = output_preview(&whole, None);
+        assert!(!truncated);
+        assert_eq!(rendered, "hello\n");
     }
 
     #[test]

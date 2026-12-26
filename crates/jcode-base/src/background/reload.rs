@@ -200,7 +200,7 @@ impl BackgroundTaskManager {
             let output_file = self.output_dir.join(format!("{task_id}.output"));
             let output =
                 match super::read_bounded_tail(&output_file, super::MAX_OUTPUT_READ_BYTES).await {
-                    Ok(output) => output,
+                    Ok(tail) => tail.text,
                     Err(error) => {
                         crate::logging::debug(&format!(
                             "Reloaded task output unavailable: {}",
