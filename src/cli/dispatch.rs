@@ -1179,7 +1179,6 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
     const LOCAL_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const REMOTE_SOCK: &str = "/tmp/jcode-runtime-1.sock";
     const WORKER_PORT: u16 = 19788;
-    const DEFAULT_HOST: &str = "ubuntu@18.234.83.103";
 
     // 1. Ensure local exec-worker TCP bridge is listening on 127.0.0.1:19788.
     if std::net::TcpStream::connect(("127.0.0.1", WORKER_PORT)).is_err() {
@@ -1212,10 +1211,7 @@ fn ensure_serverless_runtime_tunnel(host_override: Option<&str>) -> Result<Strin
             return Err(error).context("Cannot remove stale serverless tunnel socket");
         }
         let env_host = optional_env("JCODE_SERVERLESS_HOST");
-        let host = host_override
-            .or(env_host.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(DEFAULT_HOST);
+        let host = server_lifecycle::serverless_tunnel_host(host_override, env_host.as_deref())?;
         let status = jcode_env::command("ssh")
             .args([
                 "-fN",
