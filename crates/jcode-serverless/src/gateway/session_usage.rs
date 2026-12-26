@@ -122,7 +122,7 @@ fn record_name(tenant: &str, session: &str) -> String {
 }
 
 /// UTF-8 byte cap. Never split a scalar or emit leading/trailing separators.
-fn preview(input: &str, max: usize) -> Option<String> {
+pub(super) fn preview(input: &str, max: usize) -> Option<String> {
     use unicode_general_category::{GeneralCategory, get_general_category};
     let mut out = String::new();
     let mut separator = false;

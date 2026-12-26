@@ -95,10 +95,17 @@ The authenticated mobile `/continuity` history includes the active reply in
 stream order. Consecutive text deltas share a row. Each tool keeps one row at
 its first appearance, even if several calls finish out of order. The roles
 `tool_start`, `tool_running`, `tool` and `tool_failed` mean preparing, executing,
-succeeded and failed. Only the tool name and call ID are included during the
-turn, not arguments, output or private reasoning. A status change invalidates
-the history cursor even without new text. Replace the displayed snapshot on a
-changed read, including on commit. These rows are never execution receipts.
+succeeded and failed. By default these rows contain only the tool name and call ID.
+On a mobile continuity GET, `X-Jcode-Phone-Tool-Intents: 1` also requests the
+stated purpose of each call. Only a complete, keyed JSON object can supply a
+top-level string `intent`. The gateway sends a fresh `tool.input` object with
+just that single-line, redacted field (up to 200 characters plus an ellipsis).
+It never forwards the command, other arguments, output or private reasoning.
+An intent-bearing success uses `tool_succeeded`, not the result-bearing `tool`
+role. Missing or invalid descriptions keep the original name-only shape.
+Status and visible intent changes invalidate the history cursor even without
+new assistant text. Replace the displayed snapshot on a changed read, including
+on commit. These rows are never execution receipts.
 After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.
 The separate phone progress endpoint still returns only injection receipts.

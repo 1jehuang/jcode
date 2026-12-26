@@ -17,6 +17,7 @@ use tokio::io::AsyncWriteExt;
 #[derive(Default)]
 pub(in crate::gateway) struct Viewer {
     pub(in crate::gateway) mobile: bool,
+    pub(in crate::gateway) tool_intents: bool,
     pub(super) known: Option<String>,
     pub(in crate::gateway) local_only: bool,
     pub(in crate::gateway) revision: Option<String>,
@@ -28,6 +29,11 @@ impl Viewer {
             // A peer can only narrow routing, never authorize an operation.
             // Pre-upgrade owners ignore this non-continuity header.
             "x-jcode-phone-local" if !self.local_only && value == "1" => self.local_only = true,
+            // Older gateways reject unknown continuity-* headers. They can
+            // safely ignore this display-only opt-in and return bare cards.
+            "x-jcode-phone-tool-intents" if !self.tool_intents && value == "1" => {
+                self.tool_intents = true
+            }
             "x-jcode-continuity-view" if !self.mobile && value == "mobile" => self.mobile = true,
             "x-jcode-continuity-known"
                 if self.known.is_none()
@@ -221,7 +227,7 @@ fn snapshot(
                 if let Some(rows) = &p.execution_environments {
                     reply["execution_environments"] = json!(rows);
                 }
-                live = live_rows(&p.events, &p.text);
+                live = live_rows(&p.events, &p.text, viewer.tool_intents);
             }
         }
     } else if ctx
@@ -290,13 +296,41 @@ fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
     });
 }
 
+// Only pending calls need a scratch buffer. Never parse a suffix after
+// overflow, or retry a malformed object as a partial JSON substring.
+const MAX_INTENT_INPUT: usize = 1024 * 1024;
+
+fn attach_intent(row: &mut HistoryMessage, input: &str) {
+    // Deserialize only the allowlisted field. Struct deserialization also
+    // accepts sequences, so require an object explicitly. Nested fields,
+    // duplicate intents and incomplete JSON never become display strings.
+    #[derive(serde::Deserialize)]
+    struct DisplayInput {
+        intent: String,
+    }
+    const CHARS: usize = 200;
+    if input.trim_start().starts_with('{')
+        && let Ok(display) = serde_json::from_str::<DisplayInput>(input)
+        && let Some(mut intent) =
+            crate::gateway::session_usage::preview(&display.intent, 4 * (CHARS + 1))
+        && let Some(tool) = &mut row.tool
+    {
+        if let Some((end, _)) = intent.char_indices().nth(CHARS) {
+            intent.truncate(end);
+            intent.push('…');
+        }
+        tool.input = json!({"intent":intent});
+    }
+}
+
 /// Fold the ordered display stream, not the provider's accumulated text.
 /// A tool occupies its first position even if parallel calls finish in reverse
-/// order. Never copy arguments, output, reasoning or interleaved private data.
-fn live_rows(events: &[LiveTurnEvent], legacy: &str) -> Vec<HistoryMessage> {
+/// order. Never copy raw arguments, output, reasoning or private interleaves.
+fn live_rows(events: &[LiveTurnEvent], legacy: &str, intents: bool) -> Vec<HistoryMessage> {
     use LiveTurnEvent as E;
     let mut rows: Vec<HistoryMessage> = Vec::new();
     let mut calls = HashMap::new();
+    let mut inputs = HashMap::<usize, String>::new();
     let mut dispatched = 0;
     for event in events {
         match event {
@@ -307,11 +341,30 @@ fn live_rows(events: &[LiveTurnEvent], legacy: &str) -> Vec<HistoryMessage> {
                     rows.push(assistant(text));
                 }
             }
+            E::ToolInput {
+                id: Some(id),
+                delta,
+            } if intents => {
+                // The agent resolves legacy provider deltas to their call ID.
+                // Do not guess an owner when the stream has no such binding.
+                if let Some(index) = calls.get(id)
+                    && let Some(input) = inputs.get_mut(index)
+                {
+                    if delta.len() <= MAX_INTENT_INPUT - input.len() {
+                        input.push_str(delta);
+                    } else {
+                        inputs.remove(index);
+                    }
+                }
+            }
             E::ToolStart { id, .. } | E::ToolExec { id } | E::ToolDone { id, .. }
                 if !id.is_empty() =>
             {
                 let index = *calls.entry(id).or_insert_with(|| {
                     let index = rows.len();
+                    if intents && matches!(event, E::ToolStart { .. }) {
+                        inputs.insert(index, String::new());
+                    }
                     rows.push(HistoryMessage {
                         role: "tool_start".into(),
                         content: String::new(),
@@ -333,9 +386,20 @@ fn live_rows(events: &[LiveTurnEvent], legacy: &str) -> Vec<HistoryMessage> {
                     }
                 } else {
                     dispatched = dispatched.max(index + 1);
+                    if let Some(input) = inputs.remove(&index) {
+                        attach_intent(row, &input);
+                    }
                     if let E::ToolDone { is_error, .. } = event {
-                        // Older phones treat "tool" as a confirmed success.
-                        row.role = if *is_error { "tool_failed" } else { "tool" }.into();
+                        // Keep the legacy success shape for older clients. An
+                        // intent is not proof of an empty tool result.
+                        row.role = if *is_error {
+                            "tool_failed"
+                        } else if row.tool.as_ref().is_some_and(|t| !t.input.is_null()) {
+                            "tool_succeeded"
+                        } else {
+                            "tool"
+                        }
+                        .into();
                     } else if row.role == "tool_start" {
                         row.role = "tool_running".into();
                     }
@@ -346,9 +410,13 @@ fn live_rows(events: &[LiveTurnEvent], legacy: &str) -> Vec<HistoryMessage> {
                 // tool rounds or a call already dispatched to a worker.
                 rows.truncate(dispatched);
                 calls.retain(|_, index| *index < dispatched);
+                inputs.clear();
             }
             _ => {}
         }
+    }
+    for (index, input) in inputs {
+        attach_intent(&mut rows[index], &input);
     }
     if events.is_empty() && !legacy.is_empty() {
         rows.push(assistant(legacy));
@@ -364,6 +432,88 @@ fn assistant(text: &str) -> HistoryMessage {
         tool: None,
         response_stats: None,
     }
+}
+
+#[test]
+fn only_a_complete_explicit_intent_can_leave_the_live_call() {
+    use LiveTurnEvent::*;
+    let project = |deltas: &[&str]| {
+        let mut events = vec![ToolStart {
+            id: "a".into(),
+            name: "bash".into(),
+        }];
+        events.extend(deltas.iter().map(|s| ToolInput {
+            id: Some("a".into()),
+            delta: (*s).into(),
+        }));
+        live_rows(&events, "", true)
+            .pop()
+            .unwrap()
+            .tool
+            .unwrap()
+            .input
+    };
+    for invalid in [
+        r#"{"command":"private","nested":{"intent":"private"}}"#,
+        r#"{"intent":"private","intent":"duplicate"}"#,
+        r#"{"intent":"unfinished""#,
+        r#"{"intent":"one"} {"intent":"two"}"#,
+        r#"{"intent":{"intent":"private"}}"#,
+        r#"["private"]"#,
+        r#"{"intent":" \n\u202e\t"}"#,
+    ] {
+        assert_eq!(project(&[invalid]), Value::Null);
+    }
+    assert_eq!(
+        project(&[&" ".repeat(MAX_INTENT_INPUT + 1), r#"{"intent":"suffix"}"#]),
+        Value::Null
+    );
+    assert_eq!(
+        project(&[
+            r#"{"intent":"  Check\n\u202e  \u6d77 sk-testabcdefghijk"#,
+            r#"lmno", "command":"private"}"#
+        ]),
+        json!({"intent":"Check 海 sk-[redacted]"})
+    );
+    let long = json!({"intent":"🗺".repeat(201)}).to_string();
+    assert_eq!(
+        project(&[&long]),
+        json!({"intent":format!("{}…", "🗺".repeat(200))})
+    );
+}
+
+#[test]
+fn missing_or_reused_call_ids_cannot_inherit_another_intent() {
+    use LiveTurnEvent::*;
+    let start = || ToolStart {
+        id: "a".into(),
+        name: "read".into(),
+    };
+    let input = |id: Option<&str>| ToolInput {
+        id: id.map(str::to_owned),
+        delta: r#"{"intent":"not for this call"}"#.into(),
+    };
+    let events = [
+        start(),
+        input(Some("a")),
+        RetryRollback { attempt: 1, max: 2 },
+        input(Some("a")),
+        start(),
+        input(None),
+        input(Some("b")),
+        ToolExec { id: "a".into() },
+        input(Some("a")),
+        ToolDone {
+            id: "a".into(),
+            output: "not for display".into(),
+            is_error: false,
+        },
+    ];
+    let rows = live_rows(&events, "", true);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].role, "tool");
+    assert!(rows[0].tool.as_ref().unwrap().input.is_null());
+    assert_eq!(rows, live_rows(&events, "", false));
 }
 
 #[test]
@@ -396,12 +546,12 @@ fn retry_keeps_dispatched_rounds_and_drops_only_uncommitted_progress() {
         start("b"),
         start("b"),
     ];
-    let rows = live_rows(&events, "stale legacy text");
+    let rows = live_rows(&events, "stale legacy text", false);
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[0], assistant("First."));
     assert_eq!(rows[1].role, "tool");
     assert_eq!(rows[2], assistant("Second."));
     assert_eq!(rows[3].role, "tool_running");
     assert_eq!(rows[3].tool.as_ref().unwrap().name, "read");
-    assert_eq!(live_rows(&[], "legacy"), [assistant("legacy")]);
+    assert_eq!(live_rows(&[], "legacy", true), [assistant("legacy")]);
 }
