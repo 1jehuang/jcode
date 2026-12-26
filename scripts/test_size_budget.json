@@ -52,7 +52,7 @@
     "crates/jcode-base/src/background/tests.rs": 1318,
     "crates/jcode-tui-markdown/src/markdown_tests/cases/rendering.rs": 1255,
     "crates/jcode-app-core/src/serverless_runtime/live_routes_tests.rs": 1371,
-    "crates/jcode-serverless/src/gateway/tests.rs": 1423,
+    "crates/jcode-serverless/src/gateway/tests.rs": 1424,
     "crates/jcode-tui/src/tui/app/remote/server_events/hosted_input_tests.rs": 1315,
     "crates/jcode-base/src/auth/lifecycle_tests/ranking.rs": 1337,
     "src/cli/provider_init_tests.rs": 1355
