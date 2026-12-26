@@ -19,6 +19,20 @@ struct StoreLock {
 static STORE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<StoreLock>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+// Test-only probe: incremented by each waiter once, right before it first
+// parks on the condvar, while it still holds the owner mutex. Exists only so
+// the deadlock regression test can prove waiters are really parked, not
+// merely started. A waiter that legitimately re-parks (spurious wake) is not
+// counted again, so the probe stays a distinct-waiter count.
+#[cfg(test)]
+static TEST_WAITERS_PARKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    // Test-only: marks this thread as already counted by TEST_WAITERS_PARKED.
+    #[cfg(test)]
+    static TEST_WAITER_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Synchronous transaction guard. Deliberately !Send: release on the acquiring
 /// thread, and never hold this guard across an await. Sidecars must never be
 /// removed, since replacing the inode would split the cross-process lock.
@@ -71,13 +85,29 @@ pub(crate) fn lock_store(home: &Path, store_name: &str) -> Result<StoreLockGuard
     let thread = std::thread::current().id();
     let mut owner = lock.owner.lock().unwrap_or_else(|e| e.into_inner());
     while owner.thread.is_some() && owner.thread != Some(thread) {
+        #[cfg(test)]
+        if !TEST_WAITER_COUNTED.with(std::cell::Cell::get) {
+            TEST_WAITER_COUNTED.with(|counted| counted.set(true));
+            TEST_WAITERS_PARKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         owner = lock
             .available
             .wait(owner)
             .unwrap_or_else(|e| e.into_inner());
     }
     if owner.thread.is_none() {
-        owner.file = Some(open_store_lock(&home, &path)?);
+        owner.file = match open_store_lock(&home, &path) {
+            Ok(file) => Some(file),
+            Err(error) => {
+                // Forward the release baton before failing: this waiter woke by
+                // consuming the previous owner's notify, and returning without
+                // notifying would park every remaining waiter forever, with no
+                // owner left to ever wake them.
+                drop(owner);
+                lock.available.notify_one();
+                return Err(error);
+            }
+        };
         owner.thread = Some(thread);
     }
     owner.depth += 1;
@@ -509,6 +539,102 @@ mod tests {
             std::fs::read_to_string(home.path().join("counter.json")).unwrap(),
             "320"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_lock_strand_worker() {
+        // Child half of store_lock_failed_open_wakes_remaining_waiters. Runs
+        // only when the parent re-executed the test binary with a home in the
+        // environment. Waiters are detached so this process never joins a
+        // stranded thread: the receive timeout below decides the exit code.
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let Some(home) = jcode_env::var_os("JCODE_ACCOUNT_LOCK_STRAND_TEST_HOME") else {
+            return;
+        };
+        let home = PathBuf::from(home);
+        let guard = lock_store(&home, "auth.json").unwrap();
+        TEST_WAITERS_PARKED.store(0, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel::<bool>();
+        for _ in 0..8 {
+            let home = home.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                // Every waiter must fail: the sidecar symlink is rejected
+                // by O_NOFOLLOW during the security re-check on wake.
+                let _ = tx.send(lock_store(&home, "auth.json").is_err());
+            });
+        }
+        // Do not release until every waiter is parked: each of them counts
+        // only while holding the owner mutex, about to wait on the condvar.
+        let parked_deadline = Instant::now() + Duration::from_secs(10);
+        while TEST_WAITERS_PARKED.load(Ordering::SeqCst) < 8 {
+            assert!(
+                Instant::now() < parked_deadline,
+                "waiters never parked on the store lock"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let sidecar = home.join(".auth.json.lock");
+        std::fs::remove_file(&sidecar).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &sidecar).unwrap();
+        drop(guard);
+        drop(tx);
+        for index in 0..8 {
+            let failed = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| {
+                // Exit nonzero without joining the detached waiters so the
+                // parent deadline and this failure surface promptly.
+                eprintln!("waiter {index} stranded: release notify was not forwarded");
+                std::process::exit(1);
+            });
+            assert!(failed, "waiter {index} must observe the failed open");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_lock_failed_open_wakes_remaining_waiters() {
+        // A woken waiter whose lock-file open fails must forward the previous
+        // owner's release notify. Dropping it strands every other parked
+        // waiter forever, with no owner left to wake them. The scenario runs
+        // in a child process and the parent enforces the deadline, so a
+        // repeat of the deadlock fails here instead of hanging the suite.
+        use std::time::{Duration, Instant};
+
+        let home = tempfile::tempdir().unwrap();
+        let mut child = jcode_env::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "auth::account_store::tests::store_lock_strand_worker",
+                "--nocapture",
+            ])
+            .env("JCODE_ACCOUNT_LOCK_STRAND_TEST_HOME", home.path())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match child.try_wait().unwrap() {
+                Some(status) => {
+                    assert!(
+                        status.success(),
+                        "stranded-waiter child failed: {status}. A woken waiter \
+                         probably destroyed the release baton again."
+                    );
+                    break;
+                }
+                None if Instant::now() >= deadline => {
+                    child.kill().unwrap();
+                    panic!(
+                        "stranded-waiter child did not exit within 10s: the store \
+                         lock deadlock is back, parked waiters were never woken"
+                    );
+                }
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
     }
 
     #[cfg(unix)]
