@@ -182,6 +182,52 @@ fn oauth_login_progress_preflight_is_honest_when_browser_and_listener_fail() {
 }
 
 #[test]
+fn oauth_login_progress_wrapped_url_keeps_the_complete_target() {
+    with_temp_jcode_home(|| {
+        let _render_lock = scroll_render_test_lock();
+        let mut app = create_test_app();
+        let url = "https://example.invalid/authorize?client_id=fixture&redirect_uri=http%3A%2F%2Flocalhost%2Fcallback&state=fixture";
+        app.show_oauth_login_progress(
+            "Login",
+            "Example",
+            None,
+            url,
+            false,
+            false,
+            "Paste code",
+            "",
+        );
+        assert!(app.toggle_swarm_message_expand(app.display_messages.len() - 1));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(43, 48)).unwrap();
+        let text = render_and_snap(&app, &mut terminal);
+        let buf = terminal.backend().buffer();
+        let (column, row) = (0..48)
+            .find_map(|row| {
+                let line: String = (0..43).map(|col| buf[(col, row)].symbol()).collect();
+                line.find("https://").map(|i| {
+                    (
+                        unicode_width::UnicodeWidthStr::width(&line[..i]) as u16,
+                        row,
+                    )
+                })
+            })
+            .expect("visible sign-in URL");
+        assert_eq!(
+            crate::tui::ui::link_target_from_screen_with_state(column, row - 1, &app),
+            None
+        );
+        for y in [row, row + 1, row + 2] {
+            assert_eq!(
+                crate::tui::ui::link_target_from_screen_with_state(column + 2, y, &app).as_deref(),
+                Some(url),
+                "{text}"
+            );
+        }
+    });
+}
+
+#[test]
 fn oauth_login_progress_real_frame_has_clickable_link_and_expand_button() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
