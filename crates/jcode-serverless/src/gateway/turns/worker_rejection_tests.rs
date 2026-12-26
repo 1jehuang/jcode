@@ -1,5 +1,6 @@
 //! Released native workers report HTTP errors as text, not typed status codes.
 use super::*;
+use jcode_provider_core::models::LOCAL_CHAT_MODEL_REQUIRED;
 use jcode_provider_core::recovery::{HOSTED_NO_REPLAY, TurnStop, turn_stop};
 
 fn compatible(endpoint: &str, status: &str, body: &str) -> String {
@@ -32,6 +33,30 @@ async fn legacy_copilot_exchange_rejection_identifies_the_login() {
             committed,
         )
         .await;
+    }
+}
+
+#[tokio::test]
+async fn unselected_local_model_is_a_setup_error_not_a_transport_retry() {
+    for (committed, status) in [(false, "400 Bad Request"), (true, "409 Conflict")] {
+        assert_worker_failure(
+            LOCAL_CHAT_MODEL_REQUIRED,
+            status,
+            "/refresh-model-list",
+            committed,
+        )
+        .await;
+    }
+    for raw in [
+        format!("quoted: {LOCAL_CHAT_MODEL_REQUIRED}"),
+        format!("{LOCAL_CHAT_MODEL_REQUIRED} extra"),
+        compatible(
+            NVIDIA,
+            "400 Bad Request",
+            &serde_json::json!({"error": {"message":LOCAL_CHAT_MODEL_REQUIRED}}).to_string(),
+        ),
+    ] {
+        assert!(worker_rejection::classify(&raw).is_none());
     }
 }
 
@@ -96,7 +121,12 @@ fn legacy_worker_rejections_require_the_actual_code_or_complete_single_note() {
 fn legacy_worker_rejections_do_not_supersede_unknown_or_cancelled_dispatch() {
     for committed in [false, true] {
         for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
-            for detail in [COPILOT_INTEGRATOR, COPILOT_EXCHANGE, MULTIMODAL_DISABLED] {
+            for detail in [
+                COPILOT_INTEGRATOR,
+                COPILOT_EXCHANGE,
+                MULTIMODAL_DISABLED,
+                LOCAL_CHAT_MODEL_REQUIRED,
+            ] {
                 for raw in [
                     format!("{} {detail}", stop.marker()),
                     format!("{detail} {}", stop.marker()),
