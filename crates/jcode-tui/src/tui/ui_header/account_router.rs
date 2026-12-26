@@ -243,15 +243,21 @@ fn append_banked_resets(row: &mut Line<'static>, banked: &crate::usage::AccountB
             format!(" · ↻ {} {noun}", banked.available),
             style,
         ));
-        if let Some(at) = banked.expires_at.as_deref() {
-            row.spans.push(Span::styled(
-                format!(" · exp {}", crate::usage::format_reset_time(at)),
-                style,
-            ));
+        if let Some(left) = banked
+            .expires_at
+            .as_deref()
+            .and_then(inventory::reset_countdown)
+        {
+            row.spans
+                .push(Span::styled(format!(" · exp {left}"), style));
         }
-    } else if let Some(at) = banked.next_available_at.as_deref() {
+    } else if let Some(left) = banked
+        .next_available_at
+        .as_deref()
+        .and_then(inventory::reset_countdown)
+    {
         row.spans.push(Span::styled(
-            format!(" · ↻ in {}", crate::usage::format_reset_time(at)),
+            format!(" · ↻ in {left}"),
             Style::default().fg(dim_color()),
         ));
     }
