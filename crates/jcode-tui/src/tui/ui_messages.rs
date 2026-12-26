@@ -2525,9 +2525,8 @@ fn push_card_section(
         content.push(Line::from(""));
     }
     content.push(Line::from(Span::styled(label.to_string(), label_style)));
-    for chunk in split_by_display_width(value, inner_width) {
-        content.push(Line::from(Span::styled(chunk, body_style)));
-    }
+    let value = Line::from(Span::styled(value.to_string(), body_style));
+    content.extend(markdown::wrap_line(value, inner_width));
 }
 
 fn parse_scheduled_session_message(content: &str) -> Option<ParsedScheduledSessionMessage> {
