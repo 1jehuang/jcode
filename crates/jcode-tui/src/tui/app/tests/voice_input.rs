@@ -281,3 +281,133 @@ fn unfocused_session_id_does_not_clobber_last_focused_session() {
         crate::env::remove_var("JCODE_HOME");
     }
 }
+
+#[test]
+fn esc_discards_a_local_dictation_the_voice_key_started() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    let mut app = create_test_app();
+    app.dictation_in_flight = true;
+    app.dictation_request_id = Some("dictation_esc".into());
+    app.voice_dictation_started = Some(std::time::Instant::now());
+
+    let esc = KeyEvent {
+        code: KeyCode::Esc,
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    };
+    assert!(app.handle_voice_key_event(&esc), "Esc is consumed");
+    assert!(!app.dictation_in_flight);
+    assert!(app.voice_dictation_started.is_none());
+    assert!(
+        !app.owns_dictation_event("dictation_esc", None),
+        "a canceled dictation must not deliver its transcript"
+    );
+}
+
+#[test]
+fn releasing_the_voice_key_stops_local_dictation_but_keeps_the_transcript() {
+    let mut app = create_test_app();
+    app.dictation_in_flight = true;
+    app.dictation_request_id = Some("dictation_release".into());
+    app.voice_dictation_started = Some(std::time::Instant::now());
+
+    app.stop_voice_dictation();
+
+    assert!(app.dictation_in_flight, "release sends, so the result stays owned");
+    assert!(
+        app.voice_dictation_started.is_none(),
+        "a second release must not stop anything"
+    );
+    assert!(app.owns_dictation_event("dictation_release", None));
+}
+
+/// The sandbox config leaves the voice key unbound, and the release path returns
+/// early without a binding — so these cases have to bind Ctrl+Space themselves.
+fn bind_voice_key(app: &mut crate::tui::app::App) {
+    app.voice_input_key = crate::tui::keybind::OptionalBinding {
+        binding: Some(crate::tui::keybind::KeyBinding {
+            code: crossterm::event::KeyCode::Char(' '),
+            modifiers: crossterm::event::KeyModifiers::CONTROL,
+        }),
+        label: Some("Ctrl+Space".to_string()),
+    };
+}
+
+#[test]
+fn a_space_typed_during_local_dictation_does_not_send_it() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    let mut app = create_test_app();
+    bind_voice_key(&mut app);
+    app.dictation_in_flight = true;
+    app.dictation_request_id = Some("dictation_space".into());
+    // Started by /voice or by a tap, so no voice-key hold is in progress even
+    // though the recording has been running for a while.
+    app.voice_dictation_started =
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+
+    let space = KeyEvent {
+        code: KeyCode::Char(' '),
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Release,
+        state: KeyEventState::NONE,
+    };
+    app.observe_voice_key_release(&space);
+
+    assert!(
+        app.dictation_in_flight,
+        "typing a space must not send the recording"
+    );
+    assert!(app.voice_dictation_started.is_some());
+}
+
+#[test]
+fn a_held_voice_key_release_still_stops_the_dictation_it_started() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    let mut app = create_test_app();
+    bind_voice_key(&mut app);
+    app.dictation_in_flight = true;
+    app.dictation_request_id = Some("dictation_held".into());
+    let now = std::time::Instant::now();
+    app.voice_dictation_started = Some(now - std::time::Duration::from_secs(2));
+    app.voice_dictation_hold = Some(now - std::time::Duration::from_millis(500));
+
+    let release = KeyEvent {
+        code: KeyCode::Char(' '),
+        modifiers: KeyModifiers::CONTROL,
+        kind: KeyEventKind::Release,
+        state: KeyEventState::NONE,
+    };
+    app.observe_voice_key_release(&release);
+
+    assert!(
+        app.voice_dictation_started.is_none(),
+        "the hold ended, so the transcript is sent"
+    );
+    assert!(app.dictation_in_flight, "a release sends, so the result stays owned");
+}
+
+#[test]
+fn a_quick_voice_key_tap_keeps_recording() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    let mut app = create_test_app();
+    bind_voice_key(&mut app);
+    app.dictation_in_flight = true;
+    app.dictation_request_id = Some("dictation_tap".into());
+    let now = std::time::Instant::now();
+    app.voice_dictation_started = Some(now - std::time::Duration::from_millis(100));
+    app.voice_dictation_hold = Some(now - std::time::Duration::from_millis(100));
+
+    let release = KeyEvent {
+        code: KeyCode::Char(' '),
+        modifiers: KeyModifiers::CONTROL,
+        kind: KeyEventKind::Release,
+        state: KeyEventState::NONE,
+    };
+    app.observe_voice_key_release(&release);
+
+    assert!(
+        app.voice_dictation_started.is_some(),
+        "a tap under the hold threshold keeps the recording, as toggle mode"
+    );
+}
