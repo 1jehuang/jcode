@@ -260,8 +260,14 @@ impl Display {
                 pointer.mask == KeyButMask::default(),
                 "unexpected held input"
             );
-            if matches!(input, Input::Vault | Input::Card | Input::AssignCard)
-                && !self.sole_browser(focus, windows)
+            if matches!(
+                input,
+                Input::Vault
+                    | Input::Card
+                    | Input::AssignCard
+                    | Input::Identity
+                    | Input::AssignIdentity
+            ) && !self.sole_browser(focus, windows)
             {
                 return Ok(false);
             }
@@ -297,6 +303,9 @@ impl Display {
                 }),
                 // Linux Firefox reserves Ctrl+Shift+Y for Downloads.
                 Input::Vault => self.chord(&[key::Control_L, key::Shift_L, key::u]),
+                Input::Identity | Input::AssignIdentity => {
+                    self.chord(&[key::Control_L, key::Shift_L, key::_8])
+                }
                 Input::Card | Input::AssignCard => {
                     self.chord(&[key::Control_L, key::Shift_L, key::_7])
                 }

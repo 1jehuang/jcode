@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline host acceptance: isolated Firefox + simulated paired phone. No real vault.
 
-Run as a normal user after cargo build --locked --release. Requires unprivileged
+Run as a normal user after justrust build --locked --release. Requires unprivileged
 Linux user/network namespaces, bubblewrap, certutil, zbarimg, Pillow and
 cryptography. The test cannot run against an existing service or browser.
 """
@@ -45,6 +45,8 @@ class Page(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.headers.get("Host") == "www.homedepot.com" and self.path.startswith("/s/"):
+            Page.events.append(self.path)
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -54,8 +56,19 @@ class Page(BaseHTTPRequestHandler):
         elif self.path.startswith("/event/"):
             Page.events.append(self.path[7:])
         elif self.path == "/plain":
-            # No listener or script. Only the test extension can show a receipt.
-            self.wfile.write(b"<!doctype html><title>Plain test</title>Offline fixture")
+            # No script, key handler or named fields. The marker depends on the
+            # actual values. A submit sends only an empty fixture request.
+            self.wfile.write(b"""<!doctype html><title>Offline form</title>
+<style>
+button{position:fixed;left:300px;top:300px;width:230px;height:260px;
+       background:#ddd;border:0;color:transparent}
+#identity:valid ~ #card:invalid ~ button{background:#1166fa}
+#identity:valid ~ #card:valid ~ button{background:#fa11de}
+</style>
+<form action="/event/manual-submit" autocomplete="off">
+<input id="identity" placeholder="Dummy address" required pattern="Fixture Street">
+<input id="card" placeholder="Dummy card" required pattern="NOT-A-CARD">
+<button aria-label="Submit offline fixture"></button></form>""")
         else:
             self.wfile.write(b"""<!doctype html><title>Test only</title>
 <style>body{background:#fff; height:2000px}input{position:absolute;left:50px;top:190px;width:240px;height:60px;background:#00ff00}</style>
@@ -67,6 +80,9 @@ field.addEventListener('input',()=>{if(field.value==='demo-input')report('typed'
 window.addEventListener('submit',e=>{e.preventDefault(); report('submitted')});
 window.addEventListener('scroll',()=>report('scrolled'),{once:true});
 window.addEventListener('keydown',e=>{
+  if(e.ctrlKey && e.shiftKey && e.code==='Digit8'){
+    e.preventDefault(); report('identity');
+  }
   if(e.ctrlKey && e.shiftKey && e.code==='Digit7'){
     e.preventDefault(); report('shortcut'); field.value='demo-only';
     document.body.style.background='#77aaff';
@@ -132,7 +148,7 @@ def site(tmp, profile):
         capture_output=True,
     )
     (tmp / "extensions").write_text("""basicConstraints=CA:FALSE
-subjectAltName=DNS:pay.example,DNS:other.example
+subjectAltName=DNS:pay.example,DNS:other.example,DNS:profile.example,DNS:www.homedepot.com
 extendedKeyUsage=serverAuth
 """)
     sp.run(
@@ -179,7 +195,7 @@ def jail(tmp):
         f"root:x:0:0::/root:/bin/sh\njcode-private:x:1555:1555::{STATE}:/bin/false\n"
     )
     (tmp / "hosts").write_text(
-        "127.0.0.1 localhost pay.example other.example bad.example\n"
+        "127.0.0.1 localhost pay.example other.example profile.example bad.example www.homedepot.com\n"
     )
     return [
         "bwrap",
@@ -366,7 +382,7 @@ class Phone:
         if command:
             frame = (
                 b""
-                if command == b"F"
+                if command in (b"F", b"Q")
                 else struct.pack(">I", self.seq if seq is None else seq)
             )
             send(self.conn, command + frame + args)
@@ -405,13 +421,13 @@ class Phone:
             time.sleep(0.12)
         raise AssertionError(("missing stable document", self.host, self.flags))
 
-    def challenge(self, *, setup=False):
+    def challenge(self, *, setup=False, identity=False):
         if setup:
-            assert not self.host and self.flags == 4
-            kind, target = b"B", b"about:addons"
+            assert not self.host and self.flags & (16 if identity else 4)
+            kind, target = (b"A" if identity else b"B"), b"about:addons"
         else:
-            assert self.host == "pay.example" and self.flags & 2
-            kind, target = b"C", b"pay.example"
+            assert self.host == "pay.example" and self.flags & (8 if identity else 2)
+            kind, target = (b"D" if identity else b"C"), b"pay.example"
         send(self.conn, kind + struct.pack(">I", self.seq))
         challenge = packet(self.conn)
         assert challenge[0:1] == kind, ("challenge refused", challenge[5:7])
@@ -445,7 +461,7 @@ def wait_browser_closed():
 
 
 def test_setup(key, pin):
-    # No command before a frame except N/0 or F, and no launch on authentication alone.
+    # No command before a frame except N/0, H/0, L/0, F or Q, and no launch on authentication alone.
     with connect(pin) as conn:
         Phone(conn, key)
         assert not browser_running()
@@ -453,10 +469,12 @@ def test_setup(key, pin):
         closed(conn)
     with connect(pin) as conn:
         phone = Phone(conn, key)
-        phone.frame()
+        phone.frame()  # Legacy F still starts a blank session.
         phone.stable("", flags=0)
         assert browser_running()
         phone.frame(b"B", status=2)
+        phone.frame(b"A", status=2)
+        phone.frame(b"D", status=2)
         phone.frame(b"V", status=2)
         # Opening the manager is insufficient: no shortcut entry has focus.
         phone.frame(b"K", b"\x06")
@@ -467,6 +485,8 @@ def test_setup(key, pin):
         phone.stable("", flags=0)
         phone.frame(b"C", status=2)
         phone.frame(b"B", status=2)
+        phone.frame(b"A", status=2)
+        phone.frame(b"D", status=2)
         phone.frame(b"V", status=2)
         assert not Page.events
         # No X packet: dropping the transport itself must terminate Firefox.
@@ -487,6 +507,7 @@ def test_session(key, pin):
         wait_event("ready")
         phone.stable("pay.example")
         assert phone.flags == 3
+        phone.frame(b"D", status=2)  # Legacy N cannot opt into identity mid-session.
         phone.frame(b"B", status=2)
         phone.frame(b"K", b"\x02", seq=0, status=1)
         req = phone.challenge()
@@ -506,16 +527,27 @@ def test_session(key, pin):
         closed(conn)
     with connect(pin) as conn:
         phone = Phone(conn, key)
-        phone.frame(b"N", b"pay.example")
+        phone.frame(b"H", b"pay.example")
+        phone.stable("pay.example", flags=11)
+        phone.frame(b"A", status=2)
+        phone.frame(b"D", seq=0, status=1)
+        identity = phone.challenge(identity=True)
+        # Even on the same frame with the same nonce, approval of card cannot
+        # be repurposed by changing the envelope to claim identity approval.
+        send(conn, b"D" + proof(key, b"C" + identity[1:])[1:])
+        closed(conn)
+    with connect(pin) as conn:
+        phone = Phone(conn, key)
+        phone.frame(b"H", b"pay.example")
         for mode, event in [("change", "changed"), ("navigate", "navigated")]:
             phone.stable("pay.example")
-            challenge = phone.challenge()
+            challenge = phone.challenge(identity=mode == "navigate")
             Page.mode = mode
             wait_event(event)
             time.sleep(0.15)
             send(conn, proof(key, challenge))
             phone.frame(None, status=1)
-            assert "shortcut" not in Page.events
+            assert "shortcut" not in Page.events and "identity" not in Page.events
         # A new same-host route cannot inherit input queued during a read.
         phone.stable("pay.example")
         Page.mode = "replace"
@@ -523,6 +555,12 @@ def test_session(key, pin):
         time.sleep(0.15)
         phone.frame(status=1)
         phone.stable("pay.example")
+        identity = phone.challenge(identity=True)
+        send(conn, proof(key, identity))
+        phone.frame(None, status=3)
+        wait_event("identity")
+        assert "shortcut" not in Page.events
+        phone.stable("pay.example", flags=11)
         challenge = phone.challenge()
         send(conn, proof(key, challenge))
         phone.frame(None, status=3)
@@ -539,6 +577,7 @@ def test_session(key, pin):
         phone.stable("pay.example", flags=0)
         phone.frame(b"V", status=2)
         phone.frame(b"C", status=2)
+        phone.frame(b"D", status=2)
         phone.frame(b"K", b"\x07")
         phone.stable("pay.example")
         phone.frame(b"I", b"demo-input")
@@ -551,9 +590,26 @@ def test_session(key, pin):
         closed(conn)
     with connect(pin) as conn:
         phone = Phone(conn, key)
-        phone.frame(b"N", b"other.example")
+        phone.frame(b"H", b"pay.example")
+        phone.stable("pay.example", flags=11)
+        assert phone.challenge(identity=True) != identity
+        send(conn, proof(key, identity))
+        closed(conn)
+    with connect(pin) as conn:
+        phone = Phone(conn, key)
+        phone.frame(b"H", b"profile.example")
+        phone.stable("profile.example", flags=9)
+        phone.frame(b"C", status=2)
+        phone.frame(b"A", status=2)
+        phone.frame(b"B", status=2)
+        send(conn, b"Q")  # Startup only, never a live poll.
+        closed(conn)
+    with connect(pin) as conn:
+        phone = Phone(conn, key)
+        phone.frame(b"H", b"other.example")
         phone.stable("other.example")
         assert phone.flags == 1
+        phone.frame(b"D", status=2)
         phone.frame(b"C", status=2)
         phone.frame(b"B", status=2)
         send(conn, b"X")
@@ -561,19 +617,21 @@ def test_session(key, pin):
     with connect(pin) as conn:
         phone = Phone(conn, key)
         # bad.example is allowlisted but not present on the fixture cert.
-        phone.frame(b"N", b"bad.example")
+        phone.frame(b"H", b"bad.example")
         phone.stable("")
         assert phone.flags == 0
+        phone.frame(b"D", status=2)
         phone.frame(b"V", status=2)
         phone.frame(b"C", status=2)
         phone.frame(b"B", status=2)
         send(conn, b"X")
         closed(conn)
     assert "submitted" not in Page.events and Page.events.count("shortcut") == 1
+    assert Page.events.count("identity") == 1
 
 
 @contextmanager
-def fixture(script, prepare=jail):
+def isolated(script, prepare=jail):
     if not __debug__:
         raise SystemExit("assertions required")
     if len(sys.argv) == 1:
@@ -612,29 +670,41 @@ def fixture(script, prepare=jail):
         cmd = prepare(tmp)
         key = ec.generate_private_key(ec.SECP256R1())
         pin = enroll(cmd, key)
-        with (
-            site(tmp, profile),
-            sp.Popen(
-                cmd
-                + [
-                    "serve",
-                    "--vault-menu",
-                    "--last-card-on",
-                    "pay.example",
-                    "--last-card-on",
-                    "bad.example",
-                ],
-                stderr=sp.PIPE,
-                stdout=sp.PIPE,
-            ) as server,
-        ):
-            try:
-                yield tmp, key, pin
-                wait_browser_closed()
-            finally:
-                server.terminate()
-                out, err = server.communicate(timeout=10)
-                assert b"demo-input" not in out + err and b"demo-only" not in out + err
+        with site(tmp, profile):
+            yield tmp, cmd, key, pin
+
+
+@contextmanager
+def serve(cmd, *options):
+    with sp.Popen(
+        cmd + ["serve", *options], stderr=sp.PIPE, stdout=sp.PIPE
+    ) as server:
+        try:
+            yield
+            wait_browser_closed()
+        finally:
+            server.terminate()
+            out, err = server.communicate(timeout=10)
+            assert b"demo-input" not in out + err and b"demo-only" not in out + err
+
+
+@contextmanager
+def fixture(script, prepare=jail):
+    with isolated(script, prepare) as (tmp, cmd, key, pin), serve(
+        cmd,
+        "--vault-menu",
+        "--last-identity-on",
+        "pay.example",
+        "--last-identity-on",
+        "bad.example",
+        "--last-identity-on",
+        "profile.example",
+        "--last-card-on",
+        "pay.example",
+        "--last-card-on",
+        "bad.example",
+    ):
+        yield tmp, key, pin
 
 
 if __name__ == "__main__":

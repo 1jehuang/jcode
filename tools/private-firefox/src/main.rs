@@ -5,6 +5,8 @@ mod display;
 mod isolation;
 mod origin;
 mod pairing;
+mod product;
+mod sandbox;
 mod session;
 mod transport;
 mod wire;
@@ -23,6 +25,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print an inert product review link. No browser, cart, vault or network access.
+    Suggest {
+        /// homedepot (Internet #), amazon (ASIN), walmart (item ID), target (TCIN), or sandbox.
+        merchant: String,
+        /// Public variant-specific listing ID only, never a URL or checkout token.
+        item: String,
+        /// Review hint only. You choose the actual quantity in the private browser.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=9))]
+        quantity: u8,
+    },
     /// Print an inert review link for a Jcode Mobile message. No access to the browser or phone.
     Request {
         #[arg(value_parser=parse_host)]
@@ -49,6 +61,15 @@ fn parse_host(value: &str) -> Result<String, &'static str> {
 
 fn main() -> Result<()> {
     let cmd = Cli::parse().command;
+    if let Command::Suggest {
+        merchant,
+        item,
+        quantity,
+    } = &cmd
+    {
+        println!("{}", product::suggest(merchant, item, *quantity)?);
+        return Ok(());
+    }
     if let Command::Request { host } = cmd {
         println!("[Review {host} in Private Firefox](jcode-private://review/{host})");
         return Ok(());
