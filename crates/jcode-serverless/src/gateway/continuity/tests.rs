@@ -139,6 +139,15 @@ impl Fixture {
                         report(LiveTurnEvent::Text {
                             text: "still working".into(),
                         });
+                        report(LiveTurnEvent::ToolStart {
+                            id: "check".into(),
+                            name: "read".into(),
+                        });
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("check".into()),
+                            delta: "private arguments".into(),
+                        });
+                        report(LiveTurnEvent::ToolExec { id: "check".into() });
                         let mut inbox = live_interleave_receiver().unwrap();
                         entered.notify_one();
                         let messages = inbox.recv().await;

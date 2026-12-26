@@ -2,7 +2,7 @@
 //! handoff, or obtain workspace authority. Only IDs and display data leave.
 use super::*;
 use crate::gateway::{
-    GatewayMetrics, LiveTurnEvent, MAX_BODY_BYTES, TcpStream,
+    GatewayMetrics, LiveTurnEvent, LiveTurnProgress, MAX_BODY_BYTES, TcpStream,
     cancellation::TurnCancellations,
     mobile, respond,
     turns::{self, StoredTurn},
@@ -48,7 +48,7 @@ impl Viewer {
 pub(in crate::gateway) async fn observe(
     stream: &mut TcpStream,
     ctx: &TenantContext,
-    provider: &str,
+    (provider, grant): (&str, &str),
     method: &str,
     id: &str,
     viewer: Viewer,
@@ -81,30 +81,69 @@ pub(in crate::gateway) async fn observe(
         )
         .await;
     }
+    let body = match read(ctx, id, viewer, metrics, grant).await {
+        Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
+        Ok(None) => {
+            return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
+        }
+        _ => {
+            return respond(
+                stream,
+                "409 Conflict",
+                "text/plain",
+                b"session state unavailable",
+            )
+            .await;
+        }
+    };
+    respond_private(stream, &body).await
+}
+
+async fn read(
+    ctx: &TenantContext,
+    id: &str,
+    viewer: Viewer,
+    metrics: &Mutex<GatewayMetrics>,
+    _grant: &str,
+) -> Result<Option<Vec<u8>>> {
+    let ctx = ctx.clone();
+    let id = id.to_owned();
+    let (ctx, id, cp) = tokio::task::spawn_blocking(move || {
+        let cp = checkpoint(&ctx, &id);
+        (ctx, id, cp)
+    })
+    .await?;
+    let Some(cp) = cp? else { return Ok(None) };
     let active = metrics
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .cancellations
         .clone();
-    let ctx = ctx.clone();
-    let id = id.to_owned();
-    let body =
-        match tokio::task::spawn_blocking(move || snapshot(&ctx, &id, &active, viewer)).await? {
-            Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
-            Ok(None) => {
-                return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
-            }
-            _ => {
-                return respond(
-                    stream,
-                    "409 Conflict",
-                    "text/plain",
-                    b"session state unavailable",
-                )
-                .await;
-            }
-        };
-    respond_private(stream, &body).await
+    // Fresh connections can land on the new generation while the tool and
+    // its entire event timeline still belong to the previous process.
+    #[cfg(target_os = "linux")]
+    let peer = if viewer.mobile
+        && !viewer.local_only
+        && cp.in_flight
+        && let Some(turn) = pending_turn(&cp).filter(|t| uuid(t))
+        && active
+            .active_turn_id(ctx.tenant_id().as_key(), &id)
+            .is_none()
+    {
+        let peers = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .phone_peers
+            .clone();
+        peers.display(&ctx, &id, turn, _grant).await?
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let peer = None;
+    tokio::task::spawn_blocking(move || snapshot(&ctx, &id, &active, viewer, cp, peer))
+        .await?
+        .map(Some)
 }
 
 pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Result<()> {
@@ -137,10 +176,9 @@ fn snapshot(
     id: &str,
     active: &TurnCancellations,
     viewer: Viewer,
-) -> Result<Option<Vec<u8>>> {
-    let Some(mut cp) = checkpoint(ctx, id)? else {
-        return Ok(None);
-    };
+    mut cp: TurnCheckpoint,
+    peer: Option<LiveTurnProgress>,
+) -> Result<Vec<u8>> {
     let tenant = ctx.tenant_id().as_key();
     let mut saved = turns::load_transcript(ctx, id)?;
     let revision = revision(&saved)?;
@@ -176,14 +214,15 @@ fn snapshot(
         {
             reply["active_turn_started_at_ms"] = ms.into();
         }
-        if viewer.mobile
-            && let Some(handle) = active.live_progress(tenant, id, token)
-        {
-            let p = handle.snapshot();
-            if let Some(rows) = &p.execution_environments {
-                reply["execution_environments"] = json!(rows);
+        if viewer.mobile {
+            let handle = active.live_progress(tenant, id, token);
+            let progress = handle.as_ref().map(|handle| handle.snapshot());
+            if let Some(p) = progress.as_deref().or(peer.as_ref()) {
+                if let Some(rows) = &p.execution_environments {
+                    reply["execution_environments"] = json!(rows);
+                }
+                live = live_rows(&p.events, &p.text);
             }
-            live = live_rows(&p.events, &p.text);
         }
     } else if ctx
         .store()
@@ -227,7 +266,7 @@ fn snapshot(
         }
         reply["cursor"] = cursor.into();
     }
-    Ok(Some(serde_json::to_vec(&reply)?))
+    Ok(serde_json::to_vec(&reply)?)
 }
 
 fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
