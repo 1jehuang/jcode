@@ -129,6 +129,30 @@ use request_watchdog::{
 mod client_event_control;
 use client_event_control::*;
 
+fn idle_hosted_provider(
+    session_id: &str,
+    control: &SessionControlHandle,
+    sessions: &SessionAgents,
+    agent: &Arc<Mutex<Agent>>,
+) -> Option<Arc<dyn Provider>> {
+    if control.session_id != session_id {
+        return None;
+    }
+    let provider = control.provider_handle()?;
+    if provider.name() != "serverless" || !provider.owns_agent_loop() {
+        return None;
+    }
+    // A detached client may still hold an agent, and a different attachment
+    // may own the turn. Skip a contended registry rather than delaying input.
+    let live = sessions.try_read().ok()?;
+    if !Arc::ptr_eq(live.get(session_id)?, agent)
+        || sessions.turn_observer(session_id)?.snapshot().1.is_some()
+    {
+        return None;
+    }
+    Some(provider)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "client lifecycle wiring spans sessions, swarm state, file state, channels, debug, and runtime coordination"
@@ -754,8 +778,7 @@ pub(super) async fn handle_client(
                 }
             }
         };
-        // A focus report only updates this connection's flag. It takes no
-        // admission reservation and gets no Ack: it exists to remove wakeups.
+        // Focus reports take no admission reservation and get no Ack.
         if let Request::ClientFocus {
             focused, hidden, ..
         } = &request
@@ -766,6 +789,16 @@ pub(super) async fn handle_client(
                 *focused,
                 *hidden,
             );
+            if *focused && !*hidden && client_subscribed && !client_is_processing
+                && disconnect_rx.is_empty()
+                && let Some(provider) = idle_hosted_provider(
+                    &client_session_id, &session_control, &sessions, &agent,
+                )
+            {
+                // Serverless only schedules deduplicated dials. Do not bind a
+                // session, build a prompt, or wait for a transport here.
+                provider.prewarm(&[], "").await;
+            }
             continue;
         }
         let request_decoded_at = Instant::now();
