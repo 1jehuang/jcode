@@ -480,6 +480,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_group_activation_is_not_a_host_name() {
+        let _lock = storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        for (away, is_host) in [("group-activation-pending", false), ("my-box", true)] {
+            storage::write_session_lease(&storage::SessionLease {
+                session_id: "pending-session".into(),
+                epoch: 1,
+                away_host: Some(away.into()),
+                repo_root: None,
+                last_sync_snapshot: None,
+                last_sync_head: None,
+                updated_at: String::new(),
+            })
+            .unwrap();
+            let found = super::super::away_host(Some("pending-session"));
+            assert_eq!(found.is_ok(), is_host, "{away}");
+        }
+    }
+
+    #[test]
     fn owner_lock_excludes_second_descriptor_and_releases() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("owner.lock");
