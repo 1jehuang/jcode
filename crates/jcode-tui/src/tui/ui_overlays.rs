@@ -9,8 +9,36 @@ use ratatui::{
     prelude::*,
     widgets::{Block, Borders, Paragraph},
 };
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::selection_highlight::highlight_line_selection;
+
+/// Largest scroll the last help or changelog frame allowed. `usize::MAX` until one is drawn.
+/// They share it: only one shows at a time, and each opens at 0.
+#[cfg(not(test))]
+static OVERLAY_MAX_SCROLL: AtomicUsize = AtomicUsize::new(usize::MAX);
+#[cfg(test)]
+thread_local! {
+    static TEST_OVERLAY_MAX_SCROLL: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+fn set_overlay_max_scroll(max_scroll: usize) {
+    #[cfg(test)]
+    TEST_OVERLAY_MAX_SCROLL.set(max_scroll);
+    #[cfg(not(test))]
+    OVERLAY_MAX_SCROLL.store(max_scroll, Ordering::Relaxed);
+}
+
+/// Scroll handlers start from this, so an offset past the end (End stores
+/// `usize::MAX`) cannot swallow the next scroll up.
+pub(crate) fn clamp_overlay_scroll(scroll: usize) -> usize {
+    #[cfg(test)]
+    let max_scroll = TEST_OVERLAY_MAX_SCROLL.get();
+    #[cfg(not(test))]
+    let max_scroll = OVERLAY_MAX_SCROLL.load(Ordering::Relaxed);
+    scroll.min(max_scroll)
+}
 
 pub(super) fn draw_changelog_overlay(
     frame: &mut Frame,
@@ -54,6 +82,7 @@ pub(super) fn draw_changelog_overlay(
     let total_lines = lines.len();
     let visible_height = area.height.saturating_sub(2) as usize;
     let max_scroll = total_lines.saturating_sub(visible_height);
+    set_overlay_max_scroll(max_scroll);
     let scroll = scroll.min(max_scroll);
 
     let scroll_info = if total_lines > visible_height {
@@ -725,6 +754,7 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
     let total_lines = lines.len();
     let visible_height = area.height.saturating_sub(2) as usize;
     let max_scroll = total_lines.saturating_sub(visible_height);
+    set_overlay_max_scroll(max_scroll);
     let scroll = scroll.min(max_scroll);
 
     let scroll_info = if total_lines > visible_height {
