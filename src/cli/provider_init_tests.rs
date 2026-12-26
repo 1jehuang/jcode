@@ -1152,28 +1152,15 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     let _guard = lock_env();
     let _env_guard = crate::storage::lock_test_env();
     let dir = TempDir::new().expect("temp dir");
-    let saved: Vec<(String, Option<String>)> = [
-        "JCODE_HOME",
-        "JCODE_NON_INTERACTIVE",
-        "JCODE_DEFERRED_AUTH_BOOTSTRAP",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GITHUB_TOKEN",
-        "GEMINI_API_KEY",
-        "CURSOR_API_KEY",
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-    ]
-    .iter()
-    .map(|k| (k.to_string(), jcode_env::var(k).ok()))
-    .collect();
+    let _env_vars = provider_init_serverless_tests::save_provider_init_env();
 
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    // Pin Antigravity off so an `agy` binary on PATH cannot satisfy auto init.
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", "/nonexistent-test-agy");
     for key in [
         "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "OPENROUTER_API_KEY",
@@ -1185,6 +1172,7 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
     ] {
         crate::env::remove_var(key);
     }
+    provider_init_serverless_tests::clear_openai_compatible_profile_keys();
 
     let opencode_path = crate::auth::claude::ExternalClaudeAuthSource::OpenCode
         .path()
@@ -1259,14 +1247,6 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "{message}"
     );
     assert!(!message.contains("validation"));
-
-    for (key, value) in saved {
-        if let Some(value) = value {
-            crate::env::set_var(&key, value);
-        } else {
-            crate::env::remove_var(&key);
-        }
-    }
 }
 
 #[test]

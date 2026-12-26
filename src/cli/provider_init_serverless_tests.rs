@@ -1,5 +1,57 @@
 use super::*;
 
+/// Restores the environment the provider init tests touch, on drop, so a test
+/// that clears or pins these keys cannot leak that into whatever runs next.
+pub(super) struct ProviderInitEnvGuard(Vec<(String, Option<std::ffi::OsString>)>);
+
+impl Drop for ProviderInitEnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            match value {
+                Some(value) => crate::env::set_var(&key, value),
+                None => crate::env::remove_var(&key),
+            }
+        }
+    }
+}
+
+const PROVIDER_INIT_ENV_KEYS: &[&str] = &[
+    "JCODE_HOME",
+    "JCODE_NON_INTERACTIVE",
+    "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+    "JCODE_OPENROUTER_ALLOW_NO_AUTH",
+    "JCODE_ANTIGRAVITY_CLI",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GITHUB_TOKEN",
+    "GEMINI_API_KEY",
+    "CURSOR_API_KEY",
+    "JCODE_RUNTIME_PROVIDER",
+    "JCODE_ACTIVE_PROVIDER",
+    "JCODE_INITIAL_PROVIDER_EXPLICIT",
+];
+
+pub(super) fn save_provider_init_env() -> ProviderInitEnvGuard {
+    let mut saved: Vec<(String, Option<std::ffi::OsString>)> = PROVIDER_INIT_ENV_KEYS
+        .iter()
+        .map(|key| (key.to_string(), jcode_env::var_os(key)))
+        .collect();
+    for profile in crate::provider_catalog::openai_compatible_profiles() {
+        saved.push((
+            profile.api_key_env.to_string(),
+            jcode_env::var_os(profile.api_key_env),
+        ));
+    }
+    ProviderInitEnvGuard(saved)
+}
+
+pub(super) fn clear_openai_compatible_profile_keys() {
+    for profile in crate::provider_catalog::openai_compatible_profiles() {
+        crate::env::remove_var(profile.api_key_env);
+    }
+}
+
 struct ServerlessTestEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
 impl ServerlessTestEnv {
@@ -12,6 +64,7 @@ impl ServerlessTestEnv {
             crate::serverless_client::SERVERLESS_TENANT_ENV,
             crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV,
             "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+            "JCODE_ANTIGRAVITY_CLI",
             "JCODE_NON_INTERACTIVE",
             "COPILOT_GITHUB_TOKEN",
             "JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN",
@@ -29,6 +82,8 @@ impl ServerlessTestEnv {
             crate::serverless_client::SERVERLESS_TENANT_ENV,
             "test-tenant",
         );
+        // An invalid override is authoritative, keeping an ambient `agy` undetectable.
+        crate::env::set_var("JCODE_ANTIGRAVITY_CLI", "/nonexistent-test-agy");
         Self(saved)
     }
 }
@@ -267,4 +322,55 @@ async fn serverless_run_and_serve_reject_model_overrides_instead_of_changing_def
             );
         }
     }
+}
+
+const ANTIGRAVITY_CHILD_ENV: &str = "JCODE_TEST_SERVERLESS_ANTIGRAVITY_CHILD";
+
+#[test]
+fn serverless_test_env_ignores_an_installed_antigravity_cli() {
+    if jcode_env::var_os(ANTIGRAVITY_CHILD_ENV).is_none() {
+        let bin = tempfile::tempdir().expect("fake agy dir");
+        let agy = bin
+            .path()
+            .join(if cfg!(windows) { "agy.exe" } else { "agy" });
+        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").expect("write fake agy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake agy");
+        }
+        let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+            std::env::split_paths(&jcode_env::var_os("PATH").unwrap_or_default()),
+        ))
+        .expect("join PATH");
+        // The harness only names the test thread when it runs tests on
+        // worker threads, so `--test-threads=1` would yield `main` and the
+        // `--exact` filter would match nothing.
+        let name = "cli::provider_init::tests::provider_init_serverless_tests::\
+                    serverless_test_env_ignores_an_installed_antigravity_cli";
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(ANTIGRAVITY_CHILD_ENV, "1")
+            .env_remove("JCODE_ANTIGRAVITY_CLI")
+            .env("PATH", path)
+            .output()
+            .expect("run isolated serverless env test");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child test did not run:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _env = ServerlessTestEnv::new();
+    assert!(!auth::antigravity::official_cli_available());
 }
