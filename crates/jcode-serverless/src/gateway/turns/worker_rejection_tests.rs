@@ -334,7 +334,12 @@ async fn assert_worker_failure(failure: &str, status: &str, action: &str, commit
             assert!(!text.contains("429") && !text.contains("502"), "{text}");
             if matches!(
                 action,
-                "/refresh-model-list" | "/login copilot" | "text-only"
+                "/refresh-model-list"
+                    | "/login copilot"
+                    | "text-only"
+                    | "ollama list"
+                    | "tool calls"
+                    | "base URL"
             ) {
                 assert!(text.contains("/model"), "{text}");
                 assert_eq!(
@@ -352,6 +357,11 @@ async fn assert_worker_failure(failure: &str, status: &str, action: &str, commit
                     "401 Unauthorized",
                     "No tokens/providers",
                     "/usage",
+                    "qwen3",
+                    "llama3",
+                    "phi4-mini",
+                    "localhost",
+                    "registry.ollama.ai",
                 ] {
                     assert!(!text.contains(raw), "{text}");
                 }
@@ -459,6 +469,157 @@ fn local_model_not_loaded_never_dumps_the_server_inventory() {
         "{body}"
     );
     assert!(!body.contains("private-") && !body.contains("127.0.0.1"));
+}
+
+const OLLAMA: &str = "http://localhost:11434/v1/chat/completions";
+
+fn ollama_failure(model: &str, status: &str, kind: &str, message: &str) -> String {
+    // Ollama's middleware/openai.go uses json.Encoder.Encode (trailing LF).
+    // Released workers preserve that LF and add their own line before the hint.
+    let body = serde_json::json!({"error": {
+        "message": message, "type": kind, "param": null, "code": null
+    }});
+    compatible(OLLAMA, status, &format!("{body}\n"))
+        .replace("model: private-model", &format!("model: {model}"))
+        .replace("\nHint:", "\nOllama hint:")
+}
+
+#[tokio::test]
+async fn ollama_chat_rejections_preserve_receipts_without_exposing_model_or_retrying() {
+    for (failure, action) in [
+        (
+            ollama_failure(
+                "qwen3:8b",
+                "404 Not Found",
+                "not_found_error",
+                "model 'qwen3:8b' not found",
+            ),
+            "ollama list",
+        ),
+        (
+            ollama_failure(
+                "llama3.2",
+                "404 Not Found",
+                "not_found_error",
+                r#"model "llama3.2" not found, try pulling it first"#,
+            ),
+            "ollama list",
+        ),
+        (
+            ollama_failure(
+                "phi4-mini:latest",
+                "400 Bad Request",
+                "invalid_request_error",
+                "registry.ollama.ai/library/phi4-mini:latest does not support tools",
+            ),
+            "tool calls",
+        ),
+        (
+            compatible(
+                NVIDIA,
+                "404 Not Found",
+                "{\"error\":{\"code\":\"model_not_found\"}}\r\n \t",
+            ),
+            "/refresh-model-list",
+        ),
+    ] {
+        for committed in [false, true] {
+            let status = if committed {
+                "409 Conflict"
+            } else {
+                "400 Bad Request"
+            };
+            assert_worker_failure(&failure, status, action, committed).await;
+        }
+    }
+}
+
+#[test]
+fn compatible_rejections_require_one_response_and_never_trust_quoted_hints() {
+    let missing = ollama_failure(
+        "qwen3:8b",
+        "404 Not Found",
+        "not_found_error",
+        "model 'qwen3:8b' not found",
+    );
+    let tools = ollama_failure(
+        "phi4-mini:latest",
+        "400 Bad Request",
+        "invalid_request_error",
+        "registry.ollama.ai/library/phi4-mini:latest does not support tools",
+    )
+    .replace("Ollama hint:", "Hint:");
+    let latest = tools.replace("model: phi4-mini:latest", "model: phi4-mini");
+    assert!(
+        worker_rejection::classify(&latest)
+            .unwrap()
+            .1
+            .contains("tool calls")
+    );
+    for raw in [
+        missing.replace("\n\nOllama hint:", "\n{}\nOllama hint:"),
+        missing.replace("\n\nOllama hint:", "Ollama hint:"),
+        missing.replace("\n\nOllama hint:", "\n\nOther hint:"),
+        format!("{missing}\n{{}}"),
+        missing.replace("404 Not Found", "503 Service Unavailable"),
+        missing.replace("model: qwen3:8b", "model: qwen3:4b"),
+        missing.replace("not_found_error", "invalid_request_error"),
+        tools.replace("invalid_request_error", "other"),
+        tools.replace("400 Bad Request", "401 Unauthorized"),
+        tools.replace("registry.ollama.ai", "quoted: registry.ollama.ai"),
+        tools.replace("model: phi4-mini:latest", "model: other"),
+        tools.replace("does not support tools", "does not support tools: quoted"),
+    ] {
+        assert!(worker_rejection::classify(&raw).is_none(), "{raw}");
+    }
+    for endpoint in [
+        "https://localhost:11434@private-site.invalid/v1/chat/completions",
+        "https://private-site.invalid/v1/chat/completions?next=http://localhost:11434",
+        "https://localhost.private-site.invalid:11434/v1/chat/completions",
+    ] {
+        let (_, error) =
+            execution_failure(anyhow::Error::msg(missing.replace(OLLAMA, endpoint)), false);
+        let shown = client_error_body(&format!("{error:#}"));
+        assert!(shown.contains("/refresh-model-list"), "{shown}");
+        assert!(
+            !shown.to_lowercase().contains("ollama") && !shown.contains("private-"),
+            "{shown}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn compatible_untyped_404_checks_the_base_url_and_model_not_request_parameters() {
+    let raw = compatible(
+        "https://private-host.invalid/?token=private-url",
+        "404 Not Found",
+        "404 page not found\nprivate-429",
+    );
+    assert_worker_rejection(&raw, "400 Bad Request", "base URL").await;
+    for wrapped in [
+        format!("provider: {raw}"),
+        raw.replace("  auth:", "  invalid:"),
+    ] {
+        let shown = client_error_body(&wrapped);
+        assert!(
+            !shown.contains("private-") && !shown.contains("429"),
+            "{shown}"
+        );
+    }
+    for stop in [TurnStop::Unknown, TurnStop::Cancelled] {
+        for failure in [
+            format!("{} worker failed after dispatch: {raw}", stop.marker()),
+            format!("{raw} {}", stop.marker()),
+        ] {
+            let (_, error) = execution_failure(anyhow::Error::msg(failure), true);
+            let shown = client_error_body(&format!("{error:#}"));
+            assert_eq!(turn_stop(&shown), Some(stop));
+            assert!(
+                !shown.contains("private-") && !shown.contains("/model"),
+                "{shown}"
+            );
+        }
+    }
 }
 
 #[test]
