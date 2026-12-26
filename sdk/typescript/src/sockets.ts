@@ -1,31 +1,51 @@
 /**
- * Socket path resolution, mirroring `jcode-harness-api::sockets`.
+ * Socket path resolution, following `jcode_storage::runtime_dir` (re-exported
+ * as `jcode_harness_api::sockets::runtime_dir`), the one definition.
  *
  * The bridge and every client must resolve the same directory or nothing can
- * connect, so the rules here follow the Rust module exactly.
+ * connect, so the rules here follow the Rust function exactly, and
+ * `test/sockets.test.ts` pins them against `jcode debug socket-path`. TMPDIR is
+ * never read: it differs between processes of the same user, and a client
+ * that followed it would dial a socket nobody listens on. The SDK only dials,
+ * it creates no directory.
  */
 
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+
+let darwinUserTempDir: string | undefined;
+
+/** `getconf DARWIN_USER_TEMP_DIR`, the per-user temp dir, read once. */
+function darwinTempDir(): string {
+  if (darwinUserTempDir === undefined) {
+    const out = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], {
+      encoding: "utf8",
+    }).trim();
+    if (out === "") {
+      throw new Error("getconf DARWIN_USER_TEMP_DIR printed nothing");
+    }
+    darwinUserTempDir = out;
+  }
+  return darwinUserTempDir;
+}
 
 export function runtimeDir(): string {
   const explicit = process.env.JCODE_RUNTIME_DIR;
   if (explicit) return explicit;
   const xdg = process.env.XDG_RUNTIME_DIR;
   if (xdg) return xdg;
-  if (process.platform === "darwin" && process.env.TMPDIR) {
-    return process.env.TMPDIR;
+  if (process.platform === "darwin") return path.join(darwinTempDir(), "jcode");
+  if (process.platform === "win32") {
+    return path.join(os.tmpdir(), `jcode-${userDiscriminator()}`);
   }
-  return path.join(os.tmpdir(), `jcode-${userDiscriminator()}`);
+  return `/tmp/jcode-${process.geteuid!()}`;
 }
 
+/** Windows only: the Rust side names the dir after USERNAME or USER. */
 function userDiscriminator(): string {
-  const raw =
-    process.platform === "win32"
-      ? (process.env.USERNAME ?? process.env.USER)
-      : (process.env.UID ?? process.env.USER);
-  return sanitize(raw ?? "user");
+  return sanitize(process.env.USERNAME ?? process.env.USER ?? "user");
 }
 
 function sanitize(raw: string): string {

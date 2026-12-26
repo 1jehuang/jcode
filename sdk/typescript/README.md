@@ -605,6 +605,10 @@ rebuild its complete session index without keeping a separate id registry.
 | `JCODE_RUNTIME_DIR` | Override the runtime directory |
 | `XDG_RUNTIME_DIR` | Default runtime directory on Linux |
 
+Without either, the runtime directory is `<getconf DARWIN_USER_TEMP_DIR>/jcode`
+on macOS and `/tmp/jcode-<euid>` on other Unix systems. `TMPDIR` is never
+read, so clients with different `TMPDIR` values reach the same daemon.
+
 Or pass `socketPath` to `connect()`.
 
 ## Errors
