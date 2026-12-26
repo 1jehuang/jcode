@@ -1,5 +1,5 @@
 {
-  "total": 192,
+  "total": 194,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
@@ -73,7 +73,9 @@
     "crates/jcode-tui-mermaid/examples/plan_graph_probe.rs": 2,
     "crates/jcode-serverless-tui/src/errors.rs": 5,
     "crates/jcode-serverless-tui/src/errors/panel.rs": 4,
-    "crates/jcode-app-core/src/serverless_runtime/routing.rs": 2
+    "crates/jcode-app-core/src/serverless_runtime/routing.rs": 2,
+    "crates/jcode-app-core/src/tool/remote_exec/mobile_device.rs": 1,
+    "crates/jcode-serverless/src/gateway/github.rs": 1
   },
   "version": 1
 }
