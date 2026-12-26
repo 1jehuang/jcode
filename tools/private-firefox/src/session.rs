@@ -29,6 +29,9 @@ pub struct Options {
     /// Enable Ctrl+Shift+8 setup on about:addons and last-identity fill on this exact HTTPS hostname. Repeat for multiple sites.
     #[arg(long, value_parser=crate::parse_host, value_name="HOST")]
     pub last_identity_on: Vec<String>,
+    /// Enable one offline demo order with fake data only. Never uses a live wallet or a store.
+    #[arg(long)]
+    pub sandbox_checkout: bool,
 }
 
 /// Separate a small bounded set of TLS handshakes from the exclusive browser.
@@ -216,6 +219,32 @@ struct Session<'a> {
     browser: &'a Browser,
     phone: &'a [u8],
 }
+
+/// This is a separate, terminal session, not a frame action. No browser,
+/// credentials, merchant URL, or user-supplied price enters this path.
+fn demo(conn: &mut Channel, phone: &[u8], enabled: bool, end: Instant) -> Result<()> {
+    use crate::{
+        isolation::STATE,
+        sandbox::{self, Status as Order},
+    };
+    if !enabled {
+        return conn.send(b"demo:disabled", end);
+    }
+    let receipt = sandbox::run(std::path::Path::new(STATE), |quote, deadline| {
+        ensure!(quote == sandbox::OFFER.as_bytes(), "unknown test quote");
+        conn.authorize(Purpose::Sandbox { phone }, deadline.min(end))?;
+        Ok(())
+    })?;
+    conn.send(
+        match receipt {
+            Order::Confirmed => b"demo:confirmed",
+            Order::AlreadyConfirmed => b"demo:already-confirmed",
+            Order::Unknown => b"demo:unknown",
+        },
+        end,
+    )
+}
+
 fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
     let start = Instant::now();
     let mut last_input = start;
@@ -225,7 +254,10 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
         Request::Frame => (Start::Blank, false),
         Request::Open(host) => (Start::Host(host), false),
         Request::IdentityStart(host) => (host.map_or(Start::Blank, Start::Host), true),
-        Request::Listing(item) if !item.sandbox() => (Start::Item(item), true),
+        Request::Listing(item) if item.sandbox() => {
+            return demo(conn, phone, options.sandbox_checkout, start + IDLE);
+        }
+        Request::Listing(item) => (Start::Item(item), true),
         _ => return Ok(()),
     };
     // An optional nominated site is passed at *startup*, never typed into

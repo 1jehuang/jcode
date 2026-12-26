@@ -128,6 +128,11 @@ pub enum Purpose<'a> {
     Session {
         phone: &'a [u8],
     },
+    /// Never a browser command or real wallet authorization. This purpose
+    /// accepts only the built-in, immutable synthetic order.
+    Sandbox {
+        phone: &'a [u8],
+    },
     Identity {
         phone: &'a [u8],
         seq: u32,
@@ -152,6 +157,7 @@ impl Purpose<'_> {
         match self {
             Self::Pair { .. } => b'P',
             Self::Session { .. } => b'S',
+            Self::Sandbox { .. } => b'Z',
             Self::Identity { .. } => b'D',
             Self::AssignIdentity { .. } => b'A',
             Self::Card { .. } => b'C',
@@ -161,6 +167,9 @@ impl Purpose<'_> {
     fn challenge(&self) -> Result<Vec<u8>> {
         let mut msg = vec![self.kind()];
         msg.extend(random::<32>()?);
+        if matches!(self, Self::Sandbox { .. }) {
+            msg.extend_from_slice(crate::sandbox::OFFER.as_bytes());
+        }
         let target = match self {
             Self::Card { seq, host, .. } | Self::Identity { seq, host, .. } => Some((seq, *host)),
             Self::AssignCard { seq, .. } | Self::AssignIdentity { seq, .. } => {
@@ -192,6 +201,7 @@ impl Purpose<'_> {
                 (&enrollment[32..], &enrollment[..], sig)
             }
             Self::Session { phone }
+            | Self::Sandbox { phone }
             | Self::Identity { phone, .. }
             | Self::AssignIdentity { phone, .. }
             | Self::Card { phone, .. }
@@ -238,6 +248,17 @@ mod tests {
         let s = session.challenge()?;
         let authentication = proof(&s, &[]);
         assert_eq!(session.verify(&s, &authentication)?, phone);
+        let order = Purpose::Sandbox { phone };
+        let z = order.challenge()?;
+        assert_eq!(z[0], b'Z');
+        assert_eq!(&z[33..], crate::sandbox::OFFER.as_bytes());
+        let consent = proof(&z, &[]);
+        assert_eq!(order.verify(&z, &consent)?, phone);
+        assert!(order.verify(&z, &authentication).is_err());
+        assert!(order.verify(&order.challenge()?, &consent).is_err());
+        let mut changed = z.clone();
+        changed[34] ^= 1;
+        assert!(order.verify(&z, &proof(&changed, &[])).is_err());
         assert!(
             session
                 .verify(&session.challenge()?, &authentication)
@@ -259,7 +280,9 @@ mod tests {
             assert_eq!(purpose.verify(&c, &signature)?, phone);
             assert!(purpose.verify(&c, &authentication).is_err());
             assert!(purpose.verify(&purpose.challenge()?, &signature).is_err());
-            for other in [b'C', b'D', b'B', b'A'] {
+            assert!(order.verify(&z, &signature).is_err());
+            assert!(purpose.verify(&c, &consent).is_err());
+            for other in *b"CDBAZ" {
                 if other == kind {
                     continue;
                 }

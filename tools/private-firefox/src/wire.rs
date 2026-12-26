@@ -171,11 +171,11 @@ pub fn frame(
             Shortcut::Off => 0,
             Shortcut::Page { card, identity } => {
                 ensure!(host.is_some(), "missing page host");
-                2 * card as u8 | 8 * identity as u8
+                (2 * card as u8) | (8 * identity as u8)
             }
             Shortcut::Setup { card, identity } => {
                 ensure!(host.is_none(), "setup on page");
-                4 * card as u8 | 16 * identity as u8
+                (4 * card as u8) | (16 * identity as u8)
             }
         };
     let host = host.unwrap_or_default();
@@ -199,7 +199,7 @@ mod tests {
         assert!(matches!(request(&packet), Ok(Request::Listing(_))));
         packet[4] = 1;
         assert!(request(&packet).is_err());
-        for prefix in [b'N', b'H'] {
+        for prefix in *b"NH" {
             assert!(request(&[&[prefix, 0, 0, 0, 0][..], name].concat()).is_err());
         }
         for bad in [

@@ -6,6 +6,7 @@ mod isolation;
 mod origin;
 mod pairing;
 mod product;
+mod sandbox;
 mod session;
 mod transport;
 mod wire;
