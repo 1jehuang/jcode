@@ -41,6 +41,8 @@ Standalone `jcode run` creates an in-process Agent rather than submitting its tu
 
 Auto-poke stops for the current request after **two consecutive automatic follow-ups without a tool call**. The original reply does not count. A tool call anywhere in a follow-up resets the count, even if the tool reports an error or the todo list stays unchanged. The todos stay open. Send a new message or use `/poke` to resume, or `/poke off` to disable automatic follow-ups. The same limit applies to standalone `jcode run`, which reports `auto_poke_stopped` with reason `no_tool_calls` in NDJSON mode.
 
+Standalone `jcode run` also stops with a notice when it cannot read the stored todos, or cannot read the stored goals while no todo is open. The reason in NDJSON mode is `unreadable_todos`.
+
 The reminder asks the agent to continue work already authorized without waiting for another reply. It does not grant new permission. If nothing else can proceed without approval, the agent should ask once and stop.
 
 Four conditions exempt unfinished work from automatic continuation: a todo `waiting_on` background tasks that are still running, a todo assigned to a worker with an active turn, a todo marked `requires_user_auth` (**✋ Needs your login**) until the user completes a login or other authentication the agent has no access to, and every todo of a goal whose `cannot_complete` reason is set. None of them marks work completed, and independent actionable todos still continue normally. There is no item-level "blocked" state and no timed blocker review. See "Pausing a todo" in `docs/HARNESS.md`.
