@@ -1,5 +1,5 @@
 use super::{BACKGROUND_WAIT_GUIDANCE, Tool, ToolContext, ToolOutput};
-use crate::background::TaskResult;
+use crate::background::{BackgroundTaskInfo, TaskResult};
 use crate::bus::{
     BackgroundTaskProgress, BackgroundTaskProgressKind, BackgroundTaskProgressSource,
 };
@@ -753,23 +753,23 @@ async fn agent_handoff() -> String {
     std::future::pending().await
 }
 
-fn agent_handoff_output(
-    info: &crate::background::BackgroundTaskInfo,
-    display_name: &str,
-    reason: &str,
-) -> ToolOutput {
-    ToolOutput::new(format!(
-        "Tool 'bash' was moved to background {reason} (task_id: {}).\n\n{BACKGROUND_WAIT_GUIDANCE}",
-        info.task_id,
-    ))
-    .with_title(display_name)
-    .with_metadata(json!({
+fn background_metadata(info: &BackgroundTaskInfo, display_name: &str) -> Value {
+    json!({
         "background": true,
         "task_id": info.task_id,
         "display_name": display_name,
         "output_file": info.output_file.to_string_lossy(),
         "status_file": info.status_file.to_string_lossy(),
-    }))
+    })
+}
+
+fn agent_handoff_output(info: &BackgroundTaskInfo, display_name: &str, reason: &str) -> ToolOutput {
+    ToolOutput::new(format!(
+        "Tool 'bash' was moved to background {reason} (task_id: {}).\n\n{BACKGROUND_WAIT_GUIDANCE}",
+        info.task_id,
+    ))
+    .with_title(display_name)
+    .with_metadata(background_metadata(info, display_name))
 }
 
 // Set only around authenticated device calls. Never infer this from a
@@ -812,6 +812,12 @@ struct BashInput {
     /// Set only when re-issuing a call the gate refused (#604).
     #[serde(default)]
     justification: Option<String>,
+}
+
+impl BashInput {
+    fn title(&self) -> &str {
+        self.intent.as_deref().unwrap_or(&self.command)
+    }
 }
 
 fn default_true() -> bool {
@@ -951,8 +957,7 @@ impl BashTool {
         }
         #[cfg(unix)]
         if let Some((ms, deadline)) = terminal {
-            let title = params.intent.as_deref().unwrap_or(&params.command);
-            return terminal::run(command, title, ms, deadline).await;
+            return terminal::run(command, params.title(), ms, deadline).await;
         }
         let mut child = command.spawn()?;
 
@@ -960,13 +965,8 @@ impl BashTool {
         let stdout_handle = child.stdout.take();
         let stderr_handle = child.stderr.take();
 
-        // Owned copies so the work can outlive this call if it is promoted to a
-        // background task on timeout.
-        let title = params
-            .intent
-            .clone()
-            .unwrap_or_else(|| params.command.clone());
-        let title_for_work = title.clone();
+        // Promoted work can outlive this call.
+        let title_for_work = params.title().to_owned();
         // Track progress parsed from output so a timeout promotion starts the
         // background task at the real percentage instead of 0%.
         let promoted_progress = std::sync::Arc::new(PromotedCommandProgress::default());
@@ -1077,17 +1077,12 @@ impl BashTool {
             info.status_file.display(),
         );
 
+        let mut metadata = background_metadata(&info, &display_name);
+        metadata["timeout_promoted"] = true.into();
+        metadata["foreground_timeout_ms"] = timeout_ms.into();
         Ok(ToolOutput::new(output)
-            .with_title(title)
-            .with_metadata(json!({
-                "background": true,
-                "task_id": info.task_id,
-                "display_name": display_name,
-                "output_file": info.output_file.to_string_lossy(),
-                "status_file": info.status_file.to_string_lossy(),
-                "timeout_promoted": true,
-                "foreground_timeout_ms": timeout_ms,
-            })))
+            .with_title(params.title())
+            .with_metadata(metadata))
     }
 
     #[cfg(unix)]
@@ -1142,12 +1137,7 @@ impl BashTool {
                     .unwrap_or_default();
                 let _ = tokio::fs::remove_file(&info.output_file).await;
                 let _ = tokio::fs::remove_file(&info.status_file).await;
-                return Ok(command_receipt(output, status.code()).with_title(
-                    params
-                        .intent
-                        .clone()
-                        .unwrap_or_else(|| params.command.clone()),
-                ));
+                return Ok(command_receipt(output, status.code()).with_title(params.title()));
             }
 
             if started.elapsed() >= timeout_duration {
@@ -1201,12 +1191,7 @@ impl BashTool {
                     info.status_file.display(),
                 );
                 Ok(ToolOutput::new(output)
-                    .with_title(
-                        params
-                            .intent
-                            .clone()
-                            .unwrap_or_else(|| params.command.clone()),
-                    )
+                    .with_title(params.title())
                     .with_metadata(json!({
                         "background": true,
                         "task_id": info.task_id,
@@ -1226,12 +1211,7 @@ impl BashTool {
                     info.status_file.display(),
                 );
                 Ok(ToolOutput::new(output)
-                    .with_title(
-                        params
-                            .intent
-                            .clone()
-                            .unwrap_or_else(|| params.command.clone()),
-                    )
+                    .with_title(params.title())
                     .with_metadata(json!({
                         "background": true,
                         "task_id": info.task_id,
@@ -1433,13 +1413,7 @@ impl BashTool {
 
         Ok(ToolOutput::new(output)
             .with_title(description.unwrap_or_else(|| format!("Background: {}", params.command)))
-            .with_metadata(json!({
-                "background": true,
-                "task_id": info.task_id,
-                "display_name": display_name,
-                "output_file": info.output_file.to_string_lossy(),
-                "status_file": info.status_file.to_string_lossy(),
-            })))
+            .with_metadata(background_metadata(&info, &display_name)))
     }
 }
 

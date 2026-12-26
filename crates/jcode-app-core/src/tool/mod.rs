@@ -126,9 +126,16 @@ struct SessionToolPolicy {
     owner: Option<u64>,
 }
 
-static SESSION_TOOL_POLICIES: LazyLock<StdRwLock<HashMap<String, SessionToolPolicy>>> =
+type SessionPolicies = HashMap<String, SessionToolPolicy>;
+static SESSION_TOOL_POLICIES: LazyLock<StdRwLock<SessionPolicies>> =
     LazyLock::new(|| StdRwLock::new(HashMap::new()));
 static NEXT_SESSION_TOOL_POLICY_OWNER: AtomicU64 = AtomicU64::new(1);
+
+fn session_policies_mut() -> std::sync::RwLockWriteGuard<'static, SessionPolicies> {
+    SESSION_TOOL_POLICIES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Removes an Agent-owned policy when that Agent actually leaves memory.
 ///
@@ -141,9 +148,7 @@ pub(crate) struct SessionToolPolicyRegistration {
 
 impl Drop for SessionToolPolicyRegistration {
     fn drop(&mut self) {
-        let mut policies = SESSION_TOOL_POLICIES
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut policies = session_policies_mut();
         if policies
             .get(&self.session_id)
             .is_some_and(|policy| policy.owner == Some(self.owner))
@@ -160,9 +165,7 @@ pub(crate) fn register_session_tool_policy(
     disabled_tools: HashSet<String>,
 ) -> SessionToolPolicyRegistration {
     let owner = NEXT_SESSION_TOOL_POLICY_OWNER.fetch_add(1, Ordering::Relaxed);
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut policies = session_policies_mut();
     policies.insert(
         session_id.to_string(),
         SessionToolPolicy {
@@ -184,10 +187,7 @@ pub(crate) fn set_session_tool_policy(
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
 ) {
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    policies.insert(
+    session_policies_mut().insert(
         session_id.to_string(),
         SessionToolPolicy {
             creation_ceiling: None,
@@ -200,18 +200,11 @@ pub(crate) fn set_session_tool_policy(
 
 #[cfg(test)]
 pub(crate) fn clear_session_tool_policy(session_id: &str) {
-    let mut policies = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    policies.remove(session_id);
+    session_policies_mut().remove(session_id);
 }
 
 pub(crate) fn install_creation_ceiling(session_id: &str, names: Option<&[String]>) {
-    if let Some(policy) = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(session_id)
-    {
+    if let Some(policy) = session_policies_mut().get_mut(session_id) {
         policy.creation_ceiling = names.map(|names| names.iter().cloned().collect());
     }
 }
@@ -231,9 +224,7 @@ pub(crate) fn restrict_swarm_child(parent: &str, child: &str) -> Result<()> {
     let Some(source) = session_tool_policy(parent) else {
         return Ok(());
     };
-    let mut map = SESSION_TOOL_POLICIES
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut map = session_policies_mut();
     let dest = map
         .get_mut(child)
         .ok_or_else(|| anyhow::anyhow!("missing worker policy"))?;
