@@ -1,6 +1,7 @@
 use anyhow::Result;
 use bytes::Bytes;
 use futures::Stream;
+use jcode_core::util::take_sse_event;
 use jcode_message_types::StreamEvent;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -13,25 +14,6 @@ use crate::{PinSource, ProviderPin};
 
 fn truncated_stream_payload_context(data: &str) -> String {
     jcode_core::util::truncate_str(&data.trim().replace('\n', "\\n"), 240).to_string()
-}
-
-/// Pop the next complete SSE event off the front of `buffer`.
-///
-/// Accepts both `\n\n` and `\r\n\r\n` event delimiters. Only handling `\n\n`
-/// meant CRLF streams accumulated many events into one blob (see #565).
-/// Draining in place avoids the O(buffer^2) copy of reassigning the buffer.
-fn take_sse_event(buffer: &mut String) -> Option<String> {
-    let crlf = buffer.find("\r\n\r\n");
-    let lf = buffer.find("\n\n");
-    let (pos, sep_len) = match (crlf, lf) {
-        (Some(c), Some(l)) if c <= l => (c, 4),
-        (Some(c), None) => (c, 4),
-        (_, Some(l)) => (l, 2),
-        (None, None) => return None,
-    };
-    let event = buffer[..pos].to_string();
-    buffer.drain(..pos + sep_len);
-    Some(event)
 }
 
 /// Kimi endpoints (OpenRouter `moonshotai/kimi-k2*`, the Kimi coding
