@@ -8,6 +8,9 @@ static SESSION_ONLY: AtomicBool = AtomicBool::new(false);
 static ALWAYS_ON: AtomicBool = AtomicBool::new(false);
 static SCREEN: AtomicBool = AtomicBool::new(false);
 
+#[cfg(test)]
+pub(crate) static TEST_PLAYER_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 pub fn enable_always_on() {
     enable();
     ALWAYS_ON.store(true, Ordering::Relaxed);
@@ -74,6 +77,17 @@ pub(crate) fn disable() {
 /// configuration fails closed rather than changing the user's selected voice.
 pub fn create_speech_player()
 -> Result<jcode_voice::speech::SpeechPlayer, jcode_voice::speech::SpeechError> {
+    #[cfg(test)]
+    if let Some(&available) = TEST_PLAYER_AVAILABLE.get() {
+        if !available {
+            return Err(jcode_voice::speech::SpeechError::Unavailable);
+        }
+        return jcode_voice::speech::SpeechPlayer::with_test_backend(|_| {
+            std::fs::write("playback", [])?;
+            Err(std::io::ErrorKind::Unsupported.into())
+        });
+    }
+
     let config = &crate::config::config().jarvis.speech;
     match config.endpoint.as_deref() {
         Some(endpoint) => {
