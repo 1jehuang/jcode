@@ -2,6 +2,7 @@
 
 use super::{WEBSOCKET_UPGRADE_REQUIRED_ERROR, WsError};
 use jcode_provider_core::recovery::{error_body_stop, turn_stop};
+use jcode_provider_core::retry_after::{RetryAfter, error_with_retry_after};
 
 #[derive(Debug)]
 pub(super) enum OpenAIStreamFailure {
@@ -45,6 +46,17 @@ impl OpenAIStreamFailure {
             Some(stop) => Self::Other(anyhow::Error::msg(stop.marker())),
             None => Self::FallbackToHttps(anyhow::Error::msg(fallback)),
         }
+    }
+
+    /// A retryable error event inside an accepted stream. The retry owner needs
+    /// the same bounded hint as for HTTP failures.
+    pub(super) fn stream_error(message: &str, retry_after_secs: Option<u64>) -> Self {
+        Self::Other(error_with_retry_after(
+            format!("Stream error: {message}"),
+            retry_after_secs
+                .map(std::time::Duration::from_secs)
+                .map(RetryAfter::from_duration),
+        ))
     }
 
     pub(super) fn permits_continuation_replay(message: &str) -> bool {
