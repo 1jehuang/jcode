@@ -59,6 +59,24 @@ fn snapshot_rebuilds_a_missing_git_index_without_creating_the_real_index() {
 }
 
 #[test]
+fn project_memory_is_sent_again_to_a_host_without_the_checkout() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_root, _stage, repo) = repository();
+    let memory = crate::memory::project_memory_file(Path::new(&repo.working_dir)).unwrap();
+    std::fs::create_dir_all(memory.parent().unwrap()).unwrap();
+    std::fs::write(&memory, "{}").unwrap();
+    mark_memory_sent("host", &memory, b"{}");
+    for host_has_history in [true, false] {
+        let stage = tempfile::tempdir().unwrap();
+        stage_project_memory(&repo, "host", host_has_history, stage.path()).unwrap();
+        assert_eq!(
+            stage.path().join("project_memory.json").exists(),
+            !host_has_history
+        );
+    }
+}
+
+#[test]
 fn cloud_unreturned_work_is_rescued_and_move_proceeds() {
     let (root, _earlier_stage, _) = repository();
     let stage = tempfile::tempdir().unwrap();

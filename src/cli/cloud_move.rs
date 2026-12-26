@@ -37,6 +37,9 @@ use crate::auth::router_transfer;
 use crate::auth::transfer::{self, CloudCredentialTransfer, TransferProvider};
 use crate::{session, storage};
 
+mod project_memory;
+use project_memory::stage_project_memory;
+
 mod todo_state;
 use todo_state::{install_todo_state, stage_todo_state, todo_file};
 
@@ -535,17 +538,6 @@ pub(crate) fn run_move(
                 stage.join("limits.json"),
                 crate::usage::export_limits_snapshot(),
             )?;
-            if let Some(repo) = &repo {
-                // Project memory can be megabytes and rarely changes between
-                // moves. The receiver never overwrites existing memory, so
-                // ship it only when it changed since the last move to here.
-                let memory = crate::memory::project_memory_file(Path::new(&repo.working_dir))?;
-                if let Ok(bytes) = std::fs::read(&memory)
-                    && !memory_already_sent(&host, &memory, &bytes)
-                {
-                    std::fs::write(stage.join("project_memory.json"), &bytes)?;
-                }
-            }
             Ok((staging, sess, auth_accounts, epoch, repo))
         });
         // Probe remote history while the host check is still running. It only
@@ -584,6 +576,7 @@ pub(crate) fn run_move(
         timed_move_stage("repository bundle", || {
             create_repo_bundle(repo, &session_id, staging.path(), base.as_deref())
         })?;
+        stage_project_memory(repo, &host, base.is_some(), staging.path())?;
     }
     let tarball = staging.path().join("move.tar");
     timed_move_stage("transfer archive", || {
