@@ -132,4 +132,18 @@ impl DeviceRegistry {
             let _ = self.save();
         }
     }
+
+    /// Whether the registry on disk no longer accepts `token`. A file that
+    /// cannot be read or parsed does not count, because `save` rewrites it in
+    /// place and a reader can see half of it.
+    pub(super) fn token_is_revoked(token: &str) -> bool {
+        let Ok(dir) = storage::jcode_dir() else {
+            return false;
+        };
+        match std::fs::read(dir.join("devices.json")) {
+            Ok(contents) => serde_json::from_slice::<Self>(&contents)
+                .is_ok_and(|registry| registry.validate_token(token).is_none()),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
 }
