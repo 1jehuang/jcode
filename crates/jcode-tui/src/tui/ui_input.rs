@@ -9,6 +9,7 @@ use command_suggestions::*;
 mod serverless_badge;
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
+use status_rendering::input_scroll_offset;
 pub(super) use status_rendering::last_response_age_for_footer;
 pub(super) use status_rendering::{
     build_notification_spans, composer_text_hint, draw_input, draw_status,
@@ -1950,29 +1951,28 @@ pub(crate) fn input_cursor_pos_from_screen(
         return Some(app.cursor_pos().min(input_text.len()));
     }
 
-    let wrapped_lines = wrap_input_segments(input_text, line_width);
+    // Map the text as drawn: dictated ghost text widens and wraps the rows.
+    let preview = app.voice_composer_preview();
+    let ghost = voice_ghost(preview.as_ref()).map(|(text, _)| text);
+    let wrapped_lines = wrap_input_segments(&input_with_ghost(input_text, ghost), line_width);
     let hint_lines = input_hint_line_height(app) as usize;
     let visible_height = area.height as usize;
     let total_input_lines = wrapped_lines.len().max(1);
 
-    let scroll_offset = if total_input_lines + hint_lines <= visible_height {
-        0
-    } else {
-        let available_for_input = visible_height.saturating_sub(hint_lines);
-        let cursor_char_pos =
-            crate::tui::core::byte_offset_to_char_index(input_text, app.cursor_pos());
-        let cursor_line = wrapped_lines
-            .iter()
-            .position(|segment| {
-                cursor_char_pos >= segment.start_char && cursor_char_pos <= segment.end_char
-            })
-            .unwrap_or_else(|| wrapped_lines.len().saturating_sub(1));
-        if cursor_line < available_for_input {
-            0
-        } else {
-            cursor_line.saturating_sub(available_for_input.saturating_sub(1))
-        }
-    };
+    let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input_text, app.cursor_pos());
+    let cursor_line = wrapped_lines
+        .iter()
+        .position(|segment| {
+            cursor_char_pos >= segment.start_char && cursor_char_pos <= segment.end_char
+        })
+        .unwrap_or_else(|| wrapped_lines.len().saturating_sub(1));
+    let scroll_offset = input_scroll_offset(
+        app,
+        total_input_lines,
+        cursor_line,
+        hint_lines,
+        visible_height,
+    );
 
     let screen_line = row.saturating_sub(area.y) as usize;
     if screen_line < hint_lines {
@@ -2066,19 +2066,9 @@ fn wrap_input_text_with_ghost<'a>(
     ghost: Option<(&str, Style)>,
 ) -> (Vec<Line<'a>>, usize, usize) {
     let ghost_start = input.chars().count();
-    let combined;
-    let (input, ghost_style) = match ghost.filter(|(text, _)| !text.is_empty()) {
-        Some((text, style)) => {
-            let sep = if input.is_empty() || input.ends_with(char::is_whitespace) {
-                ""
-            } else {
-                " "
-            };
-            combined = format!("{input}{sep}{text}");
-            (combined.as_str(), Some(style))
-        }
-        None => (input, None),
-    };
+    let ghost_style = ghost.map(|(_, style)| style);
+    let combined = input_with_ghost(input, ghost.map(|(text, _)| text));
+    let input = &*combined;
     let attachment_ranges: Vec<_> = crate::tui::attachment::MARKER
         .captures_iter(input)
         .filter_map(|captures| {
@@ -2164,7 +2154,7 @@ fn wrap_input_text_with_ghost<'a>(
 /// recording, accent colored while the final pass runs.
 #[path = "ui_input/voice_preview.rs"]
 mod voice_preview;
-use voice_preview::{truncate_cells, voice_ghost, voice_waveform_line};
+use voice_preview::{input_with_ghost, truncate_cells, voice_ghost, voice_waveform_line};
 
 #[path = "send_mode_indicator.rs"]
 mod send_mode_indicator;

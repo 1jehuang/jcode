@@ -427,6 +427,26 @@ pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option
     })
 }
 
+/// First wrapped input row on screen. Drawing and click mapping both use it,
+/// so a click always lands on the row the user sees.
+pub(in super::super) fn input_scroll_offset(
+    app: &dyn TuiState,
+    total_lines: usize,
+    cursor_line: usize,
+    hint_lines: usize,
+    visible_height: usize,
+) -> usize {
+    let available = visible_height.saturating_sub(hint_lines);
+    if let Some(scroll) = app.input_drag_scroll_offset() {
+        // Selection scrolling is independent of the editing caret.
+        scroll.min(total_lines.saturating_sub(available.max(1)))
+    } else if total_lines + hint_lines <= visible_height || cursor_line < available {
+        0
+    } else {
+        cursor_line.saturating_sub(available.saturating_sub(1))
+    }
+}
+
 pub(in super::super) fn draw_input(
     frame: &mut Frame,
     app: &dyn TuiState,
@@ -513,20 +533,13 @@ pub(in super::super) fn draw_input(
     let total_input_lines = all_lines.len();
     let visible_height = area.height as usize;
 
-    let scroll_offset = if let Some(scroll) = app.input_drag_scroll_offset() {
-        // Selection scrolling is independent of the editing caret.
-        let available = visible_height.saturating_sub(suggestions_offset).max(1);
-        scroll.min(total_input_lines.saturating_sub(available))
-    } else if total_input_lines + suggestions_offset <= visible_height {
-        0
-    } else {
-        let available_for_input = visible_height.saturating_sub(suggestions_offset);
-        if cursor_line < available_for_input {
-            0
-        } else {
-            cursor_line.saturating_sub(available_for_input.saturating_sub(1))
-        }
-    };
+    let scroll_offset = input_scroll_offset(
+        app,
+        total_input_lines,
+        cursor_line,
+        suggestions_offset,
+        visible_height,
+    );
 
     for line in all_lines.into_iter().skip(scroll_offset) {
         lines.push(line);
