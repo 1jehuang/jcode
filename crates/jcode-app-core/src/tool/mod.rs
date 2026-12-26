@@ -1008,7 +1008,9 @@ impl Registry {
         let accepted =
             accepts_large_output(&input) | take_repeated_withheld_call(&ctx.session_id, call_key);
         let already_marked = output.output.starts_with(OUTPUT_WITHHELD_MARKER);
-        output = self.guard_context_overflow(name, output, accepted).await;
+        output = self
+            .guard_context_overflow(resolved_name, output, accepted)
+            .await;
         if !already_marked && output.output.starts_with(OUTPUT_WITHHELD_MARKER) {
             remember_withheld_call(&ctx.session_id, call_key);
         }
@@ -1068,6 +1070,15 @@ impl Registry {
 
         if !needs_truncation {
             return output;
+        }
+
+        if tool_name == "a2a"
+            && let Some(receipt) = a2a_worker::withheld_receipt(&output)
+        {
+            return ToolOutput {
+                output: receipt,
+                ..output
+            };
         }
 
         // Past the safety threshold there is no room left to spend, so opting in

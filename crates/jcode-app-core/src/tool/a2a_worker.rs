@@ -185,6 +185,8 @@ struct Args {
     task_id: Option<String>,
     context_id: Option<String>,
     plan_task_id: Option<String>,
+    #[serde(rename = "accept_large_output")]
+    _accept_large_output: Option<Value>,
     #[serde(rename = "intent")]
     _intent: Option<String>,
 }
@@ -321,6 +323,35 @@ async fn sync_plan(
     Ok(status)
 }
 
+// A send is not idempotent. Keep the receipt independent of potentially large
+// artifacts so the context guard can return it instead of suggesting a retry.
+fn remote_output(alias: &str, action: &str, body: Value) -> ToolOutput {
+    let mut output = ToolOutput::new(body.to_string()).with_title(format!("A2A {alias}: {action}"));
+    if matches!(action, "send" | "stream") {
+        let mut receipt = json!({"alias":alias});
+        if let Some(id) = body["result"]["id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 512)
+        {
+            receipt["task_id"] = json!(id);
+        }
+        output = output.with_metadata(json!({"a2a_submission":receipt}));
+    }
+    output
+}
+
+pub(super) fn withheld_receipt(output: &ToolOutput) -> Option<String> {
+    let receipt = output.metadata.as_ref()?.get("a2a_submission")?;
+    let next = if receipt.get("task_id").is_some() {
+        "Use a2a get with this alias and task_id after freeing context."
+    } else {
+        "No compact task ID available. Check the peer before taking further action."
+    };
+    Some(format!(
+        "A2A submission returned a result too large for context. Do not resubmit. {next} Receipt: {receipt}"
+    ))
+}
+
 #[async_trait]
 impl Tool for A2aTool {
     fn name(&self) -> &str {
@@ -389,7 +420,7 @@ impl Tool for A2aTool {
                 Err(e) => output["plan_error"] = json!(e.to_string()),
             }
         }
-        Ok(ToolOutput::new(output.to_string()).with_title(format!("A2A {alias}: {}", args.action)))
+        Ok(remote_output(alias, &args.action, output))
     }
 }
 

@@ -150,3 +150,24 @@ async fn sync_plan_uses_local_ids_and_rejects_stale_results() {
     }
     assert_eq!(lifecycle(&remote("unknown")), None);
 }
+
+#[tokio::test]
+async fn large_submissions_keep_a_receipt_without_inviting_duplicate_work() {
+    let registry = crate::tool::Registry::empty();
+    *registry.compaction().write().await =
+        crate::compaction::CompactionManager::new().with_budget(1000);
+    let body = json!({"result":{"id":"remote-123","artifacts":[{"text":"x".repeat(8000)}]}});
+    for action in ["send", "stream"] {
+        let output = remote_output("demo", action, body.clone());
+        let guarded = registry.guard_context_overflow("a2a", output, false).await;
+        assert_eq!(
+            guarded.metadata.unwrap()["a2a_submission"]["task_id"],
+            "remote-123"
+        );
+        assert!(guarded.output.contains("remote-123"));
+        assert!(guarded.output.contains("a2a get"));
+        assert!(!guarded.output.contains("repeat the same"));
+        assert!(guarded.output.len() < 512);
+    }
+    assert!(remote_output("demo", "get", body).metadata.is_none());
+}
