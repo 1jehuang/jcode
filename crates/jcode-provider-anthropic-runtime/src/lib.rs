@@ -20,6 +20,7 @@
 mod tenant_tests;
 
 mod reasoning_request;
+mod rejected_thinking;
 mod tenant;
 mod usage_recording;
 
@@ -59,6 +60,7 @@ use jcode_provider_core::{
     anthropic_map_tool_name_from_oauth as map_tool_name_from_oauth,
     anthropic_strip_1m_suffix as strip_1m_suffix,
 };
+use rejected_thinking::RejectedThinking;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
@@ -505,6 +507,7 @@ pub struct AnthropicProvider {
     /// session/profile cannot redirect this runtime to a different process env.
     profile_api_key: Option<std::result::Result<String, String>>,
     profile_models: Option<Vec<String>>,
+    rejected_thinking: RejectedThinking,
 }
 
 impl AnthropicProvider {
@@ -669,6 +672,7 @@ impl AnthropicProvider {
             direct_transport,
             profile_api_key,
             profile_models,
+            rejected_thinking: RejectedThinking::default(),
         }
     }
 
@@ -1473,6 +1477,7 @@ impl Provider for AnthropicProvider {
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();
         let retry_settings = reasoning_request::RetrySettings::from_provider(self);
+        let rejected_thinking = self.rejected_thinking.clone();
 
         // Spawn task to handle streaming with retry logic.
         // This includes forced OAuth refresh on auth failures.
@@ -1499,6 +1504,7 @@ impl Provider for AnthropicProvider {
                 model_state,
                 direct_transport,
                 retry_settings,
+                rejected_thinking,
             )
             .await;
         });
@@ -1881,6 +1887,7 @@ impl Provider for AnthropicProvider {
             },
             profile_api_key: self.profile_api_key.clone(),
             profile_models: self.profile_models.clone(),
+            rejected_thinking: self.rejected_thinking.clone(),
         })
     }
 
@@ -1980,6 +1987,7 @@ impl Provider for AnthropicProvider {
         let model_state = Arc::clone(&self.model);
         let direct_transport = self.direct_transport.clone();
         let retry_settings = reasoning_request::RetrySettings::from_provider(self);
+        let rejected_thinking = self.rejected_thinking.clone();
 
         // Spawn task to handle streaming with retry logic
         tokio::spawn(async move {
@@ -2005,6 +2013,7 @@ impl Provider for AnthropicProvider {
                 model_state,
                 direct_transport,
                 retry_settings,
+                rejected_thinking,
             )
             .await;
         });

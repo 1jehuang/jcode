@@ -47,6 +47,7 @@ impl AnthropicProvider {
             },
             profile_api_key: None,
             profile_models: None,
+            rejected_thinking: RejectedThinking::default(),
             tenant: Some(spec),
         })
     }

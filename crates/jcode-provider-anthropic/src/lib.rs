@@ -373,55 +373,40 @@ pub fn downgrade_native_replay(messages: &mut [ApiMessage]) -> bool {
     changed
 }
 
-/// True when Anthropic rejected a replayed `thinking` block signature. This
-/// happens when history signed by one model (e.g. Opus 5.5) is sent to
-/// another (e.g. Opus 5.6), or when a block was stored out of position.
-pub fn is_invalid_thinking_signature_error(error: &str) -> bool {
+/// True when Anthropic refused to accept a replayed `thinking` block.
+///
+/// `block_binding` lets the API drop blocks whose prefix changed, but it does
+/// not cover a block whose signature cannot be verified at all. jcode up to
+/// v1.11.8 joined the signatures of every thinking block in a turn into one, so
+/// transcripts it saved keep failing this way after an upgrade.
+pub fn is_rejected_thinking_error(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
-    error.contains("signature") && error.contains("thinking") && error.contains("invalid")
+    error.contains("thinking")
+        && (error.contains("invalid `signature`") || error.contains("cannot be modified"))
 }
 
-/// Drop replayed `thinking` blocks so a rejected history can be resent.
-///
-/// Anthropic names the first bad block (`messages.N.content.M`). Blocks up to
-/// and including message `N` are dropped, later ones are kept so the current
-/// model keeps its own recent reasoning. If the index is missing, nothing
-/// changes, or `strip_all` is set (callers set it after a first partial repair
-/// was still rejected, so retries cannot run out one message at a time), every
-/// thinking block is dropped. Visible text and tool calls are never touched.
-/// Returns true when anything changed.
-pub fn strip_rejected_thinking(messages: &mut [ApiMessage], error: &str, strip_all: bool) -> bool {
-    let bad_index = error.split("messages.").nth(1).and_then(|rest| {
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        digits.parse::<usize>().ok()
-    });
-    let strip = |messages: &mut [ApiMessage], upto: usize| {
-        let mut changed = false;
-        for message in messages.iter_mut().take(upto) {
-            let before = message.content.len();
-            message
-                .content
-                .retain(|block| !matches!(block, ApiContentBlock::Thinking { .. }));
-            if message.content.len() != before {
-                changed = true;
-                if message.content.is_empty() {
-                    message.content.push(ApiContentBlock::Text {
-                        text: "[earlier reasoning omitted]".to_string(),
-                        cache_control: None,
-                    });
-                }
-            }
+/// Remove every replayed `thinking` block whose signature matches `remove`.
+/// Visible text and tool calls are never touched. Returns true when anything
+/// changed.
+pub fn remove_thinking(messages: &mut [ApiMessage], mut remove: impl FnMut(&str) -> bool) -> bool {
+    let mut changed = false;
+    for message in messages.iter_mut() {
+        let before = message.content.len();
+        message.content.retain(
+            |block| !matches!(block, ApiContentBlock::Thinking { signature, .. } if remove(signature)),
+        );
+        if message.content.len() == before {
+            continue;
         }
-        changed
-    };
-    if !strip_all
-        && let Some(index) = bad_index
-        && strip(messages, index.saturating_add(1))
-    {
-        return true;
+        changed = true;
+        if message.content.is_empty() {
+            message.content.push(ApiContentBlock::Text {
+                text: "[earlier reasoning]".to_string(),
+                cache_control: None,
+            });
+        }
     }
-    let len = messages.len();
-    strip(messages, len)
+    changed
 }
 
 /// Convert our ContentBlock to Anthropic API format
@@ -994,5 +979,4 @@ mod native_display_legacy;
 mod native_display_probe;
 
 #[cfg(test)]
-#[path = "thinking_signature_repair_tests.rs"]
-mod thinking_signature_repair_tests;
+mod thinking_repair_tests;

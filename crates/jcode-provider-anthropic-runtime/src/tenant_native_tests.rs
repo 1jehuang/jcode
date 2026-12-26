@@ -274,6 +274,84 @@ async fn opus_56_follow_up_allows_mismatched_thinking_without_dropping_history()
     }
 }
 
+const SIGNATURE_REJECTED: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.1: Invalid `signature` in `thinking` block"}}"#;
+
+#[tokio::test]
+async fn rejected_thinking_is_resent_once_without_it_then_left_out_of_later_turns() {
+    // Up to v1.11.8 a turn's signatures were joined and saved after its text.
+    // `drop_block` does not cover a signature that cannot be verified.
+    let signed = |text: &str, signature: &str| {
+        let mut message = Message::assistant_text(text);
+        message.content.push(ContentBlock::AnthropicThinking {
+            thinking: "summary".into(),
+            signature: signature.into(),
+        });
+        message
+    };
+    for tenant in [true, false] {
+        let (endpoint, server) = mock([
+            ("400 Bad Request", SIGNATURE_REJECTED),
+            ("200 OK", DONE),
+            ("200 OK", DONE),
+        ]);
+        let mut injected = spec("tenant-secret", false, Some(endpoint));
+        injected.model = "claude-opus-5-6".into();
+        let mut provider = AnthropicProvider::new_tenant(injected).unwrap();
+        // The local retry loop and the tenant repair are separate paths.
+        provider.direct_transport.tenant = tenant;
+        let mut messages = vec![
+            Message::user("first"),
+            signed("saved answer", "sig1sig2"),
+            Message::user("next"),
+        ];
+        // A fork of the session shares the transcript, so it must not relearn.
+        for (provider, sent) in [(&provider as &dyn Provider, 2), (&*provider.fork(), 1)] {
+            let events: Vec<_> = provider
+                .complete(&messages, &[], "", None)
+                .await
+                .unwrap()
+                .collect()
+                .await;
+            assert!(events.iter().all(Result::is_ok), "{events:?}");
+            assert_eq!(requests_sent(&events), sent);
+            messages.extend([signed("new answer", "sig3"), Message::user("more")]);
+        }
+        let [(_, first), (_, retry), (_, follow_up)] = server.join().unwrap();
+        let signatures = |body: &Value| -> Vec<String> {
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|message| message["content"].as_array().unwrap())
+                .filter_map(|block| Some(block.get("signature")?.as_str()?.to_owned()))
+                .collect()
+        };
+        assert_eq!(signatures(&first), ["sig1sig2"]);
+        assert!(signatures(&retry).is_empty());
+        assert_eq!(signatures(&follow_up), ["sig3"]);
+        for body in [&retry, &follow_up] {
+            assert_eq!(body["messages"][1]["content"][0]["text"], "saved answer");
+            assert_eq!(body["thinking"], first["thinking"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn thinking_rejection_without_replayed_thinking_is_reported_unchanged() {
+    let (endpoint, server) = mock([("400 Bad Request", SIGNATURE_REJECTED)]);
+    let provider =
+        AnthropicProvider::new_tenant(spec("tenant-secret", false, Some(endpoint))).unwrap();
+    let events: Vec<_> = provider
+        .complete(&[Message::user("no thinking to remove")], &[], "", None)
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert_eq!(requests_sent(&events), 1);
+    assert!(events.iter().any(Result::is_err));
+    server.join().unwrap();
+}
+
 #[tokio::test]
 async fn tenant_pinned_model_repairs_reasoning_and_search_history_before_acceptance() {
     let (endpoint, server) = mock([
