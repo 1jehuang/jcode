@@ -6,7 +6,8 @@ Requires Linux unshare user/network namespaces. The daemon has private HOME,
 JCODE_HOME, runtime and task directories, and no credentials or network. No
 model turn is requested. One background Bash command, stopped in the middle of
 a line, must run across two `server reload --force` handoffs and then finish
-with its own exit code, complete output and no zombie.
+with its own exit code, complete output and no zombie. Its completion must
+reach the session when a terminal reattaches.
 """
 import argparse
 import json
@@ -103,6 +104,16 @@ def run(binary, root):
         assert final["exit_code"] == 5, final
         assert text.count("first") == 1 and text.count("half line") == 1, text
         evidence["output"] = text
+        wire.close()
+        # The session had no window when the command ended, so the completion was
+        # kept. A terminal that still holds its transcript only sends Subscribe.
+        kept = tasks / "reload-pending-completions.json"
+        assert wait_until(lambda: kept.exists() and long.name.split(".")[0] in kept.read_text())
+        wire = Wire(sock)
+        wire.send("subscribe", 4, working_dir=str(root / "work"), target_session_id=session,
+                  client_has_local_history=True)
+        wait_until(lambda: not kept.exists() or long.name.split(".")[0] not in kept.read_text())
+        evidence["kept_completion_delivered"] = True
         wire.close()
         children = subprocess.run(["ps", "-o", "stat=,args=", "--ppid", str(pid)],
                                   capture_output=True, text=True).stdout

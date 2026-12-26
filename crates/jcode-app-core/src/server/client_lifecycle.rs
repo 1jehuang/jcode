@@ -1744,6 +1744,9 @@ pub(super) async fn handle_client(
                 }
                 client_subscribed = true;
                 provisional_session = false;
+                // Terminals reattach with Subscribe and may already hold the
+                // transcript, so they never ask for History.
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::GetHistory { id } => {
@@ -1782,8 +1785,6 @@ pub(super) async fn handle_client(
                 // instead of leaving the graph blank until the next plan
                 // mutation broadcast.
                 send_swarm_plan_to_session(&client_session_id, &swarm_members, &swarm_plans).await;
-                // Terminals reattach with Subscribe, then ask for History.
-                super::background_tasks::redeliver_after_reload(&client_session_id);
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
