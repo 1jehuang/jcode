@@ -855,9 +855,7 @@ pub(crate) fn run_return(
     // ---- export (cloud stops owning at `epoch`) --------------------------
     step("export", &format!("collecting the session from `{host}`"));
     let epoch_arg = epoch.to_string();
-    let completion_supported = target
-        .run_remote(&host, &["cloud", "complete-return", "--help"], None)
-        .is_ok();
+    let completion_supported = target.completion_supported(&host)?;
     let bytes = retry_ssh(&host, "export", || {
         let mut args = vec![
             "cloud",
