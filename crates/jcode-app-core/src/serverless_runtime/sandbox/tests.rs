@@ -1,5 +1,6 @@
 use super::*;
 
+mod background;
 mod continuity;
 mod devices;
 mod github;

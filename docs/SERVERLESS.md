@@ -89,6 +89,21 @@ Missing, inconsistent or clipped evidence stays unknown. A hosted `bg cancel`
 can stop waiting without stopping the command. If the outcome is unknown,
 check the original device and logs. Do not rerun the command automatically.
 
+#### Moving a running Bash command to the background on mobile
+
+When `/health` advertises `turns.background.v1`, send a single authenticated
+`POST /v1/sessions/<session>/turns/<turn>/background` with JSON
+`{"tool_call_id":"<running Bash ID>"}` and the executing provider's tenant
+grant. For a native chat, include `X-Jcode-Continuity-View: mobile` as for
+phone interleave. Omit it for a direct `session_exec-` chat. Do not send a
+command, account bearer, replacement turn ID or new turn.
+
+Only HTTP 200 with `{"moved":true,"tool_call_id":"<same ID>"}` confirms
+that the gateway adopted the running command's original receipt. It does not
+confirm an exit. The worker and its deadline are unchanged. A stale call,
+nested Bash, unavailable owner or restricted `bg` returns 409. If delivery
+is uncertain, observe the original turn rather than retrying the POST.
+
 #### Watching an active native reply on mobile
 
 The authenticated mobile `/continuity` history includes the active reply in
