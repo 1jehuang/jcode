@@ -1,8 +1,40 @@
 use super::*;
 use tokio_tungstenite::tungstenite::handshake::server::Request;
 
+/// Own `JCODE_HOME` for tests that save the registry.
+struct TestHome {
+    previous: Option<std::ffi::OsString>,
+    dir: tempfile::TempDir,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl TestHome {
+    fn new() -> Self {
+        let lock = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let previous = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", dir.path());
+        Self {
+            previous,
+            dir,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        if let Some(home) = &self.previous {
+            crate::env::set_var("JCODE_HOME", home);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+    }
+}
+
 #[test]
 fn test_device_registry_pairing() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Generate pairing code
@@ -20,6 +52,7 @@ fn test_device_registry_pairing() {
 
 #[test]
 fn test_device_registry_token_auth() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Pair a device
@@ -40,6 +73,7 @@ fn test_device_registry_token_auth() {
 
 #[test]
 fn test_device_re_pairing() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
 
     // Pair same device twice
@@ -136,6 +170,7 @@ fn test_find_header_end() {
 
 #[test]
 fn test_authorize_ws_device_valid_token() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
     let token = registry.pair_device("dev-1".to_string(), "iPhone".to_string(), None);
 
@@ -146,6 +181,7 @@ fn test_authorize_ws_device_valid_token() {
 
 #[test]
 fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
+    let _home = TestHome::new();
     let mut registry = DeviceRegistry::default();
     let token = registry.pair_device("dev-1".to_string(), "iPhone".to_string(), None);
 
@@ -167,4 +203,48 @@ fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
     let err =
         auth::authorize_ws_device(&registry, &token).expect_err("revoked token must be rejected");
     assert_eq!(err.status(), 401);
+}
+
+#[test]
+fn revoking_a_device_closes_its_open_connection() {
+    let home = TestHome::new();
+    let devices = home.dir.path().join("devices.json");
+    let mut registry = DeviceRegistry::default();
+    let token = registry.pair_device("phone-1".to_string(), "phone".to_string(), None);
+    registry.pair_device("laptop-1".to_string(), "laptop".to_string(), None);
+
+    // The clock is paused, so the minutes below pass at once.
+    let minute = Duration::from_secs(60);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client_tx, mut client_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut relay = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await.unwrap();
+            handle_ws_connection(stream, peer, Default::default(), client_tx).await
+        });
+        let url = format!("ws://{addr}/ws?token={token}");
+        let (_phone, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let mut server_side = client_rx.recv().await.unwrap().stream;
+
+        assert_eq!(revoke_device("laptop").unwrap(), vec!["laptop"]);
+        let open = tokio::time::timeout(minute, &mut relay).await.is_err();
+        assert!(open, "another device was revoked");
+
+        let saved = std::fs::read(&devices).unwrap();
+        std::fs::write(&devices, &saved[..saved.len() / 2]).unwrap();
+        let open = tokio::time::timeout(minute, &mut relay).await.is_err();
+        assert!(open, "the file was half written");
+        std::fs::write(&devices, &saved).unwrap();
+
+        assert_eq!(revoke_device("phone").unwrap(), vec!["phone"]);
+        let closed = tokio::time::timeout(minute, &mut relay).await;
+        closed.expect("the device was revoked").unwrap().unwrap();
+        assert_eq!(server_side.read(&mut [0; 1]).await.unwrap(), 0);
+    });
 }
