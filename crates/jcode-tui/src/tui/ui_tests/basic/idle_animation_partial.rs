@@ -27,6 +27,35 @@ fn pin_full_tier() {
     crate::perf::pin_full_profile_for_tests();
 }
 
+// A sibling test can initialize the process-wide profile before pin_full_tier.
+fn run_in_idle_animation_child() -> bool {
+    const CHILD: &str = "JCODE_TEST_IDLE_ANIMATION_CHILD";
+    if jcode_env::var_os(CHILD).is_some() {
+        pin_full_tier();
+        return false;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let output = jcode_env::command(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env_clear()
+        .env(CHILD, "1")
+        .env("HOME", home.path())
+        .env("TMPDIR", home.path())
+        .env("JCODE_HOME", home.path())
+        .env("JCODE_TEST_SESSION", "1")
+        .env("JCODE_IDLE_ANIMATION", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 /// RAII guard enabling `display.idle_animation` for one test.
 ///
 /// The decorative idle donut is opt-in since 17e075fb2 flipped the config
@@ -374,8 +403,10 @@ fn a_full_screen_overlay_stops_the_decorative_animation_cadence() {
 /// shrinks to zero rows, so nothing animates there either.
 #[test]
 fn animation_cadence_implies_the_renderer_published_animated_rows() {
+    if run_in_idle_animation_child() {
+        return;
+    }
     let _lock = viewport_snapshot_test_lock();
-    pin_full_tier();
     clear_flicker_frame_history_for_tests();
 
     let screens: Vec<(&str, TestState)> = vec![
@@ -394,6 +425,7 @@ fn animation_cadence_implies_the_renderer_published_animated_rows() {
         ),
     ];
 
+    let mut animated_frames = 0;
     for (name, state) in screens {
         for (width, height) in [(160u16, 48u16), (100, 40), (80, 24), (60, 12), (40, 8)] {
             let _ = render_full(&state, width, height);
@@ -405,8 +437,10 @@ fn animation_cadence_implies_the_renderer_published_animated_rows() {
                  cadence but no animated rows were published, so every tick \
                  becomes a full-frame render that changes nothing"
             );
+            animated_frames += usize::from(paces_animation);
         }
     }
+    assert!(animated_frames > 0, "no screen animated");
 }
 
 /// The cadence is derived from what the renderer last published, so the obvious
@@ -466,6 +500,9 @@ fn the_animation_can_still_start_from_a_state_with_nothing_published() {
 fn copying_only_the_animated_rows_matches_cloning_the_whole_frame() {
     use ratatui::layout::Rect;
 
+    if run_in_idle_animation_child() {
+        return;
+    }
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();
 
@@ -473,9 +510,8 @@ fn copying_only_the_animated_rows_matches_cloning_the_whole_frame() {
         let idle = idle_animation_state(1.0);
         let terminal = render_full(&idle, width, height);
         let base = terminal.backend().buffer().clone();
-        let Some(area) = crate::tui::ui::last_idle_animation_area() else {
-            continue;
-        };
+        let area = crate::tui::ui::last_idle_animation_area()
+            .unwrap_or_else(|| panic!("no animated rows at {width}x{height}"));
 
         // `optimized` mirrors the real path: one full seed, then per-tick copies
         // of just the animated rectangle. `naive` re-clones everything each tick.
