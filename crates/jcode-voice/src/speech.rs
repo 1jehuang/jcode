@@ -168,6 +168,13 @@ impl SpeechPlayer {
         http::create(endpoint, model, voice, api_key)
     }
 
+    #[cfg(feature = "desktop-test-support")]
+    pub fn with_test_backend(
+        backend: impl Fn(&str) -> std::io::Result<Child> + Send + Sync + 'static,
+    ) -> Result<Self, SpeechError> {
+        Self::with_backend(Arc::new(backend))
+    }
+
     fn with_backend(backend: Backend) -> Result<Self, SpeechError> {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let state = shared.clone();

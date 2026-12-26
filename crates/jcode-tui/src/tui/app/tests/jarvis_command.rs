@@ -1,7 +1,6 @@
 use super::{App, KeyCode, KeyModifiers, TuiState, create_test_app, remote};
 use crate::protocol::{Request, ServerEvent};
 use crate::tui::{backend::RemoteConnection, jarvis};
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -19,15 +18,6 @@ fn isolated(player_available: bool, check: impl AsyncFnOnce(&mut Client)) {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        if player_available {
-            let player = bin.join("espeak-ng");
-            std::fs::write(
-                &player,
-                "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n: > \"$HOME/playback\"\nexit 1\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(player, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
         let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -38,6 +28,8 @@ fn isolated(player_available: bool, check: impl AsyncFnOnce(&mut Client)) {
             .env(CHILD, "1")
             .env("HOME", home.path())
             .env("JCODE_HOME", home.path().join(".jcode"))
+            .env("JCODE_TEST_SESSION", "1")
+            .env("TMPDIR", home.path())
             .env("PATH", bin)
             .current_dir(home.path())
             .output()
@@ -52,6 +44,7 @@ fn isolated(player_available: bool, check: impl AsyncFnOnce(&mut Client)) {
         return;
     }
 
+    jarvis::TEST_PLAYER_AVAILABLE.set(player_available).unwrap();
     let mut app = create_test_app();
     app.is_remote = true;
     tokio::runtime::Builder::new_current_thread()
