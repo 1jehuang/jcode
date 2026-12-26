@@ -17,6 +17,9 @@ pub(super) fn local_endpoint_hint(provider_id: &str) -> String {
              with that exact model id, for example \
              `jcode --provider lmstudio --model <model-id> run 'hello'`."
             .to_string(),
+        "rapid-mlx" => "Start the Rapid-MLX server with a chat model, then run jcode with its \
+             exact model ID, for example `jcode --provider rapid-mlx --model <model-id> run 'hello'`."
+            .to_string(),
         other => format!(
             "Next step: run jcode with a model available on this endpoint, for example \
              `jcode --provider {} --model <model-id> run 'hello'`.",
@@ -54,6 +57,16 @@ mod tests {
         assert_eq!(
             local_endpoint_hint("ollama-turbo"),
             "Next step: run jcode with a model available on this endpoint, for example `jcode --provider ollama-turbo --model <model-id> run 'hello'`."
+        );
+    }
+
+    #[test]
+    fn rapid_mlx_hint_names_the_local_server_and_provider() {
+        let hint = local_endpoint_hint("rapid-mlx");
+        assert!(hint.contains("Rapid-MLX server"), "{hint}");
+        assert!(
+            hint.contains("--provider rapid-mlx --model <model-id>"),
+            "{hint}"
         );
     }
 

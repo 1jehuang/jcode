@@ -38,6 +38,7 @@ Legend:
 | MiniMax | Official text generation docs show OpenAI-compatible base and static supported-models table | catalog/static only | No `/models` endpoint found. |
 | xAI | API reference includes Models section | verified data[] likely | Covered. |
 | LM Studio | Official OpenAI compatibility docs list `GET /v1/models` | supported endpoint, shape not shown | OpenAI local server expected data[]. |
+| Rapid-MLX | Local OpenAI-compatible `GET /v1/models` | verified `data[]` | Uses the shared OpenAI-compatible catalog. |
 | Ollama | Official OpenAI compatibility blog/docs cover chat; `/v1/models` docs not found in fetched page | unknown | Need raw docs/source or live local test. |
 | Chutes | Live user response showed `{ object:"list", data:[...] }` with numeric pricing | verified data[] plus numeric pricing | Parser fixed and stale default removed. |
 | Cerebras | Official `GET /v1/models` docs show `{ object, data[] }` | verified data[] | Covered. |
