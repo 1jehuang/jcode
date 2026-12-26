@@ -101,6 +101,7 @@ pub struct StreamBuffer {
     base_cps: f32,
     backlog_gain: f32,
     max_step: Duration,
+    now: fn() -> Instant,
     jitter: JitterRecorder,
 }
 
@@ -128,8 +129,15 @@ impl StreamBuffer {
             base_cps: BASE_REVEAL_CPS,
             backlog_gain: REVEAL_BACKLOG_GAIN,
             max_step: MAX_REVEAL_STEP,
+            now: Instant::now,
             jitter: JitterRecorder::default(),
         }
+    }
+
+    /// Reset reveal timing to a supplied clock for deterministic frame pacing.
+    pub fn set_clock(&mut self, now: fn() -> Instant) {
+        self.now = now;
+        self.last_reveal = now();
     }
 
     /// Push answer text into the buffer, returning any paced ops ready to apply
@@ -138,25 +146,25 @@ impl StreamBuffer {
     /// closes (in order) before the answer text reveals.
     pub fn push_text(&mut self, text: &str) -> Vec<StreamOp> {
         if text.is_empty() {
-            return self.reveal_now(Instant::now());
+            return self.reveal_now((self.now)());
         }
         if self.reasoning_open && !text.trim().is_empty() {
             self.queue.push_back(QueuedOp::CloseReasoning);
             self.reasoning_open = false;
         }
         self.push_chunk(StreamKind::Text, text);
-        self.reveal_now(Instant::now())
+        self.reveal_now((self.now)())
     }
 
     /// Push reasoning text into the buffer, returning any paced ops ready to
     /// apply now. Marks the reasoning region open until a close marker is queued.
     pub fn push_reasoning(&mut self, text: &str) -> Vec<StreamOp> {
         if text.is_empty() {
-            return self.reveal_now(Instant::now());
+            return self.reveal_now((self.now)());
         }
         self.reasoning_open = true;
         self.push_chunk(StreamKind::Reasoning, text);
-        self.reveal_now(Instant::now())
+        self.reveal_now((self.now)())
     }
 
     /// Queue a reasoning-region close marker (no-op when no reasoning is open in
@@ -167,7 +175,7 @@ impl StreamBuffer {
             self.queue.push_back(QueuedOp::CloseReasoning);
             self.reasoning_open = false;
         }
-        self.reveal_now(Instant::now())
+        self.reveal_now((self.now)())
     }
 
     /// Force flush the entire backlog (call on message end, commit, or
@@ -175,7 +183,7 @@ impl StreamBuffer {
     pub fn flush(&mut self) -> Vec<StreamOp> {
         self.carry = 0.0;
         self.ceiling_carry = 0.0;
-        self.last_reveal = Instant::now();
+        self.last_reveal = (self.now)();
         let ops = self.drain_ops(self.backlog_chars, true);
         debug_assert!(self.queue.is_empty());
         self.backlog_chars = 0;
@@ -188,7 +196,7 @@ impl StreamBuffer {
     /// delta arrived this frame. Finalization paths should still call [`flush`]
     /// to avoid leaving content buffered at message boundaries.
     pub fn flush_smooth_frame(&mut self) -> Vec<StreamOp> {
-        self.reveal_now(Instant::now())
+        self.reveal_now((self.now)())
     }
 
     /// Check if the backlog is empty (no chunks and no markers).
@@ -203,7 +211,7 @@ impl StreamBuffer {
         self.carry = 0.0;
         self.ceiling_carry = 0.0;
         self.reasoning_open = false;
-        self.last_reveal = Instant::now();
+        self.last_reveal = (self.now)();
     }
 
     pub fn debug_memory_profile(&self) -> StreamBufferMemoryProfile {
