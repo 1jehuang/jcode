@@ -3,11 +3,11 @@
 
 Usage: python3 scripts/hot_reload_acceptance.py --binary target/selfdev/jcode
 Requires Linux unshare user/network namespaces. The daemon has private HOME,
-JCODE_HOME, runtime and task directories, and no credentials or network. No
-model turn is requested. One background Bash command, stopped in the middle of
-a line, must run across two `server reload --force` handoffs and then finish
-with its own exit code, complete output and no zombie. Its completion must
-reach the session when a terminal reattaches.
+JCODE_HOME, runtime and task directories, and no credentials or network, so
+its one prompt is saved but never answered. One background Bash command,
+stopped in the middle of a line, must run across two `server reload --force`
+handoffs and then finish with its own exit code, complete output and no zombie.
+Its completion must reach the session when a terminal reattaches.
 """
 import argparse
 import json
@@ -88,6 +88,13 @@ def run(binary, root):
         wire.send("subscribe", 2, working_dir=str(root / "work"))
         wire.send("get_history", 3)
         session = wire.until("history", 3)["session_id"]
+        # Only a session with a saved prompt can be reattached. The turn itself
+        # cannot succeed without a network, so stop it once the prompt is saved.
+        wire.send("message", 5, content="Saved prompt")
+        saved = root / f"data/sessions/{session}.json"
+        wait_until(lambda: saved.exists() and any(
+            "Saved prompt" in p.read_text() for p in saved.parent.glob(f"{session}*")))
+        wire.send("cancel", 6)
         go = root / "work/go"
         long = start(f"echo first; printf 'half '; until [ -e {go} ]; do sleep .05; done; echo line; exit 5")
         wait_until(lambda: "first" in output(long))
