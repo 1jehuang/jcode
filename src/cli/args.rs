@@ -418,7 +418,7 @@ pub(crate) enum Command {
 
     /// Debug socket CLI - interact with running jcode server
     Debug {
-        /// Debug command to run (list, start, sessions, create_session, message, tool, state, history, etc.)
+        /// Debug command to run (list, start, socket-path, sessions, create_session, message, tool, state, history, etc.)
         #[arg(default_value = "help")]
         command: String,
 

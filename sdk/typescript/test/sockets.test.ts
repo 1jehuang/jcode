@@ -79,3 +79,37 @@ test("explicit overrides still win in order", () => {
     });
   });
 });
+
+/**
+ * Parity with the Rust definition: `jcode debug socket-path` prints the
+ * runtime dir and the daemon socket. The binary runs under one TMPDIR, the
+ * SDK resolves under another, and both must agree. Skipped only when no jcode
+ * binary is built at the path below (or at JCODE_PARITY_BIN).
+ */
+const parityBin =
+  process.env.JCODE_PARITY_BIN ??
+  path.resolve(import.meta.dirname, "../../../target/debug/jcode");
+
+test(
+  "runtime dir matches jcode debug socket-path",
+  { skip: process.platform === "win32" || !fs.existsSync(parityBin) },
+  () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: "/tmp" };
+    for (const key of Object.keys(noOverrides)) delete env[key];
+    const [rustDir, rustSocket] = execFileSync(parityBin, ["debug", "socket-path"], {
+      encoding: "utf8",
+      env,
+    })
+      .trim()
+      .split("\n");
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "jcode-sdk-parity-"));
+    try {
+      withEnv({ ...noOverrides, TMPDIR: elsewhere }, () => {
+        assert.equal(runtimeDir(), rustDir);
+        assert.equal(legacySocketPath(), rustSocket);
+      });
+    } finally {
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  },
+);

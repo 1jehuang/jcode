@@ -12,6 +12,10 @@ pub async fn run_debug_command(
 ) -> Result<()> {
     match command {
         "list" => return debug_list_servers().await,
+        "socket-path" => {
+            print!("{}", socket_path_report());
+            return Ok(());
+        }
         "start" => return debug_start_server(arg, socket_path).await,
         _ => {}
     }
@@ -101,6 +105,18 @@ pub async fn run_debug_command(
     }
 
     Ok(())
+}
+
+/// `jcode debug socket-path`: the runtime dir and the daemon socket this
+/// process would dial, one per line. Resolves only, creates nothing, connects
+/// to nothing, so scripts can compare it across environments (for example
+/// two different `TMPDIR` values must print the same lines).
+pub(crate) fn socket_path_report() -> String {
+    format!(
+        "{}\n{}\n",
+        crate::storage::runtime_dir().display(),
+        server::socket_path().display()
+    )
 }
 
 async fn debug_list_servers() -> Result<()> {
