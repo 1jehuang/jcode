@@ -806,7 +806,7 @@ impl Provider for OpenRouterProvider {
             && let Some(model) = std::iter::once(model_id.as_str())
                 .chain(base_model_id)
                 .find_map(|id| cache.models.iter().find(|m| m.id == id))
-            && let Some(ctx) = model.context_length
+            && let Some(ctx) = model.effective_context_length()
         {
             return ctx as usize;
         }
@@ -818,7 +818,7 @@ impl Provider for OpenRouterProvider {
             && let Some(model) = std::iter::once(model_id.as_str())
                 .chain(base_model_id)
                 .find_map(|id| cache_entry.models.iter().find(|m| m.id == id))
-            && let Some(ctx) = model.context_length
+            && let Some(ctx) = model.effective_context_length()
         {
             return ctx as usize;
         }

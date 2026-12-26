@@ -2761,7 +2761,7 @@ impl OpenRouterProvider {
             models
                 .iter()
                 .find(|m| m.id == model_id)
-                .and_then(|m| m.context_length)
+                .and_then(ModelInfo::effective_context_length)
         } else {
             None
         }

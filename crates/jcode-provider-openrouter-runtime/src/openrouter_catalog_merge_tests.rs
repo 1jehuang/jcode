@@ -363,3 +363,90 @@ fn named_profiles_keep_distinct_disk_cache_namespaces() {
         .expect("second profile should find its own cache");
     assert_eq!(second_entry.models[0].id, "second-only-model");
 }
+
+/// Regression test for issue #2754: OpenCode Go returns context, input, and
+/// output token limits under a nested `limit` object. Verify both live fetches
+/// and cold-start disk-cache reads resolve the advertised context window
+/// instead of falling back to DEFAULT_CONTEXT_LIMIT (200_000).
+#[tokio::test]
+async fn opencode_go_nested_limit_resolves_context_window_live_and_from_disk_cache() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let temp = tempfile::tempdir().expect("temp jcode home");
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path().to_str().expect("utf8 temp path"));
+
+    let api_base = spawn_models_server(
+        r#"{
+            "object": "list",
+            "data": [
+                {
+                    "id": "muse-ember-1.1",
+                    "object": "model",
+                    "owned_by": "opencode",
+                    "name": "Muse Ember 1.1",
+                    "limit": {"context": 1048576, "output": 270000}
+                },
+                {
+                    "id": "hy4-flash",
+                    "object": "model",
+                    "owned_by": "opencode",
+                    "name": "Hy4 flash",
+                    "limit": {"context": 1048576, "input": 983040, "output": 65536}
+                },
+                {
+                    "id": "input-only-model",
+                    "object": "model",
+                    "owned_by": "opencode",
+                    "name": "Input Only Model",
+                    "limit": {"input": 983040, "output": 65536}
+                }
+            ]
+        }"#,
+    );
+
+    let profile = jcode_base::config::NamedProviderConfig {
+        base_url: api_base,
+        auth: jcode_base::config::NamedProviderAuth::None,
+        model_catalog: true,
+        default_model: Some("muse-ember-1.1".to_string()),
+        ..Default::default()
+    };
+
+    let provider = OpenRouterProvider::new_named_openai_compatible("opencode-go-test", &profile)
+        .expect("provider should initialize");
+    provider
+        .fetch_models()
+        .await
+        .expect("OpenCode Go catalog fetch should succeed");
+
+    let fresh = OpenRouterProvider::new_named_openai_compatible("opencode-go-test", &profile)
+        .expect("cold-start provider should initialize");
+    assert!(fresh.models_cache.try_read().unwrap().models.is_empty());
+
+    let persisted = fresh
+        .load_usable_model_disk_cache_entry()
+        .expect("persisted disk cache should load");
+    let persisted_hy4 = persisted
+        .models
+        .iter()
+        .find(|m| m.id == "hy4-flash")
+        .expect("hy4-flash persisted");
+    assert_eq!(persisted_hy4.context_length, Some(1_048_576));
+    assert_eq!(persisted_hy4.max_input_tokens, Some(983_040));
+    assert_eq!(persisted_hy4.max_output_tokens, Some(65_536));
+
+    for (model_id, expected_window) in [
+        ("muse-ember-1.1", 1_048_576usize),
+        ("hy4-flash", 1_048_576usize),
+        ("input-only-model", 983_040usize),
+    ] {
+        provider.set_model(model_id).expect("select live model");
+        fresh.set_model(model_id).expect("select cold model");
+        assert_eq!(
+            provider.context_window(),
+            expected_window,
+            "live: {model_id}"
+        );
+        assert_eq!(fresh.context_window(), expected_window, "disk: {model_id}");
+    }
+}
