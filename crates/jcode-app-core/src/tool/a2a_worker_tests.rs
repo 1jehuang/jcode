@@ -171,3 +171,21 @@ async fn large_submissions_keep_a_receipt_without_inviting_duplicate_work() {
     }
     assert!(remote_output("demo", "get", body).metadata.is_none());
 }
+
+#[tokio::test]
+async fn accepted_direct_message_includes_a_bounded_utf8_prefix() {
+    let registry = crate::tool::Registry::empty();
+    *registry.compaction().write().await =
+        crate::compaction::CompactionManager::new().with_budget(1000);
+    let message = json!({"result":{"parts":[{"text":"📦".repeat(2000)}]}});
+    let output = remote_output("demo", "send", message);
+    let withheld = registry
+        .guard_context_overflow("a2a", output.clone(), false)
+        .await;
+    assert!(!withheld.output.contains('📦'));
+    let accepted = registry.guard_context_overflow("a2a", output, true).await;
+    assert!(accepted.output.contains('📦'));
+    assert!(accepted.output.contains("Do not resubmit"));
+    assert!(accepted.output.len() <= 1200);
+    assert_eq!(accepted.metadata, withheld.metadata);
+}

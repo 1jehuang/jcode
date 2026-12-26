@@ -1073,8 +1073,25 @@ impl Registry {
         }
 
         if tool_name == "a2a"
-            && let Some(receipt) = a2a_worker::withheld_receipt(&output)
+            && let Some(mut receipt) = a2a_worker::withheld_receipt(&output)
         {
+            // Direct messages cannot be fetched again. Honor acceptance on the
+            // original invocation, reserving room for the no-resubmit notice.
+            if accept_large_output {
+                let available = threshold_tokens
+                    .saturating_sub(current_tokens)
+                    .min(single_max_tokens);
+                let room = available
+                    .saturating_mul(4)
+                    .saturating_sub(receipt.len() + 32);
+                let end = output
+                    .output
+                    .floor_char_boundary(room.min(output.output.len()));
+                if end > 0 {
+                    receipt.push_str("\nTruncated response:\n");
+                    receipt.push_str(&output.output[..end]);
+                }
+            }
             return ToolOutput {
                 output: receipt,
                 ..output
