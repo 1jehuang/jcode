@@ -988,3 +988,20 @@ fn new_session_route_facts_ignore_ambient_active_provider_env() {
     }
     assert_eq!(provider, "openai");
 }
+
+#[test]
+fn header_shortens_wide_mcp_names_by_cells() {
+    let mut app = create_test_app();
+    // 22 characters, 29 cells.
+    app.mcp_server_names = vec![("日本語サーバー".to_string(), 3)];
+    for (width, expected) in [
+        (40, "mcp: 日本語サーバー (3 tools)"),
+        (25, "mcp: 1 servers"),
+    ] {
+        let lines = crate::tui::ui::header::build_header_lines(&app, width);
+        assert!(
+            lines.iter().any(|line| line.to_string() == expected),
+            "{width}: {lines:?}"
+        );
+    }
+}
