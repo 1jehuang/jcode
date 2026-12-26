@@ -1009,12 +1009,7 @@ impl BashTool {
         let stdout_handle = child.stdout.take();
         let stderr_handle = child.stderr.take();
 
-        // Owned copies so the work can outlive this call if it is promoted to a
-        // background task on timeout.
-        let title = params
-            .intent
-            .clone()
-            .unwrap_or_else(|| params.command.clone());
+        let title = params.intent.as_ref().unwrap_or(&params.command).clone();
         let title_for_work = title.clone();
         // Track progress parsed from output so a timeout promotion starts the
         // background task at the real percentage instead of 0%.
@@ -1052,9 +1047,9 @@ impl BashTool {
                 .map_err(|_| anyhow::anyhow!("Shared command timed out and was stopped"))?;
         }
 
-        // Run the command (read stdout/stderr, service stdin, wait for exit) in a
-        // dedicated task so that, if it exceeds the foreground timeout, we can hand
-        // the still-running task off to the background manager instead of killing it.
+        // The task owns the shell and its process group across timeout promotion.
+        #[cfg(unix)]
+        let mut process_group_guard = ProcessGroupKillGuard::new(child.id());
         let mut work_handle: tokio::task::JoinHandle<Result<ToolOutput>> =
             tokio::spawn(async move {
                 let stdout_task = tokio::spawn(collect_output_reporting_progress(
@@ -1067,14 +1062,18 @@ impl BashTool {
                     stderr_progress,
                 ));
 
-                // Commands are always non-interactive: stdin is /dev/null, so
-                // anything that reads it gets EOF immediately.
                 drop(stdin_handle);
-
+                #[cfg(not(unix))]
                 let status = child.wait().await?;
 
                 let stdout = stdout_task.await.unwrap_or_default();
                 let stderr = stderr_task.await.unwrap_or_default();
+                // A descendant can hold the pipes open after the shell exits.
+                // Keep the group leader's PID reserved until both readers finish.
+                #[cfg(unix)]
+                let status = child.wait().await?;
+                #[cfg(unix)]
+                process_group_guard.disarm();
 
                 Ok(finish(stdout, stderr, status.code()))
             });
