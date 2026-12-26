@@ -1057,6 +1057,7 @@ impl App {
             self.provider.name(),
             current_model,
             self.provider.available_models_display(),
+            self.provider.custom_endpoint_catalog_scope().as_deref(),
         )
     }
 

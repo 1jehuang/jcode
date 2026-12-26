@@ -616,6 +616,12 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Model catalog scope of the custom endpoint or profile key a direct model
+    /// selection keeps using. `None` when it uses the configured credentials.
+    fn custom_endpoint_catalog_scope(&self) -> Option<String> {
+        None
+    }
+
     /// The explicit upstream-provider pin for the current model, when the
     /// user pinned one on an aggregator runtime.
     fn explicit_provider_pin_for_current_model(&self) -> Option<String> {
@@ -1117,7 +1123,7 @@ impl RouteSelection {
             RuntimeKey::OpenAiCompatible { profile_id: None } => model.to_string(),
             RuntimeKey::OpenRouter => {
                 let provider = self.provider_label.trim();
-                let catalog_id = openrouter_catalog_model_id(model);
+                let catalog_id = models::openrouter_catalog_model_id(model);
                 if provider.is_empty()
                     || provider.eq_ignore_ascii_case("auto")
                     || model.contains('@')
@@ -1147,19 +1153,6 @@ impl RouteSelection {
 pub fn grok_build_model_spec(model: &str) -> String {
     let bare = model.strip_prefix("grok-build:").unwrap_or(model).trim();
     format!("grok-build:{bare}")
-}
-
-/// OpenRouter catalog id for a bare model: claude models gain an `anthropic/`
-/// prefix, OpenAI models an `openai/` prefix, already-qualified ids pass
-/// through. Mirrors `jcode_base::provider::openrouter_catalog_model_id` but
-/// lives here so [`RouteSelection::routed_model_spec`] has no upward dep.
-fn openrouter_catalog_model_id(model: &str) -> String {
-    let trimmed = model.trim();
-    match crate::models::provider_for_model(trimmed) {
-        Some("claude") => format!("anthropic/{trimmed}"),
-        Some("openai") => format!("openai/{trimmed}"),
-        _ => trimmed.to_string(),
-    }
 }
 
 /// Typed view of [`ModelRoute::api_method`].

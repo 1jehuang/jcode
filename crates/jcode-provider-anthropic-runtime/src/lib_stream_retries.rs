@@ -296,8 +296,13 @@ pub(super) async fn run_stream_with_retries(
 
                 // Resolve the local catalog only on model recovery, never on the
                 // tenant path or from a union of other credentials' model IDs.
-                let recovery_scope =
-                    || catalog::local_scope_for_route(is_oauth, oauth_account_label.as_deref());
+                let recovery_scope = || {
+                    if is_oauth {
+                        catalog::local_scope_for_route(true, oauth_account_label.as_deref())
+                    } else {
+                        direct_catalog_scope(&token, &direct_transport.api_url)
+                    }
+                };
 
                 // Model not found (e.g. a retired or renamed model id): the
                 // server rejects the request up front with a 404 before any

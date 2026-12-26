@@ -81,6 +81,22 @@ impl MultiProvider {
         self.anthropic_provider().is_some()
     }
 
+    /// An active Anthropic-compatible profile is left for the official endpoint
+    /// when a Claude model is selected.
+    pub(super) fn selection_leaves_anthropic_profile() -> bool {
+        jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE").is_ok_and(|name| {
+            crate::config::config()
+                .providers
+                .get(&name)
+                .is_some_and(|profile| {
+                    matches!(
+                        profile.provider_type,
+                        crate::config::NamedProviderType::AnthropicCompatible
+                    )
+                })
+        })
+    }
+
     pub(super) fn provider_slot_available(&self, provider: ActiveProvider) -> bool {
         match provider {
             ActiveProvider::Claude => self.has_claude_runtime(),

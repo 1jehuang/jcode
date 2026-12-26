@@ -39,8 +39,9 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures::StreamExt;
 use jcode_base::provider::anthropic::{
-    AVAILABLE_MODELS, AnthropicCredentialMode, CLAUDE_CLI_USER_AGENT,
-    apply_oauth_attribution_headers, is_cache_ttl_1h, load_anthropic_api_key,
+    API_URL, AVAILABLE_MODELS, AnthropicCredentialMode, CLAUDE_CLI_USER_AGENT,
+    apply_oauth_attribution_headers, direct_api_url, direct_catalog_scope, is_cache_ttl_1h,
+    load_anthropic_api_key,
 };
 #[cfg(test)]
 use jcode_base::provider::anthropic::{OAUTH_BETA_HEADERS, effectively_1m};
@@ -69,24 +70,8 @@ use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-/// Anthropic Messages API endpoint
-const API_URL: &str = "https://api.anthropic.com/v1/messages";
-
 /// OAuth endpoint (with beta=true query param)
 const API_URL_OAUTH: &str = "https://api.anthropic.com/v1/messages?beta=true";
-
-fn direct_api_url() -> String {
-    let base = jcode_env::var("JCODE_ANTHROPIC_API_BASE")
-        .ok()
-        .or_else(|| jcode_env::var("ANTHROPIC_BASE_URL").ok())
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty());
-    match base {
-        Some(base) if base.ends_with("/messages") => base,
-        Some(base) => format!("{base}/messages"),
-        None => API_URL.to_string(),
-    }
-}
 
 fn configured_direct_headers() -> Result<HeaderMap> {
     let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
@@ -1041,6 +1026,12 @@ impl AnthropicProvider {
         if self.tenant.is_some() {
             return format!("tenant-session::{}", self.oauth_session_id);
         }
+        if !oauth {
+            return direct_catalog_scope(
+                self.direct_api_key().as_deref().unwrap_or(""),
+                &self.direct_transport.api_url,
+            );
+        }
         catalog::local_scope_for_route(oauth, self.oauth_account_label().as_deref())
     }
 
@@ -1665,9 +1656,7 @@ impl Provider for AnthropicProvider {
                 .profile_models
                 .as_ref()
                 .is_some_and(|models| models.iter().any(|configured| configured == model))
-            && !jcode_base::provider::known_anthropic_model_ids()
-                .iter()
-                .any(|known| known == model)
+            && !self.known_model_ids().iter().any(|known| known == model)
         {
             anyhow::bail!("Model {} not supported by Anthropic provider", model);
         }
@@ -1705,7 +1694,12 @@ impl Provider for AnthropicProvider {
         }
         // Include both routes for model resolution. The picker reads each
         // route's scoped snapshot and never copies these IDs across routes.
-        jcode_base::provider::known_anthropic_model_ids()
+        self.known_model_ids()
+    }
+
+    fn custom_endpoint_catalog_scope(&self) -> Option<String> {
+        let pinned = self.profile_api_key.is_some() || self.direct_transport.api_url != API_URL;
+        (self.tenant.is_none() && pinned).then(|| self.catalog_scope_for_route(false))
     }
 
     fn available_models_display(&self) -> Vec<String> {

@@ -132,3 +132,25 @@ pub fn load_anthropic_api_key() -> Result<String> {
 pub fn has_anthropic_api_key() -> bool {
     load_anthropic_api_key().is_ok()
 }
+
+pub const API_URL: &str = "https://api.anthropic.com/v1/messages";
+
+pub fn direct_api_url() -> String {
+    let base = jcode_env::var("JCODE_ANTHROPIC_API_BASE")
+        .or_else(|_| jcode_env::var("ANTHROPIC_BASE_URL"));
+    match base.as_deref().unwrap_or("").trim().trim_end_matches('/') {
+        "" => API_URL.to_string(),
+        url if url.ends_with("/messages") => url.to_string(),
+        url => format!("{url}/messages"),
+    }
+}
+
+pub fn direct_catalog_scope(key: &str, messages_url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(key.as_bytes())
+        .chain_update([0])
+        .chain_update(messages_url.as_bytes())
+        .finalize();
+    format!("api-key::endpoint-v1::{digest:x}")
+}
