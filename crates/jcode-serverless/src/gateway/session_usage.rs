@@ -39,6 +39,10 @@ pub struct SessionErrorSnapshot {
     /// Opaque occurrence, not a fingerprint of the reason. Empty on old gateways.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub occurrence_id: String,
+    /// The same session committed a reply after this occurrence. This does
+    /// not establish delivery, resolve the bug or make earlier work replayable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub later_reply: bool,
     /// Joined only onto authenticated status copies, never saved with usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<resolutions::ErrorResolution>,
@@ -335,6 +339,7 @@ impl UsageRecords {
             message: preview(&format!("{code}: {detail}"), 600).unwrap_or_else(|| status.into()),
             at_unix_s: super::now_unix_s(),
             occurrence_id: uuid::Uuid::new_v4().simple().to_string(),
+            later_reply: false,
             resolution: None,
         });
         self.store(key, record);
@@ -386,7 +391,13 @@ impl UsageRecords {
             plan_title: previous.and_then(|p| p.row.plan_title.clone()),
             client_os: previous.and_then(|p| p.row.client_os.clone()),
             client_version: previous.and_then(|p| p.row.client_version.clone()),
-            last_error: previous.and_then(|p| p.row.last_error.clone()),
+            // record() is reached only after the transcript and commit seal
+            // are durable. A submission, prompt count, or age is not proof.
+            last_error: previous.and_then(|p| {
+                let mut error = p.row.last_error.clone()?;
+                error.later_reply = true;
+                Some(error)
+            }),
             last_prompt: previous.and_then(|p| p.row.last_prompt.clone()),
             tenant_id: turn.tenant,
             session_id: turn.session,
@@ -574,6 +585,50 @@ mod tests {
         assert_eq!(records.snapshot(true)[0].last_prompt, None);
         assert_eq!(records.snapshot(true)[0].plan_title, None);
     }
+    #[test]
+    fn a_later_reply_marks_only_its_own_previous_error_without_resolving_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rows = UsageRecords::load(dir.path());
+        for tenant in ["a", "b"] {
+            rows.submitted(tenant, "same", "first", None, None, None);
+            rows.served_error(tenant, "same", "502 Bad Gateway", "lost");
+            rows.submitted(tenant, "same", "second", None, None, None);
+        }
+        let initial = rows.snapshot(true);
+        let before = initial[0].last_error.as_ref().unwrap();
+        assert!(!before.later_reply);
+        assert!(
+            serde_json::to_value(before)
+                .unwrap()
+                .get("later_reply")
+                .is_none()
+        );
+        rows.record(CompletedTurn {
+            tenant: "a".into(),
+            session: "same".into(),
+            provider: "openai".into(),
+            count: 1,
+            usage: None,
+        });
+        let mut restarted = UsageRecords::load(dir.path());
+        let saved = restarted.snapshot(true);
+        let after = saved[0].last_error.as_ref().unwrap();
+        assert!(after.later_reply);
+        assert!(after.resolution.is_none());
+        assert_eq!(after.occurrence_id, before.occurrence_id);
+        assert_eq!(saved[1], initial[1]);
+        assert!(
+            restarted
+                .snapshot(false)
+                .iter()
+                .all(|row| row.last_error.is_none())
+        );
+        restarted.served_error("a", "same", "502 Bad Gateway", "lost");
+        let repeat = restarted.snapshot(true).remove(0).last_error.unwrap();
+        assert!(!repeat.later_reply);
+        assert_ne!(repeat.occurrence_id, after.occurrence_id);
+    }
+
     #[test]
     fn scoped_totals_survive_restart_and_missing_data_is_not_zero() {
         let dir = tempfile::tempdir().unwrap();

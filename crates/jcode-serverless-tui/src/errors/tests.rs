@@ -113,6 +113,7 @@ fn errors_tab_follows_latest_occurrence_not_last_success_or_row_order() {
             message: message.into(),
             at_unix_s: now - [60, 90000, 3][i],
             occurrence_id: format!("{:032x}", i + 1),
+            later_reply: false,
             resolution: (i == 2).then(fixed),
         });
         snap.session_usage.push(row);
