@@ -202,10 +202,9 @@ async fn primary_slots(ctx: &TenantContext) -> Vec<String> {
         .collect()
 }
 
-// The phone's discovery grant is not a model selection. Choose only the
-// provider for a blank chat, before any prompt exists. Never fetch a login,
-// infer pool membership from storage, or turn a named slot into a default.
-fn initial_provider(snapshot: serde_json::Value, now_ms: u64) -> Option<String> {
+fn validated_routing(
+    snapshot: serde_json::Value,
+) -> Option<jcode_provider_core::VaultRoutingManifest> {
     #[derive(serde::Deserialize)]
     struct Snapshot {
         routing_revision: u64,
@@ -224,6 +223,14 @@ fn initial_provider(snapshot: serde_json::Value, now_ms: u64) -> Option<String> 
     if routing_revision == 0 || crate::auth_proxy::validate_routes(&routing).is_err() {
         return None;
     }
+    Some(routing)
+}
+
+// The phone's discovery grant is not a model selection. Choose only the
+// provider for a blank chat, before any prompt exists. Never fetch a login,
+// infer pool membership from storage, or turn a named slot into a default.
+fn initial_provider(snapshot: serde_json::Value, now_ms: u64) -> Option<String> {
+    let routing = validated_routing(snapshot)?;
     // Only a primary slot can back a mobile grant. When it participates in
     // automatic routing, the executor can serve a ready sibling in its pool
     // even while that primary is cooling down. Never select the sibling by ID.
@@ -334,15 +341,18 @@ pub(super) async fn handle(
             )
             .await;
         };
-        let slots = if matches!(
-            input,
+        // The full runtime check runs on attach and after a selection. Read
+        // both metadata endpoints concurrently. Passive Info never calls either.
+        let (slots, routing) = match &input {
+            ApiRequest::GetRuntimeInfo { .. } if handlers.mobile_oauth.is_some() => {
+                let (slots, snapshot) =
+                    tokio::join!(primary_slots(ctx), vault_metadata(ctx, "routing"));
+                (slots, snapshot.ok().and_then(validated_routing))
+            }
             ApiRequest::GetRuntimeInfo { .. }
-                | ApiRequest::SetModel { .. }
-                | ApiRequest::ListModels { .. }
-        ) {
-            primary_slots(ctx).await
-        } else {
-            Vec::new()
+            | ApiRequest::SetModel { .. }
+            | ApiRequest::ListModels { .. } => (primary_slots(ctx).await, None),
+            _ => (Vec::new(), None),
         };
         let active = metrics
             .lock()
@@ -359,17 +369,17 @@ pub(super) async fn handle(
             None
         }
         .unwrap_or_else(|| provider.to_owned());
-        let ctx = ctx.clone();
+        let worker = ctx.clone();
         let result = tokio::task::spawn_blocking(move || {
             let routes = if slots.is_empty() {
                 vec![]
             } else {
                 models(&slots)
             };
-            mobile::request(&ctx, &provider, input, &active, routes)
+            mobile::request(&worker, &provider, input, &active, routes)
         })
         .await?;
-        let output = result.unwrap_or_else(|error| {
+        let mut output = result.unwrap_or_else(|error| {
             let (code, message) = if error.is::<mobile::UnknownSession>() {
                 (ErrorCode::UnknownSession, "Cloud session not found.")
             } else {
@@ -380,6 +390,19 @@ pub(super) async fn handle(
             };
             serde_json::json!({"event": ApiEvent::Error { code, message: message.into() }})
         });
+        // Only the saved provider in a successful reply identifies the route.
+        // The nested method is a selection, not the top-level serving receipt:
+        // never pin an account, fabricate a price or overwrite actual usage.
+        if let (Some(routing), Some(resolve)) = (routing, handlers.mobile_oauth)
+            && output.get("auth_method").is_none()
+            && let Some(provider) = output["provider"].as_str()
+            && let Ok(Some(oauth)) = ctx
+                .store()
+                .with_account_health(false, || resolve(ctx.store(), &routing, provider))
+                .await
+        {
+            output["event"]["auth_method"] = if oauth { "oauth" } else { "api_key" }.into();
+        }
         return respond(
             stream,
             "200 OK",

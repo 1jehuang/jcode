@@ -54,6 +54,8 @@ pub type AccountVerifier =
 pub struct GatewayHandlers {
     /// Discover provider-default models only for slots reported by this tenant's vault.
     pub mobile_models: Option<fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>>,
+    /// Preview the unpinned route without fetching a credential or starting a turn.
+    pub mobile_oauth: Option<MobileOAuth>,
     pub turn_admission: Option<TurnAdmission>,
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,

@@ -318,6 +318,14 @@ impl AuthExchangeRequest {
     }
 }
 
+/// Called under the tenant's shared account-health lock. Only the credential
+/// kind crosses this boundary, not the name of the selected vault account.
+pub type MobileOAuth = fn(
+    &crate::TenantStore,
+    &jcode_provider_core::VaultRoutingManifest,
+    &str,
+) -> Result<Option<bool>>;
+
 pub use inventory::scan_inflight_checkpoints;
 
 async fn respond(
