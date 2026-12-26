@@ -833,6 +833,7 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
 }
 
 mod tool_call;
+pub(crate) use tool_call::LIVE_BASH_HANDOFF;
 #[cfg(test)]
 pub(crate) use tool_call::execute;
 pub(super) use tool_call::execute_registered;
