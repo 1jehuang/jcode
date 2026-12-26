@@ -103,6 +103,15 @@ async fn recovery_stop_during_cleanup_cannot_erase_a_lost_receipt() -> Result<()
     Ok(())
 }
 
+#[test]
+fn clock_requires_the_original_turn_identity() {
+    let mut cp = checkpoint();
+    assert_eq!(cp.started_at_ms("original-turn"), None);
+    cp.turn_clock = Some(("original-turn".into(), 123));
+    assert_eq!(cp.started_at_ms("other-turn"), None);
+    assert_eq!(cp.started_at_ms("original-turn"), Some(123));
+}
+
 fn checkpoint() -> TurnCheckpoint {
     TurnCheckpoint {
         context: None,
@@ -111,6 +120,7 @@ fn checkpoint() -> TurnCheckpoint {
         prompt: "retry this turn".into(),
         provider: "anthropic".into(),
         in_flight: true,
+        turn_clock: None,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         grant_provider: Some("anthropic".into()),

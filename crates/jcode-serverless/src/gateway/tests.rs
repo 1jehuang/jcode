@@ -1011,6 +1011,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         prompt: "finish refactor".to_string(),
         provider: "anthropic".to_string(),
         in_flight: true,
+        turn_clock: None,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         continuity: None,

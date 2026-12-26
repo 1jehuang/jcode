@@ -371,6 +371,9 @@ async fn resume_under_lease(
         m.total_turns += 1;
         active
     };
+    if let Some(ms) = checkpoint.started_at_ms(token) {
+        let _ = active.progress.started_at_ms.set(ms);
+    }
     active
         .progress
         .begin_session_cost(&ctx, &checkpoint, &transcript, false);
@@ -634,6 +637,12 @@ pub(super) async fn handle_live_turn(
             && *id != token
             && continuity::uuid(id)
     });
+    // A handoff continues the original clock, never the new executor's leg.
+    let submitted_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .filter(|ms| *ms > 0);
     let registered = if let Some(previous) = supersede_stale {
         if !continuity::can_supersede(ctx, session_id, token) {
             return errors
@@ -726,6 +735,14 @@ pub(super) async fn handle_live_turn(
         ),
         None => (req, None, None, None),
     };
+    let started_at_ms = if resumed.is_some() {
+        previous.as_ref().and_then(|cp| cp.started_at_ms(token))
+    } else {
+        submitted_at_ms.filter(|_| !token.is_empty())
+    };
+    if let Some(ms) = started_at_ms {
+        let _ = active.progress.started_at_ms.set(ms);
+    }
     let native_phone = ctx
         .mobile_workspace(session_id)
         .is_some_and(|w| w.continuation_revision().is_some());
@@ -840,6 +857,7 @@ pub(super) async fn handle_live_turn(
         // prompt gets neither a queue identity nor a grant on a resume.
         in_flight: migration.resume.is_none()
             || (continuity::native_id(session_id) && continuity::uuid(token)),
+        turn_clock: started_at_ms.map(|ms| (token.to_owned(), ms)),
         pending_turn_id: turn_id.map(str::to_owned),
         continuity: None,
         grant_provider: ctx.grant_provider.clone(),

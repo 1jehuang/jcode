@@ -186,9 +186,11 @@ pub(super) fn request(
     } else {
         Settings::load(ctx, &id, provider)?
     };
-    let active_id = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
-        .then(|| active.active_turn_id(ctx.tenant_id().as_key(), &id))
-        .flatten();
+    let (active_id, start) = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
+        .then(|| active.active_turn_clock(ctx.tenant_id().as_key(), &id))
+        .flatten()
+        .map(|(id, start)| (Some(id), start))
+        .unwrap_or_default();
     let environment_id = matches!(
         input,
         A::AttachSession { .. } | A::GetHistory { .. } | A::GetRuntimeInfo { .. } | A::Clear { .. }
@@ -288,6 +290,9 @@ pub(super) fn request(
         _ => bail!("Unsupported Cloud request"),
     };
     let mut output = reply(&settings.provider, event, active_id)?;
+    if let Some(ms) = start {
+        output["active_turn_started_at_ms"] = ms.into();
+    }
     if let Some(id) = environment_id {
         output["execution_environments"] =
             serde_json::json!(super::environments::mobile_snapshot(ctx, &id));
