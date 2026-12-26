@@ -4280,11 +4280,11 @@ pub(super) fn edit_tool_inline_diff_is_expandable(
     if change_lines.len() > MAX_INLINE_DIFF_LINES {
         return true;
     }
-
+    let block_width = centered_wrap_width(width, markdown::center_code_blocks(), 96);
     change_lines.iter().any(|line| {
         let border_prefix_width = unicode_width::UnicodeWidthStr::width("│ ")
             + unicode_width::UnicodeWidthStr::width(line.prefix.as_str());
-        let max_content_width = (width as usize).saturating_sub(border_prefix_width + 1);
+        let max_content_width = block_width.saturating_sub(border_prefix_width + 1);
         max_content_width > 1
             && unicode_width::UnicodeWidthStr::width(line.content.as_str()) > max_content_width
     })

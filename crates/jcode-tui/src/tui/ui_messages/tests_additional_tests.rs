@@ -41,3 +41,26 @@ fn expanded_diff_rows_preserve_source_and_align_continuations() {
     assert_eq!(reconstructed, source);
     assert_eq!(rows[0].spans[1].style.fg, Some(diff_add_color()));
 }
+
+#[test]
+fn centered_diff_cut_at_the_block_width_is_expandable() {
+    let tool = crate::message::ToolCall {
+        id: "centered_diff".into(),
+        name: "edit".into(),
+        input: serde_json::json!({
+            "file_path": "demo.txt",
+            "old_string": "",
+            "new_string": "x".repeat(110),
+        }),
+        intent: None,
+        thought_signature: None,
+    };
+    crate::tui::app::tests::with_temp_jcode_home(|| {
+        let saved = markdown::center_code_blocks();
+        markdown::set_center_code_blocks(true);
+        assert!(edit_tool_inline_diff_is_expandable(&tool, "", 140));
+        markdown::set_center_code_blocks(false);
+        assert!(!edit_tool_inline_diff_is_expandable(&tool, "", 140));
+        markdown::set_center_code_blocks(saved);
+    });
+}
