@@ -245,3 +245,100 @@ fn sync_server_writes_once_skips_repeats_and_notices_external_edits() {
     );
     jcode_env::remove_var("JCODE_HOME");
 }
+
+/// A wedged peer holding the schema-cache lock must not hang the writer:
+/// `sync_server` gives up on the deadline and reports that nothing was
+/// written, instead of blocking its thread forever. `lock_test_env` serializes
+/// every test that touches JCODE_HOME, so the peer lock cannot leak.
+#[test]
+fn sync_server_gives_up_when_peer_holds_writer_lock() {
+    let _guard = crate::storage::lock_test_env();
+    let tmp = tempfile::tempdir().unwrap();
+    jcode_env::set_var("JCODE_HOME", tmp.path());
+    let lock_path = cache_path().unwrap().with_extension("lock");
+    std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let peer = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    peer.lock().expect("test peer must hold the writer lock");
+
+    let config = cfg("node", &["wedged.js"]);
+    let started = std::time::Instant::now();
+    assert!(!McpSchemaCache::sync_server("srv", &config, &[tool("a")]));
+    assert!(started.elapsed() >= WRITER_LOCK_TIMEOUT);
+    assert!(started.elapsed() < WRITER_LOCK_TIMEOUT * 10);
+    assert!(
+        McpSchemaCache::load().tools_for("srv", &config).is_none(),
+        "a wedged peer must not produce a cached catalog"
+    );
+
+    drop(peer);
+    assert!(
+        McpSchemaCache::sync_server("srv", &config, &[tool("a")]),
+        "once the peer releases, the same report must write"
+    );
+    jcode_env::remove_var("JCODE_HOME");
+}
+
+/// `sync_server_async` must park the writer-lock wait on the blocking pool.
+/// Here the runtime has a single worker: a peer holds the flock, one task
+/// awaits the lock, and an unrelated task must still make progress. If the
+/// wait blocked the worker thread, the probe could not beat the lock's own
+/// `WRITER_LOCK_TIMEOUT` window. `lock_test_env` serializes tests touching
+/// JCODE_HOME, so the peer lock cannot leak.
+#[tokio::test]
+async fn sync_server_async_does_not_pin_the_single_runtime_worker() {
+    let _guard = crate::storage::lock_test_env();
+    let tmp = tempfile::tempdir().unwrap();
+    jcode_env::set_var("JCODE_HOME", tmp.path());
+    let lock_path = cache_path().unwrap().with_extension("lock");
+    std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let peer = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    peer.lock().expect("test peer must hold the writer lock");
+
+    let config = cfg("node", &["wedged-async.js"]);
+    let (waiter, deadline) = {
+        let config = config.clone();
+        let tools = vec![tool("a")];
+        // Arm the clock before the waiter exists: if the lock wait blocked the
+        // runtime thread, the probe below must miss its deadline, not start
+        // after the blocking already finished.
+        let deadline =
+            std::time::Instant::now() + WRITER_LOCK_TIMEOUT - std::time::Duration::from_millis(50);
+        let waiter =
+            tokio::spawn(
+                async move { McpSchemaCache::sync_server_async("srv", &config, &tools).await },
+            );
+        (waiter, deadline)
+    };
+    let probe = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+        for _ in 0..10 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(
+        probe.is_ok(),
+        "unrelated task must progress while a peer holds the writer lock"
+    );
+    assert!(!waiter.await.unwrap());
+    assert!(
+        McpSchemaCache::load().tools_for("srv", &config).is_none(),
+        "a wedged peer must not produce a cached catalog"
+    );
+
+    drop(peer);
+    assert!(
+        McpSchemaCache::sync_server_async("srv", &config, &[tool("a")]).await,
+        "once the peer releases, the same report must write"
+    );
+    jcode_env::remove_var("JCODE_HOME");
+}
