@@ -177,3 +177,14 @@ mod ensure {
         );
     }
 }
+
+#[test]
+fn a_test_cannot_create_the_real_runtime_dir() {
+    let _lock = test_jcode_home_lock();
+    let _clear = clear_overrides();
+    let result = std::panic::catch_unwind(ensure_runtime_dir);
+    assert!(
+        result.is_err(),
+        "ensure_runtime_dir() without JCODE_RUNTIME_DIR must panic under test"
+    );
+}

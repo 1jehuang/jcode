@@ -37,5 +37,34 @@ pub fn lock_test_env() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// A private (0700) runtime dir for one test, pointed to by
+/// `JCODE_RUNTIME_DIR` until dropped. Hold `lock_test_env()` first: it mutates
+/// the process environment. Every test that reaches `runtime_dir()` for
+/// anything but resolving a path must use this, so none writes into the real
+/// runtime dir.
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestRuntimeDir {
+    // Field order: restore the variable before the directory goes away.
+    _env: jcode_env::EnvVarGuard,
+    dir: tempfile::TempDir,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TestRuntimeDir {
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_runtime_dir() -> TestRuntimeDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("test runtime dir");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("chmod test runtime dir");
+    let _env = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", dir.path());
+    TestRuntimeDir { _env, dir }
+}
+
 #[cfg(test)]
 mod tests;

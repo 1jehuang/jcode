@@ -127,6 +127,7 @@ async fn background_dependencies_validate_session_and_arm_wake() {
 #[tokio::test]
 async fn await_dependencies_validate_before_delivery_and_accept_terminal_race() {
     let _guard = crate::storage::lock_test_env();
+    let _runtime = crate::storage::test_runtime_dir();
     let key = format!("todo-await-{}", uuid::Uuid::new_v4());
     let session = "todo-await-owner";
     let id = crate::todo::await_dependency::dependency_id(&key, 1);

@@ -396,6 +396,7 @@ async fn remote_campaign_continues_past_ten_unchanged_turns_until_clear() {
 #[tokio::test]
 async fn delegated_work_durable_await_survives_process_task_refresh() {
     let _lock = crate::storage::lock_test_env();
+    let _runtime = crate::storage::test_runtime_dir();
     let home = tempfile::tempdir().unwrap();
     let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());

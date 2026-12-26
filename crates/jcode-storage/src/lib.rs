@@ -171,9 +171,19 @@ fn platform_runtime_dir() -> PathBuf {
 /// directory (not a symlink), owned by the effective user, with no group or
 /// other permission bits. Anything else is an error naming the path.
 pub fn ensure_runtime_dir() -> std::io::Result<PathBuf> {
+    assert!(
+        !(under_test() && jcode_env::var_os("JCODE_RUNTIME_DIR").is_none()),
+        "a test reached ensure_runtime_dir() without JCODE_RUNTIME_DIR: it would \
+         create state in the real runtime dir. Point JCODE_RUNTIME_DIR at a temp dir."
+    );
     let dir = runtime_dir();
     ensure_private_dir(&dir)?;
     Ok(dir)
+}
+
+/// True in this crate's own tests and in any process marked a test session.
+fn under_test() -> bool {
+    cfg!(test) || jcode_env::var_os("JCODE_TEST_SESSION").is_some()
 }
 
 #[cfg(unix)]
