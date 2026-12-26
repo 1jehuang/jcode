@@ -823,7 +823,10 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         .and_then(|entry| selected_route_notice_text(picker, entry.active_option()));
 
     let mut lines: Vec<Line> = Vec::new();
-    lines.push(Line::from(header_spans));
+    lines.push(jcode_tui_render::truncate_line_with_ellipsis_to_width(
+        &Line::from(header_spans),
+        width,
+    ));
     if let Some((notice, warning)) = selected_route_notice.as_ref() {
         let notice_width = width.saturating_sub(1);
         lines.push(Line::from(Span::styled(

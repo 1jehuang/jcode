@@ -338,7 +338,7 @@ fn draw_notification_clips_overwide_notice_at_area_width() {
         .iter()
         .collect();
     assert!(
-        inside.starts_with("Swarm plan v3"),
+        inside.starts_with("Swarm plan v3") && inside.ends_with('…'),
         "expected clipped notice text inside area, got: {inside:?}"
     );
 }
