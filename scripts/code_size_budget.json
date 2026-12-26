@@ -22,7 +22,7 @@
     "crates/jcode-app-core/src/tool/bash.rs": 1497,
     "crates/jcode-app-core/src/tool/browser.rs": 1203,
     "crates/jcode-app-core/src/tool/communicate.rs": 1819,
-    "crates/jcode-app-core/src/tool/mod.rs": 1496,
+    "crates/jcode-app-core/src/tool/mod.rs": 1503,
     "crates/jcode-app-core/src/tool/session_search.rs": 1793,
     "crates/jcode-app-core/src/tool/todo.rs": 1432,
     "crates/jcode-app-core/src/update.rs": 1254,
@@ -61,9 +61,9 @@
     "crates/jcode-provider-openrouter-runtime/src/lib.rs": 2893,
     "crates/jcode-render-core/src/math.rs": 1235,
     "crates/jcode-sdk/src/client.rs": 1694,
-    "crates/jcode-serverless/src/gateway.rs": 1879,
-    "crates/jcode-serverless/src/gateway/cancellation.rs": 1465,
-    "crates/jcode-serverless/src/gateway/turns.rs": 1492,
+    "crates/jcode-serverless/src/gateway.rs": 1880,
+    "crates/jcode-serverless/src/gateway/cancellation.rs": 1471,
+    "crates/jcode-serverless/src/gateway/turns.rs": 1497,
     "crates/jcode-setup-hints/src/lib.rs": 2635,
     "crates/jcode-telemetry-core/src/lib.rs": 2612,
     "crates/jcode-terminal-launch/src/lib.rs": 1648,
@@ -118,7 +118,7 @@
     "src/cli/dispatch.rs": 1546,
     "src/cli/provider_init.rs": 1879,
     "src/cli/ssh_transport.rs": 1278,
-    "crates/jcode-app-core/src/tool/remote_exec.rs": 1353
+    "crates/jcode-app-core/src/tool/remote_exec.rs": 1392
   },
   "version": 1
 }
