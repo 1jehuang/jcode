@@ -720,7 +720,12 @@ async fn handle_request(
                     .await;
                 };
                 turn_account = Some(SecretString::new(value));
-            } else if key.starts_with("x-jcode-continuity-") || key == "x-jcode-phone-local" {
+            } else if key.starts_with("x-jcode-continuity-")
+                || matches!(
+                    key.as_str(),
+                    "x-jcode-phone-local" | "x-jcode-phone-tool-intents"
+                )
+            {
                 if !viewer.record(&key, val) {
                     return respond(
                         &mut stream,
@@ -806,6 +811,20 @@ async fn handle_request(
                 content_length = val.parse().unwrap_or(0);
             }
         }
+    }
+    if viewer.tool_intents
+        && !(viewer.mobile
+            && method == "GET"
+            && path.starts_with("/v1/sessions/")
+            && path.ends_with("/continuity"))
+    {
+        return respond(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid tool preview request",
+        )
+        .await;
     }
     if path.starts_with("/v1/client-view/") && content_length > client_view::MAX_BYTES {
         drop(reader);
