@@ -928,15 +928,15 @@ struct TodoCardPayload {
 
 impl TodoCardPayload {
     fn parse(content: &str) -> Option<Self> {
-        // Dispatch by JSON shape rather than buffering every field in serde's
-        // untagged-enum intermediate representation. Old cards are arrays.
+        // Old cards are arrays. An untagged enum would buffer every field first.
+        let mut payload = Self::default();
         if content.trim_start().starts_with('[') {
-            return Some(Self {
-                todos: serde_json::from_str(content).ok()?,
-                ..Self::default()
-            });
+            payload.todos = serde_json::from_str(content).ok()?;
+        } else {
+            payload = serde_json::from_str(content).ok()?;
         }
-        serde_json::from_str(content).ok()
+        todo_summary::canonicalize_statuses(&mut payload.todos);
+        Some(payload)
     }
 }
 
