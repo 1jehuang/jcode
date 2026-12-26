@@ -91,14 +91,8 @@ fn reload_long_transcript_prepares_once_and_preserves_frame() {
     terminal.draw(|frame| draw(frame, &state)).unwrap();
     let cold = terminal.backend().buffer().clone();
     assert!(last_chat_scrollbar_visible());
-    assert_eq!(
-        frame_metrics::frame_perf_stats_snapshot().prep_prepare_at_calls,
-        1
-    );
+    assert_eq!(frame_metrics::prepare_at_calls_for_tests(), 1);
     terminal.draw(|frame| draw(frame, &state)).unwrap();
     assert_eq!(&cold, terminal.backend().buffer());
-    assert_eq!(
-        frame_metrics::frame_perf_stats_snapshot().prep_prepare_at_calls,
-        1
-    );
+    assert_eq!(frame_metrics::prepare_at_calls_for_tests(), 1);
 }
