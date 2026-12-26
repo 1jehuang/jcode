@@ -1,6 +1,16 @@
 use super::*;
 use crate::serverless_client::daemon_pool;
 
+pub(super) fn serverless_tunnel_host<'a>(
+    flag: Option<&'a str>,
+    env: Option<&'a str>,
+) -> Result<&'a str> {
+    let named = |host: &&str| !host.trim().is_empty();
+    flag.filter(named).or(env.filter(named)).context(
+        "No serverless host is set. Pass --serverless-host <user@host> or set JCODE_SERVERLESS_HOST.",
+    )
+}
+
 /// A serverless API endpoint must never poll the local daemon spawner.
 #[cfg(unix)]
 pub(super) async fn prepare_api_daemon(

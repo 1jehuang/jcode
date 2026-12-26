@@ -2,6 +2,19 @@ use super::*;
 use crate::transport::Listener;
 
 #[test]
+fn serverless_tunnel_needs_a_named_host() -> Result<()> {
+    use super::server_lifecycle::serverless_tunnel_host;
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", temp.path());
+    assert!(serverless_tunnel_host(None, None).is_err());
+    assert!(serverless_tunnel_host(Some(" "), Some("")).is_err());
+    assert_eq!(serverless_tunnel_host(Some("a@b"), Some("c@d"))?, "a@b");
+    assert_eq!(serverless_tunnel_host(Some(" "), Some("c@d"))?, "c@d");
+    Ok(())
+}
+
+#[test]
 fn optional_configuration_env_distinguishes_absence_and_values() {
     let _lock = crate::storage::lock_test_env();
     const KEY: &str = "JCODE_TEST_OPTIONAL_RELEASE_CONFIGURATION";
