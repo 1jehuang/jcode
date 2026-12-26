@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 #[path = "tui_bench/side_panel.rs"]
 mod tui_bench_side_panel;
 use tui_bench_side_panel::{
-    make_bench_file, make_bench_side_panel, make_side_panel_refresh_content,
+    bench_dir, make_bench_file, make_bench_side_panel, make_side_panel_refresh_content,
 };
 
 fn is_edit_tool_name(name: &str) -> bool {
@@ -453,11 +453,7 @@ impl BenchState {
             bench_file_paths,
             linked_refresh_path: matches!(mode, BenchMode::SidePanel)
                 .then(|| match side_panel_source {
-                    SidePanelSource::LinkedFile => Some(
-                        std::env::temp_dir()
-                            .join("jcode_tui_bench")
-                            .join("side_panel_linked.md"),
-                    ),
+                    SidePanelSource::LinkedFile => Some(bench_dir().join("side_panel_linked.md")),
                     SidePanelSource::Managed => None,
                 })
                 .flatten(),
@@ -586,6 +582,7 @@ impl Drop for BenchState {
         for path in &self.bench_file_paths {
             let _ = fs::remove_file(path);
         }
+        tui_bench_side_panel::remove_empty_bench_dir();
     }
 }
 
