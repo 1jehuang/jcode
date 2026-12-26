@@ -53,6 +53,7 @@ class PublicReleaseTests(unittest.TestCase):
         self.assertIn("& cargo test --locked --target x86_64-pc-windows-msvc "
                       "--test e2e $testName -- --exact --nocapture", smoke)
         self.assertIn('throw "Windows smoke test failed: $testName"', smoke)
+        self.assertIn('throw "Windows smoke test matched no test: $testName"', smoke)
 
     def test_freebsd_lock_guard_without_git_metadata(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
