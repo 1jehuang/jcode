@@ -11,7 +11,7 @@
 --   * a turn_end row (fires only after a real user turn completes), or
 --   * a session_end/session_crash row with had_user_prompt > 0.
 --
--- prompt_submitted and turn_end are retained in D1 for 30 days. They capture
+-- turn_end was retained for only 30 days before 2026-12-26. These events capture
 -- in-flight and unclosed sessions, so observable_mau is the accurate current
 -- product metric. The lifecycle-only MAU comparison remains alongside it for a
 -- retention-equivalent month-over-month trend. All-time is a durable lower bound.

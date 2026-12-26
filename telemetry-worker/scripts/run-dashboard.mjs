@@ -33,8 +33,17 @@ if (positionals.length !== 1) {
 const [file] = positionals;
 
 function queryRows(sql) {
-  // A `-- db: <name>` line picks the database (e.g. jcode-telemetry-bulk).
+  // `-- db: bulk` runs the query on every bulk database and labels each row
+  // with its store. D1 cannot join databases: event counts can be added up,
+  // distinct installations and averages cannot.
   const db = sql.match(/^--\s*db:\s*(\S+)/m)?.[1] ?? "jcode-telemetry";
+  if (db !== "bulk") return queryDatabase(db, sql);
+  const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  const stores = [...config.matchAll(/^database_name = "(jcode-telemetry-bulk[^"]*)"/gm)].map(([, name]) => name);
+  return stores.flatMap((store) => queryDatabase(store, sql).map((row) => ({ store, ...row })));
+}
+
+function queryDatabase(db, sql) {
   const raw = execFileSync(
     "npx",
     // `--command=<sql>` rather than `--command <sql>`: dashboard files open with
