@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn scoring_backend_respects_override_and_model() -> Result<()> {
+    let _lock = jcode::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    assert_eq!(
+        scoring_sidecar("custom", Some("openai")).backend_name(),
+        "openai"
+    );
+    assert_eq!(scoring_sidecar("gpt-test", None).backend_name(), "openai");
+    assert_eq!(
+        scoring_sidecar("gpt-test", Some("claude")).backend_name(),
+        "claude"
+    );
+    assert_eq!(
+        scoring_sidecar("claude-test", None).backend_name(),
+        "claude"
+    );
+    Ok(())
+}
+
 pub(super) fn precision_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f32 {
     let denom = ranked.len().min(k);
     if denom == 0 {
