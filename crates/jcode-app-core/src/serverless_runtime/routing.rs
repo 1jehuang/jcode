@@ -72,6 +72,27 @@ struct HealthSnapshot {
 
 const HEALTH_PATH: &str = "routing/account-health-v1.json";
 
+/// Mobile can select a provider and a model, not an account. Preview the
+/// same first attempt as complete_on_snapshot, including tenant cooldowns
+/// and sticky ties. This is not a reservation or a serving receipt.
+pub(super) fn mobile_oauth(
+    store: &TenantStore,
+    manifest: &VaultRoutingManifest,
+    provider: &str,
+) -> anyhow::Result<Option<bool>> {
+    let health = RoutingState::load(store)?;
+    let selected = match health.candidates(manifest, provider, now_unix_ms()) {
+        Some(pool) => pool.into_iter().next(),
+        None => manifest
+            .routes
+            .iter()
+            .find(|r| r.provider == provider && r.slot == provider),
+    };
+    selected
+        .map(|r| jcode_serverless::gateway::account_oauth_mode(provider, &r.account_key))
+        .transpose()
+}
+
 impl RoutingState {
     fn load(store: &TenantStore) -> anyhow::Result<Self> {
         let mut state = Self::default();
@@ -406,6 +427,44 @@ mod tests {
             .map(|route| route.account_key.as_str())
             .collect()
     }
+
+    #[test]
+    fn mobile_method_tracks_real_pool_health_and_manual_primary() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = TenantStore::for_tenant(
+            root.path(),
+            jcode_serverless::TenantId::remote("auth-preview")?,
+        )?;
+        let mut m = manifest();
+        m.routes.truncate(2);
+        m.routes[1].account_key = "anthropic-api".into();
+        let preview = |m| mobile_oauth(&store, m, "anthropic");
+        assert_eq!(preview(&m)?, Some(true));
+        assert_eq!(mobile_oauth(&store, &m, "openai")?, None);
+        let now = now_unix_ms();
+        let mut state = RoutingState::default();
+        state.mark_success(&m.routes[1], now);
+        state.save(&store)?;
+        assert_eq!(preview(&m)?, Some(false));
+        m.routes[1].auto_switch = false;
+        assert_eq!(preview(&m)?, Some(true));
+        m.routes[1].auto_switch = true;
+        state.mark_unavailable(&m.routes[1], now + 60_000, now);
+        state.save(&store)?;
+        assert_eq!(preview(&m)?, Some(true));
+        m.routes[0].known_exhausted = true;
+        assert_eq!(preview(&m)?, None, "no eligible pool member");
+        m.routes.swap(0, 1);
+        m.routes[0].slot = "anthropic".into();
+        m.routes[0].auto_switch = false;
+        m.routes[1].slot = "anthropic#2".into();
+        m.routes[1].known_exhausted = false;
+        assert_eq!(preview(&m)?, Some(false), "manual primary cannot rotate");
+        m.routes[0].account_key = "unsupported".into();
+        assert!(preview(&m).is_err());
+        Ok(())
+    }
+
     #[test]
     fn manual_source_api_opt_out_and_global_version_are_fail_closed() {
         let state = RoutingState::default();
