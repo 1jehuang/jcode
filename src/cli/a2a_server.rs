@@ -53,12 +53,14 @@ pub(super) async fn serve(
         worker: Arc::new(move |prompt| {
             let provider = provider.clone();
             async move {
-                provider
-                    .complete_simple(
-                        &prompt,
-                        "Answer from the supplied text only. You have no tools.",
-                    )
-                    .await
+                crate::provider::collect_bounded_completion(
+                    provider.as_ref(),
+                    &prompt,
+                    "Answer from the supplied text only. You have no tools.",
+                    MAX_OUTPUT,
+                )
+                .await
+                .map(|(text, _)| text)
             }
             .boxed()
         }),
