@@ -330,7 +330,15 @@ fn turn_post(
         && let Some(bearer) = authorization()
         && let Some(client) = transport
             .and_then(prewarm::TurnClient::for_account)
-            .or_else(|| sandbox::direct_client().ok())
+            .or_else(|| match sandbox::direct_client() {
+                Ok(client) => Some(client),
+                Err(_) => {
+                    // Never send the bearer via a proxy-capable fallback. Only
+                    // a turn with a device can proceed without the sandbox.
+                    crate::logging::debug("Sandbox direct client unavailable, withholding bearer");
+                    None
+                }
+            })
     {
         let post = client
             .post(&url)
