@@ -467,8 +467,7 @@ fn spawn_background_update_check(args: &Args) {
                         .unwrap_or(path);
                     let err = crate::platform::replace_process(
                         ProcessCommand::new(&exec_path)
-                            .args(&args)
-                            .arg("--no-update"),
+                            .args(hot_exec::restart_args_after_update(args)),
                     );
                     eprintln!("Failed to exec new binary: {}", err);
                 }
@@ -917,6 +916,35 @@ mod tests {
         assert!(matches!(args.command, Some(Command::Update { .. })));
         assert!(!should_spawn_background_update_check(&args));
         assert!(should_auto_install_update(&args));
+    }
+
+    #[test]
+    fn restart_after_update_keeps_arguments_after_a_double_dash() {
+        for user_args in [
+            &["run", "--", "hello"][..],
+            &[
+                "cloud",
+                "ephemeral",
+                "exec",
+                "machine",
+                "--",
+                "printf",
+                "ok",
+            ],
+        ] {
+            let before = parse_args(&[&["jcode"], user_args].concat());
+            let user_args = user_args.iter().map(|arg| arg.to_string()).collect();
+            let restart = hot_exec::restart_args_after_update(user_args);
+            let mut argv = vec!["jcode"];
+            argv.extend(restart.iter().map(String::as_str));
+
+            let after = parse_args(&argv);
+            assert!(after.no_update, "{argv:?}");
+            assert_eq!(
+                format!("{:?}", after.command),
+                format!("{:?}", before.command)
+            );
+        }
     }
 
     #[cfg(unix)]
