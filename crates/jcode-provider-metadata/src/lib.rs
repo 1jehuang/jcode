@@ -566,6 +566,46 @@ mod tests {
     }
 
     #[test]
+    fn bf16_profile_and_login_are_available_on_all_surfaces() {
+        assert_eq!(BF16_PROFILE.id, "bf16");
+        assert_eq!(BF16_PROFILE.display_name, "bf16.ai");
+        assert_eq!(BF16_PROFILE.api_base, "https://api.bf16.ai/v1");
+        assert_eq!(BF16_PROFILE.api_key_env, "BF16_API_KEY");
+        assert_eq!(BF16_PROFILE.env_file, "bf16.env");
+        assert_eq!(BF16_PROFILE.setup_url, "https://bf16.ai/docs/api-keys");
+        assert_eq!(
+            BF16_PROFILE.default_model,
+            Some("deepseek/deepseek-v4.1-flash-uncensored")
+        );
+        const { assert!(BF16_PROFILE.requires_api_key) };
+        assert!(openai_compatible_profiles().contains(&BF16_PROFILE));
+        for input in ["bf16", "bf16.ai", "bf16-ai", " BF16 "] {
+            assert_eq!(resolve_login_provider(input), Some(BF16_LOGIN_PROVIDER));
+        }
+        assert_eq!(
+            resolve_login_provider_loose("bf16.ai"),
+            Some(BF16_LOGIN_PROVIDER)
+        );
+        assert_eq!(BF16_LOGIN_PROVIDER.auth_kind, LoginProviderAuthKind::ApiKey);
+        assert_eq!(
+            BF16_LOGIN_PROVIDER.target,
+            LoginProviderTarget::OpenAiCompatible(BF16_PROFILE)
+        );
+        for providers in [
+            cli_login_providers(),
+            tui_login_providers(),
+            server_bootstrap_login_providers(),
+            auto_init_login_providers(),
+            auth_status_login_providers(),
+        ] {
+            assert_eq!(
+                resolve_login_selection("bf16", &providers),
+                Some(BF16_LOGIN_PROVIDER)
+            );
+        }
+    }
+
+    #[test]
     fn nvidia_nim_profile_uses_hosted_openai_compatible_configuration() {
         assert_eq!(
             NVIDIA_NIM_PROFILE.api_base,
