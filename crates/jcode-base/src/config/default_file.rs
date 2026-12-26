@@ -623,6 +623,10 @@ cross_provider_failover = "countdown"
 # never starts a turn or injects into a running turn.
 # Env override: JCODE_WAKE_MODE
 wake_mode = "internal"
+# Pre-index Claude Code, Codex, Pi and Cursor transcripts on daemon startup.
+# Set false to defer external indexing until session_search needs it. Native
+# Jcode session warmup still runs. Restart the daemon for changes to take effect.
+# external_session_index_warmup = true
 
 [agents]
 # Swarm root settings and defaults for helper agents (workers, subagents, sidecars).

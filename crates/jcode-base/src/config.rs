@@ -705,6 +705,9 @@ pub struct ServerConfig {
     /// Send mobile push notifications through the Jcode API when an account
     /// key is available. `None` means enabled; set `false` to opt out.
     pub mobile_push: Option<bool>,
+    /// Pre-index external agent transcripts during daemon startup.
+    /// `None` means enabled; set `false` to defer indexing to explicit searches.
+    pub external_session_index_warmup: Option<bool>,
 }
 
 /// Agent Client Protocol adapter configuration.

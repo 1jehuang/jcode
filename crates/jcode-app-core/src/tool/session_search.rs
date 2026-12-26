@@ -138,28 +138,34 @@ impl Default for SessionSearchTool {
 
 /// Warm the recent-session search indexes in the background so the first
 /// interactive `session_search` call does not pay the cold indexing cost.
-/// Covers the jcode store plus the external stores (claude/codex/pi/cursor).
+/// External stores (Claude Code, Codex, Pi, Cursor) are warmed by default,
+/// unless the operator opts to defer external indexing until a search.
 pub fn spawn_recent_index_warmup() {
-    tokio::task::spawn_blocking(|| {
-        let start = std::time::Instant::now();
-        remove_legacy_index();
-        let empty_query = QueryProfile::new("__jcode_index_warmup__");
+    let include_external = crate::config::config().server.external_session_index_warmup;
+    tokio::task::spawn_blocking(move || warm_recent_indexes(include_external));
+}
 
-        let jcode_count = (|| -> Result<usize> {
-            let sessions_dir = storage::jcode_dir()?.join("sessions");
-            let collection = collect_session_files(&sessions_dir, DEFAULT_MAX_SCAN_SESSIONS)?;
-            if collection.files.is_empty() {
-                return Ok(0);
-            }
-            let _ = jcode_index_candidates(&collection.files, &empty_query)?;
-            Ok(collection.files.len())
-        })()
-        .unwrap_or_else(|err| {
-            crate::logging::info(&format!("jcode session index warmup skipped: {err}"));
-            0
-        });
+fn warm_recent_indexes(include_external: Option<bool>) {
+    let start = std::time::Instant::now();
+    remove_legacy_index();
+    let empty_query = QueryProfile::new("__jcode_index_warmup__");
 
-        let mut external_count = 0usize;
+    let jcode_count = (|| -> Result<usize> {
+        let sessions_dir = storage::jcode_dir()?.join("sessions");
+        let collection = collect_session_files(&sessions_dir, DEFAULT_MAX_SCAN_SESSIONS)?;
+        if collection.files.is_empty() {
+            return Ok(0);
+        }
+        let _ = jcode_index_candidates(&collection.files, &empty_query)?;
+        Ok(collection.files.len())
+    })()
+    .unwrap_or_else(|err| {
+        crate::logging::info(&format!("jcode session index warmup skipped: {err}"));
+        0
+    });
+
+    let mut external_count = 0usize;
+    if include_external.unwrap_or(true) {
         for (source, root_relative) in [
             ("codex", ".codex/sessions"),
             ("pi", ".pi/agent/sessions"),
@@ -181,12 +187,12 @@ pub fn spawn_recent_index_warmup() {
             external_count += sessions.len();
             let _ = claude_index_candidates(&sessions, &empty_query);
         }
+    }
 
-        crate::logging::info(&format!(
-            "Session search index warmup completed for {jcode_count} jcode + {external_count} external session(s) in {}ms",
-            start.elapsed().as_millis()
-        ));
-    });
+    crate::logging::info(&format!(
+        "Session search index warmup completed for {jcode_count} jcode + {external_count} external session(s) in {}ms",
+        start.elapsed().as_millis()
+    ));
 }
 
 #[derive(Debug, Clone)]
