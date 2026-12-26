@@ -314,7 +314,7 @@ impl ByokTenantProvider {
             r.allow_model_fallback.is_none()
                 && r.oauth == Some(true)
                 && r.label.is_some()
-                && r.model == jcode_provider_core::DEFAULT_OPENAI_MODEL
+                && r.model == byok_request::PRE_POLICY_OPENAI_DEFAULT
         });
         let revision = snapshot.map(|snapshot| snapshot.routing_revision);
         let manifest = snapshot.and_then(|snapshot| snapshot.routing.as_ref());
@@ -676,18 +676,7 @@ impl Provider for ByokTenantProvider {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|route| route.model.clone())
-            .unwrap_or_else(|| {
-                let (key, fallback) = if self.provider_name == "openai" {
-                    // gpt-4o-mini is rejected for ChatGPT (Codex) logins.
-                    (
-                        "JCODE_SERVERLESS_OPENAI_MODEL",
-                        jcode_provider_core::DEFAULT_OPENAI_MODEL,
-                    )
-                } else {
-                    ("JCODE_SERVERLESS_ANTHROPIC_MODEL", "claude-sonnet-4-6")
-                };
-                jcode_env::var(key).unwrap_or_else(|_| fallback.to_string())
-            })
+            .unwrap_or_else(|| jcode_serverless::gateway::byok_default_model(&self.provider_name))
     }
 
     fn set_model(&self, model: &str) -> Result<()> {

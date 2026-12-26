@@ -1,6 +1,10 @@
 //! Request-local authentication, renewal and account health at the native boundary.
 use super::*;
 
+/// The exact default sent before clients distinguished pins from automatic
+/// models. A newer default must not extend this exception to additional pins.
+pub(super) const PRE_POLICY_OPENAI_DEFAULT: &str = "gpt-6.1-sol";
+
 /// Pre-policy clients sent an exact model even for a cold start. A named,
 /// pool-approved source can offer the same login via the existing client
 /// consent protocol. Never change credentials or replay the turn here.
@@ -8,7 +12,7 @@ pub(super) fn legacy_plan_offer(
     route: &jcode_provider_core::VaultAccountRoute,
     messages: &[crate::message::Message],
 ) -> anyhow::Error {
-    use jcode_provider_core::models::{CHATGPT_PLAN_ALTERNATIVE, DEFAULT_OPENAI_MODEL};
+    use jcode_provider_core::models::CHATGPT_PLAN_ALTERNATIVE;
     let Some(label) = route.account_key.strip_prefix("openai:") else {
         return jcode_provider_core::models::ChatGptModelUnavailable.into();
     };
@@ -22,7 +26,7 @@ pub(super) fn legacy_plan_offer(
         .sum::<usize>();
     let prompt = jcode_provider_core::ProviderFailoverPrompt {
         from_provider: "openai".into(),
-        from_label: DEFAULT_OPENAI_MODEL.into(),
+        from_label: PRE_POLICY_OPENAI_DEFAULT.into(),
         to_provider: "openai".into(),
         to_label: format!("{CHATGPT_PLAN_ALTERNATIVE} on this ChatGPT account"),
         target_route: Some(format!("openai-oauth@{label}:{CHATGPT_PLAN_ALTERNATIVE}")),
