@@ -1134,3 +1134,61 @@ async fn focus_is_reported_once_per_change_and_only_to_servers_that_accept_it() 
         vec![(false, false), (false, true), (false, false), (true, false)]
     );
 }
+
+impl RemoteConnection {
+    pub(in crate::tui) fn expire_composer_focus_for_test(&mut self) {
+        *self.composer_focus_after.as_mut().expect("loaded History") = Instant::now();
+    }
+}
+
+#[tokio::test]
+async fn hosted_composer_focus_is_bounded_and_capability_gated() -> Result<()> {
+    let mut remote = RemoteConnection::dummy();
+    let (reader, _writer) = remote.take_dummy_peer().unwrap().into_split();
+    let mut lines = BufReader::new(reader).lines();
+    remote.set_session_id("hosted".into());
+    remote.mark_history_loaded();
+    remote.expire_composer_focus_for_test();
+    remote.note_server_capabilities(&["session_tools".into()]);
+    remote.sync_focus(true, false).await;
+    remote.hint_hosted_composer_activity();
+    remote.note_server_capabilities(&[crate::protocol::CLIENT_FOCUS_CAPABILITY.into()]);
+    remote.hint_hosted_composer_activity(); // Nothing reported yet.
+    remote.sync_focus(false, true).await;
+    remote.hint_hosted_composer_activity(); // Do not manufacture focus.
+    remote.sync_focus(true, false).await;
+    remote.hint_hosted_composer_activity(); // Normal focus just warmed it.
+    assert_eq!(remote.next_request_id, 3);
+
+    // The hint must not queue behind a stalled writer or spend its cooldown.
+    let writer = remote.writer();
+    let blocked = writer.lock().await;
+    let pending = remote.enqueue_outbound(Vec::new())?;
+    remote.expire_composer_focus_for_test();
+    remote.hint_hosted_composer_activity();
+    assert_eq!(remote.next_request_id, 3);
+    drop(blocked);
+    pending.await?.unwrap();
+
+    remote.note_server_capabilities(&[]);
+    remote.hint_hosted_composer_activity();
+    for (id, focused, hidden) in [(1, false, true), (2, true, false), (3, true, false)] {
+        let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await??;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line.unwrap())?,
+            serde_json::to_value(Request::ClientFocus {
+                id,
+                focused,
+                hidden
+            })?
+        );
+    }
+    remote.sync_focus(true, false).await;
+    remote.hint_hosted_composer_activity();
+    assert_eq!(remote.next_request_id, 4);
+    remote.expire_composer_focus_for_test();
+    remote.set_session_id("different".into());
+    remote.hint_hosted_composer_activity();
+    assert_eq!(remote.next_request_id, 4);
+    Ok(())
+}

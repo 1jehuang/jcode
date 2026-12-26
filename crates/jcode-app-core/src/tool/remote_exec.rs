@@ -1261,7 +1261,7 @@ pub(super) use worker::RequestGroup;
 pub(crate) use worker::serve_test_share;
 #[cfg(test)]
 use worker::*;
-pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
+pub(crate) use worker::{WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
     share_mobile_device,

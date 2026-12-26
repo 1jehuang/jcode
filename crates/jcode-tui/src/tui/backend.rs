@@ -198,6 +198,8 @@ pub struct RemoteConnection {
     server_accepts_video: Option<bool>,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
+    /// None until History for the current attachment. Only real edits check it.
+    composer_focus_after: Option<Instant>,
     last_account_usage_poll: Option<Instant>,
     call_output_tokens_seen: u64,
 }
@@ -205,6 +207,8 @@ pub struct RemoteConnection {
 const DETACHED_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest a request send waits for its own write result before returning.
 const OUTBOUND_RESULT_WAIT: Duration = Duration::from_millis(250);
+// Shorter than the hosted dial's final 15s renewal window, even for long drafts.
+const COMPOSER_FOCUS_INTERVAL: Duration = Duration::from_secs(10);
 type OutboundWrite = (
     Vec<u8>,
     tokio::sync::oneshot::Sender<std::result::Result<(), String>>,
@@ -391,6 +395,7 @@ impl RemoteConnection {
             server_accepts_focus: false,
             server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         };
@@ -698,6 +703,7 @@ impl RemoteConnection {
 
     /// Clear the server-side conversation and replace it with a fresh session.
     pub async fn clear(&mut self) -> Result<u64> {
+        self.composer_focus_after = None;
         let had_cloud_authority = self.cloud_authority.is_some()
             || self.jarvis_tools_configured
             || self.local_tools_request.is_some();
@@ -899,6 +905,42 @@ impl RemoteConnection {
             .is_ok()
         {
             self.reported_focus = Some((focused, hidden));
+            if focused && self.composer_focus_after.is_some() {
+                self.composer_focus_after = Some(Instant::now() + COMPOSER_FOCUS_INTERVAL);
+            }
+        }
+    }
+
+    /// Repeat only an already-reported focus state. Never wait behind, or
+    /// add to, a busy writer on the key-to-paint path.
+    pub(super) fn hint_hosted_composer_activity(&mut self) {
+        let now = Instant::now();
+        if !self.server_accepts_focus
+            || self.reported_focus != Some((true, false))
+            || self.composer_focus_after.is_none_or(|after| now < after)
+            || self
+                .outbound_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+                != 0
+            || self.writer.try_lock().is_err()
+        {
+            return;
+        }
+        let Ok(mut bytes) = serde_json::to_vec(&Request::ClientFocus {
+            id: self.next_request_id,
+            focused: true,
+            hidden: false,
+        }) else {
+            return;
+        };
+        bytes.push(b'\n');
+        if let Ok(done) = self.enqueue_outbound(bytes) {
+            self.next_request_id += 1;
+            self.composer_focus_after = Some(now + COMPOSER_FOCUS_INTERVAL);
+            // Retain the writer receipt without waiting on the UI thread.
+            tokio::spawn(async move {
+                let _ = done.await;
+            });
         }
     }
 
@@ -1482,6 +1524,7 @@ impl RemoteConnection {
             server_accepts_focus: false,
             server_accepts_video: None,
             reported_focus: None,
+            composer_focus_after: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
         }
@@ -1500,6 +1543,7 @@ impl RemoteConnection {
     /// Set session ID
     pub fn set_session_id(&mut self, id: String) {
         if self.session_id.as_deref() != Some(id.as_str()) {
+            self.composer_focus_after = None;
             self.stop_screen_context();
             self.jarvis_tools_configured = false;
             self.local_tools_request = None;
@@ -1523,6 +1567,8 @@ impl RemoteConnection {
     /// Mark history as loaded
     pub fn mark_history_loaded(&mut self) {
         self.has_loaded_history = true;
+        self.composer_focus_after
+            .get_or_insert_with(|| Instant::now() + COMPOSER_FOCUS_INTERVAL);
     }
 
     /// Handle tool start - begin tracking for diff generation

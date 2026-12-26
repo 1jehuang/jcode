@@ -714,6 +714,19 @@ pub(super) async fn handle_terminal_event(
     Ok(needs_redraw)
 }
 
+fn note_composer_edit(app: &App, remote: &mut RemoteConnection, previous_len: usize) {
+    // Check the draft after dispatch: overlays and shortcuts can consume a
+    // printable key or paste without editing the composer.
+    if app.input.len() != previous_len
+        && !app.input.is_empty()
+        && !app.remote_model_switch_in_flight
+        && let Some(session) = remote.session_id()
+        && server_events::hosted_viewer(app, remote, session)
+    {
+        remote.hint_hosted_composer_activity();
+    }
+}
+
 async fn apply_terminal_event<B: Backend>(
     app: &mut App,
     _terminal: &mut Terminal<B>,
@@ -758,6 +771,7 @@ async fn apply_terminal_event<B: Backend>(
             if !app.handle_voice_key_event(&key)
                 && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             {
+                let previous_len = app.input.len();
                 handle_remote_key_event(app, key, remote).await?;
                 if let Some(selection) = app.pending_route_selection.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
@@ -824,6 +838,12 @@ async fn apply_terminal_event<B: Backend>(
                         app.remote_account_management_notice();
                     }
                 }
+                if matches!(
+                    key.code,
+                    KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
+                ) {
+                    note_composer_edit(app, remote, previous_len);
+                }
             }
             needs_redraw =
                 before_release.is_none_or(|before| before != app.key_release_visible_state());
@@ -832,7 +852,9 @@ async fn apply_terminal_event<B: Backend>(
         Some(Ok(Event::Paste(text))) => {
             input_attribution.event = Some(format!("paste:{}", text.len()));
             app.note_client_interaction();
+            let previous_len = app.input.len();
             app.handle_paste(text);
+            note_composer_edit(app, remote, previous_len);
             needs_redraw = true;
         }
         Some(Ok(Event::Mouse(mouse))) => {

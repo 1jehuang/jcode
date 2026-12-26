@@ -294,6 +294,7 @@ mod grant_cache_tests;
 mod exec_worker;
 mod handoff;
 mod preflight;
+mod prewarm;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
 pub(crate) use inference::bound_inference_provider;
@@ -403,6 +404,14 @@ impl ServerlessGatewayProvider {
 
 #[async_trait::async_trait]
 impl crate::provider::Provider for ServerlessGatewayProvider {
+    async fn prewarm(&self, _: &[crate::message::ToolDefinition], _: &str) {
+        self.execution.warmup.subscribe(
+            &self.gateway_url,
+            self.grant_lifecycle.as_ref(),
+            &self.lock_selection().provider,
+        );
+    }
+
     fn supports_video_input(&self) -> bool {
         if let Some(local) = &self.inference {
             return local.supports_video_input();
@@ -665,6 +674,13 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             // interrupt back in the cancellable queue. The TUI holds the rest.
             match outcome {
                 Ok(result) => {
+                    if execution.generation() == generation {
+                        execution.warmup.replenish(
+                            &gateway_url,
+                            grant_lifecycle.as_ref(),
+                            &selection.provider,
+                        );
+                    }
                     live_relay::finish(&tx, result, &selection.provider, &streamed, binding).await;
                 }
                 Err(error) => {

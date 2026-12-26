@@ -2,7 +2,9 @@
 //! probes inside the execution environment.
 
 use super::*;
+use tokio::net::TcpStream;
 use tokio::time::{Duration, Instant};
+use tokio_util::either::Either;
 use tokio_util::sync::CancellationToken;
 
 #[path = "worker/share.rs"]
@@ -18,6 +20,7 @@ pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
     pub(crate) retire: CancellationToken,
     pub(crate) images: Option<Arc<ReceiptImages>>,
+    pub(crate) prepared: Option<WorkerTransport>,
     /// Only a verified replacement targets an active turn. Do not admit RPCs
     /// until the local owner accepts this socket after the upgrade.
     pub(crate) recovery: Option<(String, oneshot::Receiver<()>)>,
@@ -751,8 +754,11 @@ pub(crate) async fn connect_worker_to_gateway_controlled(
     grant: &str,
     working_dir: Option<&std::path::Path>,
     client_env: uuid::Uuid,
-    lifecycle: WorkerLifecycle,
+    mut lifecycle: WorkerLifecycle,
 ) -> Result<()> {
+    use futures::FutureExt;
+    use tokio::io::AsyncReadExt;
+
     if session_id.is_empty()
         || !session_id
             .bytes()
@@ -769,72 +775,93 @@ pub(crate) async fn connect_worker_to_gateway_controlled(
     {
         anyhow::bail!("invalid execution worker upgrade header");
     }
-    let (tls, rest) = if let Some(rest) = gateway_addr.strip_prefix("https://") {
-        (true, rest)
+    // An idle gateway owes us no application bytes before the upgrade. A
+    // ready read (data, EOF or error) disqualifies the socket without waiting.
+    let transport = if let Some(mut prepared) = lifecycle.prepared.take()
+        && lifecycle.recovery.is_none()
+        && prepared.gateway == gateway_addr
+        && prepared.stream.read(&mut [0]).now_or_never().is_none()
+    {
+        prepared
     } else {
-        (
-            false,
-            gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr),
-        )
+        WorkerTransport::connect(gateway_addr).await?
     };
-    let host_port = rest.split('/').next().unwrap_or(rest).trim_end_matches('/');
-    let (host, addr) = match host_port.rsplit_once(':') {
-        Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), host_port.to_string()),
-        _ => (
-            host_port.to_string(),
-            format!("{host_port}:{}", if tls { 443 } else { 80 }),
-        ),
-    };
-    let tcp = tokio::net::TcpStream::connect(&addr)
-        .await
-        .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
-    if let Err(error) = tcp.set_nodelay(true) {
-        crate::logging::warn(&format!("serverless worker: TCP_NODELAY failed: {error}"));
-    }
-    // Keep NAT and proxies from silently dropping an idle worker link.
-    let sock = socket2::SockRef::from(&tcp);
-    let keepalive = socket2::TcpKeepalive::new()
-        .with_time(std::time::Duration::from_secs(30))
-        .with_interval(std::time::Duration::from_secs(10));
-    if let Err(error) = sock.set_tcp_keepalive(&keepalive) {
-        crate::logging::debug(&format!("worker keepalive not set: {error}"));
-    }
-    if tls {
-        let mut roots = tokio_rustls::rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut config = tokio_rustls::rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        // HTTP Upgrade only exists in HTTP/1.1.
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone())
-            .context("invalid gateway host name")?;
-        let stream = connector
-            .connect(name, tcp)
+    upgrade_and_serve_ready(
+        transport.stream,
+        &transport.host_header,
+        session_id,
+        grant,
+        working_dir,
+        client_env,
+        lifecycle,
+    )
+    .await
+}
+
+/// Only TCP and, for HTTPS, verified TLS. No worker registration or authority
+/// is sent until the caller claims this connection for an upgrade.
+pub(crate) struct WorkerTransport {
+    gateway: String,
+    host_header: String,
+    stream: Either<TcpStream, Box<tokio_rustls::client::TlsStream<TcpStream>>>,
+}
+
+impl WorkerTransport {
+    pub(crate) async fn connect(gateway_addr: &str) -> Result<Self> {
+        let (tls, rest) = if let Some(rest) = gateway_addr.strip_prefix("https://") {
+            (true, rest)
+        } else {
+            (
+                false,
+                gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr),
+            )
+        };
+        let host_port = rest.split('/').next().unwrap_or(rest).trim_end_matches('/');
+        let (host, addr) = match host_port.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), host_port.to_string()),
+            _ => (
+                host_port.to_string(),
+                format!("{host_port}:{}", if tls { 443 } else { 80 }),
+            ),
+        };
+        let tcp = TcpStream::connect(&addr)
             .await
-            .with_context(|| format!("TLS handshake with {host} failed"))?;
-        upgrade_and_serve_ready(
+            .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
+        if let Err(error) = tcp.set_nodelay(true) {
+            crate::logging::warn(&format!("serverless worker: TCP_NODELAY failed: {error}"));
+        }
+        // Keep NAT and proxies from silently dropping an idle worker link.
+        let sock = socket2::SockRef::from(&tcp);
+        let keepalive = socket2::TcpKeepalive::new()
+            .with_time(std::time::Duration::from_secs(30))
+            .with_interval(std::time::Duration::from_secs(10));
+        if let Err(error) = sock.set_tcp_keepalive(&keepalive) {
+            crate::logging::debug(&format!("worker keepalive not set: {error}"));
+        }
+        let (host_header, stream) = if tls {
+            let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let mut config = tokio_rustls::rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            // HTTP Upgrade only exists in HTTP/1.1.
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone())
+                .context("invalid gateway host name")?;
+            let stream = connector
+                .connect(name, tcp)
+                .await
+                .with_context(|| format!("TLS handshake with {host} failed"))?;
+            (host, Either::Right(Box::new(stream)))
+        } else {
+            (addr, Either::Left(tcp))
+        };
+        Ok(Self {
+            gateway: gateway_addr.to_owned(),
+            host_header,
             stream,
-            &host,
-            session_id,
-            grant,
-            working_dir,
-            client_env,
-            lifecycle,
-        )
-        .await
-    } else {
-        upgrade_and_serve_ready(
-            tcp,
-            &addr,
-            session_id,
-            grant,
-            working_dir,
-            client_env,
-            lifecycle,
-        )
-        .await
+        })
     }
 }
 
@@ -979,6 +1006,10 @@ pub async fn run_worker_stdio() -> Result<()> {
 #[cfg(all(test, unix))]
 #[path = "worker/terminal_tests.rs"]
 mod terminal_tests;
+
+#[cfg(test)]
+#[path = "worker/transport_tests.rs"]
+mod transport_tests;
 
 #[cfg(test)]
 mod tests {

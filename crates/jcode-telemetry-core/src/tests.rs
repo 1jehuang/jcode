@@ -74,6 +74,7 @@ fn lock_telemetry_test_state() -> TestEnvironment {
 fn record_turn_emits_prompt_submitted_immediately() {
     let _guard = lock_telemetry_test_state();
     TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    TEST_DELIVERY_MODES.lock().unwrap().clear();
     if let Ok(mut session) = SESSION_STATE.lock() {
         *session = None;
     }
@@ -82,15 +83,70 @@ fn record_turn_emits_prompt_submitted_immediately() {
     record_turn();
 
     let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
-    let prompt = payloads
+    let (index, prompt) = payloads
         .iter()
-        .find(|payload| payload["event"] == "prompt_submitted")
+        .enumerate()
+        .find(|(_, payload)| payload["event"] == "prompt_submitted")
         .expect("prompt_submitted should be emitted before turn completion");
+    assert_eq!(
+        TEST_DELIVERY_MODES.lock().unwrap()[index],
+        DeliveryMode::Blocking(BLOCKING_FIRST_PROMPT_TIMEOUT)
+    );
     assert_eq!(prompt["turn_index"], 1);
     assert!(prompt["session_id"].is_string());
     if let Ok(mut session) = SESSION_STATE.lock() {
         *session = None;
     }
+}
+
+#[test]
+fn relay_turn_queues_prompts_but_accounts_for_usage_synchronously() {
+    let _guard = lock_telemetry_test_state();
+    *SESSION_STATE.lock().unwrap() = None;
+    begin_session("serverless", "gpt-test");
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    TEST_DELIVERY_MODES.lock().unwrap().clear();
+
+    record_relay_turn();
+    record_token_usage(12, 3, None, None);
+    let snapshot = SESSION_STATE.lock().unwrap().clone().unwrap();
+    let first = snapshot.current_turn.unwrap();
+    assert_eq!(first.turn_index, 1);
+    assert_eq!((first.input_tokens, first.output_tokens), (12, 3));
+    record_relay_turn();
+
+    let state = SESSION_STATE.lock().unwrap().take().unwrap();
+    assert_eq!(state.current_turn.unwrap().turn_index, 2);
+    let payloads = TEST_EMITTED_PAYLOADS.lock().unwrap().clone();
+    let modes = TEST_DELIVERY_MODES.lock().unwrap().clone();
+    assert_eq!(modes.len(), payloads.len());
+    assert!(modes.iter().all(|mode| *mode == DeliveryMode::Background));
+    let prompts: Vec<_> = payloads
+        .iter()
+        .filter(|payload| payload["event"] == "prompt_submitted")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["turn_index"], 1);
+    assert_eq!(prompts[1]["turn_index"], 2);
+    assert_eq!(prompts[0]["session_id"], state.session_id);
+    let end = payloads.iter().find(|p| p["event"] == "turn_end").unwrap();
+    assert_eq!(end["turn_index"], 1);
+    // Mirrored counters are not authoritative usage for the hosted turn.
+    assert!(end.get("total_tokens").is_none());
+    assert!(payloads.iter().all(|p| p["event"] != "usage_report"));
+}
+
+#[test]
+fn relay_turn_respects_opt_out() {
+    let _guard = lock_telemetry_test_state();
+    *SESSION_STATE.lock().unwrap() = None;
+    TEST_EMITTED_PAYLOADS.lock().unwrap().clear();
+    jcode_core::env::set_var("DO_NOT_TRACK", "1");
+    begin_session("serverless", "gpt-test");
+    record_relay_turn();
+    assert!(TEST_EMITTED_PAYLOADS.lock().unwrap().is_empty());
+    assert!(SESSION_STATE.lock().unwrap().is_none());
+    assert!(read_existing_id().is_none());
 }
 
 #[test]
