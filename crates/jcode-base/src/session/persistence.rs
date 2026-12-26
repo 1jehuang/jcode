@@ -137,16 +137,16 @@ impl JournalReplayDedupe {
 /// Serialized entries always begin with `{"meta":` (struct field order), so
 /// scan for candidate starts and stream-parse consecutive complete entries
 /// from the first position that yields any.
-fn salvage_glued_journal_entries(line: &str, mut apply: impl FnMut(SessionJournalEntry)) -> usize {
-    const ENTRY_START: &str = "{\"meta\":";
+fn salvage_glued_journal_entries(line: &[u8], mut apply: impl FnMut(SessionJournalEntry)) -> usize {
+    const ENTRY_START: &[u8] = b"{\"meta\":";
     let mut salvaged = 0usize;
     let mut search_from = 0usize;
-    while let Some(rel) = line
-        .get(search_from..)
-        .and_then(|rest| rest.find(ENTRY_START))
-    {
+    while let Some(rel) = line.get(search_from..).and_then(|rest| {
+        rest.windows(ENTRY_START.len())
+            .position(|window| window == ENTRY_START)
+    }) {
         let candidate_start = search_from + rel;
-        let mut stream = serde_json::Deserializer::from_str(&line[candidate_start..])
+        let mut stream = serde_json::Deserializer::from_slice(&line[candidate_start..])
             .into_iter::<SessionJournalEntry>();
         let mut parsed = Vec::new();
         for item in &mut stream {
@@ -192,13 +192,13 @@ fn apply_latest_journal_meta(session: &mut Session, journal_path: &Path) {
     let Ok(file) = std::fs::File::open(journal_path) else {
         return;
     };
-    for line in BufReader::new(file).lines() {
+    for line in BufReader::new(file).split(b'\n') {
         let Ok(line) = line else { break };
-        let trimmed = line.trim();
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(entry) = serde_json::from_str::<MetaOnly>(trimmed) {
+        if let Ok(entry) = serde_json::from_slice::<MetaOnly>(trimmed) {
             // Compatibility fields can retain an earlier entry's value, so
             // applying only the last metadata record loses that state.
             session.apply_journal_meta(entry.meta);
@@ -217,13 +217,15 @@ fn replay_journal_lines(
 
     let file = std::fs::File::open(journal_path)?;
     let reader = BufReader::new(file);
-    for (line_idx, line) in reader.lines().enumerate() {
+    // Read bytes: a write torn inside a multibyte character is not valid UTF-8,
+    // and `lines()` would fail the whole load on it.
+    for (line_idx, line) in reader.split(b'\n').enumerate() {
         let line = line?;
-        let trimmed = line.trim();
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
-        match serde_json::from_str::<SessionJournalEntry>(trimmed) {
+        match serde_json::from_slice::<SessionJournalEntry>(trimmed) {
             Ok(entry) => {
                 stats.entries += 1;
                 apply(entry);

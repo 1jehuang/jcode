@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn journal_torn_inside_a_character_keeps_the_other_entries() -> Result<()> {
+    let _env_lock = lock_env();
+    let temp_home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let text = |text: &str| {
+        vec![ContentBlock::Text {
+            text: text.to_string(),
+            cache_control: None,
+        }]
+    };
+
+    let session_id = "session_journal_torn_utf8";
+    let mut session =
+        Session::create_with_id(session_id.to_string(), None, Some("torn".to_string()));
+    session.add_message(Role::User, text("first"));
+    session.save()?;
+    session.model = Some("new-model".to_string());
+    session.add_message(Role::Assistant, text("after tear"));
+    session.save()?;
+
+    let journal_path = session_journal_path(session_id)?;
+    let entry = std::fs::read(&journal_path)?;
+    let torn = b"{\"meta\":{\"title\":\"\xf0\x9f";
+    for separator in [&b""[..], b"\n"] {
+        std::fs::write(&journal_path, [&torn[..], separator, &entry].concat())?;
+        for loaded in [
+            Session::load(session_id)?,
+            Session::load_for_remote_startup(session_id)?,
+        ] {
+            assert_eq!(loaded.messages.len(), 2);
+            assert_eq!(loaded.messages[1].content_preview(), "after tear");
+        }
+    }
+    // The torn bytes are on their own line here, so the metadata after them counts.
+    assert_eq!(
+        Session::load_startup_stub(session_id)?.model.as_deref(),
+        Some("new-model")
+    );
+    Ok(())
+}
+
+#[test]
 fn test_session_exists_roundtrip() -> Result<()> {
     let tmp_dir = std::env::temp_dir().join(format!(
         "jcode-session-test-{}",
