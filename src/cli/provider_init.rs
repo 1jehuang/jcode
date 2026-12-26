@@ -126,6 +126,8 @@ pub enum ProviderChoice {
     Belvedir,
     #[value(alias = "orca-router")]
     Orcarouter,
+    #[value(alias = "mart-llm")]
+    Martllm,
     #[value(
         alias = "bailian",
         alias = "aliyun-bailian",
@@ -220,6 +222,7 @@ impl ProviderChoice {
             Self::Cerebras => "cerebras",
             Self::Belvedir => "belvedir",
             Self::Orcarouter => "orcarouter",
+            Self::Martllm => "martllm",
             Self::AlibabaCodingPlan => "alibaba-coding-plan",
             Self::OpenaiCompatible => "openai-compatible",
             Self::Cursor => "cursor",
@@ -426,6 +429,10 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
     (
         ProviderChoice::Orcarouter,
         crate::provider_catalog::ORCAROUTER_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::Martllm,
+        crate::provider_catalog::MARTLLM_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::AlibabaCodingPlan,
@@ -1622,6 +1629,7 @@ async fn init_provider_with_model_policy(
         | ProviderChoice::Cerebras
         | ProviderChoice::Belvedir
         | ProviderChoice::Orcarouter
+        | ProviderChoice::Martllm
         | ProviderChoice::AlibabaCodingPlan
         | ProviderChoice::GeminiApi
         | ProviderChoice::MuseSubscription
