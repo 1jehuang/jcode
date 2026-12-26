@@ -215,7 +215,22 @@ pub(in crate::gateway) fn event(
     saved: StoredTranscript,
     limit: usize,
 ) -> ApiEvent {
+    event_with_live(session_id, saved, limit, Vec::new())
+}
+
+/// Live display rows are not provider history. Include them in the same
+/// bounded window as stored messages, without synthesizing tool receipts.
+pub(in crate::gateway) fn event_with_live(
+    session_id: String,
+    saved: StoredTranscript,
+    limit: usize,
+    live: Vec<HistoryMessage>,
+) -> ApiEvent {
     let mut rows = display_rows(saved);
+    rows.extend(live.into_iter().map(|message| Row {
+        message,
+        media: Vec::new(),
+    }));
     // Apply the window before assigning zero-based prompt ordinals and tool
     // boundaries so a peek cannot attach a photo to a different message.
     window(&mut rows, limit, HISTORY_BYTES);

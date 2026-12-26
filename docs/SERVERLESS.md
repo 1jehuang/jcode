@@ -89,6 +89,20 @@ Missing, inconsistent or clipped evidence stays unknown. A hosted `bg cancel`
 can stop waiting without stopping the command. If the outcome is unknown,
 check the original device and logs. Do not rerun the command automatically.
 
+#### Watching an active native reply on mobile
+
+The authenticated mobile `/continuity` history includes the active reply in
+stream order. Consecutive text deltas share a row. Each tool keeps one row at
+its first appearance, even if several calls finish out of order. The roles
+`tool_start`, `tool_running`, `tool` and `tool_failed` mean preparing, executing,
+succeeded and failed. Only the tool name and call ID are included during the
+turn, not arguments, output or private reasoning. A status change invalidates
+the history cursor even without new text. Replace the displayed snapshot on a
+changed read, including on commit. These rows are never execution receipts.
+After a rolling switch the new gateway can make one private, passive progress
+read from the pinned lease holder. It applies the same display filter locally.
+The separate phone progress endpoint still returns only injection receipts.
+
 #### Follow up during an active native reply
 
 An active continuity snapshot is not a writable inbox. A phone must check

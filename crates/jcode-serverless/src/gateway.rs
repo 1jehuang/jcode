@@ -1534,6 +1534,7 @@ async fn handle_request(
         #[cfg(target_os = "linux")]
         if method == "GET"
             && body.is_empty()
+            && !viewer.local_only
             && let Some((session, tail)) = rest.split_once("/turns/")
             && let Some((turn, endpoint)) = tail.split_once('/')
             && worker::owner::route_read(
@@ -1547,7 +1548,7 @@ async fn handle_request(
             return continuity::observe(
                 &mut stream,
                 &ctx,
-                &grant_provider,
+                (&grant_provider, &token),
                 method,
                 id,
                 viewer,

@@ -2,13 +2,15 @@
 //! handoff, or obtain workspace authority. Only IDs and display data leave.
 use super::*;
 use crate::gateway::{
-    GatewayMetrics, LiveTurnEvent, MAX_BODY_BYTES, TcpStream,
+    GatewayMetrics, LiveTurnEvent, LiveTurnProgress, MAX_BODY_BYTES, TcpStream,
     cancellation::TurnCancellations,
     mobile, respond,
     turns::{self, StoredTurn},
 };
+use jcode_harness_api::{HistoryMessage, HistoryTool};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::io::AsyncWriteExt;
 
@@ -46,7 +48,7 @@ impl Viewer {
 pub(in crate::gateway) async fn observe(
     stream: &mut TcpStream,
     ctx: &TenantContext,
-    provider: &str,
+    (provider, grant): (&str, &str),
     method: &str,
     id: &str,
     viewer: Viewer,
@@ -79,30 +81,69 @@ pub(in crate::gateway) async fn observe(
         )
         .await;
     }
+    let body = match read(ctx, id, viewer, metrics, grant).await {
+        Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
+        Ok(None) => {
+            return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
+        }
+        _ => {
+            return respond(
+                stream,
+                "409 Conflict",
+                "text/plain",
+                b"session state unavailable",
+            )
+            .await;
+        }
+    };
+    respond_private(stream, &body).await
+}
+
+async fn read(
+    ctx: &TenantContext,
+    id: &str,
+    viewer: Viewer,
+    metrics: &Mutex<GatewayMetrics>,
+    _grant: &str,
+) -> Result<Option<Vec<u8>>> {
+    let ctx = ctx.clone();
+    let id = id.to_owned();
+    let (ctx, id, cp) = tokio::task::spawn_blocking(move || {
+        let cp = checkpoint(&ctx, &id);
+        (ctx, id, cp)
+    })
+    .await?;
+    let Some(cp) = cp? else { return Ok(None) };
     let active = metrics
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .cancellations
         .clone();
-    let ctx = ctx.clone();
-    let id = id.to_owned();
-    let body =
-        match tokio::task::spawn_blocking(move || snapshot(&ctx, &id, &active, viewer)).await? {
-            Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
-            Ok(None) => {
-                return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
-            }
-            _ => {
-                return respond(
-                    stream,
-                    "409 Conflict",
-                    "text/plain",
-                    b"session state unavailable",
-                )
-                .await;
-            }
-        };
-    respond_private(stream, &body).await
+    // Fresh connections can land on the new generation while the tool and
+    // its entire event timeline still belong to the previous process.
+    #[cfg(target_os = "linux")]
+    let peer = if viewer.mobile
+        && !viewer.local_only
+        && cp.in_flight
+        && let Some(turn) = pending_turn(&cp).filter(|t| uuid(t))
+        && active
+            .active_turn_id(ctx.tenant_id().as_key(), &id)
+            .is_none()
+    {
+        let peers = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .phone_peers
+            .clone();
+        peers.display(&ctx, &id, turn, _grant).await?
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let peer = None;
+    tokio::task::spawn_blocking(move || snapshot(&ctx, &id, &active, viewer, cp, peer))
+        .await?
+        .map(Some)
 }
 
 pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Result<()> {
@@ -135,10 +176,9 @@ fn snapshot(
     id: &str,
     active: &TurnCancellations,
     viewer: Viewer,
-) -> Result<Option<Vec<u8>>> {
-    let Some(mut cp) = checkpoint(ctx, id)? else {
-        return Ok(None);
-    };
+    mut cp: TurnCheckpoint,
+    peer: Option<LiveTurnProgress>,
+) -> Result<Vec<u8>> {
     let tenant = ctx.tenant_id().as_key();
     let mut saved = turns::load_transcript(ctx, id)?;
     let revision = revision(&saved)?;
@@ -165,8 +205,7 @@ fn snapshot(
     } else {
         None
     };
-    let mut text = String::new();
-    let mut seq = 0;
+    let mut live = Vec::new();
     if let Some(token) = running.filter(|token| uuid(token)) {
         reply["state"] = "active".into();
         reply["active_turn_id"] = token.into();
@@ -175,24 +214,14 @@ fn snapshot(
         {
             reply["active_turn_started_at_ms"] = ms.into();
         }
-        if viewer.mobile
-            && let Some(handle) = active.live_progress(tenant, id, token)
-        {
-            let p = handle.snapshot();
-            seq = p.seq;
-            if let Some(rows) = &p.execution_environments {
-                reply["execution_environments"] = json!(rows);
-            }
-            // Do not export raw provider frames, tool arguments or reasoning.
-            for event in &p.events {
-                match event {
-                    LiveTurnEvent::Text { text: delta } => text.push_str(delta),
-                    LiveTurnEvent::RetryRollback { .. } => text.clear(),
-                    _ => (),
+        if viewer.mobile {
+            let handle = active.live_progress(tenant, id, token);
+            let progress = handle.as_ref().map(|handle| handle.snapshot());
+            if let Some(p) = progress.as_deref().or(peer.as_ref()) {
+                if let Some(rows) = &p.execution_environments {
+                    reply["execution_environments"] = json!(rows);
                 }
-            }
-            if p.events.is_empty() {
-                text.clone_from(&p.text);
+                live = live_rows(&p.events, &p.text);
             }
         }
     } else if ctx
@@ -220,23 +249,27 @@ fn snapshot(
         reply["committed"] = Value::Array(saved.native_commits.iter().zip(&saved.turns[start..]).map(|(c,turn)|
             json!({"turn_id":c.turn_id,"mobile":c.mobile,"prompt":turn.prompt,"response":turn.response})).collect());
     } else if reply["state"] != "blocked" {
-        let hash = Sha256::digest(serde_json::to_vec(&(
-            tenant, id, revision, running, seq, &text,
-        ))?);
+        // A status-only change must refresh the cards. Private reasoning and
+        // argument deltas need not make a phone download the entire chat.
+        let hash = Sha256::digest(serde_json::to_vec(&(tenant, id, revision, running, &live))?);
         let cursor = hex::encode(hash);
         if viewer.known.as_ref() != Some(&cursor) {
             if running.is_some() {
-                append_active(&mut saved, &mut cp, text);
+                append_active_prompt(&mut saved, &mut cp);
             }
-            reply["history"] =
-                serde_json::to_value(mobile::history::event(id.to_owned(), saved, 4096))?;
+            reply["history"] = serde_json::to_value(mobile::history::event_with_live(
+                id.to_owned(),
+                saved,
+                4096,
+                live,
+            ))?;
         }
         reply["cursor"] = cursor.into();
     }
-    Ok(Some(serde_json::to_vec(&reply)?))
+    Ok(serde_json::to_vec(&reply)?)
 }
 
-fn append_active(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint, text: String) {
+fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
     // Context can contain a newer local prefix on a first native turn. Do
     // not project the checkpoint itself, only the normal display history.
     let mut context = cp.context.take().or_else(|| saved.context.take());
@@ -247,14 +280,128 @@ fn append_active(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint, text: St
             })
         });
         c.history.push(prompt);
-        if !text.is_empty() {
-            c.history
-                .push(json!({"role":"assistant", "content":[{"type":"text","text":text}]}));
-        }
         saved.context = context;
+    } else if let Some(history) = saved.relay_history.as_mut().filter(|h| !h.is_empty()) {
+        history.push(json!({"role":"user", "content":[{"type":"text","text":cp.prompt}]}));
     }
     saved.turns.push(StoredTurn {
         prompt: std::mem::take(&mut cp.prompt),
-        response: text,
+        response: String::new(),
     });
+}
+
+/// Fold the ordered display stream, not the provider's accumulated text.
+/// A tool occupies its first position even if parallel calls finish in reverse
+/// order. Never copy arguments, output, reasoning or interleaved private data.
+fn live_rows(events: &[LiveTurnEvent], legacy: &str) -> Vec<HistoryMessage> {
+    use LiveTurnEvent as E;
+    let mut rows: Vec<HistoryMessage> = Vec::new();
+    let mut calls = HashMap::new();
+    let mut dispatched = 0;
+    for event in events {
+        match event {
+            E::Text { text } if !text.is_empty() => {
+                if let Some(last) = rows.last_mut().filter(|m| m.role == "assistant") {
+                    last.content.push_str(text);
+                } else {
+                    rows.push(assistant(text));
+                }
+            }
+            E::ToolStart { id, .. } | E::ToolExec { id } | E::ToolDone { id, .. }
+                if !id.is_empty() =>
+            {
+                let index = *calls.entry(id).or_insert_with(|| {
+                    let index = rows.len();
+                    rows.push(HistoryMessage {
+                        role: "tool_start".into(),
+                        content: String::new(),
+                        tool: Some(HistoryTool {
+                            id: id.clone(),
+                            name: "tool".into(),
+                            input: Value::Null,
+                        }),
+                        response_stats: None,
+                    });
+                    index
+                });
+                let row = &mut rows[index];
+                if let E::ToolStart { name, .. } = event {
+                    if let Some(tool) = &mut row.tool
+                        && !name.is_empty()
+                    {
+                        tool.name.clone_from(name);
+                    }
+                } else {
+                    dispatched = dispatched.max(index + 1);
+                    if let E::ToolDone { is_error, .. } = event {
+                        // Older phones treat "tool" as a confirmed success.
+                        row.role = if *is_error { "tool_failed" } else { "tool" }.into();
+                    } else if row.role == "tool_start" {
+                        row.role = "tool_running".into();
+                    }
+                }
+            }
+            E::RetryRollback { .. } => {
+                // Discard this attempt's partial text and input, not earlier
+                // tool rounds or a call already dispatched to a worker.
+                rows.truncate(dispatched);
+                calls.retain(|_, index| *index < dispatched);
+            }
+            _ => {}
+        }
+    }
+    if events.is_empty() && !legacy.is_empty() {
+        rows.push(assistant(legacy));
+    }
+    rows.retain(|row| row.tool.is_some() || !row.content.trim().is_empty());
+    rows
+}
+
+fn assistant(text: &str) -> HistoryMessage {
+    HistoryMessage {
+        role: "assistant".into(),
+        content: text.into(),
+        tool: None,
+        response_stats: None,
+    }
+}
+
+#[test]
+fn retry_keeps_dispatched_rounds_and_drops_only_uncommitted_progress() {
+    use LiveTurnEvent::*;
+    let start = |id: &str| ToolStart {
+        id: id.into(),
+        name: "read".into(),
+    };
+    let events = [
+        Text {
+            text: "First.".into(),
+        },
+        start("a"),
+        ToolDone {
+            id: "a".into(),
+            output: "not display text".into(),
+            is_error: false,
+        },
+        ToolExec { id: "a".into() },
+        Text {
+            text: "partial".into(),
+        },
+        start("b"),
+        RetryRollback { attempt: 1, max: 2 },
+        Text {
+            text: "Second.".into(),
+        },
+        ToolExec { id: "b".into() },
+        start("b"),
+        start("b"),
+    ];
+    let rows = live_rows(&events, "stale legacy text");
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0], assistant("First."));
+    assert_eq!(rows[1].role, "tool");
+    assert_eq!(rows[2], assistant("Second."));
+    assert_eq!(rows[3].role, "tool_running");
+    assert_eq!(rows[3].tool.as_ref().unwrap().name, "read");
+    assert_eq!(live_rows(&[], "legacy"), [assistant("legacy")]);
 }
