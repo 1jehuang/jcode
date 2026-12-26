@@ -101,13 +101,21 @@ pub(crate) fn test_jcode_home_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Platform-aware runtime directory for sockets and ephemeral state.
+/// Runtime directory for sockets, locks and other ephemeral state.
 ///
-/// - Linux: `$XDG_RUNTIME_DIR` (typically `/run/user/<uid>`)
-/// - macOS: `$TMPDIR` (per-user, e.g. `/var/folders/xx/.../T/`)
-/// - Fallback: `std::env::temp_dir()`
+/// This is the one definition: `jcode_harness_api::sockets` re-exports it, so
+/// the API socket always lands beside the daemon socket it bridges to, and the
+/// TypeScript SDK (`sdk/typescript/src/sockets.ts`) follows the same rules.
 ///
-/// Can be overridden with `$JCODE_RUNTIME_DIR`.
+/// - `$JCODE_RUNTIME_DIR`, then `$XDG_RUNTIME_DIR` (typically `/run/user/<uid>`)
+/// - macOS: `<per-user temp dir>/jcode` from `confstr(_CS_DARWIN_USER_TEMP_DIR)`
+/// - other Unix: `/tmp/jcode-<euid>`
+/// - Windows: `<temp dir>/jcode-<user>`
+///
+/// `TMPDIR` is never read. It is set per process (tool calls, scripts and
+/// users change it), and a client that resolved another directory would miss
+/// the running server and start a second one. This function only resolves the
+/// path and creates nothing.
 pub fn runtime_dir() -> PathBuf {
     if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
         return PathBuf::from(dir);
@@ -115,29 +123,29 @@ pub fn runtime_dir() -> PathBuf {
     if let Ok(dir) = jcode_env::var("XDG_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(dir) = jcode_env::var("TMPDIR") {
-            return PathBuf::from(dir);
-        }
-    }
-
-    let dir = fallback_runtime_dir();
-    ensure_private_runtime_dir(&dir);
-    dir
+    platform_runtime_dir()
 }
 
-fn fallback_runtime_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("jcode-{}", runtime_user_discriminator()))
+#[cfg(target_os = "macos")]
+fn platform_runtime_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| match jcode_sys::darwin_user_temp_dir() {
+        Ok(dir) => dir.join("jcode"),
+        // No fallback: any other directory would split the daemon socket.
+        Err(error) => panic!(
+            "cannot resolve the per-user temp dir (confstr _CS_DARWIN_USER_TEMP_DIR): {error}"
+        ),
+    })
+    .clone()
 }
 
-#[cfg(unix)]
-fn runtime_user_discriminator() -> String {
-    jcode_sys::geteuid().to_string()
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_runtime_dir() -> PathBuf {
+    PathBuf::from(format!("/tmp/jcode-{}", jcode_sys::geteuid()))
 }
 
 #[cfg(not(unix))]
-fn runtime_user_discriminator() -> String {
+fn platform_runtime_dir() -> PathBuf {
     let raw = jcode_env::var("USERNAME")
         .or_else(|_| jcode_env::var("USER"))
         .unwrap_or_else(|_| "user".to_string());
@@ -146,19 +154,12 @@ fn runtime_user_discriminator() -> String {
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
         .take(64)
         .collect();
-    if sanitized.is_empty() {
+    let user = if sanitized.is_empty() {
         "user".to_string()
     } else {
         sanitized
-    }
-}
-
-fn ensure_private_runtime_dir(path: &Path) {
-    let _ = std::fs::create_dir_all(path);
-    #[cfg(unix)]
-    {
-        let _ = jcode_core::fs::set_directory_permissions_owner_only(path);
-    }
+    };
+    std::env::temp_dir().join(format!("jcode-{user}"))
 }
 
 pub fn jcode_dir() -> Result<PathBuf> {
@@ -652,6 +653,8 @@ fn write_atomic_inner(
 
 #[cfg(test)]
 mod atomic_write_tests;
+#[cfg(test)]
+mod runtime_dir_tests;
 
 pub enum StorageRecoveryEvent<'a> {
     CorruptPrimary {

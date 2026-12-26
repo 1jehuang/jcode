@@ -41,6 +41,7 @@ async fn main() -> Result<()> {
     }
     jcode_env::set_var("JCODE_HOME", sandbox.path().join("home"));
     jcode_env::set_var("TMPDIR", sandbox.path().join("tmp"));
+    jcode_env::set_var("JCODE_RUNTIME_DIR", sandbox.path().join("tmp"));
     jcode_env::set_var("JCODE_TEST_SESSION", "1");
     jcode_env::set_var("JCODE_SOCKET", sandbox.path().join("acceptance.sock"));
     std::env::set_current_dir(sandbox.path().join("workspace"))?;

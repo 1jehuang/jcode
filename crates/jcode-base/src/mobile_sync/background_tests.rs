@@ -998,6 +998,7 @@ async fn periodic_owner_fails_over_across_processes() {
         .env("JCODE_MOBILE_SYNC_CHILD", "1")
         .env("JCODE_HOME", home.path())
         .env("TMPDIR", home.path())
+        .env("JCODE_RUNTIME_DIR", home.path())
         .env("JCODE_TEST_SESSION", "1")
         .env("JCODE_API_KEY", "fixture")
         .env("JCODE_API_BASE", base)

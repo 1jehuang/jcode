@@ -30,6 +30,7 @@ fn isolated_gateway_test(name: &str) -> Result<bool> {
             .env("JCODE_HOME", home.path().join("jcode"))
             .env("JCODE_TEST_SESSION", "1")
             .env("TMPDIR", home.path())
+            .env("JCODE_RUNTIME_DIR", home.path())
             .env("ALL_PROXY", format!("http://{}", sink.local_addr()?))
             .env("NO_PROXY", "127.0.0.1")
             .current_dir(home.path())

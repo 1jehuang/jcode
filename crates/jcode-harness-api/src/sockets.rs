@@ -7,61 +7,13 @@
 //! with a healthy bridge running. One definition, used by both sides, makes
 //! that class of bug impossible.
 //!
-//! The rules match `jcode-storage::runtime_dir` so the API socket always lands
-//! beside the daemon socket it bridges to.
+//! The runtime directory itself is `jcode_storage::runtime_dir`, re-exported
+//! here: it is the one definition, so the API socket always lands beside the
+//! daemon socket it bridges to. It never reads `TMPDIR`.
 
 use std::path::PathBuf;
 
-/// Runtime directory holding the daemon and API sockets.
-pub fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
-        return PathBuf::from(dir);
-    }
-    if let Ok(dir) = jcode_env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(dir);
-    }
-    #[cfg(target_os = "macos")]
-    if let Ok(dir) = jcode_env::var("TMPDIR") {
-        return PathBuf::from(dir);
-    }
-    fallback_runtime_dir()
-}
-
-fn fallback_runtime_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("jcode-{}", runtime_user_discriminator()))
-}
-
-#[cfg(unix)]
-fn runtime_user_discriminator() -> String {
-    // Read the uid without pulling in libc: the API crate is deliberately
-    // dependency-light, and this only needs to disambiguate users in $TMPDIR.
-    jcode_env::var("UID")
-        .ok()
-        .or_else(|| jcode_env::var("USER").ok())
-        .map(sanitize)
-        .unwrap_or_else(|| "user".to_string())
-}
-
-#[cfg(not(unix))]
-fn runtime_user_discriminator() -> String {
-    jcode_env::var("USERNAME")
-        .or_else(|_| jcode_env::var("USER"))
-        .map(sanitize)
-        .unwrap_or_else(|_| "user".to_string())
-}
-
-fn sanitize(raw: String) -> String {
-    let out: String = raw
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
-        .take(64)
-        .collect();
-    if out.is_empty() {
-        "user".to_string()
-    } else {
-        out
-    }
-}
+pub use jcode_storage::runtime_dir;
 
 /// Path of the versioned harness API socket. `JCODE_API_SOCKET` overrides it.
 pub fn api_socket_path() -> PathBuf {
@@ -96,17 +48,33 @@ mod tests {
         assert_eq!(api.parent(), legacy.parent());
     }
 
+    /// One definition: the API socket must land beside the daemon socket, so
+    /// this module may not resolve the directory on its own, and above all not
+    /// from `TMPDIR`, which differs between processes of the same user.
+    #[test]
+    fn runtime_dir_is_the_storage_definition_and_ignores_tmpdir() {
+        let source = include_str!("sockets.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        assert!(
+            !code.contains("fn runtime_dir"),
+            "sockets.rs defines its own runtime_dir"
+        );
+        assert!(!code.contains("\"TMPDIR\""), "sockets.rs reads TMPDIR");
+        let elsewhere = std::env::temp_dir().join("jcode-harness-api-tmpdir-probe");
+        let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", &elsewhere);
+        assert_eq!(runtime_dir(), jcode_storage::runtime_dir());
+        if jcode_env::var("JCODE_RUNTIME_DIR").is_err()
+            && jcode_env::var("XDG_RUNTIME_DIR").is_err()
+        {
+            assert!(!runtime_dir().starts_with(&elsewhere));
+        }
+    }
+
     #[test]
     fn socket_names_are_stable() {
         assert_eq!(
             runtime_dir().join("jcode-api.sock").file_name().unwrap(),
             "jcode-api.sock"
         );
-    }
-
-    #[test]
-    fn sanitize_strips_path_and_shell_characters() {
-        assert_eq!(sanitize("../root; rm".into()), "rootrm");
-        assert_eq!(sanitize("!!!".into()), "user");
     }
 }

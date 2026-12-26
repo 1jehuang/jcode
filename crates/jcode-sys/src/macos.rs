@@ -24,6 +24,40 @@ pub fn sysctl_u64(name: &std::ffi::CStr) -> io::Result<u64> {
     Ok(value)
 }
 
+/// The per-user temporary directory (`confstr(_CS_DARWIN_USER_TEMP_DIR)`),
+/// e.g. `/var/folders/xx/.../T/`.
+///
+/// Unlike `$TMPDIR` this does not depend on the environment, so every process
+/// of the same user gets the same answer. A failing or empty result is an
+/// error: callers must not fall back to `$TMPDIR`.
+pub fn darwin_user_temp_dir() -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    // SAFETY: a null buffer with length 0 only asks for the required size.
+    let needed = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u8; needed];
+    // SAFETY: `buffer` is writable for the length passed.
+    let written = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    if written == 0 || written > buffer.len() {
+        return Err(io::Error::last_os_error());
+    }
+    buffer.truncate(buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len()));
+    if buffer.is_empty() {
+        return Err(io::Error::other(
+            "confstr(_CS_DARWIN_USER_TEMP_DIR) returned an empty path",
+        ));
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(buffer)))
+}
+
 /// Executable path of `pid` (`proc_pidpath`).
 pub fn proc_pidpath(pid: i32) -> io::Result<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
