@@ -544,7 +544,8 @@ impl Target {
         let status = child
             .wait()
             .context("wait for router credential transfer")?;
-        if written.is_ok() && ssh_connection_failed(&status) {
+        // A dropped connection also breaks the pipe, so the status decides.
+        if ssh_connection_failed(&status) {
             return Err(SshDropped(format!(
                 "lost the connection to cloud host `{host}` during provider key transfer"
             ))
@@ -605,19 +606,21 @@ impl Target {
                 kill_credential_child(&mut child);
                 bail!("cloud credential response exceeds the size limit");
             }
-            if let Some(writer) = writer {
-                writer
+            let written = match writer {
+                Some(writer) => writer
                     .join()
-                    .map_err(|_| anyhow::anyhow!("cloud credential writer failed"))?
-                    .map_err(|_| anyhow::anyhow!("could not send cloud credentials"))?;
-            }
+                    .map_err(|_| anyhow::anyhow!("cloud credential writer failed"))?,
+                None => Ok(()),
+            };
             let status = child.wait().context("wait for cloud credential transfer")?;
+            // A dropped connection also breaks the pipe, so check it first.
             if ssh_connection_failed(&status) {
                 return Err(SshDropped(format!(
                     "lost the connection to cloud host `{host}` during credential transfer"
                 ))
                 .into());
             }
+            written.map_err(|_| anyhow::anyhow!("could not send cloud credentials"))?;
             if !status.success() {
                 bail!(
                     "cloud credential transfer failed ({status}); destination credentials were not accepted"
