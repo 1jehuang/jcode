@@ -299,6 +299,69 @@ async fn apply_patch_refuses_to_delete_a_protected_path() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_move_that_leaves_the_source_behind_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Home(Option<std::ffi::OsString>);
+    impl Drop for Home {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(old) => crate::env::set_var("JCODE_HOME", old),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = Home(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    for hard_link in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("file"), "old\n").unwrap();
+        if hard_link {
+            std::fs::hard_link(locked.join("file"), dir.path().join("moved")).unwrap();
+        }
+        let set_mode = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(0o555);
+        if std::fs::write(locked.join("probe"), "").is_ok() {
+            // Root ignores the folder mode, so the removal cannot be made to fail.
+            return;
+        }
+        let patch = "*** Begin Patch\n*** Update File: locked/file\n*** Move to: moved\n@@\n-old\n+new\n*** End Patch";
+        let result = ApplyPatchTool
+            .execute(
+                json!({ "patch_text": patch }),
+                ToolContext {
+                    session_id: "patch-move-leftover".to_string(),
+                    message_id: "m".to_string(),
+                    tool_call_id: "c".to_string(),
+                    working_dir: Some(dir.path().to_path_buf()),
+                    stdin_request_tx: None,
+                    graceful_shutdown_signal: None,
+                    execution_mode: crate::tool::ToolExecutionMode::Direct,
+                },
+            )
+            .await;
+        set_mode(0o755);
+        let output = result.unwrap().output;
+        assert!(
+            output.starts_with("✗ locked/file: wrote moved, but could not remove"),
+            "{output}"
+        );
+        assert!(!output.contains("unchanged"), "{output}");
+        let expected = if hard_link { b"new\n" } else { b"old\n" };
+        assert_eq!(std::fs::read(locked.join("file")).unwrap(), expected);
+        assert_eq!(std::fs::read(dir.path().join("moved")).unwrap(), b"new\n");
+    }
+}
+
 #[tokio::test]
 async fn apply_patch_still_deletes_ordinary_files() {
     // The guard must not break the tool's normal job.
