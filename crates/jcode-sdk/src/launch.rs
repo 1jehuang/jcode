@@ -1290,24 +1290,61 @@ mod tests {
     }
 
     #[test]
-    fn launch_instance_does_not_accept_preexisting_stale_socket() {
+    fn launch_instance_does_not_accept_stale_socket_during_startup() {
+        use std::sync::Arc;
+
         let sandbox = tempfile::tempdir().expect("sandbox");
         let home = sandbox.path().join("instance");
         let runtime_dir = home.join("run");
         fs::create_dir_all(&runtime_dir).expect("runtime dir");
-        create_stale_unix_socket(&runtime_dir.join("jcode-api.sock"));
+        let socket_path = runtime_dir.join("jcode-api.sock");
+        let started_flag = sandbox.path().join("runtime.started");
+
+        // `launch_instance` removes any preexisting socket file before spawning
+        // the bridge. Create the stale socket only after the fake runtime has
+        // started, while it stays alive, so the launcher's poll loop actually
+        // observes a stale socket inode on disk.
+        let stale_created = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let stale_created_worker = stale_created.clone();
+        let done_worker = done.clone();
+        let started_flag_worker = started_flag.clone();
+        let socket_path_worker = socket_path.clone();
+        let worker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done_worker.load(Ordering::Acquire) && Instant::now() < deadline {
+                if started_flag_worker.exists() {
+                    create_stale_unix_socket(&socket_path_worker);
+                    stale_created_worker.store(true, Ordering::Release);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
 
         let daemon = StandInDaemon::spawn();
+        let script = format!("touch '{}'\nexec sleep 30", started_flag.display());
         let error = launch_with_fake_runtime(
             sandbox.path(),
-            "exit 1",
+            &script,
             &daemon,
             Some(home),
             Duration::from_secs(2),
         )
         .err()
         .expect("stale api socket must not make launch_instance report success");
-        assert_eq!(error.kind, ErrorKind::StartupFailed);
+        done.store(true, Ordering::Release);
+        worker.join().expect("worker");
+
+        assert!(
+            stale_created.load(Ordering::Acquire),
+            "worker should have created the stale socket during startup"
+        );
+        assert!(
+            socket_path.exists(),
+            "stale socket should still exist when startup times out"
+        );
+        assert_eq!(error.kind, ErrorKind::StartupTimeout);
     }
 
     #[test]
