@@ -110,7 +110,7 @@ fn socket_path(
         config.timeout_secs,
         env,
     ))?);
-    let dir = crate::storage::runtime_dir().join(MCP_SOCKET_DIR);
+    let dir = crate::storage::ensure_runtime_dir()?.join(MCP_SOCKET_DIR);
     if let Err(error) = fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
