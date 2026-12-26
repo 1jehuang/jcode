@@ -930,7 +930,7 @@ pub(super) async fn handle_live_turn(
     if let Some(dir) = onboarding_store
         && migration.resume.is_none()
     {
-        super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
+        super::onboarding::submit(dir, session_id, &req.provider, &req.prompt).await;
     }
     // Return precisely the receipt written to disk even if a background tool
     // changes state between storing the turn and flushing the terminal frame.
@@ -1173,14 +1173,12 @@ pub(super) async fn handle_live_turn(
             Ok((_, count, ..)) => (String::new(), Some(*count as u64)),
             Err((_, error)) => (client_error_body(&format!("{error:#}")), None),
         };
-        super::onboarding::record_outcome(
-            dir,
-            session_id,
-            status,
-            &detail,
-            started.elapsed().as_millis() as u64,
-            turn,
-        );
+        let (session, status) = (session_id.to_owned(), status.to_owned());
+        let latency_ms = started.elapsed().as_millis() as u64;
+        super::onboarding::off_worker(dir, move |store| {
+            super::onboarding::record_outcome(store, &session, &status, &detail, latency_ms, turn);
+        })
+        .await;
     }
     if native_phone {
         if let Err((status, error)) = outcome {

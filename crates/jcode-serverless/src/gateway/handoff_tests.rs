@@ -9,6 +9,7 @@ struct Fixture {
     grant: SecretString,
     store: crate::TenantStore,
     finish_round: Arc<Notify>,
+    prefix_ready: Arc<Notify>,
     issued: Arc<StdMutex<Vec<(String, u64)>>>,
 }
 
@@ -59,6 +60,8 @@ impl Fixture {
         let store = crate::TenantStore::for_tenant(root.path(), tenant).unwrap();
         let finish_round = Arc::new(Notify::new());
         let gate = finish_round.clone();
+        let prefix_ready = Arc::new(Notify::new());
+        let ready = prefix_ready.clone();
         let issued = Arc::new(StdMutex::new(Vec::new()));
         let observed = issued.clone();
         let verifier = signer.clone();
@@ -71,6 +74,7 @@ impl Fixture {
                 .unwrap();
             observed.lock().unwrap().push((slot, expiry));
             let gate = gate.clone();
+            let ready = ready.clone();
             Box::pin(async move {
                 let context = request.context.unwrap();
                 let resume = take_resume();
@@ -96,6 +100,7 @@ impl Fixture {
                         ];
                         p.seq += 1;
                     });
+                    ready.notify_one();
                 }
                 let resumed = resume.is_some();
                 if !resumed || request.prompt == "handoff chain" {
@@ -151,6 +156,7 @@ impl Fixture {
             grant,
             store,
             finish_round,
+            prefix_ready,
             issued,
         }
     }
@@ -370,6 +376,7 @@ async fn recovery_reads_skip_the_already_delivered_prefix() {
             .unwrap()
             .error_for_status()
             .unwrap();
+        owner.prefix_ready.notified().await;
         owner.drain().await;
         let full: LiveTurnProgress = relay.lookup(&turn, "progress").await.json().await.unwrap();
         assert_eq!(full.events.len(), 2);
