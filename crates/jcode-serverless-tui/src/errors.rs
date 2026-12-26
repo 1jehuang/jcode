@@ -105,9 +105,13 @@ pub(super) fn cell(error: &SessionErrorSnapshot, now: u64, width: usize) -> Stri
         return format!("Stop {age}");
     }
     let (_, preview) = Attribution::classify(&error.message);
+    let earlier = error.later_reply && matches!(state, State::Open | State::Untracked);
     let prefix = if width >= 24 {
         let ago = if preview.is_some() { "" } else { " ago" };
-        format!("{} {age}{ago}", state.label())
+        let label = if earlier { "Earlier" } else { state.label() };
+        format!("{label} {age}{ago}")
+    } else if earlier {
+        format!("~{age}")
     } else {
         let symbol = match state {
             State::Open => "!",
@@ -151,14 +155,19 @@ pub(super) fn detail(error: &SessionErrorSnapshot, now: u64, width: usize) -> Li
     let age = session_columns::short_age(now, error.at_unix_s);
     let label = state.label();
     let id = short_id(error);
+    let context = if error.later_reply {
+        " · later reply"
+    } else {
+        ""
+    };
     let text = if let Some(fixed) = &error.resolution {
         let since = session_columns::short_age(now, fixed.at_unix_s);
         format!(
-            "{label} {since} ago · {id} · {} · {age} ago: {}",
+            "{label} {since} ago{context} · {id} · {} · {age} ago: {}",
             fixed.fix, error.message
         )
     } else {
-        format!("{label} · {id} · {age} ago: {}", error.message)
+        format!("{label}{context} · {id} · {age} ago: {}", error.message)
     };
     Line::from(s(clip_str(&text, width), color(error)))
 }
@@ -212,6 +221,9 @@ fn report(snap: &GatewayStatusSnapshot, open_only: bool) -> String {
             continue;
         }
         let mut text = e.message.clone();
+        if e.later_reply {
+            text.push_str(" · later reply recorded");
+        }
         if let Some(r) = &e.resolution {
             text.push_str(&format!(" · {} UTC: {}", utc(r.at_unix_s), r.fix));
         }

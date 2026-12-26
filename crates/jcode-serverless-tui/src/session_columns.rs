@@ -94,6 +94,9 @@ pub(super) fn closed_status_color(
         && u.input_tokens.is_none()
         && u.output_tokens.is_none();
     if let Some(error) = &u.last_error {
+        if error.later_reply {
+            return MUTED;
+        }
         return match errors::State::of(error) {
             errors::State::Resolved | errors::State::Cancelled => MUTED,
             _ => errors::color(error),

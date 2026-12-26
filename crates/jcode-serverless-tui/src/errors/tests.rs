@@ -339,6 +339,27 @@ fn sessions_show_the_cause_before_the_hosted_turn_wrappers() {
 }
 
 #[test]
+fn earlier_error_with_a_later_reply_remains_open_and_retains_the_replay_warning() {
+    let mut raw = demo_snapshot();
+    let row = &mut raw.session_usage[0];
+    let e = row.last_error.as_mut().unwrap();
+    e.at_unix_s = 100;
+    e.message = "409: hosted turn not replayable: The model provider rejected your API key.".into();
+    e.later_reply = true;
+    assert_eq!(State::of(e), State::Open);
+    let compact = cell(e, 225, 16);
+    assert!(
+        compact.starts_with("~2m 409:") && compact.ends_with('×'),
+        "{compact}"
+    );
+    assert!(cell(e, 225, 64).starts_with("Earlier 2m 409:"));
+    let selected = detail(e, 225, 120).to_string();
+    assert!(selected.contains("Open") && selected.contains("later reply"));
+    assert_eq!(session_columns::closed_status_color(Some(row)), MUTED);
+    assert!(report(&raw, true).contains("later reply recorded"));
+}
+
+#[test]
 fn preview_never_turns_uncertain_work_into_a_provider_rejection() {
     let mut error = SessionErrorSnapshot {
         at_unix_s: 100,

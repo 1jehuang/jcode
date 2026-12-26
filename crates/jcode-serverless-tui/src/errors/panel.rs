@@ -11,12 +11,16 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
     let indices = &snap.errors;
     let row = |i: usize| occurrence(&snap.session_usage, i);
     let (mut open, mut fixed, mut stopped, mut unknown) = (0, 0, 0, 0);
+    let mut replied = 0;
     for (_, error) in indices.iter().copied().filter_map(row) {
         if now.saturating_sub(error.at_unix_s) >= 86400 {
             break;
         }
         match State::of(error) {
-            State::Open => open += 1,
+            State::Open => {
+                open += 1;
+                replied += usize::from(error.later_reply);
+            }
             State::Resolved => fixed += 1,
             State::Cancelled => stopped += 1,
             State::Untracked => unknown += 1,
@@ -31,7 +35,10 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
     if unknown > 0 {
         summary.push(s(format!(" · {unknown} untracked"), WARN));
     }
-    summary.push(s("  |  Latest per session · all ages below", MUTED));
+    if replied > 0 {
+        summary.push(s(format!(" · {replied} open with a later reply"), MUTED));
+    }
+    summary.push(s("  |  Latest error per session · all ages below", MUTED));
     let mut lines = vec![fit_line(summary, w)];
     if indices.is_empty() {
         lines.push(fit_line(vec![s("No recorded errors.", MUTED)], w));
@@ -57,6 +64,9 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, snap: &Snapshot, cursor: usi
                     format!("{email}{}", " ".repeat(email_width + 1 - email.width())),
                     INPUT_TINT,
                 ));
+            }
+            if e.later_reply && w >= 60 {
+                cells.push(s("later reply · ", MUTED));
             }
             cells.push(s(clip_str(&e.message, w), color));
             let mut line = fit_line(cells, w);
