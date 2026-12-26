@@ -181,6 +181,30 @@ fn unconsented_source_detects_supported_api_key_files() {
 }
 
 #[test]
+fn unconsented_api_key_sources_offer_every_untrusted_source() {
+    let _guard = crate::storage::lock_test_env();
+    let dir = TempDir::new().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+    for (source, kind) in [
+        (ExternalAuthSource::OpenCode, "api"),
+        (ExternalAuthSource::Pi, "api_key"),
+    ] {
+        write_auth_file(
+            &source.path().unwrap(),
+            serde_json::json!({ "opencode": { "type": kind, "key": "oc_test_secret" } }),
+        );
+    }
+    let offered = || unconsented_api_key_sources_for_env("OPENCODE_API_KEY").collect::<Vec<_>>();
+
+    assert_eq!(
+        offered(),
+        [ExternalAuthSource::OpenCode, ExternalAuthSource::Pi]
+    );
+    trust_external_auth_source(ExternalAuthSource::OpenCode).unwrap();
+    assert_eq!(offered(), [ExternalAuthSource::Pi]);
+}
+
+#[test]
 fn source_provider_labels_reports_supported_oauth_and_api_key_imports() {
     let _guard = crate::storage::lock_test_env();
     let dir = TempDir::new().unwrap();
