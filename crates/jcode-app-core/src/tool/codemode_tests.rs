@@ -383,7 +383,7 @@ mod bash_budget {
             .task;
         assert_eq!(task.exit_code, Some(0));
         assert_eq!(
-            manager.output(id).await.as_deref(),
+            manager.output(id).await.as_ref().map(|o| o.text.as_str()),
             Some("original receipt")
         );
         std::fs::remove_file(manager.status_path_for(id))?;
@@ -442,7 +442,10 @@ mod bash_budget {
             .unwrap()
             .task;
         assert_eq!(task.exit_code, Some(7));
-        assert_eq!(manager.output(id).await.as_deref(), Some("original"));
+        assert_eq!(
+            manager.output(id).await.as_ref().map(|o| o.text.as_str()),
+            Some("original")
+        );
         assert!(!task.outcome_unknown());
         remote_exec::unregister_session_worker(session).await;
         std::fs::remove_file(manager.status_path_for(id))?;

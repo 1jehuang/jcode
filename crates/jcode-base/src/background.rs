@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::fs::{self, File};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
@@ -40,6 +40,52 @@ use model::{
     EXIT_MARKER_PREFIX, RunningTask, normalize_delivery, progress_equivalent,
     progress_event_record, progress_wait_reason, push_task_event, task_dir, terminal_event_record,
 };
+
+/// Cap output file reads so runaway detached or background commands cannot OOM the server.
+pub const MAX_OUTPUT_READ_BYTES: usize = 512 * 1024;
+
+/// A bounded tail excerpt of an output file.
+///
+/// `text` holds at most the last `MAX_OUTPUT_READ_BYTES` of the file, so it
+/// must not be presented as the whole output when `skipped_bytes > 0`:
+/// `total_bytes` is the file's original size and `skipped_bytes` is how many
+/// leading bytes were not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoundedTail {
+    pub text: String,
+    pub total_bytes: u64,
+    pub skipped_bytes: u64,
+}
+
+/// Read at most the last `max_bytes` of `path` as UTF-8, skipping any leading
+/// split multi-byte continuation bytes when seeking past byte 0.
+pub async fn read_bounded_tail(
+    path: &std::path::Path,
+    max_bytes: usize,
+) -> std::io::Result<BoundedTail> {
+    let mut file = File::open(path).await?;
+    let len = file.metadata().await?.len();
+    let max_u64 = max_bytes as u64;
+    let start = len.saturating_sub(max_u64);
+    if start > 0 {
+        file.seek(std::io::SeekFrom::Start(start)).await?;
+    }
+    let mut buf = Vec::with_capacity((len.saturating_sub(start)).min(max_u64) as usize);
+    file.take(max_u64).read_to_end(&mut buf).await?;
+    let skip = if start > 0 {
+        buf.iter()
+            .take(3)
+            .take_while(|&&b| (b & 0b1100_0000) == 0b1000_0000)
+            .count()
+    } else {
+        0
+    };
+    Ok(BoundedTail {
+        text: String::from_utf8_lossy(&buf[skip..]).into_owned(),
+        total_bytes: len,
+        skipped_bytes: start + skip as u64,
+    })
+}
 
 /// Manages background task execution
 pub struct BackgroundTaskManager {
@@ -202,7 +248,10 @@ impl BackgroundTaskManager {
         }
 
         let output_path = self.output_path_for(&status.task_id);
-        let output = fs::read_to_string(&output_path).await.unwrap_or_default();
+        let output = read_bounded_tail(&output_path, MAX_OUTPUT_READ_BYTES)
+            .await
+            .map(|tail| tail.text)
+            .unwrap_or_default();
         let exit_code = reaped_exit.or_else(|| Self::parse_exit_code_from_output(&output));
         let completed_at = Utc::now();
         let duration_secs = Self::status_duration_secs(&status.started_at, completed_at);
@@ -323,7 +372,10 @@ impl BackgroundTaskManager {
         Self::write_status_file(status_path, &status).await;
 
         let output_path = self.output_path_for(&status.task_id);
-        let output = fs::read_to_string(&output_path).await.unwrap_or_default();
+        let output = read_bounded_tail(&output_path, MAX_OUTPUT_READ_BYTES)
+            .await
+            .map(|tail| tail.text)
+            .unwrap_or_default();
         let output_preview = status.completion_preview(output);
         Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
             task_id: status.task_id.clone(),
@@ -605,8 +657,9 @@ impl BackgroundTaskManager {
             tasks_for_prune.write().await.remove(&task_id_clone);
 
             // Read output preview for notification
-            let output = tokio::fs::read_to_string(&output_path_clone)
+            let output = read_bounded_tail(&output_path_clone, MAX_OUTPUT_READ_BYTES)
                 .await
+                .map(|tail| tail.text)
                 .unwrap_or_default();
             let output_preview = final_status.completion_preview(output);
 
@@ -1034,10 +1087,13 @@ impl BackgroundTaskManager {
         Duration::from_secs(if local { 5 } else { 1 })
     }
 
-    /// Get full output of a task
-    pub async fn output(&self, task_id: &str) -> Option<String> {
+    /// Get a bounded tail excerpt of a task's output. Check
+    /// `skipped_bytes` before presenting it as the whole output.
+    pub async fn output(&self, task_id: &str) -> Option<BoundedTail> {
         let output_path = self.output_path_for(task_id);
-        fs::read_to_string(&output_path).await.ok()
+        read_bounded_tail(&output_path, MAX_OUTPUT_READ_BYTES)
+            .await
+            .ok()
     }
 
     /// Wait for a task to finish, emit progress, or reach the caller's maximum wait.
