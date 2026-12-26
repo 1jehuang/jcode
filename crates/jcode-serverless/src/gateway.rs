@@ -68,10 +68,10 @@ mod vault_routes;
 mod worker;
 use admin_session::{admin_awaiting_admission, admin_session_path};
 pub use cancellation::{
-    InterleaveRequest, LiveInterleaves, LiveTurnEvent, LiveTurnProgress, LiveVaultSync,
-    live_event_reporter, live_execution_reporter, live_interleave_receiver, live_interleave_taker,
-    live_text_reporter, live_usage_reporter, live_video_preview_reporter, live_worker_reporter,
-    report_live_usage,
+    InterleaveRequest, LiveBashHandoff, LiveInterleaves, LiveTurnEvent, LiveTurnProgress,
+    LiveVaultSync, live_event_reporter, live_execution_reporter, live_interleave_receiver,
+    live_interleave_taker, live_text_reporter, live_usage_reporter, live_video_preview_reporter,
+    live_worker_reporter, report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{
@@ -248,10 +248,10 @@ pub use capabilities::{
     CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
     CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
     CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_SANDBOX_GITHUB_V1,
-    CAP_TOOL_SCOPE_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
-    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
-    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
-    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1,
+    CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1,
+    HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -874,6 +874,7 @@ async fn handle_request(
             .iter()
             .filter(|&&cap| match cap {
                 CAP_ENV_SANDBOX_V1 => sandbox,
+                CAP_TURN_BACKGROUND_V1 => handlers.turn_executor.is_some(),
                 CAP_MOBILE_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
@@ -1543,8 +1544,8 @@ async fn handle_request(
         // Reserve marked turn requests before any desktop read or worker
         // routing. A malformed view must not claim the original /result or
         // fall through to an unfiltered progress response.
-        if viewer.mobile
-            && let Some((session, tail)) = rest.split_once("/turns/")
+        if let Some((session, tail)) = rest.split_once("/turns/")
+            && (viewer.mobile || tail.ends_with("/background"))
         {
             let Some(request) =
                 continuity::phone::Request::parse(session, tail, method, &body, &viewer)

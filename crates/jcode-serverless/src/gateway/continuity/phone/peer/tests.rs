@@ -139,16 +139,22 @@ async fn a_lost_queue_ack_is_never_a_refusal_or_a_second_attempt() -> Result<()>
         );
         // The owner consumes the request and drops the response.
     });
-    let input = InterleaveRequest {
+    let input = crate::gateway::InterleaveRequest {
         content: "hello".into(),
         display_role: Some("user".into()),
         images: vec![],
         client_id: Some("a57c7591-f4e0-45ab-bc30-1c5af41f2092".into()),
     };
     assert!(
-        exchange(&mut socket, "session_test", ID, "fixture", Some(input))
-            .await
-            .is_err()
+        exchange(
+            &mut socket,
+            "session_test",
+            ID,
+            "fixture",
+            Some(Write::Interleave(input))
+        )
+        .await
+        .is_err()
     );
     owner.await?;
     assert!(
@@ -156,5 +162,59 @@ async fn a_lost_queue_ack_is_never_a_refusal_or_a_second_attempt() -> Result<()>
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_peer_needs_the_same_call_and_a_terminal_ack() -> Result<()> {
+    use tokio::io::AsyncBufReadExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    for (session, status, body, moved) in [
+        (
+            "session_test",
+            "200 OK",
+            r#"{"moved":true,"tool_call_id":"call"}"#,
+            true,
+        ),
+        (
+            "session_exec-chat",
+            "200 OK",
+            r#"{"moved":true,"tool_call_id":"other"}"#,
+            false,
+        ),
+        ("session_test", "202 Accepted", r#"{"queued":true}"#, false),
+    ] {
+        let mut socket = TcpStream::connect(listener.local_addr()?).await?;
+        let (incoming, _) = listener.accept().await?;
+        let owner = tokio::spawn(async move {
+            let mut io = tokio::io::BufReader::new(incoming);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(io.read_line(&mut headers).await.unwrap() > 0);
+            }
+            assert!(headers.starts_with(&format!(
+                "POST /v1/sessions/{session}/turns/{ID}/background HTTP/1.1\r\n"
+            )));
+            assert!(headers.contains("X-Jcode-Phone-Local: 1\r\n"));
+            assert_eq!(
+                headers.contains("X-Jcode-Continuity-View: mobile\r\n"),
+                session == "session_test"
+            );
+            let expected = br#"{"tool_call_id":"call"}"#;
+            let mut input = vec![0; expected.len()];
+            io.read_exact(&mut input).await.unwrap();
+            assert_eq!(input, expected);
+            io.get_mut().write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+        let input = Write::Background(super::super::Background {
+            tool_call_id: "call".into(),
+        });
+        let reply = exchange(&mut socket, session, ID, "fixture", Some(input)).await?;
+        owner.await?;
+        assert!(matches!(
+            (reply, moved),
+            (Reply::Moved(_), true) | (Reply::Unavailable, false)
+        ));
+    }
     Ok(())
 }
