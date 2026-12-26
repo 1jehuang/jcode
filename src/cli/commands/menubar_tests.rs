@@ -2,6 +2,28 @@ use super::*;
 use crate::session::SessionCounts;
 
 #[test]
+fn cached_title_skips_unchanged_refreshes_and_applies_changes() {
+    let previous = std::cell::RefCell::new(None);
+    let mut applied = Vec::new();
+    for title in ["0/0", "0/0", "0/2", "0/2", "1/2", "0/2"] {
+        update_title_if_changed(&previous, title.to_owned(), |title| {
+            applied.push(title.to_owned());
+        });
+    }
+    assert_eq!(applied, ["0/0", "0/2", "1/2", "0/2"]);
+}
+
+#[test]
+fn cached_titles_are_independent() {
+    let title = std::cell::RefCell::new(None);
+    let summary = std::cell::RefCell::new(None);
+    let mut updates = 0;
+    update_title_if_changed(&title, "idle".to_owned(), |_| updates += 1);
+    update_title_if_changed(&summary, "idle".to_owned(), |_| updates += 1);
+    assert_eq!(updates, 2);
+}
+
+#[test]
 fn title_no_sessions_remains_visible_without_an_icon() {
     let title = format_menubar_title(SessionCounts {
         total: 0,
