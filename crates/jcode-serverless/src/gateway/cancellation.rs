@@ -3,6 +3,9 @@ use super::*;
 use std::collections::BTreeMap;
 use tokio::sync::{Notify, watch};
 
+mod background;
+pub use background::LiveBashHandoff;
+
 /// Process-local state. Snapshots sent to clients never own a listener.
 /// Each turn has one SSE writer and one inbox drain. notify_one retains a
 /// permit across startup and coalesces bursts while either is busy.
@@ -14,6 +17,9 @@ pub(super) struct LiveProgress {
     // Only outstanding calls. Match parallel completions across reporters
     // without rescanning the event history or holding the progress lock.
     tool_names: StdMutex<HashMap<String, String>>,
+    // Never serialize live command controls or share them with a later leg.
+    pub(super) bash_scope: std::sync::OnceLock<String>,
+    bash_handoffs: StdMutex<HashMap<String, Option<background::Request>>>,
     delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     lost_receipt: std::sync::OnceLock<()>,
     pub(super) changed: Notify,

@@ -18,6 +18,7 @@
 //! after ten minutes, which the gateway must treat as an unknown outcome.
 use super::{Registry, Tool, ToolContext, ToolExecutionMode, ToolImage, ToolOutput};
 use anyhow::{Context, Result};
+use jcode_serverless::gateway::LiveBashHandoff;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -824,8 +825,38 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
     Ok((client, config.working_dir))
 }
 
-/// Run one routed tool call in the execution environment.
+tokio::task_local! {
+    pub(crate) static LIVE_BASH_HANDOFF: std::cell::Cell<Option<LiveBashHandoff>>;
+}
+
+// The user action must not make a task that the turn is forbidden to access.
+fn manual_handoff(registry: &Registry, session: &str) -> Option<LiveBashHandoff> {
+    let handoff = LIVE_BASH_HANDOFF.try_with(std::cell::Cell::take).ok()??;
+    (registry.turn_allows("bg")
+        && registry
+            .tools
+            .try_read()
+            .is_ok_and(|tools| tools.contains_key("bg"))
+        && registry.mcp_identity_for_alias("bg").is_none()
+        && !crate::tool::sdk::custom(session, "bg")
+        && crate::tool::creation_allows(session, "bg")
+        && registry.check_builtin_policy(session, "bg").is_ok())
+    .then_some(handoff)
+}
+
+// Protocol tests without a registry have no authority to read device files.
+#[cfg(test)]
 pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
+    execute_registered(&Registry::empty(), name, input, ctx).await
+}
+
+/// Run one routed tool call in the execution environment.
+pub(super) async fn execute_registered(
+    registry: &Registry,
+    name: &str,
+    input: Value,
+    ctx: &ToolContext,
+) -> Result<ToolOutput> {
     let start_by = if name == "bash" {
         // Never make malformed input executable by overwriting its timeout.
         let requested = input.get("timeout").filter(|t| !t.is_null());
@@ -836,7 +867,7 @@ pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Resu
             "invalid Bash background flag"
         );
         if background.and_then(Value::as_bool) == Some(true) {
-            return execute_background(input, ctx, None, None).await;
+            return execute_background(input, ctx, None, None, None).await;
         }
         let timeout_ms = super::bash::foreground_timeout_ms(requested.and_then(Value::as_u64));
         // Both frame writes are outside the worker's own foreground timer.
@@ -845,11 +876,11 @@ pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Resu
         )?;
         // A script's admission deadline still applies, but the gateway can
         // own its receipt after the soft wait. Shared devices have hard stops.
-        if reserved_worker_scope(&ctx.session_id)
-            && !sandbox::managed(&ctx.session_id)
-            && input.is_object()
-        {
-            return execute_background(input, ctx, Some(timeout_ms), start_by).await;
+        if reserved_worker_scope(&ctx.session_id) && input.is_object() {
+            let handoff = manual_handoff(registry, &ctx.session_id);
+            if !sandbox::managed(&ctx.session_id) || handoff.is_some() {
+                return execute_background(input, ctx, Some(timeout_ms), start_by, handoff).await;
+            }
         }
         start_by
     } else {
@@ -872,6 +903,7 @@ async fn execute_background(
     ctx: &ToolContext,
     foreground_ms: Option<u64>,
     start_by: Option<tokio::time::Instant>,
+    handoff: Option<LiveBashHandoff>,
 ) -> Result<ToolOutput> {
     let flag =
         |key: &str, default: bool| input.get(key).and_then(Value::as_bool).unwrap_or(default);
@@ -890,7 +922,8 @@ async fn execute_background(
     // A foreground timeout is a soft wait. An explicit background timeout
     // is a runtime limit. Only a worker offering terminal receipts can use
     // the latter without silently handing the job to its own manager.
-    let terminal_ms = (!sandbox::managed(&ctx.session_id)).then(|| {
+    let managed = sandbox::managed(&ctx.session_id);
+    let terminal_ms = (!managed).then(|| {
         let max = super::bash::MAX_TERMINAL_TIMEOUT_MS;
         match foreground_ms {
             Some(_) => max,
@@ -903,10 +936,13 @@ async fn execute_background(
     });
     // Keep the original hard limit until the accepting socket can check it.
     let scoped = reserved_worker_scope(&ctx.session_id);
-    if !scoped || terminal_ms.is_none() {
+    // For a managed foreground call the original timeout is a hard stop.
+    // A swipe can move the waiter, never rewrite or extend that deadline.
+    if !scoped || (managed && foreground_ms.is_none()) {
         worker_foreground(&mut input);
     }
     let mut legacy = false;
+    let mut user_ack = None;
     let handle = if scoped {
         // Never report a background task, or let it follow a later binding,
         // if there was no worker when the model actually requested Bash.
@@ -916,21 +952,19 @@ async fn execute_background(
         )
         .await?;
         legacy = terminal_ms.is_some() && request.terminal_ms.is_none();
-        if foreground_ms == Some(BACKGROUND_COMMAND_TIMEOUT_MS) && request.terminal_ms.is_none() {
-            // No extra time is available on this worker. Wait out the wire
-            // reserve for a real result, not a task with no remaining budget.
-            return receive_call(request, &ctx.session_id).await;
-        }
+        let full_wait = legacy && foreground_ms == Some(BACKGROUND_COMMAND_TIMEOUT_MS);
         let session = ctx.session_id.clone();
         // Keep ownership until the foreground budget expires. Moving this
         // *same* future preserves both the issuing socket and the original
         // reply deadline. Dropping it before adoption still sends Cancel.
         let mut receipt = Box::pin(async move { receive_call(request, &session).await });
-        if let Some(ms) = foreground_ms
-            && let Ok(result) =
-                tokio::time::timeout(std::time::Duration::from_millis(ms), &mut receipt).await
-        {
-            return result;
+        if let Some(ms) = foreground_ms {
+            tokio::select! {
+                biased;
+                result = &mut receipt => return result,
+                Some(ack) = async { handoff?.requested(&ctx.session_id, &ctx.tool_call_id).await } => user_ack = Some(ack),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(ms)), if !managed && !full_wait => {},
+            }
         }
         tokio::spawn(receipt)
     } else {
@@ -947,6 +981,11 @@ async fn execute_background(
             handle,
         )
         .await;
+    let manual = user_ack.is_some();
+    if let Some(ack) = user_ack {
+        // A dropped HTTP response must not cancel or reissue the adopted call.
+        let _ = ack.send(());
+    }
     if start_by.is_some() {
         // Report the trusted manager ID, not text supplied by JS or a worker.
         super::codemode::record_bash_handoff(&info.task_id);
@@ -959,6 +998,7 @@ async fn execute_background(
         "Notifications disabled."
     };
     let reason = match foreground_ms {
+        Some(_) if manual => "Command moved to background by the user. Wait for the original command's result using this task ID; do not rerun it.".into(),
         Some(ms) => format!(
             "Foreground wait ended after {ms}ms. The original command's result is pending in background. Wait for this task; do not rerun the command."
         ),
@@ -976,7 +1016,8 @@ async fn execute_background(
         "background": true,
         "task_id": info.task_id,
         "display_name": display_name,
-        "timeout_promoted": foreground_ms.is_some(),
+        "timeout_promoted": foreground_ms.is_some() && !manual,
+        "user_promoted": manual,
         "foreground_timeout_ms": foreground_ms,
     })))
 }

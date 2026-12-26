@@ -315,7 +315,7 @@ pub(super) fn request(
 }
 
 // Match the mobile photo/video envelope, including standard (not URL) base64.
-fn valid_media(kind: &str, data: &str) -> bool {
+pub(super) fn valid_media(kind: &str, data: &str) -> bool {
     let max: usize = match kind {
         "image/png" | "image/jpeg" | "image/webp" | "image/gif" => 12 * 1024 * 1024,
         "video/mp4" | "video/quicktime" | "video/webm" => 16 * 1024 * 1024,

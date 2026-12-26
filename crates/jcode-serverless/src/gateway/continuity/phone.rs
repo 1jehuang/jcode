@@ -1,10 +1,13 @@
-//! Mobile input for an already running native turn. A continuity view may
+//! Mobile input for an already running turn. A continuity view may
 //! see the lease of a draining generation, whose inbox and receipt events
 //! are not in this process. Never start a turn, claim /result, reconnect a
 //! worker or retry a POST here. Only the original executor can accept input.
 use super::{Viewer, checkpoint, native_id, observe, pending_turn, revision};
 use crate::TenantContext;
-use crate::gateway::{GatewayMetrics, InterleaveRequest, LiveTurnEvent, TcpStream, respond, turns};
+use crate::gateway::{
+    GatewayMetrics, InterleaveRequest, LiveBashHandoff, LiveTurnEvent, TcpStream, respond, turns,
+    valid_mobile_id,
+};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -18,8 +21,31 @@ pub(in crate::gateway) use peer::Peers;
 pub(in crate::gateway) struct Request<'a> {
     session: &'a str,
     turn: &'a str,
-    input: Option<&'a [u8]>,
+    operation: Operation<'a>,
     local_only: bool,
+}
+
+enum Operation<'a> {
+    Progress,
+    Interleave(&'a [u8]),
+    Background(&'a [u8]),
+}
+
+enum Write {
+    Interleave(InterleaveRequest),
+    Background(Background),
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Background {
+    tool_call_id: String,
+}
+
+impl Background {
+    fn moved(&self) -> String {
+        json!({"moved":true,"tool_call_id":self.tool_call_id}).to_string()
+    }
 }
 
 #[derive(Deserialize)]
@@ -69,6 +95,7 @@ fn receipts<'a>(seq: u64, injected: impl Iterator<Item = &'a Vec<String>>) -> Re
 enum Reply {
     Progress(String),
     Queued,
+    Moved(Background),
     Rejected,
     Missing,
     Unavailable,
@@ -82,19 +109,27 @@ impl<'a> Request<'a> {
         body: &'a [u8],
         viewer: &Viewer,
     ) -> Option<Self> {
-        if !viewer.mobile || viewer.known.is_some() || viewer.revision.is_some() {
+        if viewer.known.is_some() || viewer.revision.is_some() {
             return None;
         }
         let (turn, operation) = tail.split_once('/')?;
-        let input = match (method, operation) {
-            ("GET", "progress") if body.is_empty() => None,
-            ("POST", "interleave") => Some(body),
+        // Direct Cloud has its own session namespace. Never let an unmarked
+        // request bypass the native phone view or fall back to a desktop route.
+        let operation = match (method, operation) {
+            ("GET", "progress") if viewer.mobile && body.is_empty() => Operation::Progress,
+            ("POST", "interleave") if viewer.mobile => Operation::Interleave(body),
+            ("POST", "background")
+                if (viewer.mobile && native_id(session))
+                    || (!viewer.mobile && valid_mobile_id(session)) =>
+            {
+                Operation::Background(body)
+            }
             _ => return None,
         };
         Some(Self {
             session,
             turn,
-            input,
+            operation,
             local_only: viewer.local_only,
         })
     }
@@ -120,9 +155,20 @@ impl<'a> Request<'a> {
                 )
                 .await;
             }
+            Reply::Moved(request) => {
+                return respond(
+                    stream,
+                    "200 OK",
+                    "application/json",
+                    request.moved().as_bytes(),
+                )
+                .await;
+            }
             Reply::Rejected => ("400 Bad Request", "invalid phone message"),
-            Reply::Missing if self.input.is_some() => ("409 Conflict", "turn unavailable"),
-            Reply::Missing => ("404 Not Found", "no active turn"),
+            Reply::Missing if matches!(self.operation, Operation::Progress) => {
+                ("404 Not Found", "no active turn")
+            }
+            Reply::Missing => ("409 Conflict", "turn unavailable"),
             // Ambiguous after a write. Never turn transport loss into a
             // definitive refusal or send the same message to a second owner.
             Reply::Unavailable => ("503 Service Unavailable", "could not confirm delivery"),
@@ -138,19 +184,30 @@ impl<'a> Request<'a> {
         metrics: &Mutex<GatewayMetrics>,
     ) -> Reply {
         let (session, turn) = (self.session, self.turn);
-        if !native_id(session)
+        let direct = matches!(self.operation, Operation::Background(_)) && valid_mobile_id(session);
+        if !(native_id(session) || direct)
             || !valid_id(turn)
             || !matches!(provider, "openai" | "anthropic")
             || ctx.tenant_id().is_local()
         {
             return Reply::Missing;
         }
-        let input = match self.input {
-            Some(raw) => match message(raw, turn) {
-                Some(input) => Some(input),
+        let input = match self.operation {
+            Operation::Interleave(raw) => match message(raw, turn) {
+                Some(input) => Some(Write::Interleave(input)),
                 None => return Reply::Rejected,
             },
-            None => None,
+            Operation::Background(raw) => {
+                let Some(request) = (raw.len() <= 4096)
+                    .then(|| serde_json::from_slice::<Background>(raw).ok())
+                    .flatten()
+                    .filter(|req| LiveBashHandoff::valid_id(&req.tool_call_id))
+                else {
+                    return Reply::Rejected;
+                };
+                Some(Write::Background(request))
+            }
+            Operation::Progress => None,
         };
         let registry = metrics
             .lock()
@@ -198,25 +255,44 @@ impl<'a> Request<'a> {
             {
                 return Reply::Missing;
             }
-            return if let Some(input) = input {
-                if registry.enqueue(tenant, session, turn, input, Some(&progress)) {
-                    Reply::Queued
-                } else {
-                    Reply::Missing
+            return match input {
+                Some(Write::Background(request)) => {
+                    let Some(confirmed) = registry.background(
+                        tenant,
+                        session,
+                        turn,
+                        &progress,
+                        &request.tool_call_id,
+                    ) else {
+                        return Reply::Missing;
+                    };
+                    match tokio::time::timeout(std::time::Duration::from_secs(3), confirmed).await {
+                        Ok(Ok(())) => Reply::Moved(request),
+                        Ok(Err(_)) => Reply::Missing,
+                        Err(_) => Reply::Unavailable,
+                    }
                 }
-            } else {
-                let p = progress.snapshot();
-                receipts(
-                    p.seq,
-                    p.events.iter().filter_map(|event| match event {
-                        LiveTurnEvent::Interleaved {
-                            display_role: Some(role),
-                            client_ids,
-                            ..
-                        } if role == "user" => Some(client_ids),
-                        _ => None,
-                    }),
-                )
+                Some(Write::Interleave(input)) => {
+                    if registry.enqueue(tenant, session, turn, input, Some(&progress)) {
+                        Reply::Queued
+                    } else {
+                        Reply::Missing
+                    }
+                }
+                None => {
+                    let p = progress.snapshot();
+                    receipts(
+                        p.seq,
+                        p.events.iter().filter_map(|event| match event {
+                            LiveTurnEvent::Interleaved {
+                                display_role: Some(role),
+                                client_ids,
+                                ..
+                            } if role == "user" => Some(client_ids),
+                            _ => None,
+                        }),
+                    )
+                }
             };
         }
         if self.local_only {

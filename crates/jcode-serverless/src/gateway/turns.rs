@@ -420,6 +420,11 @@ async fn execute_turn(
     executor: Option<TurnExecutor>,
 ) -> Result<TurnResult> {
     if let Some(executor) = executor {
+        if let Some(progress) = cancellation::current_progress() {
+            progress
+                .bash_scope
+                .get_or_init(|| ctx.execution_scope(session_id));
+        }
         return executor(ctx.clone(), session_id.to_string(), req.clone()).await;
     }
     anyhow::ensure!(

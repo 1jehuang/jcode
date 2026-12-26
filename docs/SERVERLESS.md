@@ -73,6 +73,21 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Moving a running Bash command to the background on mobile
+
+When `/health` advertises `turns.background.v1`, send a single authenticated
+`POST /v1/sessions/<session>/turns/<turn>/background` with JSON
+`{"tool_call_id":"<running Bash ID>"}` and the executing provider's tenant
+grant. For a native chat, include `X-Jcode-Continuity-View: mobile` as for
+phone interleave. Omit it for a direct `session_exec-` chat. Do not send a
+command, account bearer, replacement turn ID or new turn.
+
+Only HTTP 200 with `{"moved":true,"tool_call_id":"<same ID>"}` confirms
+that the gateway adopted the running command's original receipt. It does not
+confirm an exit. The worker and its deadline are unchanged. A stale call,
+nested Bash, unavailable owner or restricted `bg` returns 409. If delivery
+is uncertain, observe the original turn rather than retrying the POST.
+
 #### Watching an active native reply on mobile
 
 The authenticated mobile `/continuity` history includes the active reply in

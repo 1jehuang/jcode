@@ -91,9 +91,16 @@ pub(super) fn spawn_tool(
         .map(|report| Arc::new(report) as crate::tool::ReceiptReporter);
     let session = ctx.session_id.clone();
     let tool_name = name.to_owned();
+    let bash = Registry::resolve_tool_name_for_session(&session, name) == "bash";
+    // A nested call never inherits a coordinator's right to hand off. Only
+    // the matching remote receipt can arm this listener after admission.
+    let remote_handoff = (foreground && bash && ctx.execution_mode == ToolExecutionMode::AgentTurn)
+        .then(|| jcode_serverless::gateway::LiveBashHandoff::capture(&session, &ctx.tool_call_id))
+        .flatten();
     let call = crate::tool::FOREGROUND_RECEIPTS.scope(report, async move {
         registry.execute(&tool_name, input, ctx).await
     });
+    let call = crate::tool::remote_exec::LIVE_BASH_HANDOFF.scope(remote_handoff.into(), call);
     crate::runtime_activity::spawn_session(
         &session,
         crate::tool::inline_html::for_call(&session, name, call),

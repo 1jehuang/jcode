@@ -2,7 +2,7 @@
 //! deployment pins each private listener, not a port supplied by a tenant
 //! or a path read out of the checkpoint. Even a valid pin is usable only
 //! by the process currently holding the authenticated session's lease.
-use super::{InterleaveRequest, Reply, receipts};
+use super::{Reply, Write, receipts};
 use crate::TenantContext;
 use crate::gateway::{GRANT_HEADER, MAX_BODY_BYTES};
 use anyhow::{Context, Result, ensure};
@@ -189,7 +189,7 @@ impl Peers {
         session: &str,
         turn: &str,
         grant: &str,
-        message: Option<InterleaveRequest>,
+        message: Option<Write>,
     ) -> Reply {
         let attempt = async {
             let Some(mut stream) = self.connect_owner(ctx, session).await? else {
@@ -277,10 +277,11 @@ async fn exchange(
     session: &str,
     turn: &str,
     grant: &str,
-    message: Option<InterleaveRequest>,
+    message: Option<Write>,
 ) -> Result<Reply> {
-    let (method, action, body) = match message {
-        Some(message) => ("POST", "interleave", serde_json::to_vec(&message)?),
+    let (method, action, body) = match &message {
+        Some(Write::Interleave(message)) => ("POST", "interleave", serde_json::to_vec(message)?),
+        Some(Write::Background(command)) => ("POST", "background", serde_json::to_vec(command)?),
         None => ("GET", "progress", Vec::new()),
     };
     ensure!(
@@ -290,10 +291,15 @@ async fn exchange(
     // Rebuild a one-hop request, never forward the account bearer, cookies,
     // arbitrary headers or redirects. Old owners ignore both view headers
     // and use their local registry. New owners return only user receipts.
+    let view = if super::valid_mobile_id(session) {
+        ""
+    } else {
+        "X-Jcode-Continuity-View: mobile\r\n"
+    };
     let header = format!(
         "{method} /v1/sessions/{session}/turns/{turn}/{action} HTTP/1.1\r\n\
         Host: 127.0.0.1\r\n{GRANT_HEADER}: {grant}\r\nContent-Type: application/json\r\n\
-        X-Jcode-Continuity-View: mobile\r\nX-Jcode-Phone-Local: 1\r\n\
+        {view}X-Jcode-Phone-Local: 1\r\n\
         Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
@@ -309,6 +315,19 @@ async fn exchange(
         .take((limit + 4097) as u64)
         .read_to_end(&mut bytes)
         .await?;
+    if let Some(Write::Background(command)) = message {
+        let (status, kind, body) = response_parts(method, &bytes, limit)?;
+        return Ok(match status {
+            "HTTP/1.1 200 OK"
+                if kind == Some("Content-Type: application/json")
+                    && body == command.moved().as_bytes() =>
+            {
+                Reply::Moved(command)
+            }
+            "HTTP/1.1 409 Conflict" | "HTTP/1.1 404 Not Found" => Reply::Missing,
+            _ => Reply::Unavailable,
+        });
+    }
     response(method, &bytes, limit)
 }
 

@@ -1008,7 +1008,14 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     f.desktop(FIRST, "hello").send().await?.error_for_status()?;
     assert_eq!(f.phone(SECOND, THIRD).send().await?.status(), 409);
     assert_eq!(f.phone(FIRST, FIRST).send().await?.status(), 409);
-    let ack = f.phone(SECOND, FIRST).send().await?;
+    let ack = f
+        .phone(SECOND, FIRST)
+        .json(
+            &json!({"session_id":ID, "revision":FIRST, "content":"phone",
+            "images":[["image/png", "AQID"], ["image/jpeg", "BAU="]]}),
+        )
+        .send()
+        .await?;
     assert_eq!(ack.status(), 202);
     assert_eq!(
         ack.json::<Value>().await?,
@@ -1017,6 +1024,11 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     let ready = f.wait_for("ready").await?;
     assert_eq!(ready["revision"], SECOND);
     assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+    let images = &ready["history"]["images"];
+    assert_eq!(images[0]["media_type"], "image/png");
+    assert_eq!(images[0]["data"], "AQID");
+    assert_eq!(images[1]["data"], "BAU=");
+    assert_eq!(images[1]["anchor"]["ordinal"], 1);
     assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
     let desktop: Value = f
         .read(ID)
@@ -1073,6 +1085,54 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     );
     assert_eq!(saved["relay_history"].as_array().unwrap().len(), 5);
     assert_eq!(saved["context"]["history"].as_array().unwrap().len(), 7);
+    // The desktop only supplied a caption. The authoritative history must
+    // still include both original media blocks after the next desktop turn.
+    let blocks = saved["context"]["history"][2]["content"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        blocks
+            .iter()
+            .filter_map(|b| b["data"].as_str())
+            .collect::<Vec<_>>(),
+        ["AQID", "BAU="]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_media_is_all_or_nothing_and_needs_no_typed_caption() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let post = |content: &str, images: Value| {
+        f.phone(SECOND, FIRST).json(&json!({
+            "session_id":ID, "revision":FIRST, "content":content, "images":images
+        }))
+    };
+    for images in [
+        json!([["image/png", "AQID"], ["image/jpeg", "!"]]),
+        json!([["text/html", "AQID"]]),
+        json!([["video/mp4", "AQID"]]),
+        json!(vec![["image/png", "AQID"]; 5]),
+    ] {
+        assert_eq!(
+            post("do not send alone", images).send().await?.status(),
+            400
+        );
+    }
+    assert_eq!(post(" ", json!([])).send().await?.status(), 400);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    let photo = json!([["image/png", "AQID"]]);
+    assert_eq!(post("", photo.clone()).send().await?.status(), 202);
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], SECOND);
+    assert_eq!(
+        ready["history"]["messages"][2]["content"],
+        "Media attached."
+    );
+    assert_eq!(ready["history"]["images"][0]["data"], "AQID");
+    assert_eq!(post("", photo).send().await?.status(), 409);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
 

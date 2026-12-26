@@ -804,6 +804,20 @@ impl Registry {
         }
     }
 
+    fn check_builtin_policy(&self, session: &str, name: &str) -> Result<()> {
+        if let Some(policy) = session_tool_policy(session) {
+            if let Some(allowed) = policy.allowed_tools.as_ref()
+                && !self.tool_is_allowed(allowed, name)
+            {
+                anyhow::bail!("Tool '{}' is not allowed", name);
+            }
+            if self.tool_is_disabled(&policy.disabled_tools, name) {
+                anyhow::bail!("Tool '{}' is disabled", name);
+            }
+        }
+        Ok(())
+    }
+
     /// Execute a tool by name
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let _runtime_activity =
@@ -859,15 +873,8 @@ impl Registry {
                 anyhow::bail!("Tool 'desktop_selfdev' requires a Jcode Desktop source checkout.");
             }
         }
-        if !is_custom && let Some(policy) = session_tool_policy(&ctx.session_id) {
-            if let Some(allowed) = policy.allowed_tools.as_ref()
-                && !self.tool_is_allowed(allowed, resolved_name)
-            {
-                return Err(anyhow::anyhow!("Tool '{}' is not allowed", resolved_name));
-            }
-            if self.tool_is_disabled(&policy.disabled_tools, resolved_name) {
-                return Err(anyhow::anyhow!("Tool '{}' is disabled", resolved_name));
-            }
+        if !is_custom {
+            self.check_builtin_policy(&ctx.session_id, resolved_name)?;
         }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
@@ -953,7 +960,7 @@ impl Registry {
         // Hooks, policy, telemetry and the context guard stay in the runtime.
         // Only the workspace side effect moves to the execution environment.
         let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
-            remote_exec::execute(resolved_name, input.clone(), &ctx).await
+            remote_exec::execute_registered(self, resolved_name, input.clone(), &ctx).await
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };

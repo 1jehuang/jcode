@@ -477,6 +477,7 @@ pub(super) async fn handle(
     };
     let prepared = if native {
         continuity::message(provider, body)
+            .await
             .map(|(id, req, revision)| (id, req, WorkspaceOrigin::Continuation { revision }))
     } else {
         let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
