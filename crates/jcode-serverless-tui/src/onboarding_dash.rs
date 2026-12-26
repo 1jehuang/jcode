@@ -180,7 +180,6 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     } else if let Some(snap) = &state.snapshot {
         let done = snap.completed;
         let total = snap.onboarding.len();
-        let pct = percentage(done as u64, total as u64).unwrap_or(100);
         let mut row = vec![
             bold(snap.stuck.to_string(), BAD),
             s(" stuck  ·  ", MUTED),
@@ -189,7 +188,10 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
             bold(done.to_string(), GOOD),
             s(" reached a reply  ·  activation ", MUTED),
         ];
-        row.extend(limit_bar(pct, 10));
+        match percentage(done as u64, total as u64) {
+            Some(pct) => row.extend(limit_bar(pct, 10)),
+            None => row.push(s("n/a", MUTED)),
+        }
         row
     } else if let Some(err) = &state.last_error {
         vec![s(format!("error: {err}"), BAD)]
@@ -399,6 +401,16 @@ mod tests {
         assert!(out.contains("Jcode Onboarding"), "{out}");
         assert!(out.contains("STUCK"), "{out}");
         assert!(out.contains("409 Conflict"), "{out}");
+
+        let mut raw = demo_snapshot();
+        raw.onboarding.clear();
+        let empty = DashboardState {
+            snapshot: Some(Snapshot::prepare(raw)),
+            ..demo_state()
+        };
+        let out = dump(&View::default(), &empty, 140, 20).unwrap();
+        assert!(out.contains("activation n/a"), "{out}");
+        assert!(!out.contains('%'), "{out}");
     }
 
     #[test]
