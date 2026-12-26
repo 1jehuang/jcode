@@ -2,6 +2,110 @@
 use super::*;
 
 #[tokio::test]
+async fn crossed_callback_receipt_does_not_disconnect_another_inference() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let execution = ExecutionWorker::new(dir.path().into());
+    let mut socket = turn_socket(&execution, &listener, "grant").await;
+    let abandoned = pending_callback(&execution, &mut socket, 1).await;
+    let mut other = pending_callback(&execution, &mut socket, 2).await;
+    let receipt = |id, content| {
+        serde_json::json!({
+            "type":"infer_receipt", "id":id, "request_id":"pending", "content":content, "is_error":false
+        })
+    };
+    // The gateway has committed its reply, but the final byte is still in
+    // transit when the local provider drops its native callback receiver.
+    let late = receipt(1, "late");
+    socket
+        .get_mut()
+        .write_all(late.to_string().as_bytes())
+        .await
+        .unwrap();
+    drop(abandoned);
+    let end = reply(&mut socket).await.unwrap();
+    assert_eq!(end["type"], "infer_end");
+    assert_eq!(end["id"], 1);
+    assert!(
+        end["error"]
+            .as_str()
+            .unwrap()
+            .contains(crate::network_retry::INFERENCE_NO_REPLAY)
+    );
+
+    // Both RPCs use the same provider request ID. Only the original pair
+    // can consume the late frame. The second RPC must settle normally.
+    let rest = format!("\n{}\n", receipt(2, "other"));
+    socket.get_mut().write_all(rest.as_bytes()).await.unwrap();
+    let result = timeout(Duration::from_secs(5), other.recv()).await.unwrap();
+    assert_eq!(
+        result.and_then(|r| r.result.output).as_deref(),
+        Some("other")
+    );
+    let end = reply(&mut socket).await.unwrap();
+    assert_eq!(end["type"], "infer_end");
+    assert_eq!(end["id"], 2);
+    assert!(end["error"].is_null());
+
+    // A duplicate is still a protocol error, not another crossed frame.
+    worker_write_frame(&mut socket, late).await;
+    let task = execution.state.lock().unwrap().worker.take().unwrap().task;
+    let error = timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("unexpected native tool receipt"));
+}
+
+#[tokio::test]
+async fn callback_deadline_allows_one_crossed_receipt_but_cancel_does_not() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let execution = ExecutionWorker::new(dir.path().into());
+    let mut socket = turn_socket(&execution, &listener, "grant").await;
+    let expired = pending_callback(&execution, &mut socket, 1).await;
+    let receipt = |id| {
+        serde_json::json!({
+            "type":"infer_receipt", "id":id, "request_id":"pending", "content":"late", "is_error":false
+        })
+    };
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(901)).await;
+    tokio::time::resume();
+    let end = reply(&mut socket).await.unwrap();
+    assert_eq!(end["id"], 1);
+    assert_eq!(end["type"], "infer_end");
+    assert!(
+        end["error"]
+            .as_str()
+            .unwrap()
+            .contains(crate::network_retry::INFERENCE_NO_REPLAY)
+    );
+    worker_write_frame(&mut socket, receipt(1)).await;
+    let mut cancelled = pending_callback(&execution, &mut socket, 2).await;
+    assert!(expired.is_closed() && expired.is_empty());
+
+    // Cancel is ordered on this same socket, never a crossed provider error.
+    worker_write_frame(&mut socket, serde_json::json!({"type":"cancel","id":2})).await;
+    assert!(
+        timeout(Duration::from_secs(5), cancelled.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    worker_write_frame(&mut socket, receipt(2)).await;
+    let task = execution.state.lock().unwrap().worker.take().unwrap().task;
+    let error = timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("unexpected native tool receipt"));
+}
+
+#[tokio::test]
 async fn rotation_drains_only_accepted_rpcs_and_keeps_cancels_on_the_old_socket() {
     assert_isolated_rotation(false).await;
 }
