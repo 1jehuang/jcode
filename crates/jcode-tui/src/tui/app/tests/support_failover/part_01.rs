@@ -482,6 +482,9 @@ impl Drop for EnvRestoreGuard {
 
 fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
+    // Hosted-turn and other runtime-dir state must land in a temp dir, never
+    // the real one.
+    let _runtime = crate::storage::test_runtime_dir();
     let _provider_env = ProviderEnvGuard::clear();
     let temp = tempfile::tempdir().expect("tempdir");
     let _env_guard = EnvRestoreGuard::capture(["JCODE_HOME"]);

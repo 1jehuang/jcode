@@ -5,6 +5,9 @@ use super::{
 
 fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _env_guard = crate::storage::lock_test_env();
+    // Hosted-turn and other runtime-dir state must land in a temp dir, never
+    // the real one.
+    let _runtime = crate::storage::test_runtime_dir();
     let _provider_env = super::super::tests::ProviderEnvGuard::clear();
     let temp = tempfile::tempdir().expect("tempdir");
     let saved_env = ["JCODE_HOME"].map(|key| (key, jcode_env::var_os(key)));

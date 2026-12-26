@@ -16,6 +16,7 @@ jcode-provider-metadata = { path = "../jcode-provider-metadata" }
 jcode-storage = { path = "../jcode-storage" }
 
 [dev-dependencies]
+jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
 tempfile = "3"
 
 [lints]

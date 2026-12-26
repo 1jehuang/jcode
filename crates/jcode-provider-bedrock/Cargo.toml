@@ -37,6 +37,7 @@ tokio = { version = "1", features = ["macros", "process", "rt", "sync"] }
 tokio-stream = "0.1"
 
 [dev-dependencies]
+jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
 tempfile = "3"
 
 [features]

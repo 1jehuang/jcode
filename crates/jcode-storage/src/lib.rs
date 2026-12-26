@@ -171,19 +171,33 @@ fn platform_runtime_dir() -> PathBuf {
 /// directory (not a symlink), owned by the effective user, with no group or
 /// other permission bits. Anything else is an error naming the path.
 pub fn ensure_runtime_dir() -> std::io::Result<PathBuf> {
-    assert!(
-        !(under_test() && jcode_env::var_os("JCODE_RUNTIME_DIR").is_none()),
-        "a test reached ensure_runtime_dir() without JCODE_RUNTIME_DIR: it would \
-         create state in the real runtime dir. Point JCODE_RUNTIME_DIR at a temp dir."
-    );
+    guard_real_runtime_dir();
     let dir = runtime_dir();
     ensure_private_dir(&dir)?;
     Ok(dir)
 }
 
-/// True in this crate's own tests and in any process marked a test session.
+/// True in this crate's own tests, in any crate whose tests enable the
+/// `test-support` feature (`cfg!(test)` is false in a dependant), and in any
+/// process marked a test session.
 fn under_test() -> bool {
-    cfg!(test) || jcode_env::var_os("JCODE_TEST_SESSION").is_some()
+    cfg!(test) || cfg!(feature = "test-support") || jcode_env::var_os("JCODE_TEST_SESSION").is_some()
+}
+
+/// Refuse to touch the real runtime dir from a test.
+fn guard_real_runtime_dir() {
+    assert!(
+        !(under_test() && jcode_env::var_os("JCODE_RUNTIME_DIR").is_none()),
+        "a test reached the runtime dir without JCODE_RUNTIME_DIR: it would \
+         create state in the real runtime dir. Point JCODE_RUNTIME_DIR at a temp dir."
+    );
+}
+
+/// Every write that lands under the runtime dir goes through here.
+fn guard_write_path(path: &Path) {
+    if under_test() && path.starts_with(runtime_dir()) {
+        guard_real_runtime_dir();
+    }
 }
 
 #[cfg(unix)]
@@ -534,6 +548,7 @@ pub fn validate_external_auth_file(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn ensure_dir(path: &Path) -> Result<()> {
+    guard_write_path(path);
     if !path.exists() {
         // A nested create would make a missing runtime dir with the umask's
         // mode, which ensure_runtime_dir then refuses: create it first. An
@@ -642,6 +657,7 @@ fn write_atomic_inner(
     secret: bool,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>,
 ) -> Result<()> {
+    guard_write_path(path);
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
         if secret {
@@ -801,6 +817,7 @@ where
 /// concurrent appenders could interleave fragments. A single `O_APPEND` write
 /// of the complete line keeps each journal line intact.
 pub fn append_json_line_fast<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    guard_write_path(path);
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
     }

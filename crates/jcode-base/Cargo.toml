@@ -134,7 +134,7 @@ default = ["bedrock"]
 # `pub` so downstream crates' test targets can reach them. Enabled as a
 # dev-dependency feature by jcode-app-core / jcode / etc.; never in normal
 # (non-test) builds.
-test-support = []
+test-support = ["jcode-storage/test-support"]
 jemalloc = [
     "dep:tikv-jemalloc-ctl",
     "dep:tikv-jemalloc-sys",
@@ -157,6 +157,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 global-hotkey = "0.7"
 
 [dev-dependencies]
+jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The browserless login integration test installs the real terminal presenter.
 jcode-terminal-prompt = { path = "../jcode-terminal-prompt" }

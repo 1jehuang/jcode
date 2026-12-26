@@ -17,6 +17,7 @@ resvg = "0.46"
 usvg = "0.46"
 
 [dev-dependencies]
+jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
 tempfile = "3"
 
 [lints]

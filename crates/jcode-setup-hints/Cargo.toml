@@ -27,6 +27,7 @@ global-hotkey = "0.7"
 
 
 [dev-dependencies]
+jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
 tempfile = "3"
 
 [lints]

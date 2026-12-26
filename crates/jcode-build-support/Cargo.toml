@@ -16,6 +16,7 @@ serde_json = "1"
 tempfile = "3"
 
 [dev-dependencies]
+jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
 tempfile = "3"
 
 [lints]

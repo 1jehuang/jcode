@@ -17,6 +17,7 @@ jcode-core = { path = "../jcode-core" }
 jcode-storage = { path = "../jcode-storage" }
 
 [dev-dependencies]
+jcode-storage = { path = "../jcode-storage", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
