@@ -115,7 +115,7 @@ pub(crate) fn test_jcode_home_lock() -> std::sync::MutexGuard<'static, ()> {
 /// `TMPDIR` is never read. It is set per process (tool calls, scripts and
 /// users change it), and a client that resolved another directory would miss
 /// the running server and start a second one. This function only resolves the
-/// path and creates nothing.
+/// path. [`ensure_runtime_dir`] is the only place that creates it.
 pub fn runtime_dir() -> PathBuf {
     if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
         return PathBuf::from(dir);
@@ -160,6 +160,64 @@ fn platform_runtime_dir() -> PathBuf {
         sanitized
     };
     std::env::temp_dir().join(format!("jcode-{user}"))
+}
+
+/// Create the runtime dir if it is missing and check that it is private.
+///
+/// This is the only place that creates the runtime dir: every bind and every
+/// lock in it goes through here, clients only resolve [`runtime_dir`]. A new
+/// dir is made with mode 0700 (only its last component: the parent must
+/// exist). An existing one is checked, never repaired: it must be a real
+/// directory (not a symlink), owned by the effective user, with no group or
+/// other permission bits. Anything else is an error naming the path.
+pub fn ensure_runtime_dir() -> std::io::Result<PathBuf> {
+    let dir = runtime_dir();
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("cannot create runtime dir {}: {error}", dir.display()),
+            ));
+        }
+    }
+    let refuse = |reason: String| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing runtime dir {}: {reason}", dir.display()),
+        ))
+    };
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() {
+        return refuse("it is a symlink".into());
+    }
+    if !meta.is_dir() {
+        return refuse("it is not a directory".into());
+    }
+    let euid = jcode_sys::geteuid();
+    if meta.uid() != euid {
+        return refuse(format!("owned by uid {}, not {euid}", meta.uid()));
+    }
+    let mode = meta.mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return refuse(format!(
+            "mode {mode:o} is open to group or others, need 700"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 pub fn jcode_dir() -> Result<PathBuf> {
@@ -467,6 +525,13 @@ pub fn validate_external_auth_file(path: &Path) -> Result<PathBuf> {
 
 pub fn ensure_dir(path: &Path) -> Result<()> {
     if !path.exists() {
+        // A nested create would make a missing runtime dir with the umask's
+        // mode, which ensure_runtime_dir then refuses: create it first. An
+        // existing runtime dir is left to the bind and lock checks.
+        let runtime = runtime_dir();
+        if path.starts_with(&runtime) && path != runtime && !runtime.exists() {
+            ensure_runtime_dir()?;
+        }
         std::fs::create_dir_all(path)?;
         jcode_core::fs::set_directory_permissions_owner_only(path)?;
     }

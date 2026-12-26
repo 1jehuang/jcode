@@ -15,6 +15,7 @@ fn only_shared_socket_server_may_clear_a_foreign_reload_marker() {
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let runtime_dir = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
+    crate::private_runtime_dir_for_tests(&runtime_dir);
 
     assert_eq!(
         reload_marker_policy(&runtime_dir.join("jcode.sock")),

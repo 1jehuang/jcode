@@ -78,3 +78,17 @@ pub fn set_current_session(session_id: &str) {
 pub fn get_current_session() -> Option<String> {
     CURRENT_SESSION_ID.lock().ok()?.clone()
 }
+
+/// Create a test runtime dir owner-only. `ensure_runtime_dir` refuses a dir
+/// open to group or others, and tempfile's dirs follow the umask.
+#[cfg(test)]
+pub(crate) fn private_runtime_dir_for_tests(path: impl AsRef<std::path::Path>) {
+    let path = path.as_ref();
+    std::fs::create_dir_all(path).expect("create test runtime dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod test runtime dir 0700");
+    }
+}

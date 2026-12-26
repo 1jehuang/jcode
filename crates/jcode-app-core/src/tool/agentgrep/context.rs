@@ -13,14 +13,11 @@ pub(super) fn maybe_write_context_json(
         return Ok(None);
     };
 
-    let mut path = storage::runtime_dir();
+    let mut path = storage::ensure_runtime_dir()?;
     path.push(format!(
         "jcode-agentgrep-context-{}-{}.json",
         ctx.session_id, ctx.tool_call_id
     ));
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     std::fs::write(&path, serde_json::to_vec(&context)?)?;
     Ok(Some(path))
 }

@@ -40,7 +40,7 @@ pub use jcode_side_panel_types::{
 };
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use requests::*;
-pub use sockets::{api_socket_path, legacy_socket_path, runtime_dir};
+pub use sockets::{api_socket_path, ensure_runtime_dir, legacy_socket_path, runtime_dir};
 pub use swarm_metadata::{
     enrich_sessions_from_local_swarm_state, enrich_sessions_from_swarm_state,
 };

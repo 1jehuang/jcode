@@ -20,7 +20,7 @@ fn signal_dir() -> PathBuf {
 pub fn enable() {
     SCREENSHOT_MODE.store(true, Ordering::SeqCst);
     let dir = signal_dir();
-    let _ = fs::create_dir_all(&dir);
+    let _ = crate::storage::ensure_runtime_dir().and_then(|_| fs::create_dir_all(&dir));
     crate::logging::info(&format!("Screenshot mode enabled. Signal dir: {:?}", dir));
 }
 

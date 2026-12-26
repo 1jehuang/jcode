@@ -19,6 +19,7 @@ impl TestHome {
         let runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", dir.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path().join("runtime"));
+        crate::private_runtime_dir_for_tests(dir.path().join("runtime"));
         Self {
             _lock: lock,
             _dir: dir,

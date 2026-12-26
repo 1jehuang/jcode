@@ -10,6 +10,7 @@ impl Runtime {
         let dir = tempfile::tempdir().unwrap();
         let previous = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path());
+        crate::private_runtime_dir_for_tests(dir.path());
         Self {
             _dir: dir,
             previous,

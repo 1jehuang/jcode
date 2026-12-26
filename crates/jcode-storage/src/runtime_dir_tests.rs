@@ -88,3 +88,92 @@ fn runtime_dir_source_reads_no_tmpdir() {
         "runtime_dir reads std::env::temp_dir on unix"
     );
 }
+
+#[cfg(unix)]
+mod ensure {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    #[test]
+    fn creates_the_dir_owner_only_under_any_umask() {
+        let _lock = test_jcode_home_lock();
+        for mask in [0o000, 0o022] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("r");
+            let _dir = EnvVarGuard::set("JCODE_RUNTIME_DIR", &dir);
+            let previous = jcode_sys::umask(mask);
+            let result = ensure_runtime_dir();
+            jcode_sys::umask(previous);
+            assert_eq!(result.unwrap(), dir);
+            assert_eq!(mode(&dir), 0o700, "umask {mask:o}");
+            let meta = std::fs::symlink_metadata(&dir).unwrap();
+            assert_eq!(meta.uid(), jcode_sys::geteuid());
+            // A second call accepts the dir it made.
+            assert_eq!(ensure_runtime_dir().unwrap(), dir);
+        }
+    }
+
+    #[test]
+    fn refuses_a_dir_open_to_others_and_leaves_it_alone() {
+        let _lock = test_jcode_home_lock();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("r");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _dir = EnvVarGuard::set("JCODE_RUNTIME_DIR", &dir);
+        let error = ensure_runtime_dir().unwrap_err();
+        assert!(error.to_string().contains(&dir.display().to_string()));
+        assert_eq!(mode(&dir), 0o755, "an existing dir is never repaired");
+    }
+
+    #[test]
+    fn refuses_a_symlink_even_to_a_private_dir() {
+        let _lock = test_jcode_home_lock();
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = root.path().join("r");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let _dir = EnvVarGuard::set("JCODE_RUNTIME_DIR", &link);
+        assert!(ensure_runtime_dir().is_err());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn refuses_a_regular_file() {
+        let _lock = test_jcode_home_lock();
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("r");
+        std::fs::write(&file, b"x").unwrap();
+        let _dir = EnvVarGuard::set("JCODE_RUNTIME_DIR", &file);
+        assert!(ensure_runtime_dir().is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+    }
+
+    #[test]
+    fn storage_dirs_under_the_runtime_dir_go_through_the_check() {
+        let _lock = test_jcode_home_lock();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("r");
+        let _dir = EnvVarGuard::set("JCODE_RUNTIME_DIR", &dir);
+        let previous = jcode_sys::umask(0o022);
+        let result = ensure_dir(&dir.join("sub"));
+        jcode_sys::umask(previous);
+        result.unwrap();
+        assert_eq!(
+            mode(&dir),
+            0o700,
+            "a nested create made the runtime dir with the umask"
+        );
+    }
+}

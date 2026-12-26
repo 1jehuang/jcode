@@ -5,6 +5,7 @@ async fn communicate_assign_task_can_spawn_fallback_agent() {
     let repo_dir = std::env::current_dir().expect("repo cwd");
     let socket_path = runtime_dir.path().join("jcode.sock");
     let _runtime = EnvGuard::set("JCODE_RUNTIME_DIR", runtime_dir.path());
+    crate::private_runtime_dir_for_tests(runtime_dir.path());
     // Stand in for a developer config that pins spawns to an unrelated model.
     // The isolation guard below must hide it, or this test fails.
     let outer_home = tempfile::TempDir::new().expect("outer home tempdir");
@@ -137,6 +138,7 @@ async fn communicate_assign_next_assigns_next_runnable_task() {
     let repo_dir = std::env::current_dir().expect("repo cwd");
     let socket_path = runtime_dir.path().join("jcode.sock");
     let _runtime = EnvGuard::set("JCODE_RUNTIME_DIR", runtime_dir.path());
+    crate::private_runtime_dir_for_tests(runtime_dir.path());
     // Keep the developer's real config (agents.swarm_model, providers) out of spawns.
     let _home = EnvGuard::set("JCODE_HOME", runtime_dir.path());
     let _socket = EnvGuard::set("JCODE_SOCKET", &socket_path);
@@ -271,6 +273,7 @@ async fn communicate_assign_next_can_prefer_fresh_spawn_server_side() {
     let repo_dir = std::env::current_dir().expect("repo cwd");
     let socket_path = runtime_dir.path().join("jcode.sock");
     let _runtime = EnvGuard::set("JCODE_RUNTIME_DIR", runtime_dir.path());
+    crate::private_runtime_dir_for_tests(runtime_dir.path());
     // Keep the developer's real config (agents.swarm_model, providers) out of spawns.
     let _home = EnvGuard::set("JCODE_HOME", runtime_dir.path());
     let _socket = EnvGuard::set("JCODE_SOCKET", &socket_path);
@@ -382,6 +385,7 @@ async fn communicate_assign_next_can_spawn_if_needed_server_side() {
     let repo_dir = std::env::current_dir().expect("repo cwd");
     let socket_path = runtime_dir.path().join("jcode.sock");
     let _runtime = EnvGuard::set("JCODE_RUNTIME_DIR", runtime_dir.path());
+    crate::private_runtime_dir_for_tests(runtime_dir.path());
     // Keep the developer's real config (agents.swarm_model, providers) out of spawns.
     let _home = EnvGuard::set("JCODE_HOME", runtime_dir.path());
     let _socket = EnvGuard::set("JCODE_SOCKET", &socket_path);
@@ -474,6 +478,7 @@ async fn communicate_assign_task_can_prefer_fresh_spawn_over_reuse() {
     let repo_dir = std::env::current_dir().expect("repo cwd");
     let socket_path = runtime_dir.path().join("jcode.sock");
     let _runtime = EnvGuard::set("JCODE_RUNTIME_DIR", runtime_dir.path());
+    crate::private_runtime_dir_for_tests(runtime_dir.path());
     // Keep the developer's real config (agents.swarm_model, providers) out of spawns.
     let _home = EnvGuard::set("JCODE_HOME", runtime_dir.path());
     let _socket = EnvGuard::set("JCODE_SOCKET", &socket_path);

@@ -52,7 +52,7 @@ fn cleanup_socket_pair_removes_main_and_debug_files() {
 #[cfg(unix)]
 #[tokio::test]
 async fn connect_socket_preserves_refused_socket_path() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let socket_path = temp.path().join("jcode.sock");
 
     {
@@ -81,9 +81,10 @@ async fn connect_socket_preserves_refused_socket_path() {
 #[test]
 fn daemon_lock_serializes_server_processes() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let lock_path = daemon_lock_path_for(&temp.path().join("jcode.sock"));
     let first = try_acquire_daemon_lock(&lock_path)
@@ -109,9 +110,10 @@ fn daemon_lock_serializes_server_processes() {
 #[tokio::test]
 async fn reap_stale_socket_removes_dead_socket_pair_and_lock() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let socket = temp.path().join("jcode.sock");
     let debug = temp.path().join("jcode-debug.sock");
@@ -140,9 +142,10 @@ async fn reap_stale_socket_removes_dead_socket_pair_and_lock() {
 #[tokio::test]
 async fn reap_stale_socket_spares_live_listener() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let socket = temp.path().join("jcode.sock");
     // A live listener means a daemon is bound; reaping must be a no-op.
@@ -164,9 +167,10 @@ async fn reap_stale_socket_spares_live_listener() {
 #[tokio::test]
 async fn reap_stale_socket_spares_socket_when_lock_is_held() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let socket = temp.path().join("jcode.sock");
     std::fs::write(&socket, b"").expect("write stale-looking socket");
@@ -199,10 +203,11 @@ async fn reap_stale_socket_spares_socket_when_lock_is_held() {
 #[test]
 fn socket_override_is_reported_as_custom() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let prev_socket = jcode_env::var_os("JCODE_SOCKET");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     crate::env::remove_var("JCODE_SOCKET");
     assert_eq!(super::socket_path(), super::default_socket_path());
@@ -239,7 +244,7 @@ fn socket_override_is_reported_as_custom() {
 #[test]
 fn shared_socket_aliases_are_not_custom() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let prev_socket = jcode_env::var_os("JCODE_SOCKET");
     let prev_cwd = std::env::current_dir().ok();
@@ -250,6 +255,7 @@ fn shared_socket_aliases_are_not_custom() {
     // rather than about the fixture.
     let runtime_dir = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
+    crate::private_runtime_dir_for_tests(&runtime_dir);
     let shared = runtime_dir.join("jcode.sock");
 
     // Alias 1: relative spelling, resolved against the current directory.
@@ -336,9 +342,10 @@ fn shared_socket_aliases_are_not_custom() {
 #[test]
 fn own_reload_marker_is_published_even_when_foreign_markers_are_preserved() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let current = std::process::id();
     write_reload_state("req-own", "hash-own", ReloadPhase::Starting, None);
@@ -367,9 +374,10 @@ fn own_reload_marker_is_published_even_when_foreign_markers_are_preserved() {
 #[test]
 fn foreign_reload_marker_is_preserved_under_the_preserve_policy() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let foreign_pid = std::process::id().wrapping_add(1).max(1);
     ReloadState {
@@ -406,10 +414,11 @@ fn foreign_reload_marker_is_preserved_under_the_preserve_policy() {
 #[test]
 fn daemon_lock_does_not_follow_the_final_socket_symlink() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     let runtime_dir = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
+    crate::private_runtime_dir_for_tests(&runtime_dir);
 
     // A stale socket, plus an alias path symlinked onto it.
     let target = runtime_dir.join("target.sock");
@@ -452,12 +461,13 @@ fn daemon_lock_does_not_follow_the_final_socket_symlink() {
 #[test]
 fn daemon_lock_is_socket_scoped_for_custom_sockets() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     // Canonical fixture: lock paths are derived from the resolved socket, and
     // on macOS a tempdir under /var resolves to /private/var.
     let runtime_dir = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
+    crate::private_runtime_dir_for_tests(&runtime_dir);
 
     let shared = runtime_dir.join("jcode.sock");
     let isolated = runtime_dir.join("run-isolated.sock");
@@ -519,9 +529,10 @@ fn existing_server_start_errors_are_detected() {
 #[test]
 fn reload_marker_active_expires_stale_marker() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let marker = reload_marker_path();
     if let Some(parent) = marker.parent() {
@@ -543,9 +554,10 @@ fn reload_marker_active_expires_stale_marker() {
 #[test]
 fn reload_marker_active_for_recent_socket_ready_marker() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     write_reload_state("test-request", "test-hash", ReloadPhase::SocketReady, None);
     assert!(reload_marker_active(Duration::from_secs(30)));
@@ -561,9 +573,10 @@ fn reload_marker_active_for_recent_socket_ready_marker() {
 #[test]
 fn publish_reload_socket_ready_updates_current_process_marker() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     write_reload_state(
         "test-request",
@@ -590,9 +603,10 @@ fn publish_reload_socket_ready_updates_current_process_marker() {
 #[test]
 fn publish_reload_socket_ready_clears_marker_for_foreign_pid() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     ReloadState {
         request_id: "test-request".to_string(),
@@ -620,9 +634,10 @@ fn publish_reload_socket_ready_clears_marker_for_foreign_pid() {
 #[tokio::test]
 async fn inspect_reload_wait_status_reports_ready_for_socket_ready_marker() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     write_reload_state("test-request", "test-hash", ReloadPhase::SocketReady, None);
 
@@ -643,9 +658,10 @@ async fn inspect_reload_wait_status_reports_ready_for_socket_ready_marker() {
 async fn inspect_reload_wait_status_keeps_waiting_while_starting_marker_is_active_even_if_socket_is_live()
  {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     ReloadState {
         request_id: "test-request".to_string(),
@@ -679,9 +695,10 @@ async fn inspect_reload_wait_status_keeps_waiting_while_starting_marker_is_activ
 #[tokio::test]
 async fn wait_for_reload_handoff_event_returns_promptly_when_no_event_arrives() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     let socket_path = temp.path().join("missing.sock");
     let started = std::time::Instant::now();
@@ -701,7 +718,7 @@ async fn wait_for_reload_handoff_event_returns_promptly_when_no_event_arrives() 
 #[tokio::test]
 async fn inspect_reload_wait_status_reports_idle_without_marker_or_listener() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let socket_path = temp.path().join("missing.sock");
 
     let status = inspect_reload_wait_status(&socket_path, Duration::from_secs(30), None).await;
@@ -711,7 +728,7 @@ async fn inspect_reload_wait_status_reports_idle_without_marker_or_listener() {
 #[tokio::test]
 async fn inspect_reload_wait_status_uses_last_known_pid_when_marker_missing() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let socket_path = temp.path().join("missing.sock");
 
     let status = inspect_reload_wait_status(
@@ -731,9 +748,10 @@ async fn inspect_reload_wait_status_uses_last_known_pid_when_marker_missing() {
 #[tokio::test]
 async fn inspect_reload_wait_status_reports_failed_when_reload_pid_is_dead() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
     let dead_pid = std::process::id().saturating_add(1_000_000);
     assert!(
         !reload_process_alive(dead_pid),
@@ -765,9 +783,10 @@ async fn inspect_reload_wait_status_reports_failed_when_reload_pid_is_dead() {
 #[tokio::test]
 async fn await_reload_handoff_returns_ready_after_marker_transition() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     ReloadState {
         request_id: "test-request".to_string(),
@@ -804,9 +823,10 @@ async fn await_reload_handoff_returns_ready_after_marker_transition() {
 #[tokio::test]
 async fn await_reload_handoff_returns_failed_after_marker_transition() {
     let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = private_tempdir();
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
 
     ReloadState {
         request_id: "test-request".to_string(),
@@ -843,4 +863,45 @@ async fn await_reload_handoff_returns_failed_after_marker_transition() {
     } else {
         crate::env::remove_var("JCODE_RUNTIME_DIR");
     }
+}
+
+/// The shared lock is the first thing a server writes into the runtime dir,
+/// so it must create the dir owner-only, never with the umask's mode.
+#[cfg(unix)]
+#[test]
+fn daemon_lock_creates_a_private_runtime_dir() {
+    use std::os::unix::fs::MetadataExt;
+    let _guard = crate::storage::lock_test_env();
+    let temp = private_tempdir();
+    let runtime = temp.path().join("fresh");
+    let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
+    crate::env::set_var("JCODE_RUNTIME_DIR", &runtime);
+    let previous = jcode_sys::umask(0o022);
+
+    let lock_path = daemon_lock_path_for(&runtime.join("jcode.sock"));
+    let held = try_acquire_daemon_lock(&lock_path);
+    jcode_sys::umask(previous);
+    let held = held.expect("acquire daemon lock").expect("lock is free");
+    let mode = std::fs::metadata(&runtime).expect("runtime dir").mode() & 0o777;
+    drop(held);
+
+    if let Some(prev) = prev_runtime {
+        crate::env::set_var("JCODE_RUNTIME_DIR", prev);
+    } else {
+        crate::env::remove_var("JCODE_RUNTIME_DIR");
+    }
+    assert_eq!(mode, 0o700);
+}
+
+/// A tempdir usable as a runtime dir: `ensure_runtime_dir` refuses any dir
+/// open to group or others, and tempfile's mode follows the umask.
+fn private_tempdir() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().expect("tempdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod tempdir 0700");
+    }
+    temp
 }

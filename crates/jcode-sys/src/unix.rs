@@ -27,6 +27,13 @@ pub fn getppid() -> i32 {
     unsafe { libc::getppid() }
 }
 
+/// Set the process file-mode creation mask and return the previous one.
+#[inline]
+pub fn umask(mask: u32) -> u32 {
+    // SAFETY: umask takes an integer, always succeeds, and touches no memory.
+    unsafe { libc::umask(mask as libc::mode_t) as u32 }
+}
+
 /// Send `signal` to `pid` (negative `pid` targets a process group).
 /// Async-signal-safe, so usable inside `pre_exec`.
 #[inline]

@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 
-pub use jcode_storage::runtime_dir;
+pub use jcode_storage::{ensure_runtime_dir, runtime_dir};
 
 /// Path of the versioned harness API socket. `JCODE_API_SOCKET` overrides it.
 pub fn api_socket_path() -> PathBuf {

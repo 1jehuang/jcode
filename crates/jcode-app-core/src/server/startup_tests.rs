@@ -42,6 +42,7 @@ async fn server_run_refuses_to_replace_live_socket() {
     let temp = tempfile::tempdir().expect("tempdir");
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
     let socket_path = temp.path().join("jcode.sock");
     let debug_socket_path = temp.path().join("jcode-debug.sock");
     let _listener = Listener::bind(&socket_path).expect("bind existing live socket");

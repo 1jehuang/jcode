@@ -30,6 +30,7 @@ impl RuntimeEnvGuard {
         let temp = tempfile::TempDir::new().expect("create runtime dir");
         let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+        crate::private_runtime_dir_for_tests(temp.path());
         (
             Self {
                 _guard: guard,

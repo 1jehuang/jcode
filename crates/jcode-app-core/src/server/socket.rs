@@ -284,8 +284,10 @@ impl Drop for DaemonLockGuard {
 pub(super) fn try_acquire_daemon_lock(path: &std::path::Path) -> Result<Option<DaemonLockGuard>> {
     use std::fs::OpenOptions;
 
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    // The runtime dir is created owner-only, and refused when it is not
+    // private. A custom socket's directory is the caller's and must exist.
+    if path.parent() == Some(crate::storage::runtime_dir().as_path()) {
+        crate::storage::ensure_runtime_dir()?;
     }
 
     let file = OpenOptions::new()

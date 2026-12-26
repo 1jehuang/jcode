@@ -269,7 +269,10 @@ pub async fn run_bridge(api_socket: PathBuf, legacy_socket: PathBuf) -> Result<(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("remove stale API socket"),
     }
-    if let Some(parent) = api_socket.parent() {
+    if api_socket.parent() == Some(jcode_harness_api::runtime_dir().as_path()) {
+        jcode_harness_api::ensure_runtime_dir()
+            .with_context(|| format!("runtime dir for API socket {}", api_socket.display()))?;
+    } else if let Some(parent) = api_socket.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create API socket directory {}", parent.display()))?;
     }

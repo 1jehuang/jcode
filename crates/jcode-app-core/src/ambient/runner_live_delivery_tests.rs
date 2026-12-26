@@ -10,6 +10,7 @@ fn scheduled_live_delivery_reaches_subscribed_client() {
     let temp = tempfile::tempdir().expect("isolated server directory");
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
     let _runtime_dir = EnvVarGuard::set_path("JCODE_RUNTIME_DIR", temp.path());
+    crate::private_runtime_dir_for_tests(temp.path());
     let socket = temp.path().join("schedule.sock");
     let _socket = EnvVarGuard::set_path("JCODE_SOCKET", &socket);
     let runtime = tokio::runtime::Builder::new_current_thread()

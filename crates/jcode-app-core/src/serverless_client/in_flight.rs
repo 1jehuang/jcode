@@ -55,7 +55,9 @@ impl HostedTurnKey {
     }
 
     fn path(&self) -> Result<std::path::PathBuf, TryLockError> {
-        let directory = crate::storage::runtime_dir().join("jcode-hosted-turns");
+        let directory = crate::storage::ensure_runtime_dir()
+            .map_err(TryLockError::Error)?
+            .join("jcode-hosted-turns");
         std::fs::create_dir_all(&directory).map_err(TryLockError::Error)?;
         Ok(directory.join(self.filename()))
     }
@@ -225,6 +227,7 @@ mod tests {
         let _lock = crate::storage::lock_test_env();
         let root = tempfile::tempdir().unwrap();
         let _dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", root.path());
+        crate::private_runtime_dir_for_tests(root.path());
         let url = "http://127.0.0.1:12345";
         let key = {
             let _endpoint = jcode_env::EnvVarGuard::set(super::super::SERVERLESS_URL_ENV, url);

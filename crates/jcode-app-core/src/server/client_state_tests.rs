@@ -901,6 +901,7 @@ impl ReloadHistoryEnvGuard {
         let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home);
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime);
+        crate::private_runtime_dir_for_tests(runtime);
         Self {
             prev_home,
             prev_runtime,

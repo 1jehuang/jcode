@@ -46,6 +46,7 @@ impl IsolatedRuntimeDir {
         let temp = tempfile::TempDir::new().expect("runtime dir");
         let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
+        crate::private_runtime_dir_for_tests(temp.path());
         crate::server::clear_reload_marker();
         Self {
             _prev_runtime: prev_runtime,
@@ -62,6 +63,7 @@ impl IsolatedReloadRecoveryEnv {
         let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
+        crate::private_runtime_dir_for_tests(runtime.path());
         crate::server::clear_reload_marker();
         Self {
             prev_home,
