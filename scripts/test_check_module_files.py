@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Regression tests for the `mod x;` file-resolution gate."""
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class InlineModuleScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = load("check_module_files")
+
+    def scan(self, files, tracked):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            out = io.StringIO()
+            with mock.patch.object(self.gate, "repo_root_from_git", lambda: root), \
+                    mock.patch.object(
+                        self.gate, "tracked_rust_files", lambda _: [root / name for name in tracked]
+                    ), contextlib.redirect_stdout(out):
+                code = self.gate.main()
+            return code, out.getvalue()
+
+    def test_inline_mod_resolves_into_its_own_directory(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_missing_nested_mod_still_fails(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod tests {\n    mod present;\n    mod absent;\n}\n",
+                "src/exec_worker/tests/present.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/present.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod absent; has no file", output)
+        self.assertNotIn("mod present;", output)
+
+    def test_file_scope_mod_still_matches_beside_its_file(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": "mod sibling;\n",
+                "src/sibling.rs": "",
+            },
+            ["src/lib.rs", "src/sibling.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_braces_inside_strings_and_comments_do_not_open_scopes(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": (
+                    "mod tests {\n"
+                    '    const TEXT: &str = "mod fake {";\n'
+                    "    // mod commented {\n"
+                    "    mod real;\n"
+                    "}\n"
+                ),
+                "src/exec_worker/tests/real.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/real.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_same_named_file_outside_the_inline_module_does_not_hide_a_missing_one(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/rotation.rs"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("mod rotation; has no file", output)
+
+    def test_char_literal_and_block_comment_braces_do_not_drop_the_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": (
+                    "mod tests {\n"
+                    "    const CLOSE: char = '}';\n"
+                    "    const OPEN: char = '{';\n"
+                    "    /* } */\n"
+                    "    mod rotation;\n"
+                    "}\n"
+                ),
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_lifetimes_and_raw_strings_do_not_disturb_scope_tracking(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": (
+                    "mod tests {\n"
+                    '    const RAW: &str = r#"}"#;\n'
+                    "    fn borrow<'a>(value: &'a str) -> &'a str { value }\n"
+                    "    mod rotation;\n"
+                    "}\n"
+                ),
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_byte_strings_follow_escape_rules_not_raw_string_rules(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": (
+                    "mod tests {\n"
+                    '    const BYTES: &[u8] = b"\\"}";\n'
+                    "    const BYTE: u8 = b'}' ;\n"
+                    "    mod rotation;\n"
+                    "}\n"
+                ),
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_same_line_attribute_and_mod_opens_a_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "#[cfg(test)] mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_brace_on_the_following_line_opens_a_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod tests\n{\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_mod_inside_a_multiline_block_comment_is_not_a_declaration(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": "/*\nmod unchecked;\n*/\nmod real;\n",
+                "src/real.rs": "",
+            },
+            ["src/lib.rs", "src/real.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_mod_inside_a_multiline_string_is_not_a_declaration(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": 'const TEXT: &str = "\nmod fake;\n";\nmod real;\n',
+                "src/real.rs": "",
+            },
+            ["src/lib.rs", "src/real.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_mod_after_a_closed_impl_block_on_the_same_line_opens_a_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "impl F { fn x() {} } mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_a_closed_sibling_mod_does_not_stay_in_the_scope(self):
+        code, output = self.scan(
+            {
+                "src/exec_worker.rs": "mod empty {} mod tests {\n    mod rotation;\n}\n",
+                "src/exec_worker/tests/rotation.rs": "",
+            },
+            ["src/exec_worker.rs", "src/exec_worker/tests/rotation.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+    def test_a_path_attribute_with_whitespace_still_overrides_the_module(self):
+        code, output = self.scan(
+            {
+                "src/lib.rs": '# [path = "custom.rs"]\nmod child;\n',
+                "src/custom.rs": "",
+            },
+            ["src/lib.rs", "src/custom.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
+
+if __name__ == "__main__":
+    unittest.main()

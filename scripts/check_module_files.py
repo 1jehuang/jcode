@@ -19,8 +19,8 @@ Existing gates catch it only slowly or confusingly:
   resolve mod`, which reads like a formatting problem rather than a missing file.
 - `cargo check` reports E0583, but only after a full dependency build.
 
-This runs in well under a second over the source tree with no compiler, so it
-can also serve as a pre-commit/pre-push check.
+This runs in a few seconds over the source tree with no compiler, so it can
+also serve as a pre-commit/pre-push check.
 """
 
 from __future__ import annotations
@@ -34,7 +34,20 @@ from pathlib import Path
 # `#[path = "..."]` overrides resolution, so both are handled by the caller
 # below rather than by this pattern.
 MOD_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+# Not line-anchored: `#[cfg(test)] mod tests {` and `impl F { } mod tests {`
+# are legal shapes, so the match may sit after an attribute or other code.
+MOD_OPEN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{"
+)
+# `mod tests` with the `{` on a following line.
+MOD_OPEN_DELAYED = re.compile(
+    r"(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)$"
+)
 PATH_ATTR = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
+# An attribute may be written `# [path = ".."]`; the guard only rejects lines
+# whose stripped form is not an attribute at all, such as a `#[path]` sitting
+# inside a comment or a string.
+ATTRIBUTE_START = re.compile(r"^\s*#\s*\[")
 
 
 def tracked_rust_files(repo_root: Path) -> list[Path]:
@@ -49,22 +62,199 @@ def tracked_rust_files(repo_root: Path) -> list[Path]:
     return [repo_root / name for name in out.split("\0") if name]
 
 
-def resolves(source: Path, module: str, path_override: str | None) -> bool:
-    """Whether `mod module;` in `source` has a file behind it."""
+def resolves(
+    source: Path,
+    module: str,
+    path_override: str | None,
+    enclosing: tuple[str, ...] = (),
+) -> bool:
+    """Whether `mod module;` in `source` has a file behind it.
+
+    `enclosing` names the inline `mod x { ... }` blocks whose bodies contain
+    this declaration, outermost first. Rust puts those names on the module path,
+    so `mod rotation;` inside `mod tests { }` in `exec_worker.rs` resolves to
+    `exec_worker/tests/rotation.rs`, not `rotation.rs` beside the file.
+    """
     parent = source.parent
     if path_override is not None:
         return (parent / path_override).exists()
 
-    # `foo.rs` beside the declaring file, or `foo/mod.rs`. For a non-mod.rs
-    # parent, Rust also looks in a directory named after the parent module.
-    candidates = [parent / f"{module}.rs", parent / module / "mod.rs"]
+    base = parent
     if source.name not in ("mod.rs", "lib.rs", "main.rs"):
-        stem = source.stem
-        candidates += [
-            parent / stem / f"{module}.rs",
-            parent / stem / module / "mod.rs",
+        base = parent / source.stem
+    if enclosing:
+        for name in enclosing:
+            base = base / name
+        candidates = [base / f"{module}.rs", base / module / "mod.rs"]
+    else:
+        # A file-scope declaration may also sit beside the declaring file.
+        candidates = [
+            base / f"{module}.rs",
+            base / module / "mod.rs",
+            parent / f"{module}.rs",
+            parent / module / "mod.rs",
         ]
     return any(c.exists() for c in candidates)
+
+
+def char_literal_end(line: str, start: int) -> int:
+    """Index just past a char literal at `start`, or -1 for a lifetime."""
+    index = start + 1
+    if line[index : index + 1] == "\\":
+        index += 1
+        if line[index : index + 1] == "u" and line[index + 1 : index + 2] == "{":
+            close = line.find("}", index)
+            index = close + 1 if close != -1 else len(line)
+        elif line[index : index + 1] == "x":
+            index += 3
+        else:
+            index += 1
+        return index + 1 if line[index : index + 1] == "'" else len(line)
+    if index + 1 < len(line) and line[index + 1] == "'":
+        return index + 2
+    return -1
+
+
+class BraceScanner:
+    """Counts `{` and `}` across a Rust file, ignoring literals and comments.
+
+    `feed` also leaves the line's non-literal, non-comment text in
+    `self.stripped`, so callers can match declarations without a second
+    state machine.
+    """
+
+    def __init__(self) -> None:
+        self.block_comment = 0
+        self.in_string = False
+        self.raw_hashes: int | None = None
+        self.stripped = ""
+
+    def feed(self, line: str) -> int:
+        delta = 0
+        kept: list[str] = []
+        index = 0
+        length = len(line)
+        while index < length:
+            if self.block_comment:
+                if line.startswith("/*", index):
+                    self.block_comment += 1
+                    index += 2
+                elif line.startswith("*/", index):
+                    self.block_comment -= 1
+                    index += 2
+                else:
+                    index += 1
+                continue
+            if self.raw_hashes is not None:
+                if line.startswith('"' + "#" * self.raw_hashes, index):
+                    index += self.raw_hashes + 1
+                    self.raw_hashes = None
+                else:
+                    index += 1
+                continue
+            if self.in_string:
+                if line[index] == "\\":
+                    index += 2
+                else:
+                    if line[index] == '"':
+                        self.in_string = False
+                    index += 1
+                continue
+            char = line[index]
+            if line.startswith("//", index):
+                break
+            if line.startswith("/*", index):
+                self.block_comment += 1
+                index += 2
+                continue
+            if char == '"':
+                self.in_string = True
+                index += 1
+                continue
+            if char == "b" and line[index + 1 : index + 2] == '"':
+                # A plain byte string follows the same escape rules as `"`.
+                self.in_string = True
+                index += 2
+                continue
+            if char in ("r", "b"):
+                probe = index + 1
+                if char == "b" and line[probe : probe + 1] == "r":
+                    probe += 1
+                hashes = 0
+                while line[probe + hashes : probe + hashes + 1] == "#":
+                    hashes += 1
+                if line[probe + hashes : probe + hashes + 1] == '"':
+                    # Only `r".."`, `r#".."#`, `br".."` and `br#".."#` are raw.
+                    self.raw_hashes = hashes
+                    index = probe + hashes + 1
+                    continue
+            if char == "'":
+                end = char_literal_end(line, index)
+                index = end if end != -1 else index + 1
+                continue
+            kept.append(char)
+            if char == "{":
+                delta += 1
+            elif char == "}":
+                delta -= 1
+            index += 1
+        self.stripped = "".join(kept)
+        return delta
+
+
+def strip_literals_and_comments(lines: list[str]) -> list[str]:
+    """Copy of `lines` without string, char-literal, and comment content.
+
+    `MOD_DECL` then cannot see a `mod x;` that only exists inside a multi-line
+    block comment or string, and brace counting needs no separate pass.
+    """
+    scanner = BraceScanner()
+    stripped: list[str] = []
+    for line in lines:
+        scanner.feed(line)
+        stripped.append(scanner.stripped)
+    return stripped
+
+
+def inline_scopes(stripped_lines: list[str]) -> list[tuple[str, ...]]:
+    """Enclosing inline module names for each line, outermost first.
+
+    Takes `strip_literals_and_comments` output; scanning each line twice
+    doubles the gate's cost over a 3000-file tree for no benefit.
+    """
+    scopes: list[tuple[str, ...]] = []
+    stack: list[tuple[str, int]] = []
+    depth = 0
+    pending: str | None = None
+    for line in stripped_lines:
+        # The scope of a `mod` runs until depth falls back to its value just
+        # before that mod's own `{`, so a same-line `impl F { } mod tests {`
+        # opens at depth 0 and `mod a { mod b {` nests correctly. The stack is
+        # updated at each brace rather than once per line: a sibling that opens
+        # and closes earlier on the line has already been popped by the time the
+        # next `mod` opens, so `mod empty {} mod tests {` records `tests` alone.
+        openers = {match.end() - 1: match.group(1) for match in MOD_OPEN.finditer(line)}
+        bare = line.strip()
+        if pending is not None:
+            if bare.startswith("{"):
+                openers.setdefault(line.index("{"), pending)
+                pending = None
+            elif bare:
+                pending = None
+        for index, char in enumerate(line):
+            if char == "{":
+                depth += 1
+                if index in openers:
+                    stack.append((openers[index], depth - 1))
+            elif char == "}":
+                depth -= 1
+                while stack and depth <= stack[-1][1]:
+                    stack.pop()
+        delayed = MOD_OPEN_DELAYED.fullmatch(bare)
+        if delayed:
+            pending = delayed.group(1)
+        scopes.append(tuple(name for name, _ in stack))
+    return scopes
 
 
 def repo_root_from_git() -> Path:
@@ -85,28 +275,41 @@ def main() -> int:
 
     for source in tracked_rust_files(repo_root):
         try:
-            lines = source.read_text(encoding="utf-8").splitlines()
+            raw_text = source.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+        lines = raw_text.splitlines()
 
         pending_path: str | None = None
-        for line in lines:
-            attr = PATH_ATTR.search(line)
+        if "mod" not in raw_text:
+            # Most files declare no modules; skip them before the costly pass.
+            continue
+        stripped = strip_literals_and_comments(lines)
+        scopes = inline_scopes(stripped)
+        for line, bare, enclosing in zip(lines, stripped, scopes):
+            # The string content must come from the raw line, but a `#[path]`
+            # inside a comment or string has an empty or non-attribute stripped
+            # form and must not arm `pending_path`.
+            attr = (
+                PATH_ATTR.search(line)
+                if ATTRIBUTE_START.match(bare)
+                else None
+            )
             if attr:
                 pending_path = attr.group(1)
                 continue
 
-            decl = MOD_DECL.match(line)
+            decl = MOD_DECL.match(bare)
             if not decl:
                 # Any other non-blank, non-attribute line ends the attribute's
                 # scope, so a `#[path]` cannot leak onto an unrelated `mod`.
-                stripped = line.strip()
-                if stripped and not stripped.startswith(("#", "//", "/*", "*")):
+                other = line.strip()
+                if other and not other.startswith(("#", "//", "/*", "*")):
                     pending_path = None
                 continue
 
             module = decl.group(1)
-            if not resolves(source, module, pending_path):
+            if not resolves(source, module, pending_path, enclosing):
                 rel = source.relative_to(repo_root)
                 missing.append(f"{rel}: mod {module}; has no file")
             pending_path = None
