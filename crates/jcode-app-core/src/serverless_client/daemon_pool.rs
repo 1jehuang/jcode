@@ -11,7 +11,9 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "jcode-sl-";
-const CURRENT: &[u8] = b"jcode-interactive-relay-v3";
+// Keep active windows on their original relay. New launches should not
+// silently inherit the serial connection setup of a long-lived v3 process.
+const CURRENT: &[u8] = b"jcode-interactive-relay-v4";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
     "desktop.reconcile-turn.v2",
@@ -286,6 +288,19 @@ mod tests {
             Env::capture("JCODE_SOCKET"),
             Env::capture("JCODE_PER_RUN_SERVER_OWNER_PID"),
         ]
+    }
+
+    #[test]
+    fn new_launches_leave_serial_preflight_relays_to_drain() -> Result<()> {
+        let home = AuthTestSandbox::new()?;
+        let _env = context(home.root());
+        for provider in ["anthropic", "openai", "worker"] {
+            let _provider = Env::set(SERVERLESS_PROVIDER_ENV, provider);
+            let old = pool_path_for_relay("auto", b"jcode-interactive-relay-v3", NATIVE_PROTOCOLS)?;
+            assert_ne!(old, pool_path("auto")?);
+            assert!(is_pool_path(&old));
+        }
+        Ok(())
     }
 
     #[test]

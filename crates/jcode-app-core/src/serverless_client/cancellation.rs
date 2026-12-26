@@ -20,7 +20,6 @@ impl Registration {
 }
 
 pub(super) fn register(
-    client: &reqwest::Client,
     gateway_url: &str,
     session_id: &str,
     grant: &str,
@@ -31,7 +30,6 @@ pub(super) fn register(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
         gateway_url.trim_end_matches('/')
     );
-    let client = client.clone();
     let grant = grant.to_string();
     let renewal = renewal.map(|(grants, provider)| (grants.clone(), provider.to_owned()));
     let fired = AtomicBool::new(false);
@@ -44,7 +42,6 @@ pub(super) fn register(
                 return None;
             }
             signal.cancel();
-            let client = client.clone();
             let grant = grant.clone();
             let renewal = renewal.clone();
             let url = url.clone();
@@ -54,6 +51,8 @@ pub(super) fn register(
                 // Stop. Bound the read-only grant exchange and the single
                 // cancel POST together, independent of that task's lifetime.
                 let send = async {
+                    // Never reuse the turn's sockets during a gateway roll.
+                    let client = build_client(&url, None)?;
                     let grant = match renewal {
                         Some((grants, provider)) => grants.stop_grant(&provider, grant).await?,
                         None => grant,
@@ -112,14 +111,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let session = "stop_delivery";
-            let cancel = register(
-                &build_client(&url, None).unwrap(),
-                &url,
-                session,
-                "test-grant",
-                "turn-1",
-                None,
-            );
+            let cancel = register(&url, session, "test-grant", "turn-1", None);
             let send = fire_and_wait(session);
             tokio::pin!(send);
             let handshake = async {

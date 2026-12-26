@@ -24,6 +24,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::Initial,
         false,
+        None,
         || {
             let mut bearer = HeaderValue::from_static("Bearer synthetic-key");
             bearer.set_sensitive(true);
@@ -67,6 +68,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
                 PostKind::Initial
             },
             false,
+            None,
             || panic!("unexpected login lookup"),
         )
         .unwrap();
@@ -86,6 +88,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
             "native",
             PostKind::WithoutDevice,
             false,
+            None,
             || None
         )
         .is_err()
@@ -95,6 +98,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::WithoutDevice,
         true,
+        None,
         || Some(HeaderValue::from_static("Bearer fixture")),
     )
     .unwrap();
@@ -106,6 +110,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::Initial,
         false,
+        None,
         || None,
     )
     .unwrap();
@@ -786,14 +791,7 @@ async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Res
                 progress_mode: conversation::ProgressMode::Stream,
                 vault_sync: Default::default(),
                 supersede_stale: None,
-                cancel: cancellation::register(
-                    &build_client(&gateway, None).unwrap(),
-                    &gateway,
-                    session,
-                    "grant",
-                    &turn_id,
-                    None,
-                ),
+                cancel: cancellation::register(&gateway, session, "grant", &turn_id, None),
             };
             let result = submission.attempt(Some(&token), None).await;
             if capable {
@@ -844,14 +842,7 @@ async fn stop_during_handoff_prevents_continuation_submission() {
         progress_mode: conversation::ProgressMode::Stream,
         vault_sync: Default::default(),
         supersede_stale: None,
-        cancel: cancellation::register(
-            &build_client(&gateway, None).unwrap(),
-            &gateway,
-            session,
-            "grant",
-            &id,
-            None,
-        ),
+        cancel: cancellation::register(&gateway, session, "grant", &id, None),
     };
     crate::turn_cancel_registry::remote::fire(session);
     let token = uuid::Uuid::new_v4().to_string();
@@ -884,7 +875,6 @@ async fn explicit_stop_after_grant_expiry_stays_on_the_original_turn() -> Result
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let gateway = format!("http://{}", listener.local_addr()?);
-        let client = build_client(&gateway, None)?;
         let session = "expired-stop";
         let id = uuid::Uuid::new_v4().to_string();
         let expired = "owner:worker:1.signature";
@@ -896,7 +886,6 @@ async fn explicit_stop_after_grant_expiry_stays_on_the_original_turn() -> Result
             "owner".into(),
         );
         let stop = cancellation::register(
-            &client,
             &gateway,
             session,
             expired,

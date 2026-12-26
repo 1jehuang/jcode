@@ -49,8 +49,18 @@ pub(super) async fn require_context_support(
     context: Option<&TurnContext>,
     worker_inference: bool,
 ) -> Result<TurnSupport> {
+    let client = super::build_http_client(gateway_url)?;
+    check_gateway(&client, gateway_url, context, worker_inference).await
+}
+
+pub(super) async fn check_gateway(
+    client: &reqwest::Client,
+    gateway_url: &str,
+    context: Option<&TurnContext>,
+    worker_inference: bool,
+) -> Result<TurnSupport> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
-    let response = super::build_http_client(gateway_url)?
+    let response = client
         .get(&url)
         .timeout(std::time::Duration::from_secs(10))
         .send()

@@ -194,10 +194,8 @@ pub(super) async fn submit(
         input.validate(session_id, gateway_url, grant)?;
         input.require_revision_support(revision_supported)?;
     }
-    // Stop always targets the same turn, even while the worker is reattaching.
-    // Keep its connection pool separate from the retiring gateway's sockets.
+    // Register Stop now. Its separate HTTP pool is only needed if it fires.
     let cancel = cancellation::register(
-        &build_client(gateway_url, None)?,
         gateway_url,
         session_id,
         grant,
@@ -308,12 +306,14 @@ fn turn_post(
     session: &str,
     kind: PostKind,
     scoped: bool,
+    transport: Option<&prewarm::TurnClient>,
     authorization: impl FnOnce() -> Option<reqwest::header::HeaderValue>,
 ) -> Result<(reqwest::Client, reqwest::RequestBuilder, String)> {
     use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, valid_session_id};
     const BASE: &str = "turns.v1,turns.recovery.v1";
-    // Health is a separate connection. During a rollback an older executor
-    // would accept /turn or /resume and ignore the unknown tool_scope field.
+    // Even on the same TLS connection the edge can route to a different
+    // executor. Never trust a legacy route to enforce a tool restriction.
+    let transport = transport.filter(|_| kind != PostKind::Resume);
     let path = match (kind == PostKind::Resume, scoped) {
         (false, false) => "turn",
         (true, false) => "resume",
@@ -328,7 +328,9 @@ fn turn_post(
         && gateway == DEFAULT_SERVERLESS_URL
         && valid_session_id(session)
         && let Some(bearer) = authorization()
-        && let Ok(client) = sandbox::direct_client()
+        && let Some(client) = transport
+            .and_then(prewarm::TurnClient::for_account)
+            .or_else(|| sandbox::direct_client().ok())
     {
         let post = client
             .post(&url)
@@ -340,7 +342,10 @@ fn turn_post(
         kind != PostKind::WithoutDevice,
         "Device unavailable and sandbox authorization changed before submission. No turn was sent."
     );
-    let client = build_client(gateway, None)?;
+    let client = match transport {
+        Some(transport) => transport.http.clone(),
+        None => build_client(gateway, None)?,
+    };
     let post = client.post(&url).header(CAPABILITIES_HEADER, BASE);
     Ok((client, post, url))
 }
@@ -597,10 +602,14 @@ impl Submission<'_> {
         } else {
             PostKind::Initial
         };
-        let (client, post, url) =
-            turn_post(self.gateway_url, self.session_id, kind, scoped, || {
-                enrollment?.authorization(initial?.grant_lifecycle?)
-            })?;
+        let (client, post, url) = turn_post(
+            self.gateway_url,
+            self.session_id,
+            kind,
+            scoped,
+            prepared.map(|p| &p.client),
+            || enrollment?.authorization(initial?.grant_lifecycle?),
+        )?;
         let mut post = post
             .header(jcode_serverless::gateway::TURN_ID_HEADER, self.turn_id)
             .header("x-jcode-client-os", std::env::consts::OS)
@@ -667,6 +676,7 @@ impl Submission<'_> {
         // A receipt is issued only after a completed tool round. Its work
         // predates this leg's progress frames and must not be replayed.
         let mut observed = resumed;
+        let sent = std::time::Instant::now();
         let send = post.send();
         tokio::pin!(send);
         // Streaming gateways send headers before executing the turn. Don't
@@ -715,6 +725,15 @@ impl Submission<'_> {
             }
         };
         let status = resp.status();
+        crate::logging::event_info(
+            "HOSTED_TURN_HEADERS",
+            [
+                ("session", self.session_id.to_owned()),
+                ("resume", resumed.to_string()),
+                ("status", status.as_u16().to_string()),
+                ("elapsed_ms", sent.elapsed().as_millis().to_string()),
+            ],
+        );
         let body_refusal = self.revision_supported
             && local.is_some()
             && jcode_serverless::gateway::valid_session_id(self.session_id)

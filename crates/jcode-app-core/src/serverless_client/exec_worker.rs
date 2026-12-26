@@ -1,6 +1,6 @@
 //! Owns a reverse execution connection for exactly one application session/workspace.
 use crate::tool::remote_exec::{
-    ReceiptImages, WorkerLifecycle, connect_worker_to_gateway_controlled,
+    ReceiptImages, WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled,
 };
 use anyhow::{Context, Result};
 use jcode_provider_core::{ExecutionEnvironment, ExecutionEnvironmentState, SessionApiCost};
@@ -33,7 +33,7 @@ impl Worker {
 
 enum Attach<'a> {
     Reuse,
-    NewTurn,
+    NewTurn(Option<WorkerTransport>),
     Recover(PendingWorker<'a>),
 }
 
@@ -76,6 +76,7 @@ impl State {
 
 pub(super) struct ExecutionWorker {
     pub(super) client_env: uuid::Uuid,
+    pub(super) warmup: super::prewarm::Warmup,
     state: Mutex<State>,
     startup: tokio::sync::Mutex<()>,
 }
@@ -224,6 +225,7 @@ impl ExecutionWorker {
     pub(super) fn new(working_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             client_env: uuid::Uuid::new_v4(),
+            warmup: Default::default(),
             state: Mutex::new(State {
                 session_id: format!("sess_{}", uuid::Uuid::new_v4()),
                 working_dir,
@@ -345,7 +347,16 @@ impl ExecutionWorker {
     /// discovering missing tools after inference has already started. Never
     /// retry or replay an already submitted turn here.
     pub(super) async fn ensure_ready_for_turn(&self, gateway: &str, grant: &str) -> Result<String> {
-        self.ensure_ready_inner(gateway, grant, Attach::NewTurn)
+        self.attach_for_turn(gateway, grant, None).await
+    }
+
+    pub(super) async fn attach_for_turn(
+        &self,
+        gateway: &str,
+        grant: &str,
+        prepared: Option<WorkerTransport>,
+    ) -> Result<String> {
+        self.ensure_ready_inner(gateway, grant, Attach::NewTurn(prepared))
             .await
     }
 
@@ -447,13 +458,19 @@ impl ExecutionWorker {
             retire: retire.clone(),
             images: Some(images.clone()),
             recovery: None,
+            prepared: None,
         };
-        let admit = if let Attach::Recover(pending) = mode {
-            let (admit, accepted) = tokio::sync::oneshot::channel();
-            lifecycle.recovery = Some((pending.turn_id.to_owned(), accepted));
-            Some(admit)
-        } else {
-            None
+        let admit = match mode {
+            Attach::Recover(pending) => {
+                let (admit, accepted) = tokio::sync::oneshot::channel();
+                lifecycle.recovery = Some((pending.turn_id.to_owned(), accepted));
+                Some(admit)
+            }
+            Attach::NewTurn(prepared) => {
+                lifecycle.prepared = prepared;
+                None
+            }
+            Attach::Reuse => None,
         };
         let mut task = AbortOnDropHandle::new(tokio::spawn(async move {
             let _exit = exit;
