@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline host acceptance: isolated Firefox + simulated paired phone. No real vault.
 
-Run as a normal user after cargo build --locked --release. Requires unprivileged
+Run as a normal user after justrust build --locked --release. Requires unprivileged
 Linux user/network namespaces, bubblewrap, certutil, zbarimg, Pillow and
 cryptography. The test cannot run against an existing service or browser.
 """
@@ -56,8 +56,19 @@ class Page(BaseHTTPRequestHandler):
         elif self.path.startswith("/event/"):
             Page.events.append(self.path[7:])
         elif self.path == "/plain":
-            # No listener or script. Only the test extension can show a receipt.
-            self.wfile.write(b"<!doctype html><title>Plain test</title>Offline fixture")
+            # No script, key handler or named fields. The marker depends on the
+            # actual values. A submit sends only an empty fixture request.
+            self.wfile.write(b"""<!doctype html><title>Offline form</title>
+<style>
+button{position:fixed;left:300px;top:300px;width:230px;height:260px;
+       background:#ddd;border:0;color:transparent}
+#identity:valid ~ #card:invalid ~ button{background:#1166fa}
+#identity:valid ~ #card:valid ~ button{background:#fa11de}
+</style>
+<form action="/event/manual-submit" autocomplete="off">
+<input id="identity" placeholder="Dummy address" required pattern="Fixture Street">
+<input id="card" placeholder="Dummy card" required pattern="NOT-A-CARD">
+<button aria-label="Submit offline fixture"></button></form>""")
         else:
             self.wfile.write(b"""<!doctype html><title>Test only</title>
 <style>body{background:#fff; height:2000px}input{position:absolute;left:50px;top:190px;width:240px;height:60px;background:#00ff00}</style>

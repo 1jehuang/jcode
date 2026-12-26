@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Optional Linux Firefox UI check. Only runs inside acceptance.py's offline jail.
 
-A disposable, permission-free extension shows different colors for an opened
-menu and an actual commands.onCommand event. No web page can draw either
-marker in this fixture. No screenshots or credentials are saved.
+A disposable extension fills only the offline fixture. CSS checks both
+dummy field values. No screenshots, credentials or real data are used.
 """
 
 import io
@@ -61,23 +60,23 @@ def prepare(tmp):
             "_execute_browser_action": {"suggested_key": {"default": "Ctrl+Shift+U"}},
         },
         "background": {"scripts": ["demo.js"]},
+        "content_scripts": [{"matches": ["https://pay.example/plain"], "js": ["fill.js"]}],
     }
     (demo / "manifest.json").write_text(json.dumps(manifest))
     (demo / "demo.js").write_text(
-        'browser.commands.onCommand.addListener(name => {\n'
-        # Keep the synthetic command receipt in this tab. A second tab with
-        # /plain would make Firefox offer Switch to Tab on the next visit.
-        '  if (["card", "identity"].includes(name)) browser.tabs.update({url: browser.runtime.getURL(name + ".html")});\n'
-        '});\n'
+        """browser.commands.onCommand.addListener(async name => {
+  const [tab] = await browser.tabs.query({active:true, currentWindow:true});
+  await browser.tabs.sendMessage(tab.id, name);
+});"""
+    )
+    (demo / "fill.js").write_text(
+        """browser.runtime.onMessage.addListener(name => {
+  if (name === 'identity') document.getElementById('identity').value = 'Fixture Street';
+  if (name === 'card') document.getElementById('card').value = 'NOT-A-CARD';
+});"""
     )
     (demo / "menu.html").write_text(
         "<!doctype html><style>body{width:290px;height:300px;background:#148c64}</style>Test menu"
-    )
-    (demo / "card.html").write_text(
-        "<!doctype html><style>body{background:#fa11de}</style>Card command received"
-    )
-    (demo / "identity.html").write_text(
-        "<!doctype html><style>body{background:#1166fa}</style>Identity command received"
     )
     wrapper = tmp / "fixture-launcher"
     wrapper.write_text(LAUNCHER)
@@ -137,16 +136,23 @@ def exercise(tmp, key, pin):
         phone.frame(b"D", status=2)
         phone.frame(b"K", b"\x04")  # Escape
         phone.stable("pay.example", flags=11)
-        send(conn, proof(key, phone.challenge()))
-        phone.frame(None, status=3)
-        phone.stable("", flags=0)
-        marker(phone, (415, 507), (250, 17, 222))
-        visit(b"https://pay.example/plain", "pay.example", flags=11)
+        marker(phone, (415, 507), (221, 221, 221))
         send(conn, proof(key, phone.challenge(identity=True)))
         phone.frame(None, status=3)
-        phone.stable("", flags=0)
+        phone.stable("pay.example", flags=11)
         marker(phone, (415, 507), (17, 102, 250))
+        send(conn, proof(key, phone.challenge()))
+        phone.frame(None, status=3)
+        phone.stable("pay.example", flags=11)
+        marker(phone, (415, 507), (250, 17, 222))
         assert not Page.events
+        # Only the simulated phone's separate, explicit tap submits this
+        # offline form. No values have a name, so none can be sent.
+        phone.frame(b"T", struct.pack(">HH", 415, 507))
+        deadline = time.monotonic() + 5
+        while not Page.events and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert Page.events in (["manual-submit"], ["manual-submit?"]), Page.events
         send(conn, b"X")
         closed(conn)
 
@@ -154,4 +160,4 @@ def exercise(tmp, key, pin):
 if __name__ == "__main__":
     with fixture(__file__, prepare) as args:
         exercise(*args)
-    print("PASS: real extension menu, approved key binding and Firefox command receipt. No vault or payment.")
+    print("PASS: Firefox extension menu, two approved dummy fills and manual-only offline submit. No real vault or payment.")
