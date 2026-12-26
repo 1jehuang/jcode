@@ -93,7 +93,7 @@ async fn independent_daemons_share_cold_discovery_and_defer_warm_calls() {
     let mut obsolete = defs[0].clone();
     obsolete.name = "removed".into();
     defs.push(obsolete);
-    McpSchemaCache::sync_server("local", &config.servers["local"], &defs);
+    McpSchemaCache::sync_server("local", &config.servers["local"], &defs).await;
     let (registry, pool, count, failed) = register(home, &config).await;
     assert!(failed.is_empty());
     assert_eq!(count, 2);
