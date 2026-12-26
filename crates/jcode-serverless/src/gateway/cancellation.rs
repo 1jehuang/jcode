@@ -11,6 +11,9 @@ pub(super) struct LiveProgress {
     pub(super) started_at_ms: std::sync::OnceLock<u64>,
     pub(super) worker: std::sync::OnceLock<Arc<worker::Binding>>,
     data: StdMutex<LiveTurnProgress>,
+    // Only outstanding calls. Match parallel completions across reporters
+    // without rescanning the event history or holding the progress lock.
+    tool_names: StdMutex<HashMap<String, String>>,
     delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     lost_receipt: std::sync::OnceLock<()>,
     pub(super) changed: Notify,
@@ -127,6 +130,11 @@ pub struct LiveTurnProgress {
     /// stays for older clients; clients that see `events` render from them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<LiveTurnEvent>,
+    /// Original bytes and confirmed changes by absolute ToolDone index. Only
+    /// cropped results need this side table in a full peer progress read.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub truncated_tool_receipts: BTreeMap<usize, ToolReceipt>,
     /// Replaceable display state, not replayable events. Never accumulate an
     /// entire todo card per second or mistake a worker update for model output.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -156,12 +164,33 @@ pub struct LiveTurnProgress {
 }
 
 impl LiveTurnProgress {
-    /// Copy only the unseen suffix, never clone a large history just to drain
-    /// most of it. Keep the same replaceable display state as a full snapshot.
-    fn suffix(&self, (events, text): (usize, usize)) -> Option<Self> {
-        let events = self.events.get(events..)?;
-        let text = self.text.get(text..)?;
-        Some(Self {
+    /// For full snapshots only. A legacy owner may have sent just the display
+    /// prefix, which is not evidence of the original length or changes.
+    pub(in crate::gateway) fn tool_receipt(
+        &self,
+        event_index: usize,
+        name: &str,
+    ) -> Option<ToolReceipt> {
+        let LiveTurnEvent::ToolDone {
+            output, is_error, ..
+        } = self.events.get(event_index)?
+        else {
+            return None;
+        };
+        if output.ends_with(LIVE_TOOL_TRUNCATION) {
+            let &(bytes, changes) = self.truncated_tool_receipts.get(&event_index)?;
+            return Some((bytes, if *is_error { None } else { changes }));
+        }
+        Some(measure_tool_output(name, output, *is_error))
+    }
+
+    /// Copy only the unseen suffix when possible. Even a full /result fallback
+    /// needs just display state, not the absolute-index receipts for /progress.
+    fn result_snapshot(&self, after: Option<(usize, usize)>) -> (Self, bool) {
+        let suffix = after
+            .and_then(|(events, text)| Some((self.events.get(events..)?, self.text.get(text..)?)));
+        let (events, text) = suffix.unwrap_or((&self.events, &self.text));
+        let display = Self {
             events: events.to_vec(),
             text: text.to_owned(),
             seq: self.seq,
@@ -176,7 +205,8 @@ impl LiveTurnProgress {
             worker_live: self.worker_live.clone(),
             committed: self.committed,
             ..Default::default()
-        })
+        };
+        (display, suffix.is_some())
     }
 
     /// Capture on the executor task. Foreground calls can finish on a separate
@@ -306,6 +336,18 @@ impl Eq for LiveTurnEvent {}
 
 /// Largest tool output relayed live. The model still sees the full output.
 const MAX_LIVE_TOOL_OUTPUT: usize = 64 * 1024;
+const LIVE_TOOL_TRUNCATION: &str = "\n… [output truncated for live display]";
+
+type ToolReceipt = (usize, Option<(usize, usize)>);
+
+fn measure_tool_output(name: &str, output: &str, is_error: bool) -> ToolReceipt {
+    let changes = if is_error {
+        None
+    } else {
+        jcode_tool_types::confirmed_line_changes(name, output)
+    };
+    (output.len(), changes)
+}
 
 tokio::task_local! { static LIVE_PROGRESS: Arc<LiveProgress>; }
 
@@ -473,15 +515,34 @@ pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
 pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 'static> {
     let progress = current_progress()?;
     Some(move |mut event: LiveTurnEvent| {
-        if let LiveTurnEvent::ToolDone { output, .. } = &mut event
-            && output.len() > MAX_LIVE_TOOL_OUTPUT
-        {
-            let mut end = MAX_LIVE_TOOL_OUTPUT;
-            while !output.is_char_boundary(end) {
-                end -= 1;
+        let names = || {
+            progress
+                .tool_names
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        };
+        let mut receipt = None;
+        match &mut event {
+            LiveTurnEvent::ToolStart { id, name } => {
+                names().insert(id.clone(), name.clone());
             }
-            output.truncate(end);
-            output.push_str("\n… [output truncated for live display]");
+            LiveTurnEvent::ToolDone {
+                id,
+                output,
+                is_error,
+            } => {
+                let name = names().remove(id);
+                if output.len() > MAX_LIVE_TOOL_OUTPUT {
+                    receipt = Some(measure_tool_output(
+                        name.as_deref().unwrap_or_default(),
+                        output,
+                        *is_error,
+                    ));
+                    output.truncate(output.floor_char_boundary(MAX_LIVE_TOOL_OUTPUT));
+                    output.push_str(LIVE_TOOL_TRUNCATION);
+                }
+            }
+            _ => {}
         }
         progress.update(|p| {
             if !p.recovery_events
@@ -491,6 +552,9 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
                 )
             {
                 return;
+            }
+            if let Some(receipt) = receipt {
+                p.truncated_tool_receipts.insert(p.events.len(), receipt);
             }
             p.events.push(event);
             p.seq += 1;
@@ -700,6 +764,7 @@ impl TurnCancellations {
             silent_video_preview: p.silent_video_preview,
             text: p.text.clone(),
             events: p.events.clone(),
+            truncated_tool_receipts: BTreeMap::new(),
             worker_live: p.worker_live.clone(),
             input_tokens: p.input_tokens,
             output_tokens: p.output_tokens,
@@ -842,10 +907,7 @@ impl LiveProgress {
     ) -> (LiveTurnProgress, bool) {
         let mut p = self.snapshot();
         p.delivery_lost = true;
-        match after.and_then(|offset| p.suffix(offset)) {
-            Some(delta) => (delta, true),
-            None => (p.clone(), false),
-        }
+        p.result_snapshot(after)
     }
 }
 
@@ -1397,3 +1459,7 @@ mod tests {
 #[cfg(test)]
 #[path = "turn_isolation_tests.rs"]
 mod turn_isolation_tests;
+
+#[cfg(test)]
+#[path = "tool_receipt_tests.rs"]
+mod tool_receipt_tests;

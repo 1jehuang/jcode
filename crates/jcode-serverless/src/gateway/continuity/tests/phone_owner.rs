@@ -154,6 +154,29 @@ async fn check_from_new_gateway(root: PathBuf) -> Result<()> {
     assert_eq!(rows[2]["role"], "tool_running");
     assert_eq!(rows[2]["tool"], json!({"id":"check", "name":"read"}));
     assert!(!observed.to_string().contains("private"));
+    let detailed: Value = client
+        .get(format!("{session}/continuity"))
+        .header(GRANT_HEADER, grant.expose())
+        .header(VIEW, "mobile")
+        .header("x-jcode-phone-tool-intents", "1")
+        .header("x-jcode-phone-tool-metrics", "1")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        detailed["history"]["messages"][2]["tool"]["input"],
+        json!({"intent":"Check the map"})
+    );
+    assert_eq!(
+        detailed["history"]["messages"][3],
+        json!({
+            "role":"tool_succeeded", "content":"", "tool":{"name":"tool", "id":"other",
+                "input":{"output_bytes":"private界".len()*8000}}
+        })
+    );
+    assert!(!detailed.to_string().contains("private"));
     let same: Value = client
         .get(format!("{session}/continuity"))
         .header(GRANT_HEADER, grant.expose())
