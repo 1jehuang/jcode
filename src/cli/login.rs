@@ -803,6 +803,14 @@ fn login_openai_compatible_flow(
     options: &LoginOptions,
 ) -> Result<()> {
     let is_custom_profile = profile.id == crate::provider_catalog::OPENAI_COMPAT_PROFILE.id;
+    if options.openai_compatible_api_key.is_none()
+        && options
+            .openai_compatible_api_key_env
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+    {
+        anyhow::bail!("--api-key-env requires a nonempty variable name.");
+    }
     let mut resolved = resolve_openai_compatible_profile(*profile);
 
     eprintln!("Setting up {}...", resolved.display_name);
@@ -814,10 +822,10 @@ fn login_openai_compatible_flow(
     if is_custom_profile {
         if !io::stdin().is_terminal()
             && options.openai_compatible_api_base.is_none()
-            && options.openai_compatible_api_key.is_none()
+            && !options.supplies_api_key()
         {
             anyhow::bail!(
-                "Non-interactive OpenAI-compatible login requires --api-base and --api-key. \
+                "Non-interactive OpenAI-compatible login requires --api-base, --api-key or --api-key-env. \
                  This avoids accidentally saving a piped model name or other answer as the API key."
             );
         }
@@ -885,20 +893,10 @@ fn login_openai_compatible_flow(
 
     let auth_method = if resolved.requires_api_key {
         eprintln!("API key env variable: {}\n", resolved.api_key_env);
-        if options.openai_compatible_api_key.is_none() {
+        if !options.supplies_api_key() {
             existing_key_notice::announce_existing_api_key(&resolved);
         }
-        let key = match options.openai_compatible_api_key.as_deref() {
-            Some(value) => resolve_auth_input(value.trim())?.trim().to_string(),
-            None => {
-                eprint!("Paste your {} API key: ", resolved.display_name);
-                io::stdout().flush()?;
-                read_secret_line()?
-            }
-        };
-        if key.is_empty() {
-            anyhow::bail!("No API key provided.");
-        }
+        let key = obtain_api_key(options, &resolved.display_name)?;
         resolved = crate::provider_catalog::resolve_openai_compatible_profile_with_api_key_hint(
             *profile,
             Some(&key),
@@ -927,6 +925,7 @@ fn login_openai_compatible_flow(
         );
         let key = match options.openai_compatible_api_key.as_deref() {
             Some(value) => resolve_auth_input(value.trim())?.trim().to_string(),
+            None if options.supplies_api_key() => obtain_api_key(options, &resolved.display_name)?,
             None => {
                 eprint!("Optional {} API key: ", resolved.display_name);
                 io::stdout().flush()?;
