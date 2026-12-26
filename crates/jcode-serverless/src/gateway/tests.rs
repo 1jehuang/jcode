@@ -671,6 +671,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         signer.clone(),
         GatewayHandlers {
             mobile_models: None,
+            mobile_oauth: None,
             turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
