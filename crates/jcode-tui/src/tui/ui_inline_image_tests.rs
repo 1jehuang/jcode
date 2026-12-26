@@ -486,6 +486,24 @@ fn materialize_failures_apply_across_resize_geometries() {
 }
 
 #[test]
+fn panicking_prewarm_releases_the_image_and_counts_a_failure() {
+    let req = PrewarmRequest {
+        id: 0x5052_4557_4152_4d02,
+        target_cols: 10,
+        target_rows: 4,
+    };
+    PREWARM_INFLIGHT.lock().unwrap().insert(req.id);
+
+    finish_prewarm_request(req, |_| panic!("decoder panic"));
+
+    assert!(!PREWARM_INFLIGHT.lock().unwrap().contains(&req.id));
+    assert_eq!(
+        PREWARM_MATERIALIZE_FAILURES.lock().unwrap().remove(&req.id),
+        Some(1)
+    );
+}
+
+#[test]
 fn overflow_slot_keeps_the_newest_request() {
     let first = PrewarmRequest {
         id: 1,
