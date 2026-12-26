@@ -159,6 +159,38 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
 }
 
 #[test]
+fn upload_conflict_never_masks_storage_or_managed_transcript_damage() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = context(root.path());
+    let internal = |id| {
+        let (status, error) = load_submission_history(&ctx, id).err().unwrap();
+        assert_eq!(status, "500 Internal Server Error", "{error}");
+    };
+    for bytes in [
+        "{",
+        "{} trailing",
+        r#"{"t\u0075rns":[{"prompt":"incomplete"}]}"#,
+        r#"{"context":{"history":false}}"#,
+        r#"{"last_turn_id":"prior"}"#,
+        r#"{"native_commits":[]}"#,
+    ] {
+        ctx.store()
+            .write_scoped("sessions/session.json", bytes.as_bytes())?;
+        internal("session");
+    }
+    ctx.store().write_scoped("sessions/session.json", b"{}")?;
+    assert!(load_transcript(&ctx, "session").is_err());
+    store_checkpoint(&ctx, &checkpoint())?;
+    internal("session");
+    ctx.store()
+        .write_scoped("sessions/session_exec-fork.json", b"{}")?;
+    internal("session_exec-fork");
+    std::fs::create_dir(ctx.store().resolve("sessions/unreadable.json")?)?;
+    internal("unreadable");
+    Ok(())
+}
+
+#[test]
 fn positional_session_upload_cannot_supply_a_response_receipt() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
