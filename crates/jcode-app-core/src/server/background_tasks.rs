@@ -89,7 +89,7 @@ pub(super) async fn dispatch_background_task_completion(
 ) {
     let notification = format_background_task_notification_markdown(task);
 
-    if fanout_session_event(
+    let notified = fanout_session_event(
         swarm_members,
         &task.session_id,
         ServerEvent::Notification {
@@ -111,16 +111,16 @@ pub(super) async fn dispatch_background_task_completion(
         },
     )
     .await
-        == 0
-    {
+        > 0;
+    if !notified {
         crate::logging::warn(&format!(
             "Failed to notify attached clients for background task completion on session {}",
             task.session_id
         ));
     }
 
-    if task.wake
-        && !emit_external_wake(
+    let undelivered = if task.wake {
+        !emit_external_wake(
             &task.session_id,
             "background_task_completed",
             &notification,
@@ -153,7 +153,19 @@ pub(super) async fn dispatch_background_task_completion(
             sessions,
         )
         .await
-    {
+    } else {
+        task.notify && !notified
+    };
+    if !undelivered {
+        return;
+    }
+    if crate::background::global().was_resumed(&task.task_id) {
+        // The command crossed a reload and finished before its session
+        // reconnected. Resuming the session delivers this again.
+        crate::background::global()
+            .keep_completion_for_resume(task.clone())
+            .await;
+    } else if task.wake {
         crate::logging::warn(&format!(
             "Failed to deliver background task completion to session {}",
             task.session_id

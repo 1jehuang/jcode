@@ -29,9 +29,17 @@ impl BackgroundTaskManager {
     /// in-process tasks up to `grace` to finish on their own. A reload is
     /// server-wide, so without this one session's reload killed other
     /// sessions' short in-flight work (codemode calls, swarm sends, quick
-    /// auto-backgrounded tools) mid side effect. Self-dev build/test tasks
+    /// auto-backgrounded tools) mid side effect. Running Bash commands are
+    /// passed to the next process image instead. Self-dev build/test tasks
     /// are not waited for: the reload is usually triggered by one of them.
     pub async fn abort_live_tasks_for_reload_with_grace(&self, grace: Duration) -> usize {
+        // Commands that can cross the reload do not need the grace period.
+        let kept = self.hand_off_commands().await;
+        if kept > 0 {
+            crate::logging::info(&format!(
+                "Keeping {kept} background command(s) running across the reload"
+            ));
+        }
         let drained = self.drain_live_tasks_for_reload(grace).await;
         let tasks: Vec<RunningTask> = {
             let mut map = self.tasks.write().await;
@@ -131,19 +139,26 @@ impl BackgroundTaskManager {
 
         pending_completions.extend(drained);
         if !pending_completions.is_empty() {
-            let pending_path = self.output_dir.join("reload-pending-completions.json");
-            let persist = async {
-                let mut existing = read_pending_completions(&pending_path).await?;
-                existing.extend(pending_completions);
-                crate::storage::write_json(&pending_path, &existing)
-            }
-            .await;
-            if let Err(error) = persist {
-                crate::logging::warn(&format!("Cannot persist reload completions: {error:#}"));
-            }
+            self.persist_pending_completions(pending_completions).await;
         }
 
         finalized
+    }
+
+    pub(super) async fn persist_pending_completions(
+        &self,
+        completions: Vec<BackgroundTaskCompleted>,
+    ) {
+        let pending_path = self.output_dir.join("reload-pending-completions.json");
+        let persist = async {
+            let mut existing = read_pending_completions(&pending_path).await?;
+            existing.extend(completions);
+            crate::storage::write_json(&pending_path, &existing)
+        }
+        .await;
+        if let Err(error) = persist {
+            crate::logging::warn(&format!("Cannot persist reload completions: {error:#}"));
+        }
     }
 
     /// Wait (bounded) for live non-selfdev tasks to finish naturally. Returns
