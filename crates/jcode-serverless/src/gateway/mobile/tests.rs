@@ -259,14 +259,26 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
         b.request(attach.clone()).unwrap()["active_turn_id"],
         "b-turn"
     );
+    assert!(
+        b.request(attach.clone())
+            .unwrap()
+            .get("active_turn_started_at_ms")
+            .is_none()
+    );
     let _a = a.active.register("a", OLD, "a-turn").unwrap();
+    _a.progress.started_at_ms.set(1700000000123).unwrap();
     let attached = a.request(attach).unwrap();
     assert_eq!(attached["active_turn_id"], "a-turn");
+    assert_eq!(attached["active_turn_started_at_ms"], 1700000000123_u64);
     assert_eq!(attached["event"]["session"]["status"], "running");
     let history = a
         .request(json!({"req":"get_history", "session_id":OLD}))
         .unwrap();
     assert_eq!(history["active_turn_id"], "a-turn");
+    assert_eq!(
+        history["active_turn_started_at_ms"],
+        attached["active_turn_started_at_ms"]
+    );
     assert_eq!(
         history["event"]["messages"],
         json!([{"role":"user","content":"A only"}, {"role":"assistant","content":"reply"}])
@@ -275,6 +287,7 @@ fn tenant_and_namespace_scoping_includes_active_tokens_and_legacy_transcripts() 
         .request(json!({"req":"peek_session", "session_id":OLD, "limit":1}))
         .unwrap();
     assert!(peek.get("active_turn_id").is_none());
+    assert!(peek.get("active_turn_started_at_ms").is_none());
     assert_eq!(peek["event"]["messages"].as_array().unwrap().len(), 1);
     drop(_different);
     let list = a.request(json!({"req":"list_sessions"})).unwrap();
@@ -414,6 +427,39 @@ fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_intern
     assert!(cloned.get("last_turn_id").is_none());
     assert!(cloned["context"]["system"].is_null());
     assert!(cloned["context"]["inference_binding"].is_null());
+}
+
+#[test]
+fn blank_chat_reports_the_default_without_pinning_it() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    let default = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
+    for query in [
+        json!({"req":"get_runtime_info", "session_id":id}),
+        json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]}),
+    ] {
+        let info = client.request(query).unwrap();
+        assert_eq!(info["event"]["model"], default);
+        assert!(info.get("served_model").is_none());
+    }
+    let models = client.event(json!({"req":"list_models", "session_id":id}));
+    assert_eq!(models["current"], default);
+
+    // Saving another preference must not turn the automatic default into a pin.
+    client.event(json!({"req":"set_reasoning_effort", "session_id":id, "effort":"max"}));
+    let input = json!({"req":"send_message", "session_id":id, "content":"hello"});
+    let (_, turn, dir) = prepare_turn(
+        &client.ctx,
+        "anthropic",
+        serde_json::from_value(input).unwrap(),
+    )
+    .unwrap();
+    assert!(dir.is_none());
+    let context = turn.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
+    assert_eq!(context.reasoning_effort.as_deref(), Some("max"));
 }
 
 #[test]

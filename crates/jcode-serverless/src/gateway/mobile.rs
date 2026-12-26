@@ -57,15 +57,21 @@ fn check_dir(dir: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+// Only SetModel writes a pin. Reporting the default must not disable automatic
+// plan fallback or turn an expected model into a receipt for a served turn.
+fn effective_model(settings: &Settings) -> Option<String> {
+    settings.model.clone().or_else(|| {
+        let model = super::byok_default_model(&settings.provider);
+        super::valid_served_model(&model).then_some(model)
+    })
+}
+
 fn supported_effort(settings: &Settings, effort: &str) -> bool {
-    if settings.provider == "anthropic" && settings.model.is_none() {
-        return matches!(effort, "none" | "low" | "medium" | "high");
-    }
     // "swarm" is a UI sentinel, never a provider value.
     effort != "swarm"
         && jcode_provider_core::inferred_reasoning_efforts(
             Some(&settings.provider),
-            settings.model.as_deref(),
+            effective_model(settings).as_deref(),
         )
         .contains(&effort)
 }
@@ -186,9 +192,11 @@ pub(super) fn request(
     } else {
         Settings::load(ctx, &id, provider)?
     };
-    let active_id = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
-        .then(|| active.active_turn_id(ctx.tenant_id().as_key(), &id))
-        .flatten();
+    let (active_id, start) = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
+        .then(|| active.active_turn_clock(ctx.tenant_id().as_key(), &id))
+        .flatten()
+        .map(|(id, start)| (Some(id), start))
+        .unwrap_or_default();
     let environment_id = matches!(
         input,
         A::AttachSession { .. } | A::GetHistory { .. } | A::GetRuntimeInfo { .. } | A::Clear { .. }
@@ -211,7 +219,7 @@ pub(super) fn request(
         A::GetRuntimeInfo { .. } => ApiEvent::RuntimeInfo {
             session_id: id,
             provider: Some("serverless".into()),
-            model: settings.model.clone(),
+            model: effective_model(&settings),
             reasoning_effort: settings.reasoning_effort,
             auth_method: None,
             account_label: None,
@@ -220,7 +228,7 @@ pub(super) fn request(
         A::ListModels { .. } => ApiEvent::Models {
             session_id: id,
             models: routes.iter().filter_map(route_spec).collect(),
-            current: settings.model.clone(),
+            current: effective_model(&settings),
         },
         A::SetModel { model, .. } => {
             // Only the server-discovered Cloud default account can be selected.
@@ -288,6 +296,9 @@ pub(super) fn request(
         _ => bail!("Unsupported Cloud request"),
     };
     let mut output = reply(&settings.provider, event, active_id)?;
+    if let Some(ms) = start {
+        output["active_turn_started_at_ms"] = ms.into();
+    }
     if let Some(id) = environment_id {
         output["execution_environments"] =
             serde_json::json!(super::environments::mobile_snapshot(ctx, &id));

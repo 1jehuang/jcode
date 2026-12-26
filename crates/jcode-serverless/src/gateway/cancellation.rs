@@ -8,6 +8,7 @@ use tokio::sync::{Notify, watch};
 /// permit across startup and coalesces bursts while either is busy.
 #[derive(Default)]
 pub(super) struct LiveProgress {
+    pub(super) started_at_ms: std::sync::OnceLock<u64>,
     pub(super) worker: std::sync::OnceLock<Arc<worker::Binding>>,
     data: StdMutex<LiveTurnProgress>,
     delivery_observer: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
@@ -585,13 +586,29 @@ impl TurnCancellations {
     /// Only for reattaching the authenticated tenant to this specific session.
     /// Legacy, untokened turns still count as busy, but cannot be reattached.
     pub(super) fn active_turn_id(&self, tenant: &str, session: &str) -> Option<String> {
+        self.active_turn_clock(tenant, session)
+            .map(|(token, _)| token)
+    }
+
+    pub(super) fn active_turn_clock(
+        &self,
+        tenant: &str,
+        session: &str,
+    ) -> Option<(String, Option<u64>)> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .active
-            .keys()
-            .find(|(owner, id, _)| owner == tenant && id == session)
-            .map(|(_, _, token)| token.clone())
+            .iter()
+            .find(|((owner, id, _), _)| owner == tenant && id == session)
+            .map(|((_, _, token), (_, progress))| {
+                let start = progress
+                    .started_at_ms
+                    .get()
+                    .copied()
+                    .filter(|_| !token.is_empty());
+                (token.clone(), start)
+            })
     }
 
     /// Only identities leave the registry, never turn/cancellation tokens.

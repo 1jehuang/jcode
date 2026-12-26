@@ -106,6 +106,24 @@ fn body_read_timeout(content_length: usize) -> Duration {
 }
 const MAX_TURNS_PER_MINUTE: usize = 60;
 
+/// The model used by an unpinned, validated BYOK provider. Direct Cloud needs
+/// the same answer before the first prompt, without constructing an executor.
+pub fn byok_default_model(provider: &str) -> String {
+    let (key, fallback) = if provider == "openai" {
+        (
+            "JCODE_SERVERLESS_OPENAI_MODEL",
+            jcode_provider_core::DEFAULT_OPENAI_MODEL,
+        )
+    } else {
+        debug_assert_eq!(provider, "anthropic");
+        (
+            "JCODE_SERVERLESS_ANTHROPIC_MODEL",
+            jcode_provider_core::DEFAULT_CLAUDE_MODEL,
+        )
+    };
+    jcode_env::var(key).unwrap_or_else(|_| fallback.to_owned())
+}
+
 /// Saved transcripts are only written when a turn completes. Merge the turn
 /// checkpoint so sessions whose first (or latest) turn is still running, or
 /// died mid-turn, still show their conversation including the pending prompt.
