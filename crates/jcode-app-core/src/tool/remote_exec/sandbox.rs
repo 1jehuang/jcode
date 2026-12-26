@@ -39,6 +39,8 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
+    // The workspace contains only weak references to turn credentials.
+    pub(super) github: Option<jcode_serverless::gateway::MobileWorkspace>,
 }
 
 impl Drop for Turn {
@@ -62,7 +64,35 @@ impl Drop for Turn {
 }
 
 pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed: bool) -> Turn {
-    let permit = Arc::new(Permit { env_allowed });
+    install(
+        session,
+        selected,
+        authorized,
+        Permit {
+            env_allowed,
+            github: None,
+        },
+    )
+}
+
+pub(crate) fn enter_mobile(
+    workspace: &jcode_serverless::gateway::MobileWorkspace,
+    env_allowed: bool,
+) -> Turn {
+    let github = workspace.github_enabled().then(|| workspace.clone());
+    install(
+        workspace.session(),
+        false,
+        true,
+        Permit {
+            env_allowed,
+            github,
+        },
+    )
+}
+
+fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> Turn {
+    let permit = Arc::new(permit);
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = envs.entry(session.to_owned()).or_default();
     entry.sandbox_turn = if authorized {

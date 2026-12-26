@@ -38,7 +38,7 @@ impl Pool {
     ) -> Result<Option<worker::Turn>> {
         let session = ctx.execution_scope(id);
         let workspace = ctx.sandbox_workspace(id).cloned();
-        let (selection, permit) = if ctx.mobile_workspace(id).is_some() {
+        let (selection, permit) = if let Some(mobile) = ctx.mobile_workspace(id) {
             for name in registry.tool_names().await {
                 if !worker::allowed(&name) {
                     registry.unregister(&name).await;
@@ -46,12 +46,7 @@ impl Pool {
             }
             (
                 None,
-                Some(worker::enter(
-                    &session,
-                    false,
-                    true,
-                    registry.turn_allows("env"),
-                )),
+                Some(worker::enter_mobile(mobile, registry.turn_allows("env"))),
             )
         } else {
             let selection = Selection {
@@ -111,10 +106,21 @@ impl CloudEnv {
             .find(|e| e.name == worker::NAME && e.online);
         match slot {
             Some(slot) if slot.active => ToolOutput::new(format!(
-                "Sandbox online (active). Workspace tools run there, cwd {}. Device files are not copied. Idle connections close automatically.",
+                "Sandbox online (active). Workspace tools run there, cwd {}. Device files are not copied. Idle connections close automatically.{}",
                 self.workspace
                     .as_ref()
-                    .map_or("/home/jcode", MobileWorkspace::directory)
+                    .map_or("/home/jcode", MobileWorkspace::directory),
+                if self
+                    .workspace
+                    .as_ref()
+                    .is_some_and(MobileWorkspace::github_enabled)
+                {
+                    " GitHub is linked for this turn. Use normal git with https://github.com/OWNER/REPO.git for allowed repos. Only push when authorized. Never ask for, inspect or print credentials."
+                } else if self.selection.is_none() {
+                    " No mobile GitHub connection for this turn. If private access or a push is needed, the user can connect in Mobile Settings > GitHub and send a new message. Never request a token in chat."
+                } else {
+                    ""
+                }
             )),
             Some(_) => ToolOutput::new(
                 "Sandbox online (not selected). Use env action=sandbox to select it.",

@@ -10,6 +10,8 @@ pub const CAP_NATIVE_CONTINUITY_V1: &str = "native.continuity.v1";
 pub const CAP_MOBILE_DEVICE_V1: &str = "mobile.device.v1";
 /// Request-local sandbox access for a native turn with a matching account bearer.
 pub const CAP_ENV_SANDBOX_V1: &str = "env.sandbox.v1";
+/// Separate, transient GitHub authorization for phone-submitted sandbox work.
+pub const CAP_SANDBOX_GITHUB_V1: &str = "sandbox.github.v1";
 pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
 pub const CAP_WORKER_CALLBACKS_V1: &str = "worker_callbacks.v1";
 /// Credential-bearing sign-ins preserve identities backing active native turns.
@@ -45,6 +47,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_NATIVE_CONTINUITY_V1,
     CAP_MOBILE_DEVICE_V1,
     CAP_ENV_SANDBOX_V1,
+    CAP_SANDBOX_GITHUB_V1,
     "client_view.v1",
     "handoff.v1",
     "handoff.guarded.v1",

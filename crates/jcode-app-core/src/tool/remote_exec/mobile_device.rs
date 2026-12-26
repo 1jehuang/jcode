@@ -224,14 +224,76 @@ pub(super) struct Selection {
 /// Used for routed calls and for usage reporting only. Never share a device
 /// with an inference callback, hook, swarm alias, or a later turn.
 pub(super) fn current(session: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    with_current(session, |client, cwd, _| Ok((client.clone(), cwd)))
+}
+
+/// Select the socket, turn and directory under one lock. Never put the
+/// temporary Git config into model input, a device share or a warm slot.
+pub(super) fn submit(
+    session: &str,
+    call: impl FnOnce(Option<PathBuf>) -> Frame,
+) -> Result<(Arc<Client>, transport::Request)> {
+    with_current(session, |client, cwd, github| {
+        let mut frame = call(cwd);
+        let mut ticket = None;
+        if let Some(workspace) = github
+            && client.guest.get().is_some()
+            && let Frame::Call { name, input, .. } = &mut frame
+            && name == "bash"
+            && let Some(Value::String(command)) = input.get_mut("command")
+        {
+            ticket = workspace.github_command(command);
+        }
+        let request = client.submit_with_ticket(frame, ticket)?;
+        Ok((client.clone(), request))
+    })
+}
+
+impl Frame {
+    // A process listing can also reflect a *different* command's current
+    // ticket. Redact all such values, even from an unlinked guest command.
+    pub(super) fn redact_git_tickets(&mut self) {
+        static TICKETS: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"jcgit_[a-fA-F0-9]{32}").unwrap());
+        let redact = |text: &mut String| {
+            if let std::borrow::Cow::Owned(clean) = TICKETS.replace_all(text, "[redacted]") {
+                *text = clean;
+            }
+        };
+        if let Frame::Result {
+            output,
+            title,
+            error,
+            metadata,
+            ..
+        } = self
+        {
+            redact(output);
+            for text in title.iter_mut().chain(error.iter_mut()) {
+                redact(text);
+            }
+            if let Some(value) = metadata {
+                let json = value.to_string();
+                if let std::borrow::Cow::Owned(clean) = TICKETS.replace_all(&json, "[redacted]") {
+                    *value = serde_json::from_str(&clean).unwrap_or_default();
+                }
+            }
+        }
+    }
+}
+
+fn with_current<T>(
+    session: &str,
+    use_client: impl FnOnce(&Arc<Client>, Option<PathBuf>, Option<&MobileWorkspace>) -> Result<T>,
+) -> Result<T> {
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = envs.get(session).context(sandbox::NO_ENV)?;
-    let _permit = entry.sandbox_turn.upgrade().context(sandbox::NO_ENV)?;
+    let permit = entry.sandbox_turn.upgrade().context(sandbox::NO_ENV)?;
     if let Some(selection) = &entry.shared {
         let link = &selection.connection;
         anyhow::ensure!(selection.workspace.session() == session, OFFLINE);
         let client = link.online(&selection.workspace).context(OFFLINE)?;
-        return Ok((client.clone(), Some(link.device.directory().to_owned())));
+        return use_client(client, Some(link.device.directory().to_owned()), None);
     }
     anyhow::ensure!(
         entry.active.as_deref() == Some(sandbox::SLOT),
@@ -242,8 +304,9 @@ pub(super) fn current(session: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
         .get(sandbox::SLOT)
         .filter(|s| s.online())
         .context(sandbox::NO_ENV)?;
-    Ok((
-        slot.client.clone().context(sandbox::NO_ENV)?,
+    use_client(
+        slot.client.as_ref().context(sandbox::NO_ENV)?,
         slot.config.working_dir.clone(),
-    ))
+        permit.github.as_ref(),
+    )
 }

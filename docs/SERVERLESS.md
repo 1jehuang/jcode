@@ -35,6 +35,30 @@ fail without running on the laptop or gateway. Explicitly reconnect or switch
 to a device. Retry only calls known not to have run, never a command with an
 unknown outcome.
 
+### Opt-in GitHub on mobile
+
+On a phone, link a fine-grained GitHub token in Settings, limit it to selected
+repositories and grant only the Contents access needed. Do not put credentials
+in prompts, remotes or shell commands. The optional `sandbox.github.v1` turn
+envelope is unpacked after authentication and before turn preparation. The
+reusable token stays with the HTTP turn, outside the provider, session, worker
+protocol and durable checkpoint. GitHub enforces repository access. The login
+and numeric ID are for commit attribution only.
+
+Only Bash on the private mobile sandbox socket receives temporary Git config.
+It rewrites GitHub HTTPS and SSH remotes for that process and sends a disposable
+bearer header to the gateway's smart HTTP route. Code in the same account's
+guest can use the grant while active. Receipt, cancellation, lost worker or end
+of turn retires it. No reusable credential is installed on a shared device or
+kept on a warm guest. The route accepts only upload-pack and receive-pack,
+rejects redirects, and caps each request at 32 MiB and each streamed response
+at 1 GiB. This is not a general GitHub API proxy. Mobile disconnect applies to
+future messages.
+
+The ticket table is local to one gateway generation. Avoid a cutover during
+active Git transfers. If the route changes mid-command, check the remote ref
+before retrying. Never replay a push on a lost receipt.
+
 ### Native serverless chats
 
 On a streaming gateway advertising `env.sandbox.v1`, an eligible signed-in
