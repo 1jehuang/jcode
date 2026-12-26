@@ -1,6 +1,6 @@
 use crate::{
     Input,
-    isolation::Browser,
+    isolation::{Browser, Start},
     origin::{Document, Site},
     pairing::Pairing,
     transport::{Channel, Purpose},
@@ -222,9 +222,10 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
     conn.send(b"K", start + MAX_SESSION)?;
     let first = conn.receive(start + IDLE)?;
     let (visit, supports_identity) = match wire::request(&first)? {
-        Request::Frame => (None, false),
-        Request::Open(host) => (Some(host), false),
-        Request::IdentityStart(host) => (host, true),
+        Request::Frame => (Start::Blank, false),
+        Request::Open(host) => (Start::Host(host), false),
+        Request::IdentityStart(host) => (host.map_or(Start::Blank, Start::Host), true),
+        Request::Listing(item) if !item.sandbox() => (Start::Item(item), true),
         _ => return Ok(()),
     };
     // An optional nominated site is passed at *startup*, never typed into
@@ -276,7 +277,9 @@ fn run(conn: &mut Channel, options: &Options, phone: &[u8]) -> Result<()> {
         let packet = session.conn.receive(end)?;
         status = match wire::request(&packet)? {
             Request::Close => return Ok(()),
-            Request::Open(_) | Request::IdentityStart(_) => anyhow::bail!("already started"),
+            Request::Open(_) | Request::IdentityStart(_) | Request::Listing(_) => {
+                anyhow::bail!("already started")
+            }
             Request::Frame => {
                 poll_target = Some(previous.target);
                 if previous.stable {

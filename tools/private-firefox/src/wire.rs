@@ -17,8 +17,8 @@ pub fn local(ip: Ipv4Addr) -> bool {
     ip.is_private() || matches!(ip.octets(), [100, 64..=127, _, _])
 }
 
-/// A suggestion can only name a public-looking host, never a connection
-/// endpoint or a URL carrying a token. Keep in sync with the iOS entry point.
+/// A site suggestion carries only a hostname. Item suggestions use a separate
+/// catalog grammar. Neither can specify a phone endpoint or a checkout URL.
 pub fn valid_host(name: &str) -> bool {
     name.len() <= 120
         && name
@@ -77,6 +77,7 @@ pub enum Request<'a> {
     Close,
     Open(&'a str),
     IdentityStart(Option<&'a str>),
+    Listing(crate::product::Product<'a>),
     OnFrame(u32, Input<'a>),
 }
 
@@ -112,6 +113,11 @@ pub fn request(packet: &[u8]) -> Result<Request<'_>> {
             Input::Text(std::str::from_utf8(text)?)
         }
         (b'K', [key @ 1..=7]) => Input::Key(*key),
+        (b'L', bytes) if *seq == [0; 4] => {
+            let item = crate::product::Product::parse(std::str::from_utf8(bytes)?)
+                .ok_or_else(|| anyhow::anyhow!("invalid item suggestion"))?;
+            return Ok(Request::Listing(item));
+        }
         (b'N' | b'H', bytes) => {
             let host = std::str::from_utf8(bytes)?;
             ensure!(valid_host(host), "invalid host");
@@ -185,6 +191,25 @@ pub fn frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn items_are_a_distinct_startup_only_command() {
+        let name = b"item/v1/homedepot/329867052/1";
+        let mut packet = [b"L\0\0\0\0".as_slice(), name].concat();
+        assert!(matches!(request(&packet), Ok(Request::Listing(_))));
+        packet[4] = 1;
+        assert!(request(&packet).is_err());
+        for prefix in [b'N', b'H'] {
+            assert!(request(&[&[prefix, 0, 0, 0, 0][..], name].concat()).is_err());
+        }
+        for bad in [
+            "www.homedepot.com",
+            "item/v1/homedepot/329867052/1?checkout",
+            "item/v1/shop.example/1234/1",
+        ] {
+            assert!(request(&[b"L\0\0\0\0".as_slice(), bad.as_bytes()].concat()).is_err());
+        }
+    }
 
     #[test]
     fn only_private_interfaces() {
