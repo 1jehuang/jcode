@@ -1331,6 +1331,7 @@ pub(super) async fn handle_live_turn(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VaultRouteError {
     Missing,
+    ExactManifestMissing,
     RenewalUnavailable,
     Exhausted,
     CoolingDown,
@@ -1342,6 +1343,9 @@ impl VaultRouteError {
     fn message(self) -> &'static str {
         match self {
             Self::Missing => "selected serverless account is not in the uploaded vault",
+            Self::ExactManifestMissing => {
+                "Jcode can't select a login for this model yet. Check /login on your device and sync your serverless accounts."
+            }
             Self::RenewalUnavailable => {
                 "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model."
             }
@@ -1352,11 +1356,11 @@ impl VaultRouteError {
         }
     }
 
-    fn from_error(error: &anyhow::Error) -> Option<Self> {
-        // Never promote an embedded reason in a provider, consent or stop envelope.
-        let detail = error.to_string();
+    fn from_detail(detail: &str) -> Option<Self> {
+        // Match the entire chain, never a provider's quote or an outer context.
         [
             Self::Missing,
+            Self::ExactManifestMissing,
             Self::RenewalUnavailable,
             Self::Exhausted,
             Self::CoolingDown,
@@ -1440,7 +1444,7 @@ fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, an
         // A provider can also report a definitive plan reset between two
         // rounds, before the vault has recorded the depleted account. A
         // generic 429, transport error or uncertain outcome is not proof.
-        let status = if VaultRouteError::from_error(&error).is_some()
+        let status = if VaultRouteError::from_detail(&detail).is_some()
             || guidance::worker_binding_conflict(&detail)
             || jcode_provider_core::is_definitive_usage_exhaustion(&detail)
         {
@@ -1479,7 +1483,7 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     if jcode_provider_core::parse_failover_prompt_message(&error.to_string()).is_some() {
         return "409 Conflict";
     }
-    if let Some(route) = VaultRouteError::from_error(error) {
+    if let Some(route) = VaultRouteError::from_detail(&raw) {
         return match route {
             VaultRouteError::Exhausted => "429 Too Many Requests",
             _ => "409 Conflict",
