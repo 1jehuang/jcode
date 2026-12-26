@@ -30,6 +30,12 @@ pub(super) fn register(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
         gateway_url.trim_end_matches('/')
     );
+    // Capture the original gateway's transport policy, not the session URL
+    // or the turn's connection pool. Most turns never need a Stop client.
+    let client = {
+        let gateway = gateway_url.to_owned();
+        move || build_client(&gateway, None)
+    };
     let grant = grant.to_string();
     let renewal = renewal.map(|(grants, provider)| (grants.clone(), provider.to_owned()));
     let fired = AtomicBool::new(false);
@@ -42,6 +48,7 @@ pub(super) fn register(
                 return None;
             }
             signal.cancel();
+            let client = client.clone();
             let grant = grant.clone();
             let renewal = renewal.clone();
             let url = url.clone();
@@ -51,8 +58,7 @@ pub(super) fn register(
                 // Stop. Bound the read-only grant exchange and the single
                 // cancel POST together, independent of that task's lifetime.
                 let send = async {
-                    // Never reuse the turn's sockets during a gateway roll.
-                    let client = build_client(&url, None)?;
+                    let client = client()?;
                     let grant = match renewal {
                         Some((grants, provider)) => grants.stop_grant(&provider, grant).await?,
                         None => grant,
