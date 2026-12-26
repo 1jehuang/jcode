@@ -430,6 +430,39 @@ fn native_history_restores_cards_media_and_filtered_peek_ordinals_without_intern
 }
 
 #[test]
+fn blank_chat_reports_the_default_without_pinning_it() {
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), "a");
+    let id = client.create();
+    let default = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
+    for query in [
+        json!({"req":"get_runtime_info", "session_id":id}),
+        json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]}),
+    ] {
+        let info = client.request(query).unwrap();
+        assert_eq!(info["event"]["model"], default);
+        assert!(info.get("served_model").is_none());
+    }
+    let models = client.event(json!({"req":"list_models", "session_id":id}));
+    assert_eq!(models["current"], default);
+
+    // Saving another preference must not turn the automatic default into a pin.
+    client.event(json!({"req":"set_reasoning_effort", "session_id":id, "effort":"max"}));
+    let input = json!({"req":"send_message", "session_id":id, "content":"hello"});
+    let (_, turn, dir) = prepare_turn(
+        &client.ctx,
+        "anthropic",
+        serde_json::from_value(input).unwrap(),
+    )
+    .unwrap();
+    assert!(dir.is_none());
+    let context = turn.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
+    assert_eq!(context.reasoning_effort.as_deref(), Some("max"));
+}
+
+#[test]
 fn model_selection_only_accepts_discovered_cloud_routes_and_scopes_native_turns() {
     let root = tempfile::tempdir().unwrap();
     let client = Client::new(root.path(), "a");

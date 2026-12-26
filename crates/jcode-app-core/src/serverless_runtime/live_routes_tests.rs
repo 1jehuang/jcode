@@ -433,6 +433,10 @@ async fn byok_mobile_blank_chat_skips_an_unrenewable_login_only_with_pool_consen
             let reply: Value = serde_json::from_str(body)?;
             assert_eq!(reply["response"], "comfortable");
             assert_eq!(reply["served_account"], "anthropic-api");
+            assert_eq!(
+                reply["served_model"],
+                jcode_provider_core::DEFAULT_CLAUDE_MODEL
+            );
             assert_eq!(reply["execution_environments"], json!([]));
         } else {
             assert_eq!(end["status"], "409 Conflict");

@@ -346,12 +346,20 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     assert_eq!(created["execution_environments"], json!([]));
     assert!(!create.contains("preferred") && !create.contains("old-test-login"));
     let id = created["event"]["session"]["session_id"].as_str().unwrap();
-    for req in ["get_runtime_info", "attach_session"] {
+    for (req, model_key) in [
+        ("get_runtime_info", Some("model")),
+        ("list_models", Some("current")),
+        ("attach_session", None),
+    ] {
         let body = json!({"req":req, "session_id":id}).to_string();
-        assert_eq!(
-            decode(&f.post(cloud, "anthropic", "", &body).await)["provider"],
-            "openai"
-        );
+        let reply = decode(&f.post(cloud, "anthropic", "", &body).await);
+        assert_eq!(reply["provider"], "openai");
+        if let Some(key) = model_key {
+            assert_eq!(
+                reply["event"][key],
+                jcode_provider_core::DEFAULT_OPENAI_MODEL
+            );
+        }
     }
     assert!(f.executed.try_recv().is_err());
     let body = json!({"req":"send_message","session_id":id,"content":"hello"}).to_string();
@@ -368,7 +376,9 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     );
     let (_, req) = f.executed.try_recv().unwrap();
     assert_eq!(req.provider, "openai");
-    assert!(req.context.unwrap().route.is_none());
+    let context = req.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
     assert!(f.executed.try_recv().is_err());
 }
 
