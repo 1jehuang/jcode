@@ -29,6 +29,24 @@ fn known_slash_commands_dispatch_locally_without_starting_a_turn() {
 }
 
 #[test]
+fn help_overlay_lists_catch_up_commands_once() {
+    let _render_lock = scroll_render_test_lock();
+    let mut app = create_test_app();
+    app.help_scroll = Some(0);
+    // Tall enough to show every entry without scrolling.
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 300)).expect("terminal");
+    let screen = render_and_snap(&app, &mut terminal);
+    for command in ["/catchup ", "/back "] {
+        let rows = screen
+            .lines()
+            .filter(|row| row.trim_start_matches(['│', ' ']).starts_with(command))
+            .count();
+        assert_eq!(rows, 1, "{command}: {screen}");
+    }
+}
+
+#[test]
 fn multiple_known_slash_commands_dispatch_in_order() {
     let mut app = create_test_app();
 
