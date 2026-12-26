@@ -2002,7 +2002,6 @@ fn handle_server_event_inner(
                 app.remote_reasoning_effort = reasoning_effort;
             }
             app.remote_service_tier = service_tier;
-            app.remote_compaction_mode = Some(compaction_mode);
             history_laps.push(("pre_header_hint", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             app.persist_remote_header_hint();
@@ -2048,6 +2047,7 @@ fn handle_server_event_inner(
                 app.invalidate_command_candidates_cache();
             }
             if authoritative {
+                app.remote_compaction_mode = Some(compaction_mode);
                 app.remote_sessions = all_sessions;
                 app.remote_client_count = client_count;
                 app.remote_is_canary = is_canary;
