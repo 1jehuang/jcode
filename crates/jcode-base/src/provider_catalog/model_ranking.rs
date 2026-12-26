@@ -76,9 +76,17 @@ pub fn preferred_profile_catalog_model(
     // `mistralai/mistral-large-4-0` over `anthropic/claude-opus-5.5`.
     let chat: Vec<_> = models
         .iter()
+        .filter(|model| !local_model_requires_selection(profile_id, &model.id))
         .map(|model| (model.id.trim(), model.created))
         .filter(|(id, _)| !id.is_empty() && crate::provider::is_listable_model_name(id))
         .collect();
+    // Local servers can omit every release date and have no bundled model
+    // to anchor a version comparison. Never guess among multiple undated IDs.
+    if matches!(profile_id, "ollama" | "lmstudio")
+        && let [(id, None)] = chat.as_slice()
+    {
+        return Some((*id).to_owned());
+    }
     let chat_ids: Vec<_> = chat.iter().map(|&(id, _)| id).collect();
     if let Some(flagship) =
         crate::auth::lifecycle::ranked_flagship_for_provider(profile_id, &chat_ids)

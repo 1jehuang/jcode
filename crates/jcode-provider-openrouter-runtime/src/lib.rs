@@ -82,7 +82,7 @@ const DEFAULT_MODEL: &str = jcode_provider_core::models::DEFAULT_OPENROUTER_MODE
 /// Which model should replace the placeholder default, if any. Pure so it can
 /// be tested without a network catalog.
 mod default_selection;
-use default_selection::select_promoted_default;
+use default_selection::{local_profile, placeholder_model, select_promoted_default};
 
 /// Soft refresh TTL for the model catalog.
 ///
@@ -882,7 +882,8 @@ impl OpenRouterProvider {
         // A background fetch (or a sibling fork) can have updated the shared
         // cache since startup. Never wait on the network to start a turn.
         let mut model = self.model.write().await;
-        if self.catalog_default.take_first_turn(messages, resume)
+        let first_turn = self.catalog_default.take_first_turn(messages, resume);
+        if first_turn
             && let Ok(cache) = self.models_cache.try_read()
             && cache.fetched
             && let Some(best) = select_promoted_default(
@@ -892,6 +893,11 @@ impl OpenRouterProvider {
             )
         {
             *model = best;
+        }
+        if first_turn && model.is_empty() && local_profile(self.profile_id.as_deref()) {
+            // No dispatch will take place. A later refresh can still initialize
+            // this unused slot. Never reopen a resumed or in-progress session.
+            self.catalog_default.set_pending(true);
         }
         model.clone()
     }
@@ -1579,8 +1585,14 @@ impl OpenRouterProvider {
                 }
             };
         let model = explicit_model
-            .or_else(|| profile.and_then(|p| p.default_model))
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+            .or_else(|| {
+                // A cache namespace alone is not evidence this endpoint owns
+                // the built-in profile's installed models.
+                profile
+                    .filter(|_| auto_select_model || !local_profile(profile_id.as_deref()))
+                    .and_then(|p| p.default_model)
+            })
+            .unwrap_or_else(|| placeholder_model(profile_id.as_deref()));
 
         // Parse provider routing from environment
         let provider_routing = if supports_provider_features {
@@ -2480,9 +2492,11 @@ impl OpenRouterProvider {
             && self.catalog_default.pending()
             && *current == previous
         {
-            jcode_base::logging::info(&format!(
-                "{profile} default model {previous} -> {best} (newest eligible model in catalog)"
-            ));
+            if !local_profile(self.profile_id.as_deref()) {
+                jcode_base::logging::info(&format!(
+                    "{profile} default model {previous} -> {best} (newest eligible model in catalog)"
+                ));
+            }
             *current = best;
         }
     }
