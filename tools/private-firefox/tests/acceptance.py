@@ -45,6 +45,8 @@ class Page(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.headers.get("Host") == "www.homedepot.com" and self.path.startswith("/s/"):
+            Page.events.append(self.path)
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -135,7 +137,7 @@ def site(tmp, profile):
         capture_output=True,
     )
     (tmp / "extensions").write_text("""basicConstraints=CA:FALSE
-subjectAltName=DNS:pay.example,DNS:other.example,DNS:profile.example
+subjectAltName=DNS:pay.example,DNS:other.example,DNS:profile.example,DNS:www.homedepot.com
 extendedKeyUsage=serverAuth
 """)
     sp.run(
@@ -182,7 +184,7 @@ def jail(tmp):
         f"root:x:0:0::/root:/bin/sh\njcode-private:x:1555:1555::{STATE}:/bin/false\n"
     )
     (tmp / "hosts").write_text(
-        "127.0.0.1 localhost pay.example other.example profile.example bad.example\n"
+        "127.0.0.1 localhost pay.example other.example profile.example bad.example www.homedepot.com\n"
     )
     return [
         "bwrap",
@@ -448,7 +450,7 @@ def wait_browser_closed():
 
 
 def test_setup(key, pin):
-    # No command before a frame except N/0, H/0, F or Q, and no launch on authentication alone.
+    # No command before a frame except N/0, H/0, L/0, F or Q, and no launch on authentication alone.
     with connect(pin) as conn:
         Phone(conn, key)
         assert not browser_running()
@@ -618,7 +620,7 @@ def test_session(key, pin):
 
 
 @contextmanager
-def fixture(script, prepare=jail):
+def isolated(script, prepare=jail):
     if not __debug__:
         raise SystemExit("assertions required")
     if len(sys.argv) == 1:
@@ -657,35 +659,41 @@ def fixture(script, prepare=jail):
         cmd = prepare(tmp)
         key = ec.generate_private_key(ec.SECP256R1())
         pin = enroll(cmd, key)
-        with (
-            site(tmp, profile),
-            sp.Popen(
-                cmd
-                + [
-                    "serve",
-                    "--vault-menu",
-                    "--last-identity-on",
-                    "pay.example",
-                    "--last-identity-on",
-                    "bad.example",
-                    "--last-identity-on",
-                    "profile.example",
-                    "--last-card-on",
-                    "pay.example",
-                    "--last-card-on",
-                    "bad.example",
-                ],
-                stderr=sp.PIPE,
-                stdout=sp.PIPE,
-            ) as server,
-        ):
-            try:
-                yield tmp, key, pin
-                wait_browser_closed()
-            finally:
-                server.terminate()
-                out, err = server.communicate(timeout=10)
-                assert b"demo-input" not in out + err and b"demo-only" not in out + err
+        with site(tmp, profile):
+            yield tmp, cmd, key, pin
+
+
+@contextmanager
+def serve(cmd, *options):
+    with sp.Popen(
+        cmd + ["serve", *options], stderr=sp.PIPE, stdout=sp.PIPE
+    ) as server:
+        try:
+            yield
+            wait_browser_closed()
+        finally:
+            server.terminate()
+            out, err = server.communicate(timeout=10)
+            assert b"demo-input" not in out + err and b"demo-only" not in out + err
+
+
+@contextmanager
+def fixture(script, prepare=jail):
+    with isolated(script, prepare) as (tmp, cmd, key, pin), serve(
+        cmd,
+        "--vault-menu",
+        "--last-identity-on",
+        "pay.example",
+        "--last-identity-on",
+        "bad.example",
+        "--last-identity-on",
+        "profile.example",
+        "--last-card-on",
+        "pay.example",
+        "--last-card-on",
+        "bad.example",
+    ):
+        yield tmp, key, pin
 
 
 if __name__ == "__main__":
