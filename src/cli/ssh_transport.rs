@@ -228,19 +228,17 @@ impl SshOptions {
         })
     }
 
-    fn command(&self) -> Command {
+    fn command(&self) -> Result<Command> {
         let mut command = jcode_env::tokio_command("ssh");
         let mut managed_config = false;
         if let Some(id) = super::cloud_ephemeral::host_id(&self.host) {
             // The caller validates/prepares this private config before connecting.
             // Never fall through to the persistent host's SSH identity.
-            if let Ok(path) = super::cloud_ephemeral::ssh_config_path(id) {
-                command.arg("-F").arg(path);
-            }
-        } else if super::cloud_managed::is_managed(&self.host)
-            && let Ok(args) = super::cloud_managed::ssh_args()
-        {
-            command.args(args);
+            command
+                .arg("-F")
+                .arg(super::cloud_ephemeral::ssh_config_path(id)?);
+        } else if super::cloud_managed::is_managed(&self.host) {
+            command.args(super::cloud_managed::ssh_args()?);
             managed_config = true;
         }
         configure_transport(&mut command, managed_config);
@@ -259,7 +257,7 @@ impl SshOptions {
             "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec {binary} --no-update --no-selfdev{socket}{cwd} server stdio"
         );
         command.arg("--").arg(&self.host).arg(remote);
-        command
+        Ok(command)
     }
 }
 
@@ -329,7 +327,7 @@ impl SshConnection {
         for _ in 0..attempts {
             // Sessions on the shared master skip authorization and key exchange.
             super::cloud_mux::ensure(&options.host, deadline).await;
-            match Self::spawn(options.command(), deadline).await {
+            match Self::spawn(options.command()?, deadline).await {
                 Ok(connection) => return Ok(connection),
                 Err(error) => last = error,
             }
@@ -530,7 +528,7 @@ async fn accept_connections(
                 connections.spawn(async move {
                     let established = initial.is_some();
                     if !established { super::cloud_mux::ensure(&options.host, STARTUP_TIMEOUT).await; }
-                    let mut ssh = match initial.map(Ok).unwrap_or_else(|| SshConnection::spawn_process(options.command())) {
+                    let mut ssh = match initial.map(Ok).unwrap_or_else(|| options.command().and_then(SshConnection::spawn_process)) {
                         Ok(ssh) => ssh,
                         Err(error) => {
                             let (log, failures) = record_reconnect_failure(&backoff);
@@ -657,6 +655,8 @@ async fn bridge_stream<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     Ok(())
 }
 
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,7 +825,7 @@ mod tests {
     fn ephemeral_command_uses_its_own_config_and_pinned_binary() {
         let host = "jcode-ephemeral-cm_0123456789abcdef0123456789abcdef";
         let options = SshOptions::new(host, "/home/ec2-user/bench/jcode").unwrap();
-        let command = options.command();
+        let command = options.command().unwrap();
         let args: Vec<_> = command
             .as_std()
             .get_args()
@@ -845,7 +845,7 @@ mod tests {
         let mut options = SshOptions::new("user@jcode-dev", "/a path/jcode'quoted").unwrap();
         options.daemon_socket = Some("/socket path/native'quoted".into());
         options.working_dir = Some("/workspace with 'quotes'".into());
-        let command = options.command();
+        let command = options.command().unwrap();
         let args: Vec<_> = command
             .as_std()
             .get_args()
