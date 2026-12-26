@@ -1235,7 +1235,7 @@ impl Tool for TodoTool {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         for _ in 0..16 {
-            if let Some(output) = self.try_edit(&input, &ctx).await? {
+            if let Some(output) = self.try_edit(&input, &ctx, None).await? {
                 return Ok(output);
             }
         }
@@ -1244,12 +1244,17 @@ impl Tool for TodoTool {
 }
 
 impl TodoTool {
-    async fn try_edit(
+    pub(super) async fn try_edit(
         &self,
         write_mode_input: &Value,
         ctx: &ToolContext,
+        expected: Option<&TodoItem>,
     ) -> Result<Option<ToolOutput>> {
         let previous = load_todos(&ctx.session_id)?;
+        // A remote worker may have been running while its lane was reassigned.
+        if expected.is_some_and(|item| !previous.contains(item)) {
+            bail!("Local todo changed during delegation; reconcile the remote result manually");
+        }
         let mut cancellations = Vec::new();
         let input = prepare_todo_patch(
             write_mode_input.clone(),

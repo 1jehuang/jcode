@@ -239,6 +239,12 @@ pub(crate) enum Command {
     /// Run as an Agent Client Protocol (ACP) adapter backed by the Jcode daemon
     Acp,
 
+    /// Delegate to a configured Agent2Agent peer or run an authenticated worker
+    A2a {
+        #[command(subcommand)]
+        action: super::a2a_cli::Action,
+    },
+
     /// Manage the background server daemon (e.g. `jcode server stop`).
     Server {
         #[command(subcommand)]

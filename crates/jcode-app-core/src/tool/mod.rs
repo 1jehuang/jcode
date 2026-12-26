@@ -1,5 +1,7 @@
 pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to make progress on other useful work that does not depend on its result.";
 
+mod a2a_worker;
+pub use a2a_worker::{list_peers as list_a2a_peers, resolve_peer as resolve_a2a_peer};
 mod agentgrep;
 pub mod ambient;
 mod apply_patch;
@@ -586,6 +588,7 @@ impl Registry {
         // definition (and provider KV cache), while newly created agents see
         // prompt edits immediately.
         Self::insert_tool(&mut tools, "swarm", communicate::CommunicateTool::new());
+        Self::insert_tool(&mut tools, "a2a", a2a_worker::A2aTool);
         tools
     }
 

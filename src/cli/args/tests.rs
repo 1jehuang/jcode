@@ -1231,3 +1231,37 @@ mod api_socket_tests;
 
 #[path = "tests_additional_tests.rs"]
 mod additional_cloud_lifecycle_commands_parse_their_contracts;
+
+#[test]
+fn a2a_requires_an_explicit_action_and_task_arguments() {
+    on_cli_parser_stack(|| {
+        use crate::cli::a2a_cli::Action;
+        for args in [
+            "",
+            "get peer",
+            "cancel",
+            "send peer",
+            "serve --token secret",
+            "serve --host 0.0.0.0",
+        ] {
+            assert!(
+                Args::try_parse_from(["jcode", "a2a"].into_iter().chain(args.split_whitespace()))
+                    .is_err()
+            );
+        }
+        let parsed = Args::try_parse_from([
+            "jcode",
+            "a2a",
+            "send",
+            "peer",
+            "-",
+            "--stream",
+            "--context-id",
+            "ctx",
+        ])
+        .unwrap();
+        assert!(
+            matches!(parsed.command, Some(Command::A2a { action: Action::Send { stream: true, context_id: Some(id), .. } }) if id == "ctx")
+        );
+    });
+}
