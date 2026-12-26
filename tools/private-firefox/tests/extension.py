@@ -65,7 +65,9 @@ def prepare(tmp):
     (demo / "manifest.json").write_text(json.dumps(manifest))
     (demo / "demo.js").write_text(
         'browser.commands.onCommand.addListener(name => {\n'
-        '  if (["card", "identity"].includes(name)) browser.tabs.create({url: browser.runtime.getURL(name + ".html")});\n'
+        # Keep the synthetic command receipt in this tab. A second tab with
+        # /plain would make Firefox offer Switch to Tab on the next visit.
+        '  if (["card", "identity"].includes(name)) browser.tabs.update({url: browser.runtime.getURL(name + ".html")});\n'
         '});\n'
     )
     (demo / "menu.html").write_text(
