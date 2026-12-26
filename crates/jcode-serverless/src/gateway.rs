@@ -1316,7 +1316,7 @@ async fn handle_request(
                 Ok(providers) => providers,
                 Err(error) => {
                     let message = error.message();
-                    onboarding::record_event(&store, "vault_import_failed", None, &message);
+                    onboarding::login_event(&store, "vault_import_failed", message.clone()).await;
                     return respond(
                         &mut stream,
                         error.status(),
@@ -1365,17 +1365,13 @@ async fn handle_request(
                 ));
             }
         }
-        onboarding::record_event(
-            &store,
-            "grant",
-            None,
-            &format!(
-                "login · {} · uploaded {} · vault has [{}]",
-                req.provider,
-                imported_providers,
-                stored_providers.join(", ")
-            ),
+        let detail = format!(
+            "login · {} · uploaded {} · vault has [{}]",
+            req.provider,
+            imported_providers,
+            stored_providers.join(", ")
         );
+        onboarding::login_event(&store, "grant", detail).await;
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),
             "provider": req.provider,
@@ -1530,7 +1526,7 @@ async fn handle_request(
         && let Some(session) = path.strip_prefix("/v1/feedback/invite/")
         && valid_session_id(session)
     {
-        let invited = onboarding::claim_invitation(ctx.store(), session).unwrap_or(false);
+        let invited = onboarding::invite(ctx.store(), session).await;
         return respond(
             &mut stream,
             "200 OK",
