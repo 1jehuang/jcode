@@ -1058,13 +1058,11 @@ async fn submit_with_budget(
         dispatch::submit_native(&ctx.session_id, call).await?
     } else if ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
         dispatch::submit_swarm(&ctx.session_id, call).await?
+    } else if sandbox::managed(&ctx.session_id) {
+        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
+        mobile_device::submit(&ctx.session_id, call)?
     } else {
-        let (client, configured_dir) = if sandbox::managed(&ctx.session_id) {
-            anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
-            mobile_device::current(&ctx.session_id)?
-        } else {
-            client_for(&ctx.session_id).await?
-        };
+        let (client, configured_dir) = client_for(&ctx.session_id).await?;
         let request = client.submit(call(configured_dir))?;
         (client, request)
     };

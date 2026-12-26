@@ -2,6 +2,7 @@ use super::*;
 
 mod continuity;
 mod devices;
+mod github;
 mod native;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
@@ -40,6 +41,7 @@ struct Fixture {
     reject: std::sync::atomic::AtomicBool,
     calls: AtomicUsize,
     messages: Mutex<Vec<String>>,
+    guest_commands: Arc<Mutex<Vec<String>>>,
     docker: bool,
 }
 
@@ -60,6 +62,7 @@ impl Connector for Fixture {
             return Ok((ssh::fixture().await?, [1; 32]));
         }
         let (stream, peer) = tokio::io::duplex(65536);
+        let commands = self.guest_commands.clone();
         tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(peer);
             let mut lines = BufReader::new(reader).lines();
@@ -74,9 +77,20 @@ impl Connector for Fixture {
                     Some("call") => {
                         assert_eq!(frame["name"], "bash");
                         assert_eq!(frame["working_dir"], "/home/jcode");
+                        let command = frame["input"]["command"].as_str().unwrap();
+                        commands.lock().unwrap().push(command.to_owned());
                         // Several idle periods elapse with a command in flight.
                         sleep(Duration::from_millis(750)).await;
-                        json!({"type":"result","id":id,"output":"10001:/home/jcode"})
+                        // Model a shell listing its configuration. The relay
+                        // ticket must not survive into model-visible output.
+                        let output = match command.split_once("jcgit_") {
+                            Some((_, s)) => format!(
+                                "env: jcgit_{} jcgit_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                &s[..32]
+                            ),
+                            None => "10001:/home/jcode".to_owned(),
+                        };
+                        json!({"type":"result","id":id,"output":output})
                     }
                     _ => panic!("bad worker request"),
                 };

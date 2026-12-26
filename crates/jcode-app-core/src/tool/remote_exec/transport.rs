@@ -99,6 +99,9 @@ impl Frame {
 
 struct Slot {
     kind: Kind,
+    // Terminal delivery, cancellation and disconnect all retire the ticket
+    // here, even if a background task hasn't polled its queued receipt yet.
+    github: Option<jcode_serverless::gateway::GitHubCommand>,
     replies: mpsc::UnboundedSender<Frame>,
     closed: CancellationToken,
 }
@@ -284,7 +287,15 @@ impl Client {
     fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub(super) fn submit(self: &Arc<Self>, mut frame: Frame) -> Result<Request> {
+    pub(super) fn submit(self: &Arc<Self>, frame: Frame) -> Result<Request> {
+        self.submit_with_ticket(frame, None)
+    }
+
+    pub(super) fn submit_with_ticket(
+        self: &Arc<Self>,
+        mut frame: Frame,
+        github: Option<jcode_serverless::gateway::GitHubCommand>,
+    ) -> Result<Request> {
         let (id, kind) = frame.request().context("not a worker request")?;
         let bash = matches!(&frame, Frame::Call { name, .. } if name == "bash");
         // Negotiate only with the exact client accepting this Call. Never
@@ -338,6 +349,7 @@ impl Client {
             id,
             Slot {
                 kind,
+                github,
                 replies,
                 closed: closed.clone(),
             },
@@ -362,8 +374,14 @@ impl Client {
             }
             return Ok(());
         }
-        let slot = pending.active.get(&id).context("unknown worker reply ID")?;
+        let slot = pending
+            .active
+            .get_mut(&id)
+            .context("unknown worker reply ID")?;
         anyhow::ensure!(kind == slot.kind, "worker reply kind mismatch");
+        if terminal && self.guest.get().is_some() {
+            drop(slot.github.take());
+        }
         if let Frame::OutputChunk { data, .. } = frame {
             crate::logging::debug(&format!(
                 "Execution worker chunk call={id} bytes={}",
@@ -392,9 +410,10 @@ impl Client {
     /// No new submissions or native callbacks can use a failed return path.
     /// Keep the reply queues until the final nonblocking read has completed.
     fn stop_writing(&self) {
-        let pending = self.lock();
+        let mut pending = self.lock();
         self.alive.store(false, Ordering::Release);
-        for slot in pending.active.values() {
+        for slot in pending.active.values_mut() {
+            drop(slot.github.take());
             slot.closed.cancel();
         }
     }
@@ -440,10 +459,14 @@ impl Request {
             .map_err(|_| anyhow::anyhow!("inference worker disconnected"))
     }
     pub(super) async fn recv(&mut self, limit: Duration) -> Result<Frame> {
-        timeout(limit, self.replies.recv())
+        let mut frame = timeout(limit, self.replies.recv())
             .await
             .context("worker reply deadline expired")?
-            .context("execution worker disconnected")
+            .context("execution worker disconnected")?;
+        if self.client.guest.get().is_some() {
+            frame.redact_git_tickets();
+        }
+        Ok(frame)
     }
 }
 
