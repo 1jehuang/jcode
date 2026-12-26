@@ -555,9 +555,6 @@ async fn stream_one(
                         );
                     }
                     if is_retryable_error(&message.to_lowercase()) {
-                        use jcode_provider_core::retry_after::{
-                            RetryAfter, error_with_retry_after,
-                        };
                         let mut fields = progress.fields();
                         fields.extend([
                             ("model", request_model.clone()),
@@ -579,13 +576,10 @@ async fn stream_one(
                             "https_stream_retryable_error",
                             fields,
                         );
-                        // The retry owner needs the same bounded hint as for HTTP failures.
-                        return Err(OpenAIStreamFailure::Other(error_with_retry_after(
-                            format!("Stream error: {message}"),
-                            retry_after_secs
-                                .map(Duration::from_secs)
-                                .map(RetryAfter::from_duration),
-                        )));
+                        return Err(OpenAIStreamFailure::stream_error(
+                            message,
+                            *retry_after_secs,
+                        ));
                     }
                     drop(tx.send(Ok(event)).await);
                     return Ok(());
