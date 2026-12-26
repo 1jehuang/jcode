@@ -70,6 +70,16 @@ pub(super) async fn generate_compaction_artifact(
         }
     }
 
+    // A text summary cannot include encrypted history. Keep that history while
+    // the provider can still replay it.
+    anyhow::ensure!(
+        provider.native_compaction_mode().is_none()
+            || !existing_summary.as_ref().is_some_and(|summary| {
+                summary.openai_encrypted_content.is_some() && summary.text.trim().is_empty()
+            }),
+        "native compaction failed and a text summary would lose the encrypted history"
+    );
+
     let max_prompt_chars = provider.context_window().saturating_sub(4000) * CHARS_PER_TOKEN;
     let prompt = build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
 
