@@ -32,10 +32,9 @@ pub(super) async fn login_google_flow(
 
     let have_creds = auth::google::load_credentials().ok();
     match have_creds {
-        Some(creds) if !force_setup => eprintln!(
-            "✓ Google OAuth client found ({}...)\n",
-            &creds.client_id[..20.min(creds.client_id.len())]
-        ),
+        Some(creds) if !force_setup => {
+            eprintln!("✓ Google OAuth client found ({:.20}...)\n", creds.client_id)
+        }
         _ => {
             if have_creds.is_some() {
                 eprintln!("Re-running setup. The existing OAuth client is replaced on import.\n");

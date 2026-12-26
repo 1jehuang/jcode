@@ -216,8 +216,8 @@ async fn probe_google_auth(report: &mut AuthTestProviderReport) {
                 "credential_probe",
                 true,
                 format!(
-                    "Loaded Google credentials (client_id={}...) and Gmail tokens{}.",
-                    &creds.client_id[..20.min(creds.client_id.len())],
+                    "Loaded Google credentials (client_id={:.20}...) and Gmail tokens{}.",
+                    creds.client_id,
                     auth_email_suffix(tokens.email.as_deref())
                 ),
             );

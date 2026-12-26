@@ -590,6 +590,37 @@ mod report_label_tests {
 }
 
 #[cfg(test)]
+mod google_probe_tests {
+    use super::*;
+    use crate::auth::google::{self, GmailAccessTier, GoogleCredentials, GoogleTokens};
+
+    #[tokio::test]
+    async fn google_probe_accepts_a_non_ascii_client_id() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        google::save_credentials(&GoogleCredentials {
+            // Byte 20 falls inside a two-byte character.
+            client_id: format!("a{}", "\u{e4}".repeat(20)),
+            client_secret: "test-secret".into(),
+        })
+        .unwrap();
+        google::save_tokens(&GoogleTokens {
+            access_token: "test-access".into(),
+            refresh_token: "test-refresh".into(),
+            expires_at: i64::MAX,
+            tier: GmailAccessTier::ReadOnly,
+            email: None,
+            services: Vec::new(),
+        })
+        .unwrap();
+        let mut report = AuthTestProviderReport::new_generic("google".into(), Vec::new());
+        probe_google_auth(&mut report).await;
+        assert!(report.success);
+        let shown = format!("client_id=a{}...", "\u{e4}".repeat(19));
+        assert!(report.steps[0].detail.contains(&shown));
+    }
+}
+
+#[cfg(test)]
 mod auth_tool_smoke_tests {
     use super::*;
 
