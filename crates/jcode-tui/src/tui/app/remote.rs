@@ -32,6 +32,7 @@ pub(super) use held_network::{sync_held_network_wait, wait_for_held_network};
 mod input_dispatch;
 mod key_handling;
 mod latency;
+mod mobile_session_close;
 mod queue_recovery;
 mod reconnect;
 mod reload_dispatch;
@@ -1104,6 +1105,18 @@ pub(super) async fn handle_remote_event<B: Backend>(
     event: RemoteRead,
 ) -> Result<(RemoteEventOutcome, bool)> {
     match event {
+        // Only a live top-level request can close the client. Neither an
+        // accepted request nor a veto should wake the UI or drain its queues.
+        RemoteRead::Event(ServerEvent::MobileSessionCloseRequested {
+            session_id,
+            expires_at_ms,
+        }) => {
+            if mobile_session_close::can_close(app, remote, &session_id, expires_at_ms) {
+                app.should_quit = true;
+                return Ok((RemoteEventOutcome::Quit, false));
+            }
+            Ok((RemoteEventOutcome::Continue, false))
+        }
         RemoteRead::Event(ref event) if remote.handle_screen_control_event(event) => {
             Ok((RemoteEventOutcome::Continue, false))
         }
