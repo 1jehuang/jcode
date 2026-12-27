@@ -37,7 +37,7 @@ mod mobile;
 mod mobile_device;
 mod mobile_http;
 pub use mobile_device::{
-    MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
+    DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
     MobileDeviceHandler, valid_device_name, valid_mobile_id,
 };
 pub use mobile_http::MobileWorkspace;
@@ -247,11 +247,11 @@ pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1,
     CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
     CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_SANDBOX_GITHUB_V1,
-    CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
-    CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1,
-    CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1,
-    HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
+    CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1,
+    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
+    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
+    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -878,7 +878,7 @@ async fn handle_request(
             .filter(|&&cap| match cap {
                 CAP_ENV_SANDBOX_V1 => sandbox,
                 CAP_TURN_BACKGROUND_V1 => handlers.turn_executor.is_some(),
-                CAP_MOBILE_DEVICE_V1 => {
+                CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
                 CAP_MOBILE_CLOUD_V1 | CAP_NATIVE_CONTINUITY_V1 | CAP_SANDBOX_GITHUB_V1 => {
@@ -1508,6 +1508,7 @@ async fn handle_request(
             metrics,
             (path != "/v1/mobile/cloud").then_some(mobile_http::Submission {
                 native,
+                grant_expires,
                 account: turn_account,
                 inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
                 github: capabilities_header.as_deref().is_some_and(|raw| {

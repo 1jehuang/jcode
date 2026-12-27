@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "worker/share.rs"]
 mod share;
+#[cfg(target_os = "linux")]
+pub use share::laptop;
 #[cfg(test)]
 pub(crate) use share::serve_test_share;
 pub use share::share_mobile_device;

@@ -8,6 +8,8 @@ pub const CAP_MOBILE_CLOUD_V1: &str = "mobile.cloud.v1";
 pub const CAP_NATIVE_CONTINUITY_V1: &str = "native.continuity.v1";
 /// Explicitly shared, account-verified laptop workers for direct Cloud chats.
 pub const CAP_MOBILE_DEVICE_V1: &str = "mobile.device.v1";
+/// A separate, locally enrolled computer for account-verified hosted turns.
+pub const CAP_OWNER_DEVICE_V1: &str = "env.owner_device.v1";
 /// Request-local sandbox access for a native turn with a matching account bearer.
 pub const CAP_ENV_SANDBOX_V1: &str = "env.sandbox.v1";
 /// Separate, transient GitHub authorization for phone-submitted sandbox work.
@@ -48,6 +50,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_MOBILE_CLOUD_V1,
     CAP_NATIVE_CONTINUITY_V1,
     CAP_MOBILE_DEVICE_V1,
+    CAP_OWNER_DEVICE_V1,
     CAP_ENV_SANDBOX_V1,
     CAP_SANDBOX_GITHUB_V1,
     "client_view.v1",
