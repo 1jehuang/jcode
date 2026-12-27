@@ -2,6 +2,9 @@
 import z3 as z
 
 
+checked = {}
+
+
 def check(name, *constraints, witness=False):
     solver = z.Solver()
     solver.set(timeout=15000)
@@ -11,6 +14,9 @@ def check(name, *constraints, witness=False):
     if result != expected:
         detail = solver.model() if result == z.sat else solver.reason_unknown()
         raise RuntimeError(f'{name}: {result}, expected {expected}: {detail}')
+    if name in checked:
+        raise RuntimeError(f'Duplicate obligation: {name}')
+    checked[name] = witness
     print('WITNESS' if witness else 'PROVED', name, flush=True)
 
 
@@ -211,3 +217,8 @@ check('cache weak access across upload', upload, later == admitted, z.Not(still_
 check('allow shared guest across own sessions', upload, issue, commands[ticket] == new,
       actor == observer, session(guest(found)) != session(actor), source == address(new),
       relay(later, still_live, recheck) != missing, witness=True)
+
+# Match the ledger's coverage, including the positive witness.
+witnesses = sum(checked.values())
+if (len(checked) - witnesses, witnesses) != (15, 10):
+    raise RuntimeError('Expected 15 workspace proofs and 10 distinct witnesses')

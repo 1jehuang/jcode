@@ -35,9 +35,15 @@ class HostedProofTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hosted.run(Path(tmp), workspace_only=True)
         names = [call.args[2] for call in verify.call_args_list]
-        self.assertEqual(names, [hosted.TURN, hosted.FRAME, hosted.ACCOUNT, hosted.DEVICE,
-                                 hosted.SOURCE, hosted.GIT] +
-                         [m[0] for m in hosted.MUTATIONS if m[1] in (hosted.SCOPE, hosted.ACCESS)])
+        # Keep this list independent of the runner: dropping a control from
+        # MUTATIONS must fail the gate, not silently lower its expectations.
+        self.assertCountEqual(names, [
+            hosted.TURN, hosted.FRAME, hosted.ACCOUNT, hosted.DEVICE, hosted.SOURCE, hosted.GIT,
+            'foreign-turn', 'foreign-frame', 'legacy-turn-upgrade', 'legacy-frame-upgrade',
+            'unverified-account', 'different-turn', 'missing-env', 'expired-grant',
+            'disconnected-device', 'wrong-guest-tenant', 'wrong-guest-session', 'closed-turn',
+            'untrusted-peer', 'bearer-only', 'replaced-command',
+        ])
 
     @patch.object(hosted.subprocess, 'run')
     def test_only_the_named_refutation_is_evidence(self, run):

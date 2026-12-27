@@ -30,6 +30,7 @@ fi
 run() {
   local config=$1 invariant=${2:-} action=${3:-} model=${4:-ReloadRecovery} status=0
   local log="$logs/$config.log" evidence
+  [[ ! -e "$work/$config.checked" ]] || { echo "Duplicate TLC case: $config" >&2; exit 1; }
   printf '\nRunning %s with %s.cfg\n' "$model" "$config"
   java -Xmx1g -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
     -workers 1 -seed 1 -fp 0 -config "$config.cfg" \
@@ -48,6 +49,7 @@ run() {
     # Additional literal trace evidence distinguishes mutations of one invariant.
     for evidence in "${@:5}"; do grep -Fq -- "$evidence" "$log"; done
   fi
+  touch "$work/$config.checked"
 }
 run fixed
 run recovered-upgrade
@@ -99,3 +101,11 @@ run github-command GitUseAuthorized BeginUpload GitHubCommand '<DropCommand ' 'c
 run github-post-command GitUseAuthorized Forward GitHubCommand 'last |-> "BeginUpload"' '<DropCommand '
 run github-post-turn GitUseAuthorized Forward GitHubCommand 'last |-> "BeginUpload"' '<Cancel '
 printf '\nPASS: GitHub issue and use, late completion witness and seven controls checked.\n'
+
+# A stale artifact from an earlier run is not evidence for this checkout.
+for cfg in *.cfg; do
+  if [[ ! -e "$work/${cfg%.cfg}.checked" ]]; then
+    echo "Missing TLC case: $cfg" >&2
+    exit 1
+  fi
+done
