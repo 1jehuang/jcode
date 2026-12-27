@@ -265,6 +265,87 @@ async fn resume_after_legacy_ack_publishes_only_the_missing_failure() {
 }
 
 #[tokio::test]
+async fn periodic_sync_replaces_legacy_video_notice_once_at_the_acknowledged_slot() {
+    use std::hash::{Hash, Hasher};
+
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let id = "legacy-video-notice";
+    let mut session = fixture(id, 1);
+    checked_upload(&client, &listener, id, true).await;
+    session.record_replay_display_message(
+        "error",
+        Some("PRIVATE".into()),
+        concat!(
+            "turn failed (502 Bad Gateway): turn execution or persistence failed: ",
+            "hosted turn not replayable: The submitting client could not decode this video. ",
+            "Check the file and install FFmpeg 6 or newer on that device."
+        ),
+    );
+    session.save().unwrap();
+    let initial = checked_upload(&client, &listener, id, true).await;
+    let mut state = load_state();
+    let current = state.sessions[id].clone();
+    assert_eq!(current.uploaded, 1);
+    assert!(current.fingerprint.is_some());
+    assert_eq!(current.turn_notice.unwrap().0, current.uploaded);
+
+    // Simulate a released client's ACK without changing the journal or revision.
+    let at = session.replay_events[0].timestamp.to_rfc3339();
+    let legacy = WireMessage {
+        seq: current.uploaded,
+        role: "system",
+        text: "This turn cannot be replayed.\nCheck the session on the computer.".into(),
+        display_text: None,
+        tool_calls: vec![],
+        tool_results: vec![],
+        images: vec![],
+        created_at: Some(at.clone()),
+    };
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    legacy.hash(&mut hash);
+    let ack = Some((legacy.seq, hash.finish()));
+    assert_ne!(ack, current.turn_notice);
+    state.sessions.get_mut(id).unwrap().turn_notice = ack;
+    storage::write_json_secret(&state_path().unwrap(), &state).unwrap();
+    assert_eq!(load_state().sessions[id].turn_notice, ack);
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    *SYNC_MEMORY.lock().unwrap() = None;
+
+    let failed = checked_upload(&client, &listener, id, false).await;
+    assert_eq!(load_state().sessions[id].turn_notice, ack);
+    no_upload(&client, &listener).await; // preserve normal HTTP backoff
+    SYNC_MEMORY
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .failures
+        .get_mut(id)
+        .unwrap()
+        .retry_at = Instant::now();
+    let body = checked_upload(&client, &listener, id, true).await;
+    assert_eq!(body, failed);
+    let rows = body["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["seq"], legacy.seq);
+    assert_eq!(rows[0]["role"], "system");
+    assert_eq!(rows[0]["created_at"], at);
+    assert!(rows[0]["text"].as_str().unwrap().contains("captioned MP4"));
+    assert_eq!(body["messages"], initial["messages"]);
+    let payload = body.to_string();
+    for private in ["PRIVATE", "submitting client", "hosted turn not replayable"] {
+        assert!(!payload.contains(private));
+    }
+    assert_eq!(load_state().sessions[id], current);
+    *SYNC_MEMORY.lock().unwrap() = None;
+    no_upload(&client, &listener).await;
+}
+
+#[tokio::test]
 async fn replay_only_failure_reaches_mobile_without_advancing_the_transcript() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

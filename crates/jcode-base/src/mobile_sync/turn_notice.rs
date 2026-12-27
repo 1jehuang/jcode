@@ -117,6 +117,44 @@ impl Notice {
     }
 }
 
+// Only recheck recent failures on takeover. A user's normal save will
+// project updated guidance even outside this window.
+pub(super) const WATCH_LIMIT: usize = 8;
+const RECENT: Duration = Duration::from_secs(6 * 60 * 60);
+
+// Older executors can win the save-time upload while a newer process owns
+// periodic sync. Remember only already checked ACKs, not errors or transcripts.
+// A changed digest, new account or restart gets a fresh comparison.
+#[derive(Default)]
+pub(super) struct Watch(std::collections::VecDeque<(String, (usize, u64))>);
+
+impl Watch {
+    pub(super) fn pending(&self, id: &str, progress: &SessionProgress) -> bool {
+        progress.turn_notice.is_some_and(|ack| {
+            ack.0 > 0
+                && ack.0 <= progress.uploaded
+                && SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .is_ok_and(|now| {
+                        now.saturating_sub(Duration::from_millis(progress.mtime_ms)) <= RECENT
+                    })
+                && !self.0.iter().any(|(key, old)| key == id && *old == ack)
+        })
+    }
+
+    pub(super) fn remember(&mut self, id: &str, ack: (usize, u64)) {
+        self.0.retain(|(key, _)| key != id);
+        self.0.push_front((id.to_owned(), ack));
+        self.0.truncate(2 * WATCH_LIMIT);
+    }
+}
+
+pub(super) fn digest(row: &WireMessage) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    row.hash(&mut hash);
+    hash.finish()
+}
+
 // Only timestamps, an index and fixed copy survive journal replay. Observe the
 // real wire rows, not raw stored roles: hidden reminders are not new turns.
 #[derive(Clone, Copy, Default)]
@@ -158,6 +196,39 @@ impl Tail {
         }
     }
 
+    /// Never replace arbitrary (possibly newer) guidance, a real message, or a
+    /// notice from a different turn. Match the old wire row including its time.
+    pub(super) fn upgrade(self, progress: &SessionProgress) -> Option<WireMessage> {
+        let (seq, ack) = progress.turn_notice?;
+        let (last, activity) = self.visible?;
+        let (at, notice) = self.notice?;
+        if seq <= last || seq > progress.uploaded || at <= activity {
+            return None;
+        }
+        let replacement = system(seq, notice.text(self.pinned), Some(at));
+        if digest(&replacement) == ack {
+            return None;
+        }
+        let old_text = match notice {
+            Notice::Unknown => {
+                "Turn outcome unknown.\nCheck the session on the computer before continuing."
+            }
+            Notice::NotReplayable
+            | Notice::Hosted {
+                committed: true, ..
+            }
+            | Notice::HostedOther {
+                committed: true, ..
+            } => "This turn cannot be replayed.\nCheck the session on the computer.",
+            Notice::Hosted { .. }
+            | Notice::HostedOther { .. }
+            | Notice::RetryBudget
+            | Notice::Cancelled => "Turn stopped.\nCheck the session on the computer for details.",
+            _ => return None,
+        };
+        (digest(&system(seq, old_text.into(), Some(at))) == ack).then_some(replacement)
+    }
+
     /// Upsert a single provisional row after the latest visible turn. An
     /// ordinary reply or retry occupies that exact slot without renumbering.
     pub(super) fn project(
@@ -180,9 +251,7 @@ impl Tail {
                 .filter(|&seq| last < seq && seq <= uploaded)
                 .unwrap_or(uploaded);
             let row = system(seq, notice.text(self.pinned), Some(at));
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            row.hash(&mut hash);
-            next = Some((seq, hash.finish()));
+            next = Some((seq, digest(&row)));
             if next == old {
                 return next;
             }
@@ -215,6 +284,64 @@ fn system(seq: usize, text: String, at: Option<DateTime<Utc>>) -> WireMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_requires_an_exact_legacy_error_after_the_last_visible_row() {
+        let now = Utc::now();
+        let before = now - chrono::Duration::seconds(1);
+        let mut tail = Tail {
+            visible: Some((0, before)),
+            notice: Some((now, Notice::Unknown)),
+            pinned: true,
+        };
+        let legacy = "Turn outcome unknown.\nCheck the session on the computer before continuing.";
+        let progress = |text: &str, at| SessionProgress {
+            uploaded: 4, // later hidden records must not move the notice
+            turn_notice: Some((1, digest(&system(1, text.into(), Some(at))))),
+            ..Default::default()
+        };
+        let old = progress(legacy, now);
+        let row = tail.upgrade(&old).unwrap();
+        assert_eq!(row.seq, 1);
+        assert_eq!(row.text, Notice::Unknown.text(false));
+        for ack in [
+            progress(&row.text, now),
+            progress("future guidance", now),
+            progress(legacy, before),
+        ] {
+            assert!(tail.upgrade(&ack).is_none());
+        }
+        tail.visible = Some((1, before));
+        assert!(tail.upgrade(&old).is_none());
+        tail.visible = Some((0, now));
+        assert!(tail.upgrade(&old).is_none());
+        tail.visible = Some((0, before));
+        tail.notice = Some((now, Notice::Cancelled));
+        assert!(
+            tail.upgrade(&old).is_none(),
+            "never downgrade an uncertain receipt"
+        );
+    }
+
+    #[test]
+    fn watch_only_rechecks_recent_changed_notice_acks() {
+        let mut watch = Watch::default();
+        let mut p = SessionProgress {
+            uploaded: 1,
+            turn_notice: Some((1, 7)),
+            ..Default::default()
+        };
+        assert!(!watch.pending("id", &p));
+        p.mtime_ms = Utc::now().timestamp_millis() as u64;
+        assert!(watch.pending("id", &p));
+        watch.remember("id", (1, 7));
+        assert!(!watch.pending("id", &p));
+        assert!(watch.pending("other", &p));
+        p.turn_notice = Some((1, 8));
+        assert!(watch.pending("id", &p));
+        p.turn_notice = Some((2, 8));
+        assert!(!watch.pending("id", &p));
+    }
 
     #[test]
     fn only_the_latest_failure_after_visible_activity_occupies_a_slot() {
