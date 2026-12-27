@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 12;
+export const API_VERSION_MINOR = 13;
 
 export type RuntimeCommand = "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout";
 
@@ -111,11 +111,15 @@ export interface ResponseStats {
   output_tokens?: number;
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
+  prompt_tokens?: number;
+  /** Decimal u64 in billionths of a US dollar. */
+  metered_cost_nanos?: string;
 }
 
 export interface HistoryMessage {
   /** Only on the final assistant row. Preview/old-server history may omit it. */
   response_stats?: ResponseStats;
+  tool?: { id: string; name: string; input?: unknown; duration_ms?: number };
   /** "user" | "assistant" | "tool" */
   role: string;
   content: string;
@@ -301,6 +305,13 @@ export type ApiEvent =
   | { ev: "reasoning_done"; session_id: string; duration_secs?: number }
   | { ev: "tool_start"; session_id: string; call_id: string; name: string }
   | { ev: "tool_input_delta"; session_id: string; call_id: string; delta: string }
+  | {
+      ev: "batch_progress";
+      session_id: string;
+      call_id: string;
+      states: ("running" | "succeeded" | "failed" | "unknown")[];
+      last_completed?: string;
+    }
   | { ev: "tool_exec"; session_id: string; call_id: string; name: string }
   | { ev: "tools"; session_id: string; tools: SessionToolDefinition[] }
   | { ev: "tool_call"; session_id: string; call_id: string; name: string; input: unknown }
@@ -322,6 +333,9 @@ export type ApiEvent =
       output: number;
       cache_read_input?: number;
       cache_creation_input?: number;
+      prompt_tokens?: number;
+      cache_write_ttls?: { five_minutes: number; one_hour: number };
+      pricing?: { status: "metered"; nanos: string } | { status: "unpriced" | "partial" };
       effective_budget?: number;
     }
   | { ev: "context_cap_changed"; session_id: string; max_context_tokens: number | null; effective_budget: number }
@@ -491,6 +505,7 @@ export const KNOWN_EVENT_KINDS = [
   "tool_call",
   "tool_input_delta",
   "tool_exec",
+  "batch_progress",
   "tool_done",
   "token_usage",
   "context_cap_changed",

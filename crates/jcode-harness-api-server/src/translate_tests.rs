@@ -188,6 +188,9 @@ fn token_usage_preserves_cache_creation_and_missing_counters() {
                 output: 5,
                 cache_read_input: Some(2),
                 cache_creation_input,
+                prompt_tokens: None,
+                cache_write_ttls: None,
+                pricing: None,
                 effective_budget: None,
             }
         );
@@ -3892,3 +3895,32 @@ fn account_label_follows_the_daemons_routed_account() {
 
 #[path = "translate_tests_additional_tests.rs"]
 mod additional_session_mutations_correlate_interleaved_terminals_after_receipt;
+
+#[test]
+fn batch_projects_just_the_attached_parents_ordered_states() {
+    let mut state = BridgeState {
+        session_id: Some("s".into()),
+        ..Default::default()
+    };
+    let mut wire = json!({"type":"batch_progress", "progress": {"session_id":"s",
+        "tool_call_id":"b", "total":2, "completed":1, "last_completed":"read",
+        "subcalls":[{"index":1, "state":"running", "tool_call":{"name":"bash","input":"private"}},
+                    {"index":2, "state":"failed", "tool_call":{"name":"read","input":"private"}}]}});
+    let frames = state.legacy_event_to_api(&wire);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&frames[0].event).unwrap(),
+        json!({"ev":"batch_progress",
+        "session_id":"s","call_id":"b","states":["running","failed"],"last_completed":"read"})
+    );
+    wire["progress"]["session_id"] = json!("other");
+    assert!(state.legacy_event_to_api(&wire).is_empty());
+    wire["progress"]["session_id"] = json!("s");
+    wire["progress"]["subcalls"][0]["index"] = json!(2);
+    assert!(state.legacy_event_to_api(&wire).is_empty());
+    let history = json!({"role":"tool","tool_data":{"id":"x"},"tool_duration_ms":450});
+    assert_eq!(
+        BridgeState::history_tool(&history).unwrap().duration_ms,
+        Some(450)
+    );
+}

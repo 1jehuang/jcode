@@ -1746,6 +1746,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | ToolStart { session_id, .. }
         | ToolInputDelta { session_id, .. }
         | ToolExec { session_id, .. }
+        | BatchProgress { session_id, .. }
         | ToolDone { session_id, .. }
         | ToolCall { session_id, .. }
         | Tools { session_id, .. }

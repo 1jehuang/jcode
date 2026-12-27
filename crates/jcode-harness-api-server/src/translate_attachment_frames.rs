@@ -6,6 +6,7 @@ impl BridgeState {
         let data = &message["tool_data"];
         let id = data["id"].as_str().filter(|id| !id.is_empty())?;
         (message["role"] == "tool").then(|| jcode_harness_api::HistoryTool {
+            duration_ms: message["tool_duration_ms"].as_u64(),
             id: id.to_string(),
             name: data["name"].as_str().unwrap_or("").to_string(),
             input: data["input"].clone(),

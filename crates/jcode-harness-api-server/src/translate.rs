@@ -5,6 +5,7 @@ mod control_replies;
 mod credentials;
 mod metadata;
 mod turn_identity;
+mod usage;
 #[cfg(test)]
 mod turn_identity_tests;
 
@@ -1979,16 +1980,11 @@ impl BridgeState {
                     .unwrap_or_else(|| session(self)),
                 images: serde_json::from_value(event["images"].clone()).unwrap_or_default(),
             })],
-            "tokens" => vec![ServerFrame::event(ApiEvent::TokenUsage {
-                session_id: session(self),
-                input: event["input"].as_u64().unwrap_or(0),
-                output: event["output"].as_u64().unwrap_or(0),
-                cache_read_input: event["cache_read_input"].as_u64(),
-                cache_creation_input: event["cache_creation_input"].as_u64(),
-                effective_budget: event["effective_budget"]
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok()),
-            })],
+            "tokens" => vec![ServerFrame::event(usage::tokens(session(self), event))],
+            "batch_progress" => usage::batch(&session(self), &event["progress"])
+                .map(ServerFrame::event)
+                .into_iter()
+                .collect(),
             "kv_cache_miss" => vec![ServerFrame::event(ApiEvent::KvCacheMiss {
                 session_id: session(self),
                 reason: event["reason"].as_str().unwrap_or("unknown").to_string(),
@@ -2237,8 +2233,7 @@ impl BridgeState {
                         messages
                             .iter()
                             .map(|m| HistoryMessage {
-                                response_stats: serde_json::from_value(m["response_stats"].clone())
-                                    .unwrap_or(None),
+                                response_stats: usage::response_stats(&m["response_stats"]),
                                 role: m["role"].as_str().unwrap_or("").to_string(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
