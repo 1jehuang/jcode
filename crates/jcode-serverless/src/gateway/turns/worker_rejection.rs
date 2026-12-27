@@ -9,6 +9,7 @@ use jcode_provider_core::transport::{
 use serde_json::Value;
 
 const BAD_INPUT: &str = "400 Bad Request";
+pub(super) const PLAN_MODEL_UNAVAILABLE: &str = "This model isn't available on your ChatGPT account. Run /refresh-model-list on the signed-in device, then use /model to choose a model listed for that login.";
 const CONFLICT: &str = "409 Conflict";
 const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
 const INVALID_KEY: &str = "The model provider rejected your API key. Update the key for that provider with /login key or select a different login with /model.";
@@ -84,6 +85,7 @@ pub(super) fn needs_work_review(reason: &str) -> bool {
             | NO_TOOLS
             | LOCAL_CHAT_MODEL_REQUIRED
             | NOT_FOUND
+            | PLAN_MODEL_UNAVAILABLE
     )
 }
 

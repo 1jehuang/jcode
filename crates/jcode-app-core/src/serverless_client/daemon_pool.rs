@@ -19,6 +19,8 @@ const NATIVE_PROTOCOLS: &[&str] = &[
     // A v2 relay can spend the full deadline on one stalled receipt read.
     // Let existing windows drain without routing a new launch back to it.
     "desktop.reconcile-turn.v3",
+    // Long-lived older relays cannot send updated quota on a new turn.
+    "desktop.account-quota.v1",
     // Old relays promote long commands into a worker-local task. A new
     // client must not silently reuse one and lose its terminal receipt.
     jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
@@ -406,6 +408,11 @@ mod tests {
                     &[
                         continuity,
                         "desktop.reconcile-turn.v2",
+                        jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
+                    ],
+                    &[
+                        continuity,
+                        "desktop.reconcile-turn.v3",
                         jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,
                     ],
                 ] {

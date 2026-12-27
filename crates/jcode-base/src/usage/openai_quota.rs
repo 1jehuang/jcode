@@ -1,6 +1,7 @@
 //! Local routing evidence, separate from both the last probe (which may have
 //! failed) and the advisory startup header. Never serialize a provider report.
-use super::{OpenAIUsageData, cache, disk_cache};
+use super::{CACHE_DURATION, OpenAIUsageData, cache, disk_cache};
+use jcode_provider_core::{AccountQuota, QuotaObservation};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,12 +10,16 @@ use std::time::Instant;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Observation {
     observed_unix_us: i64,
     // A successful recovery or explicit reset supersedes older evidence, even
     // when an earlier probe in a different process finishes writing later.
     reset_unix_ms: Option<u64>,
+    // A missing denial was also written by older builds on cache invalidation.
+    // Only a positive observation carries this marker, capped at first rollover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    headroom_until_unix_ms: Option<u64>,
     // Only denials need a separate watermark. Parallel failures can finish in
     // either order, but none may cross a subsequent successful probe or reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -27,36 +32,94 @@ fn started_unix_us(started: Instant) -> i64 {
         .saturating_sub(started.elapsed().as_micros().try_into().unwrap_or(i64::MAX))
 }
 
+pub(super) fn probe_quota(data: &OpenAIUsageData) -> AccountQuota {
+    let reset = cache::openai_exhaustion_reset(data);
+    if data.last_error.is_some() || (reset.is_none() && data.is_stale()) {
+        return AccountQuota::Unknown;
+    }
+    AccountQuota::from_windows(
+        cache::openai_limit_enforced(data),
+        reset,
+        data.five_hour.as_ref().map(|w| w.usage_ratio),
+        data.seven_day.as_ref().map(|w| w.usage_ratio),
+    )
+}
+
 impl Observation {
     pub(super) fn cleared() -> Self {
         Self {
             observed_unix_us: chrono::Utc::now().timestamp_micros(),
-            reset_unix_ms: None,
-            last_read_unix_us: None,
+            ..Self::default()
         }
     }
 
+    fn polling_deadline(self) -> u64 {
+        self.observed_unix_us.max(0) as u64 / 1_000 + CACHE_DURATION.as_millis() as u64
+    }
+
+    pub(super) fn redeemed() -> Self {
+        let mut observation = Self::cleared();
+        observation.headroom_until_unix_ms = Some(observation.polling_deadline());
+        observation
+    }
+
     pub(super) fn from_probe(data: &OpenAIUsageData, started: Instant) -> Option<Self> {
-        if data.last_error.is_some() {
-            return None;
-        }
-        let reset_unix_ms = cache::openai_exhaustion_reset(data);
-        if reset_unix_ms.is_none() {
-            // A failed, empty, scoped-only or stale response is not recovery.
-            if cache::openai_limit_enforced(data)
-                || data.is_stale()
-                || ![data.five_hour.as_ref(), data.seven_day.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .any(|window| (0.0..=1.0).contains(&window.usage_ratio))
+        let mut observation = Self {
+            observed_unix_us: started_unix_us(data.fetched_at.unwrap_or(started).min(started)),
+            ..Self::default()
+        };
+        let until = || {
+            let mut until = observation.polling_deadline();
+            for reset in [data.five_hour.as_ref(), data.seven_day.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|window| window.resets_at.as_deref())
             {
-                return None;
+                if let Ok(at) = chrono::DateTime::parse_from_rfc3339(reset) {
+                    until = until.min(at.timestamp_millis().try_into().ok()?);
+                }
+            }
+            (until > chrono::Utc::now().timestamp_millis() as u64).then_some(until)
+        };
+        match probe_quota(data) {
+            AccountQuota::Unknown => return None,
+            AccountQuota::Headroom => observation.headroom_until_unix_ms = Some(until()?),
+            AccountQuota::Exhausted { reset_unix_ms } => {
+                // An undated denial is partial evidence. Share only the
+                // original polling interval, never shorten a known wall.
+                observation.reset_unix_ms = Some(reset_unix_ms.or_else(until)?);
+                observation.last_read_unix_us = reset_unix_ms.is_none().then_some(0);
             }
         }
-        Some(Self {
-            observed_unix_us: started_unix_us(started),
-            reset_unix_ms,
-            last_read_unix_us: None,
+        Some(observation)
+    }
+
+    pub(super) fn newer_than(self, report: &OpenAIUsageData) -> bool {
+        report
+            .fetched_at
+            .is_some_and(|at| started_unix_us(at) < self.observed_unix_us)
+    }
+
+    pub(super) fn recovery_unix_ms(self) -> Option<u64> {
+        let until = self.headroom_until_unix_ms?.min(self.polling_deadline());
+        let now = chrono::Utc::now().timestamp_micros();
+        (self.reset_unix_ms.is_none()
+            && self.last_read_unix_us.is_none()
+            && (1..=now).contains(&self.observed_unix_us)
+            && (now / 1_000) < until as i64)
+            .then_some((self.observed_unix_us / 1_000) as u64)
+    }
+
+    pub(super) fn routing_observation(self) -> Option<QuotaObservation> {
+        if let Some(reset_unix_ms) = self.deadline() {
+            return Some(QuotaObservation::Exhausted {
+                observed_unix_ms: u64::try_from(self.observed_unix_us).ok()? / 1_000,
+                reset_unix_ms,
+            });
+        }
+        Some(QuotaObservation::Headroom {
+            observed_unix_ms: self.recovery_unix_ms()?,
+            valid_until_unix_ms: self.headroom_until_unix_ms?.min(self.polling_deadline()),
         })
     }
 
@@ -96,6 +159,7 @@ impl Observation {
         Self {
             observed_unix_us: self.observed_unix_us.max(previous.observed_unix_us),
             reset_unix_ms: self.reset_unix_ms.max(previous.reset_unix_ms),
+            headroom_until_unix_ms: None,
             last_read_unix_us: Some(read.max(previous_read)),
         }
     }
@@ -157,6 +221,15 @@ pub(super) fn persist(
     }
     let mut entries = read(&path);
     let previous = entries.get(&key);
+    // A daemon invalidating caches after another process redeemed a reset
+    // must not replace the actual recovery time with its notification time.
+    if observation.reset_unix_ms.is_none()
+        && observation.headroom_until_unix_ms.is_none()
+        && let Some(previous) = previous
+        && previous.recovery_unix_ms().is_some()
+    {
+        return *previous;
+    }
     let merged = observation.merge(previous);
     if previous != Some(&merged) {
         entries.insert(key, merged);
@@ -176,6 +249,7 @@ pub fn record_openai_quota_denial(label: &str, reset_unix_ms: u64, request_start
         observed_unix_us: started_unix_us(request_started),
         reset_unix_ms: Some(reset_unix_ms),
         last_read_unix_us: Some(0),
+        ..Observation::default()
     };
     if !saved_key(&key) || denial.deadline().is_none() {
         return;

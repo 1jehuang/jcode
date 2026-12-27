@@ -1109,7 +1109,9 @@ fn handle_server_event_inner(
             if hosted_stop.is_some() || missing_login {
                 hold_unknown_hosted_send(app, hosted_stop);
                 app.stop_hosted_resend(hosted_stop, &message, unknown_explained);
-                return false;
+                // The spinner is idle now. Without an F2 offer or more input,
+                // nothing else may repaint the notice and restored draft.
+                return true;
             }
             if policy_stop {
                 app.stop_turn_resend();
@@ -1140,7 +1142,7 @@ fn handle_server_event_inner(
             // resending to the spent account can never succeed.
             if !is_failover_prompt
                 && jcode_provider_core::classify_failover_error_message(&message)
-                    .should_mark_provider_unavailable()
+                    .should_try_another_account()
                 && !crate::tui::app::commands::is_auto_poke_connectivity_error(&message)
                 && app.offer_fallback_after_error_with_payload(
                     &message,

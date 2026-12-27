@@ -158,6 +158,36 @@ fn account_routing_fixture(
 }
 
 #[test]
+fn denied_model_offers_an_enrolled_alternate_without_cooling_the_login() {
+    with_clean_provider_test_env(|| {
+        enter_test_runtime().block_on(async {
+            let (provider, attempts, _cleanup) = account_routing_fixture(&[(
+                "openai-otter",
+                "OpenAI API error 403 Forbidden: Your account does not have access to this model",
+            )]);
+            let error = provider
+                .complete(&[], &[], "system", None)
+                .await
+                .err()
+                .unwrap();
+            let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
+            assert_eq!(
+                prompt.target_route.as_deref(),
+                Some("openai-oauth@openai-fox:gpt-5.4")
+            );
+            assert_eq!(*attempts.lock().unwrap(), ["openai-otter"]);
+            assert!(
+                super::models::provider_unavailability_detail_for_account_label(
+                    "openai",
+                    Some("openai-otter")
+                )
+                .is_none()
+            );
+        });
+    });
+}
+
+#[test]
 fn account_router_prompts_before_any_alternate_request_in_both_completion_modes() {
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {

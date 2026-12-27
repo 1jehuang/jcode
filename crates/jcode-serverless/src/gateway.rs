@@ -26,6 +26,7 @@ mod disk;
 mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
 mod github;
+mod github_oauth;
 pub use github::GitHubCommand;
 pub mod handoff;
 mod hardware;
@@ -67,6 +68,7 @@ pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
 pub use turns::VaultRouteError;
+mod upload;
 mod usage;
 mod vault_exchange;
 pub use vault_exchange::{AuthExchangeRequest, validate_byok_snapshot};
@@ -103,12 +105,12 @@ pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
-/// Minimum sustained upload rate a body must keep. A fixed 15 s deadline
+/// Baseline rate for the initial deadline. A fixed 15 s deadline
 /// rejected multi-MiB conversation bodies from phones on slow uplinks.
 const MIN_BODY_BYTES_PER_SEC: u64 = 64 * 1024;
 
 /// Body deadline scaled to its declared size: 15 s plus time at 64 KiB/s.
-/// Bounded by MAX_BODY_BYTES (about 8.5 minutes at the 32 MiB limit).
+/// Bounded by MAX_BODY_BYTES (527 seconds at the 32 MiB limit).
 fn body_read_timeout(content_length: usize) -> Duration {
     REQUEST_READ_TIMEOUT + Duration::from_secs(content_length as u64 / MIN_BODY_BYTES_PER_SEC)
 }
@@ -329,6 +331,8 @@ async fn handle_request(
 
     let mut grant_token: Option<String> = None;
     let mut turn_account = None;
+    let github_auth = path.starts_with(github_oauth::PREFIX);
+    let mut github_length = None;
     let mut device_headers = mobile_device::Headers::default();
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
@@ -380,6 +384,9 @@ async fn handle_request(
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
+            if github_auth && !github_oauth::record_header(&mut github_length, &key, val) {
+                return github_oauth::bad_request(&mut stream).await;
+            }
             if path == MOBILE_DEVICE_PATH && !device_headers.record(&key, val) {
                 return respond(
                     &mut stream,
@@ -392,6 +399,7 @@ async fn handle_request(
             if key == "authorization" {
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
+                        || path == github_oauth::TOKEN
                         || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
@@ -547,14 +555,23 @@ async fn handle_request(
         )
         .await;
     }
+    let turn_route = path
+        .strip_prefix("/v1/sessions/")
+        .and_then(|rest| rest.rsplit_once('/'))
+        .filter(|(_, action)| {
+            matches!(*action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
+        });
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
-        let Ok(Ok(_)) = tokio::time::timeout(
-            body_read_timeout(content_length),
-            reader.read_exact(&mut body),
-        )
-        .await
-        else {
+        // This local check grants upload time only. Verify again after reading
+        // the body, including expiry, before creating any tenant state.
+        let allow_grace = content_length > upload::PROGRESS_BYTES
+            && method == "POST"
+            && turn_route.is_some_and(|(session, _)| valid_session_id(session))
+            && grant_token
+                .as_deref()
+                .is_some_and(|token| signer.verify(token).is_ok());
+        if !upload::read_body(&mut reader, &mut body, allow_grace).await {
             drop(reader);
             return respond(
                 &mut stream,
@@ -563,9 +580,27 @@ async fn handle_request(
                 b"body read timeout",
             )
             .await;
-        };
+        }
     }
     drop(reader);
+
+    if github_auth {
+        let broker = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .github_oauth
+            .clone();
+        return github_oauth::serve(
+            &mut stream,
+            method,
+            path,
+            body,
+            turn_account,
+            handlers.account_verifier,
+            broker,
+        )
+        .await;
+    }
 
     if method == "GET" && path == "/health" {
         let sandbox = handlers.turn_executor.is_some() && handlers.account_verifier.is_some();
@@ -1430,9 +1465,7 @@ async fn handle_request(
             };
             return worker::upgrade(stream, binding, turn_id_header.as_deref(), metrics).await;
         }
-        if let Some((session_id, action)) = rest.rsplit_once('/')
-            && matches!(action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
-        {
+        if let Some((session_id, action)) = turn_route {
             migration.requires_tool_scope = action.starts_with("scoped-");
             if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
                 || (migration.resume.is_some()

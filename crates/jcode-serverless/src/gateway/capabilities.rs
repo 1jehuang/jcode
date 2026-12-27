@@ -63,6 +63,9 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_JARVIS_V1,
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
+    // Accepts dated per-turn headroom for a named OpenAI subscription.
+    // Not an assertion about the version of the separate vault process.
+    "account_quota.v1",
     CAP_LIVE_VAULT_ROUTES_V1,
     CAP_LIVE_OAUTH_V1,
     CAP_WORKER_INFERENCE_V1,

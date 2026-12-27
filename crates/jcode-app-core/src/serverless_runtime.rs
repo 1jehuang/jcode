@@ -39,7 +39,7 @@ pub(crate) fn snapshot_contains_route(
     manifest: &jcode_provider_core::VaultRoutingManifest,
 ) -> bool {
     exact_route::ExactRoute::parse(provider, &route.model, route.api_method.as_deref())
-        .and_then(|exact| exact.account_with_health(provider, manifest, false))
+        .and_then(|exact| exact.account(provider, manifest))
         .is_ok()
 }
 
@@ -140,6 +140,10 @@ struct ByokTenantProvider {
     /// Never shared with other turns or the durable per-tenant health cache.
     fallbacks: native_transport::TurnFallbacks,
     routing_state: Arc<routing::Health>,
+    /// Scoped to this request and its forks, never a replacement vault policy.
+    turn_quota: std::sync::OnceLock<
+        std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
+    >,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
     vault_routes: jcode_serverless::gateway::LiveVaultRoutes,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
@@ -151,21 +155,26 @@ struct ByokTenantProvider {
     served_account: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// Only account-specific quota/auth failures can benefit from rotating the
-/// same provider. Context-size and transport errors cannot.
-fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+/// Keep retry eligibility separate from account-wide health. Transport,
+/// context size and non-replayable errors never trigger account rotation.
+fn byok_failover(error: &anyhow::Error) -> jcode_provider_core::FailoverDecision {
+    use jcode_provider_core::FailoverDecision;
     let detail = format!("{error:#}");
     if native_transport::is_transport_error(error)
         || crate::network_retry::hosted_turn_stop(&detail).is_some()
     {
-        return false;
+        return FailoverDecision::None;
     }
     if let Some(status) = jcode_provider_core::transport::native_http_status(&detail)
         && !matches!(status, 401 | 402 | 403 | 429)
     {
-        return false;
+        return FailoverDecision::None;
     }
-    jcode_provider_core::classify_failover_error_message(&detail).should_mark_provider_unavailable()
+    jcode_provider_core::classify_failover_error_message(&detail)
+}
+
+fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+    byok_failover(error).should_try_another_account()
 }
 
 fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
@@ -296,15 +305,16 @@ impl ByokTenantProvider {
                     let manifest = manifest.ok_or_else(|| {
                         anyhow::anyhow!("automatic routes require a fresh vault routing manifest")
                     })?;
-                    exact
-                        .account_with_health(&self.provider_name, manifest, false)
-                        .cloned()
+                    exact.account(&self.provider_name, manifest).cloned()
                 })
                 .transpose()?
         } else {
             None
         };
-        let health = self.routing_state.read().await?;
+        let health = self
+            .routing_state
+            .reconcile(manifest, &self.provider_name)
+            .await?;
         let automatic_candidates = automatic_source.as_ref().and_then(|source| {
             manifest.and_then(|manifest| {
                 health
@@ -435,7 +445,13 @@ impl ByokTenantProvider {
                     return Err(byok_request::legacy_plan_offer(&route, request.messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    let state = self.record_failure(&route, &error).await?;
+                    let state = if byok_failover(&error).should_mark_provider_unavailable() {
+                        self.record_failure(&route, &error).await?
+                    } else {
+                        // A model-only denial lives in this request's attempted
+                        // set. A sibling model can still use the same login.
+                        self.routing_state.read().await?
+                    };
                     // A changed manifest may have enrolled new billing identities.
                     // Do not undo the revision pin by rebuilding its pool on error.
                     if resuming {
@@ -644,6 +660,15 @@ impl Provider for ByokTenantProvider {
         Ok(())
     }
 
+    fn set_turn_quota(
+        &self,
+        quota: &std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
+    ) {
+        if self.provider_name == "openai" && !quota.is_empty() && quota.len() <= 256 {
+            self.turn_quota.get_or_init(|| quota.clone());
+        }
+    }
+
     fn set_route_selection(&self, selection: &jcode_provider_core::RouteSelection) -> Result<()> {
         let route = exact_route::ExactRoute::parse(
             &self.provider_name,
@@ -735,6 +760,7 @@ impl Provider for ByokTenantProvider {
             native_endpoint: self.native_endpoint.clone(),
             fallbacks: Default::default(),
             routing_state: Arc::clone(&self.routing_state),
+            turn_quota: self.turn_quota.clone(),
             vault_sync: self.vault_sync.clone(),
             vault_routes: self.vault_routes.clone(),
             served_account: Arc::clone(&self.served_account),
@@ -776,6 +802,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             native_endpoint: None,
             fallbacks: Default::default(),
             routing_state: Arc::new(routing::Health::Shared(ctx.store().clone())),
+            turn_quota: Default::default(),
             vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
             vault_routes: ctx.vault_routes().clone(),
             exact_route: std::sync::Mutex::new(None),
@@ -929,6 +956,12 @@ async fn start_gateway_with(
                 } else {
                     provider.set_model(&route.model)?;
                 }
+            }
+            if req.provider == "openai"
+                && mobile.is_none()
+                && let Some(context) = &req.context
+            {
+                provider.set_turn_quota(&context.account_quota);
             }
             provider.set_automatic_account_failover(
                 req.context
