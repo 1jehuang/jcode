@@ -62,6 +62,7 @@ pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
 pub use turns::VaultRouteError;
+mod upload;
 mod usage;
 mod vault_exchange;
 mod vault_routes;
@@ -97,12 +98,12 @@ pub const ADMIN_TOKEN_HEADER: &str = "x-jcode-admin-token";
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
-/// Minimum sustained upload rate a body must keep. A fixed 15 s deadline
+/// Baseline rate for the initial deadline. A fixed 15 s deadline
 /// rejected multi-MiB conversation bodies from phones on slow uplinks.
 const MIN_BODY_BYTES_PER_SEC: u64 = 64 * 1024;
 
 /// Body deadline scaled to its declared size: 15 s plus time at 64 KiB/s.
-/// Bounded by MAX_BODY_BYTES (about 8.5 minutes at the 32 MiB limit).
+/// Bounded by MAX_BODY_BYTES (527 seconds at the 32 MiB limit).
 fn body_read_timeout(content_length: usize) -> Duration {
     REQUEST_READ_TIMEOUT + Duration::from_secs(content_length as u64 / MIN_BODY_BYTES_PER_SEC)
 }
@@ -848,14 +849,23 @@ async fn handle_request(
         )
         .await;
     }
+    let turn_route = path
+        .strip_prefix("/v1/sessions/")
+        .and_then(|rest| rest.rsplit_once('/'))
+        .filter(|(_, action)| {
+            matches!(*action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
+        });
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
-        let Ok(Ok(_)) = tokio::time::timeout(
-            body_read_timeout(content_length),
-            reader.read_exact(&mut body),
-        )
-        .await
-        else {
+        // This local check grants upload time only. Verify again after reading
+        // the body, including expiry, before creating any tenant state.
+        let allow_grace = content_length > upload::PROGRESS_BYTES
+            && method == "POST"
+            && turn_route.is_some_and(|(session, _)| valid_session_id(session))
+            && grant_token
+                .as_deref()
+                .is_some_and(|token| signer.verify(token).is_ok());
+        if !upload::read_body(&mut reader, &mut body, allow_grace).await {
             drop(reader);
             return respond(
                 &mut stream,
@@ -864,7 +874,7 @@ async fn handle_request(
                 b"body read timeout",
             )
             .await;
-        };
+        }
     }
     drop(reader);
 
@@ -1731,9 +1741,7 @@ async fn handle_request(
             };
             return worker::upgrade(stream, binding, turn_id_header.as_deref(), metrics).await;
         }
-        if let Some((session_id, action)) = rest.rsplit_once('/')
-            && matches!(action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
-        {
+        if let Some((session_id, action)) = turn_route {
             migration.requires_tool_scope = action.starts_with("scoped-");
             if matches!(action, "resume" | "scoped-resume") != migration.resume.is_some()
                 || (migration.resume.is_some()
