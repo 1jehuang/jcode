@@ -1,5 +1,5 @@
-//! A small, process-local checkpoint for large transcripts. Only the normal
-//! loader can seed it. Reuse it for sidecars and strictly appended journals
+//! A small, process-local checkpoint for large transcripts. Only a verified
+//! read can seed it. Reuse it for sidecars and strictly appended journals
 //! when the snapshot, journal prefix and acknowledged wire history still match.
 //! A miss always falls back to Session::load_from_path.
 use super::*;
@@ -7,6 +7,9 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use std::collections::{VecDeque, hash_map::DefaultHasher};
 use std::io::Read;
+
+#[path = "snapshot_projection.rs"]
+mod projection;
 
 const MIN_SNAPSHOT_BYTES: u64 = 1024 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 512 * 1024;
@@ -325,6 +328,9 @@ pub(super) fn prepare(
     if let Some(cursor) = cursor
         && let Some(prepared) = cursor.advance(path, id, revision, progress)
     {
+        return Ok(Some(prepared));
+    }
+    if let Some(prepared) = projection::prepare(path, id, revision, progress) {
         return Ok(Some(prepared));
     }
     let prior = identity(path);

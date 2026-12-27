@@ -33,6 +33,27 @@ pub(super) fn wire_range(
     messages: &[crate::session::StoredMessage],
     offset: usize,
 ) -> impl Iterator<Item = WireMessage> + '_ {
+    render_range(messages, offset, true)
+}
+
+/// Never consult external files for an unvalidated snapshot. A complete
+/// image destination invalidates the speculative read, even if missing.
+pub(super) fn projected_row(
+    message: &crate::session::StoredMessage,
+    seq: usize,
+) -> Option<Option<WireMessage>> {
+    let row = render_range(std::slice::from_ref(message), seq, false).next();
+    if incremental_cache::external_images(row.as_slice()) {
+        return None;
+    }
+    Some(row)
+}
+
+fn render_range(
+    messages: &[crate::session::StoredMessage],
+    offset: usize,
+    resolve_images: bool,
+) -> impl Iterator<Item = WireMessage> + '_ {
     messages
         .iter()
         .enumerate()
@@ -108,7 +129,7 @@ pub(super) fn wire_range(
                 Some((prose, calls, results)) => (Some(prose), calls, results),
                 None => (None, Vec::new(), Vec::new()),
             };
-            if role == "assistant" && images.len() < MAX_ATTACHMENTS {
+            if resolve_images && role == "assistant" && images.len() < MAX_ATTACHMENTS {
                 images.extend(
                     generated_images(&text.text)
                         .into_iter()
