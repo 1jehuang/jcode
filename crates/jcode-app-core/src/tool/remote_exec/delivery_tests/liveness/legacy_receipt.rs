@@ -281,6 +281,83 @@ async fn confirmed_running_hands_off_only_a_gateway_id_and_keeps_the_same_observ
 }
 
 #[tokio::test]
+async fn rotated_worker_during_observation_keeps_a_private_no_replay_hint() -> Result<()> {
+    let registry = registry().await;
+    registry
+        .register("bg".into(), Arc::new(tool::bg::BgTool::new()))
+        .await;
+    let session = "tenant::legacy-rotation";
+    let (client, mut peer) = attach(session).await;
+    let mut cmd = input();
+    cmd["run_in_background"] = true.into();
+    let result = registry.execute("bash", cmd, context(session)).await?;
+    let meta = result.metadata.unwrap();
+    let task = meta["task_id"].as_str().unwrap();
+    let mut promotion = promotion();
+    let status_path =
+        format!(r"C:\Users\test user\AppData\Local\Temp\jcode-bg-tasks\{TASK}.status.json");
+    promotion["status_file"] = json!(status_path);
+    promotion["output_file"] = json!(status_path.replace(".status.json", ".output"));
+    promote(&mut peer, promotion).await;
+    let Frame::Call {
+        id, name, input, ..
+    } = read(&mut peer).await
+    else {
+        panic!()
+    };
+    assert_eq!(name, "read");
+    assert_eq!(input["file_path"], status_path);
+    let (new, mut other) = attach(session).await;
+    send(
+        &mut peer,
+        reply(id, format!("    1\t{}\n", status(session))),
+    )
+    .await;
+    let saved = crate::background::global()
+        .wait(task, LIMIT, false)
+        .await
+        .unwrap()
+        .task;
+    assert!(saved.outcome_unknown() && !saved.wake);
+    let raw = saved.error.as_deref().unwrap();
+    let hint = receipt_hint(raw).unwrap();
+    assert!(hint.contains("original worker"));
+    assert!(receipt_hint(&format!("{raw} secret")).is_none());
+    for action in ["status", "output", "tail", "wait"] {
+        let result = registry
+            .execute(
+                "bg",
+                json!({"action":action,"intent":"inspect","task_id":task}),
+                context(session),
+            )
+            .await;
+        let notice = if action == "wait" {
+            let error = result.unwrap_err();
+            assert!(error.is::<UnknownToolOutcome>());
+            error.to_string()
+        } else {
+            result?.output
+        };
+        assert!(
+            notice.contains(hint) && notice.contains("Do not rerun"),
+            "{notice}"
+        );
+        for secret in [TASK, "test user", "private device", "status.json"] {
+            assert!(!notice.contains(secret), "{notice}");
+        }
+    }
+    assert_eq!((client.pending_count(), new.pending_count()), (0, 0));
+    assert!(
+        timeout(Duration::from_millis(30), transport::read_frame(&mut other))
+            .await
+            .is_err()
+    );
+    bash::clean(task);
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelling_a_receipt_read_does_not_claim_the_command_stopped() -> Result<()> {
     use crate::bus::{Bus, BusEvent};
     let registry = registry().await;
@@ -480,6 +557,13 @@ async fn interrupted_or_revoked_observation_never_follows_a_replacement() {
                 send(&mut peer, reply(id, body.into())).await;
             }
         });
+        let error = out.as_ref().unwrap_err().to_string();
+        let expected = match case {
+            "timeout" => "receipt read",
+            "denied" | "replaced" => "original worker",
+            _ => "missing, clipped or incomplete",
+        };
+        assert!(error.contains(expected), "{case}: {error}");
         unknown(out);
         assert_eq!(client.pending_count(), 0);
         assert!(
