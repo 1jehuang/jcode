@@ -7,7 +7,6 @@ fn clear_env() {
     // SAFETY: this file's tests run serially behind LOCK.
     unsafe {
         std::env::remove_var("JCODE_RUNTIME_DIR");
-        std::env::remove_var("JCODE_TEST_SESSION");
     }
 }
 

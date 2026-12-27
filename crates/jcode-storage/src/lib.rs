@@ -178,10 +178,10 @@ pub fn ensure_runtime_dir() -> std::io::Result<PathBuf> {
 }
 
 /// True in this crate's own tests, in any crate whose tests enable the
-/// `test-support` feature (`cfg!(test)` is false in a dependant), and in any
-/// process marked a test session.
+/// `test-support` feature (`cfg!(test)` is false in a dependant). No env var
+/// turns it on, so a real binary can never trip the guard.
 fn under_test() -> bool {
-    cfg!(test) || cfg!(feature = "test-support") || jcode_env::var_os("JCODE_TEST_SESSION").is_some()
+    cfg!(test) || cfg!(feature = "test-support")
 }
 
 /// Refuse to touch the real runtime dir from a test.
