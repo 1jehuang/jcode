@@ -1,4 +1,5 @@
 use super::*;
+use jcode_serverless::gateway::DeviceScope;
 use reqwest::header::AUTHORIZATION;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -28,14 +29,15 @@ fn exchange_is_read_only_and_device_secrets_are_header_only_and_redacted() {
         json!({"account_token":"token-canary", "provider":"worker", "credentials":{}})
     );
     assert!(!format!("{request:?}").contains("token-canary"));
-    for scope in ["*", "session_exec-test"] {
+    for scope in ["*", "session_exec-test", "@owner-v1"] {
         let device = Device {
             name: "xps14".into(),
             workdir: "/work dir".into(),
-            scope: scope.into(),
+            scope: DeviceScope::parse(scope).unwrap(),
         };
-        let grant =
+        let (grant, expires) =
             checked_grant(response_body(4600).to_string().as_bytes(), "owner-a", 1000).unwrap();
+        assert_eq!(expires, UNIX_EPOCH + Duration::from_secs(4600));
         let request = upgrade(&client, &device, &token, grant).build().unwrap();
         assert_eq!(
             request.url().as_str(),
@@ -139,11 +141,11 @@ async fn loopback_upgrade_preserves_pipelined_bytes_and_remains_bidirectional() 
         body.len()
     );
     let (response, _) = loopback(exchange(&client, &token).build().unwrap(), reply).await;
-    let grant = grant(response, "owner-a").await.unwrap();
+    let (grant, _) = grant(response, "owner-a").await.unwrap();
     let device = Device {
         name: "dev".into(),
         workdir: "/work".into(),
-        scope: "*".into(),
+        scope: DeviceScope::AllMobile,
     };
     let request = upgrade(&client, &device, &token, grant).build().unwrap();
     let reply = format!(
@@ -180,7 +182,7 @@ async fn redirects_downgrades_and_ambiguous_upgrades_fail_closed() {
     let device = Device {
         name: "dev".into(),
         workdir: "/work".into(),
-        scope: "*".into(),
+        scope: DeviceScope::AllMobile,
     };
     for reply in [
         "HTTP/1.1 307 Moved\r\nLocation: https://other.invalid".to_owned(),

@@ -1,5 +1,5 @@
-//! A managed sandbox is always a private slot. A direct Cloud chat can also
-//! explicitly select an authorized share, never a native or local pool worker.
+//! A managed sandbox is always a private slot. A live verified turn may
+//! separately select a share. Neither publishes a generic or callback worker.
 use super::*;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ pub(crate) fn selected(session: &str) -> bool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(session)
-            .is_some_and(|entry| entry.active.as_deref() == Some(SLOT))
+            .is_some_and(|entry| entry.active_slot() == Some(SLOT))
 }
 
 /// Only the live authenticated turn owns this permit. Retaining a session
@@ -39,6 +39,23 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
+    // Only weak references to the request credentials. The pointer identity,
+    // not the public session ID, distinguishes two turns of the same chat.
+    pub(super) workspace: Option<jcode_serverless::gateway::MobileWorkspace>,
+}
+
+impl Permit {
+    pub(super) fn allows_device(
+        &self,
+        workspace: &jcode_serverless::gateway::MobileWorkspace,
+    ) -> bool {
+        self.env_allowed
+            && workspace.device_authorized()
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.same_turn(workspace))
+    }
 }
 
 impl Drop for Turn {
@@ -62,7 +79,35 @@ impl Drop for Turn {
 }
 
 pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed: bool) -> Turn {
-    let permit = Arc::new(Permit { env_allowed });
+    install(
+        session,
+        selected,
+        authorized,
+        Permit {
+            env_allowed,
+            workspace: None,
+        },
+    )
+}
+
+pub(crate) fn enter_workspace(
+    workspace: &jcode_serverless::gateway::MobileWorkspace,
+    selected: bool,
+    env_allowed: bool,
+) -> Turn {
+    install(
+        workspace.session(),
+        selected,
+        true,
+        Permit {
+            env_allowed,
+            workspace: Some(workspace.clone()),
+        },
+    )
+}
+
+fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> Turn {
+    let permit = Arc::new(permit);
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = envs.entry(session.to_owned()).or_default();
     entry.sandbox_turn = if authorized {
@@ -70,9 +115,11 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
     } else {
         Default::default()
     };
+    // Never inherit an owner selection, including on a native reconnect or
+    // overlapping teardown of the previous turn.
+    entry.shared = None;
     if managed(session) {
         // A warm channel is reusable but not a selection on a new phone turn.
-        entry.shared = None;
         entry.active = None;
     } else if selected {
         entry.active = Some(SLOT.into());
@@ -167,7 +214,9 @@ pub(crate) async fn refresh_device(session: &str) {
         && let Ok((client, _)) = dispatch::native_client(session)
         && client.guest.get().is_none()
     {
-        let _ = client.reachable().await;
+        // The probe updates transport liveness. The list reads that state
+        // separately so it can also show offline or replaced devices.
+        client.reachable().await;
     }
 }
 
@@ -215,7 +264,7 @@ pub(crate) fn check(session: &str, name: &str) -> Result<()> {
     if !ROUTED.contains(&name) || !policy::scoped(session) {
         return Ok(());
     }
-    if managed(session) {
+    if mobile_device::routed(session) {
         mobile_device::current(session)?;
         return Ok(());
     }
@@ -282,7 +331,10 @@ where
     );
     let (reader, writer) = tokio::io::split(stream);
     let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
-    let _ = client.guest.set(guest_id);
+    anyhow::ensure!(
+        client.guest.set(guest_id).is_ok(),
+        "sandbox worker already has a guest identity"
+    );
     let mut probe = client.submit(Frame::ProbeEnv {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: Some(cwd.clone()),

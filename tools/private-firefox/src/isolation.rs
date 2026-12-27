@@ -176,15 +176,22 @@ pub struct Browser {
     _registry: ChildGuard,
 }
 
+pub enum Start<'a> {
+    Blank,
+    Host(&'a str),
+    Item(crate::product::Product<'a>),
+}
+
 impl Browser {
     #[allow(
         clippy::disallowed_methods,
         reason = "dedicated process must use its own environment, never an agent overlay"
     )]
-    pub fn start(visit: Option<&str>) -> Result<Self> {
+    pub fn start(visit: Start<'_>) -> Result<Self> {
         let start = match visit {
-            Some(host) if crate::wire::valid_host(host) => format!("https://{host}/"),
-            None => "about:blank".to_owned(),
+            Start::Host(host) if crate::wire::valid_host(host) => format!("https://{host}/"),
+            Start::Item(item) => item.listing().context("not a public listing")?,
+            Start::Blank => "about:blank".to_owned(),
             _ => anyhow::bail!("invalid start host"),
         };
         let home = PathBuf::from(STATE).join("firefox-home");

@@ -4,6 +4,10 @@ pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-6";
 /// OpenRouter uses a vendor path and a dotted release number.
 pub const DEFAULT_OPENROUTER_MODEL: &str = "anthropic/claude-opus-5.6";
 
+/// A local profile has no configured or discovered chat model. This exact
+/// pre-dispatch diagnostic also crosses the worker boundary as plain text.
+pub const LOCAL_CHAT_MODEL_REQUIRED: &str = "No local chat model is selected. Load or install a model on the inference device, then run /refresh-model-list and choose its exact ID with /model.";
+
 /// Quality-first default for OpenAI-capable routes.
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.3-astra";
 

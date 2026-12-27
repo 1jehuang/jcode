@@ -1,9 +1,9 @@
 //! One import, one authoritative acknowledgment. A dropped or malformed reply
 //! may follow a committed upload. It is not permission to retry the request.
 use super::vault_routes::ImportGuard;
-use super::{AuthExchangeRequest, GRANT_HEADER, HOSTED_NO_REPLAY, SecretString};
+use super::{GRANT_HEADER, HOSTED_NO_REPLAY, SecretString, default_provider};
 use jcode_provider_core::VaultRoutingManifest;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -12,6 +12,62 @@ mod legacy_proxy_tests;
 #[cfg(test)]
 #[path = "vault_exchange_tests.rs"]
 mod tests;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct AuthExchangeRequest {
+    pub account_token: String,
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    /// Optional BYOK provider credentials imported from the user's local/cloud auth
+    /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
+    #[serde(default)]
+    pub credentials: HashMap<String, String>,
+    /// Exact-slot OAuth refresh metadata, forwarded only to the isolated proxy.
+    /// Never persisted in the gateway or included in client-facing diagnostics.
+    #[serde(default)]
+    pub oauth_credentials: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub routing: Option<jcode_provider_core::VaultRoutingManifest>,
+    /// Account email, used to label this tenant in the operator dashboard.
+    /// Never used for auth; purely cosmetic metadata stored in account.json.
+    #[serde(default)]
+    pub account_email: Option<String>,
+}
+
+/// Empty exchanges can reuse a stored vault or bootstrap sign-in. A nonempty
+/// snapshot replaces the vault, so it must contain a runnable primary slot.
+/// Reject before issuing a grant so interactive clients can boot locally.
+pub fn validate_byok_snapshot(credentials: &HashMap<String, String>) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        credentials.is_empty()
+            || ["anthropic", "openai"].iter().any(|slot| {
+                credentials
+                    .get(*slot)
+                    .is_some_and(|key| !key.trim().is_empty())
+            }),
+        "This vault has no Claude or OpenAI account. Update Jcode for worker-backed inference or run `jcode --no-serverless`."
+    );
+    Ok(())
+}
+
+impl AuthExchangeRequest {
+    pub(super) fn vault_import_payload(&self) -> anyhow::Result<String> {
+        match &self.routing {
+            Some(routing) => Ok(serde_json::to_string(&serde_json::json!({
+                "credentials": self.credentials,
+                "routing": routing,
+                "oauth_credentials": self.oauth_credentials,
+            }))?),
+            None => {
+                anyhow::ensure!(
+                    self.oauth_credentials.is_empty(),
+                    "OAuth metadata requires exact account routing"
+                );
+                Ok(serde_json::to_string(&self.credentials)?)
+            }
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ImportFailure {

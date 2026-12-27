@@ -28,7 +28,7 @@ pub(super) fn system_prompt(child: bool) -> String {
     let workspace = if child {
         "You share the coordinator's sandbox. If it disconnects, ask the coordinator to use the env tool with action=sandbox."
     } else {
-        "Answer ordinary messages without starting a workspace. Use env action=list for availability. Use action=sandbox only for self-contained work that needs a workspace. Device files and changes are not copied. If the user requests their computer, use action=switch only if offered and the named computer is shared (full local shell for this turn only). Otherwise wait for the original computer when its state is needed. Never substitute another machine. Do not switch in a batch. Check the result before using workspace tools. Sandbox workers do not inherit a shared laptop."
+        "Answer ordinary messages without starting a workspace. For work needing the user's computer, checkout or local changes, check env action=list. An owner-enrolled computer is already authorized: select it with action=switch and its listed name for this turn, without asking for permission or a share command. Other shares require a user request. A device gives full local shell access. For isolated or self-contained work use action=sandbox. Device files are not copied. Never substitute a machine for a requested device or sandbox. Switch separately, not in a batch, and check the result before using workspace tools. Swarm workers do not inherit a shared laptop."
     };
     format!(
         "{}\n\n## Mobile Cloud\n\n{workspace}",

@@ -23,8 +23,9 @@ start a Cloud chat to retrieve a reply.
   the original file, job or service before considering another attempt. Neither
   reconnecting nor starting a sandbox makes it safe to repeat the operation.
 * **The reply finished.** When the computer is offline and the hosted session
-  is ready, send a text follow-up in place. No attachments, stop, model switch,
-  computer selection or borrowed computer share are available on this path.
+  is ready, send a follow-up in place, including photos, files or a voice
+  transcript. Mobile sends video frames without audio. Stop, model switch,
+  computer selection and borrowed computer shares aren't available on this path.
   A phone follow-up needs explicit sandbox selection for workspace tasks.
   While the computer is live, its ordinary relay and delivery receipts apply.
 * **The phone is checking delivery.** Keep the draft. Mobile checks the exact
@@ -62,8 +63,9 @@ result must not trigger an automatic copy, a different computer or a retry.
    continuation. A read conflict during a transition is not permission to send.
 4. An explicit send checks the login, tab, draft, outstanding deliveries,
    offline relay, provider and current revision. `POST /v1/mobile/native-turn`
-   accepts only the session ID, committed revision and new text in its body,
-   with a fresh turn UUID in the headers. The gateway checks again under the
+   accepts only the session ID, committed revision, new content and optional
+   `images` (up to four validated MIME/base64 pairs), with a fresh turn UUID
+   in the headers. The gateway checks again under the
    desktop's session lease. Acceptance is not completion. The phone never
    supplies history, policy, a worker binding or an execution result.
 5. The desktop view returns at most 32 contiguous identified committed pairs.

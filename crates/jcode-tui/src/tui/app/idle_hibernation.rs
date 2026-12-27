@@ -59,7 +59,7 @@ impl Default for IdleHibernation {
 
 impl App {
     /// Rechecked at the point of eviction, not just when scheduling a frame.
-    fn hibernation_has_work(&self) -> bool {
+    pub(super) fn hibernation_has_work(&self) -> bool {
         self.is_processing()
             || self.justrust_status.row().is_some()
             || self.pending_turn

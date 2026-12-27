@@ -157,6 +157,58 @@ fn message(session: &str, text: &str) -> serde_json::Value {
         "text": text, "status": "running", "target": "local"}})
 }
 
+#[test]
+fn mobile_close_is_never_a_prompt_and_requires_an_idle_matching_generation() {
+    use serde_json::json;
+    let token = "a".repeat(32);
+    let session = live("session_a", false);
+    let command = json!({"command_id":"cmd-1","kind":"local_close", "session_id":"session_a",
+        "text":"", "images":[], "status":"running", "target":"local",
+        "close_token":token, "expires_at_ms": 20000});
+    assert_eq!(
+        close_deadline(&command, &session, &token, 5000).unwrap(),
+        20000
+    );
+    assert!(action_kind(&command).is_err());
+    for (field, value) in [
+        ("session_id", json!("other")),
+        ("kind", json!("message")),
+        ("target", json!("cloud")),
+        ("close_token", json!("b".repeat(32))),
+        ("status", json!("queued")),
+        ("expires_at_ms", json!(5000)),
+        ("expires_at_ms", json!(20001)),
+        ("expires_at_ms", json!(null)),
+        ("images", json!([{}])),
+        ("text", json!(" ")),
+        ("path", json!("/tmp")),
+        ("pid", json!(123)),
+        ("supports_inline_html", json!(true)),
+    ] {
+        let mut bad = command.clone();
+        bad[field] = value;
+        assert!(
+            close_deadline(&bad, &session, &token, 5000).is_err(),
+            "{field}"
+        );
+    }
+    let busy = live("session_a", true);
+    assert!(close_deadline(&command, &busy, &token, 5000).is_err());
+    let rows = serde_json::to_value(ClaimLocalSessions {
+        sessions: &[session, busy, live("bad", false), live("legacy", false)],
+        contexts: &Default::default(),
+        close_tokens: &HashMap::from([
+            ("session_a".into(), token.clone()),
+            ("bad".into(), "invalid".into()),
+        ]),
+    })
+    .unwrap();
+    assert_eq!(rows[0]["close_token"], token);
+    for row in &rows.as_array().unwrap()[1..] {
+        assert!(row.get("close_token").is_none());
+    }
+}
+
 async fn assert_legacy_claim_bytes(machine: &str, sessions: &[LiveSession]) {
     let legacy_sessions: Vec<_> = sessions
         .iter()
@@ -173,8 +225,11 @@ async fn assert_legacy_claim_bytes(machine: &str, sessions: &[LiveSession]) {
             &base,
             "k",
             machine,
-            sessions,
-            &HashMap::new(),
+            ClaimLocalSessions {
+                sessions,
+                contexts: &HashMap::new(),
+                close_tokens: &HashMap::new(),
+            },
             false,
         )
         .await
@@ -194,7 +249,8 @@ async fn claim_bytes_match_legacy_empty_sessions() {
             machine: "laptop",
             sessions: ClaimLocalSessions {
                 sessions: &[],
-                contexts: &HashMap::new()
+                contexts: &HashMap::new(),
+                close_tokens: &HashMap::new(),
             },
             supports_attachment_refs: true,
             supports_images: true,

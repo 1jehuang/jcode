@@ -229,14 +229,18 @@ fn reservation_error(body: &str) -> Option<ReservationError> {
     if jcode_provider_core::recovery::error_body_stop(body).is_some() {
         return None;
     }
-    let error = serde_json::from_str::<ReservationRejection>(body)
-        .ok()?
-        .error;
+    let Ok(ReservationRejection { error, .. }) = serde_json::from_str(body) else {
+        // An unrecognized error must reach the caller, not authorize another POST.
+        return None;
+    };
     // Serde's struct decoder accepts positional arrays as well as objects.
     // Require named fields, even for every repeated rejection. Older numeric
     // quotes may omit the code but never supply a malformed or null one.
     if body.contains('[') || error.code.is_none() {
-        let wire = serde_json::from_str::<Value>(body).ok()?;
+        let Ok(wire) = serde_json::from_str::<Value>(body) else {
+            // Fail closed if the original field shapes cannot be verified.
+            return None;
+        };
         let fields = wire.get("error")?.as_object()?;
         if (error.code.is_none() && fields.contains_key("code"))
             || fields.get("metadata").is_some_and(|meta| !meta.is_object())
@@ -529,7 +533,7 @@ async fn stream_response(
     } else {
         "OpenAI-compatible chat"
     };
-    let url = format!("{}/{}", api_base, route);
+    let url = endpoint_url(&api_base, route)?;
     let mut req = apply_kimi_coding_agent_headers(
         auth.apply(
             client

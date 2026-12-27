@@ -71,7 +71,10 @@ fn unicode_display_math_copy_target_yields_latex_source() {
     let lines = math_display_lines(r"\frac{\partial L}{\partial \theta_{17}}");
     let targets = crate::extract_copy_targets_from_rendered_lines(&lines);
     assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].kind, crate::CopyTargetKind::Math { display: true });
+    assert_eq!(
+        targets[0].kind,
+        crate::CopyTargetKind::Math { display: true }
+    );
     assert_eq!(
         targets[0].content,
         "$$\n\\frac{\\partial L}{\\partial \\theta_{17}}\n$$"
@@ -203,7 +206,10 @@ fn test_blockquote_blank_lines_keep_continuous_gutters() {
             "> Outer\n>\n>> Inner one\n>>\n>> Inner two\n>\n> Outer again",
             "│ Outer\n│ \n│ │ Inner one\n│ │ \n│ │ Inner two\n│ \n│ Outer again",
         ),
-        ("> First quote\n\n> Separate quote", "│ First quote\n\n│ Separate quote"),
+        (
+            "> First quote\n\n> Separate quote",
+            "│ First quote\n\n│ Separate quote",
+        ),
         ("> Single paragraph\n>\n", "│ Single paragraph"),
     ];
     for mode in [MarkdownSpacingMode::Compact, MarkdownSpacingMode::Document] {
@@ -214,7 +220,10 @@ fn test_blockquote_blank_lines_keep_continuous_gutters() {
                 let lazy = render_markdown_lazy(markdown, None, 0..100);
                 assert_eq!(lazy, full);
                 assert_eq!(lines_to_string(&wrap_lines(full.clone(), 80)), expected);
-                for line in full.iter().filter(|line| line_to_string(line).trim() == "│") {
+                for line in full
+                    .iter()
+                    .filter(|line| line_to_string(line).trim() == "│")
+                {
                     assert_eq!(line.spans[0].style.fg, Some(md_dim_color()));
                     assert_eq!(line.alignment, Some(Alignment::Left));
                 }
@@ -233,7 +242,8 @@ fn test_blockquote_copy_preserves_paragraph_breaks() {
 
 #[test]
 fn test_blockquote_streaming_and_narrow_wrapping_keep_gutters() {
-    let markdown = "> A long opening paragraph with several words.\n>\n> A second paragraph.\n>\n> Thanks";
+    let markdown =
+        "> A long opening paragraph with several words.\n>\n> A second paragraph.\n>\n> Thanks";
     let mut incremental = IncrementalMarkdownRenderer::new(Some(16));
     for end in 1..=markdown.len() {
         let prefix = &markdown[..end];
@@ -401,8 +411,14 @@ fn test_math_in_table_stays_within_constrained_width() {
         .map(line_to_string)
         .collect();
 
-    assert!(rendered.iter().any(|line| line.contains("x+1")), "{rendered:?}");
-    assert!(rendered.iter().any(|line| line.contains("α₂")), "{rendered:?}");
+    assert!(
+        rendered.iter().any(|line| line.contains("x+1")),
+        "{rendered:?}"
+    );
+    assert!(
+        rendered.iter().any(|line| line.contains("α₂")),
+        "{rendered:?}"
+    );
     assert!(
         rendered.iter().map(|line| line.width()).max().unwrap_or(0) <= 24,
         "table math exceeded width: {rendered:?}"
@@ -418,8 +434,14 @@ fn test_math_in_list_and_blockquote_wraps_without_losing_gutter() {
         .filter(|line| !line.is_empty())
         .collect();
 
-    assert!(rendered.iter().any(|line| line.contains("x+1")), "{rendered:?}");
-    assert!(rendered.iter().any(|line| line.contains("α₂")), "{rendered:?}");
+    assert!(
+        rendered.iter().any(|line| line.contains("x+1")),
+        "{rendered:?}"
+    );
+    assert!(
+        rendered.iter().any(|line| line.contains("α₂")),
+        "{rendered:?}"
+    );
     assert!(
         rendered.iter().any(|line| line.starts_with("│ ")),
         "blockquote gutter was not preserved: {rendered:?}"
@@ -480,174 +502,7 @@ fn test_table_cjk_alignment() {
     );
 }
 
-#[test]
-fn test_mermaid_block_detection() {
-    // Without a native image protocol, Mermaid fences stay useful as readable
-    // source code instead of becoming a half-block image or a text stub.
-    let md = "```mermaid\nflowchart LR\n    A --> B\n```";
-    let lines = with_mermaid_rendering_override(Some(true), || {
-        mermaid::with_image_protocol_override(Some(false), || render_markdown(md))
-    });
-    let text: String = lines
-        .iter()
-        .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
-        .collect();
-
-    assert!(
-        text.contains("mermaid"),
-        "Expected code block header: {text}"
-    );
-    assert!(
-        text.contains("flowchart LR"),
-        "Expected raw Mermaid source: {text}"
-    );
-    assert!(
-        lines.iter().all(|line| {
-            mermaid::parse_image_placeholder(line).is_none()
-                && mermaid::parse_inline_image_placeholder(line).is_none()
-        }),
-        "Unsupported terminals must not receive a Mermaid image placeholder: {text}"
-    );
-}
-
-#[cfg(feature = "mermaid-renderer")]
-#[test]
-fn lazy_mermaid_without_native_protocol_also_renders_source() {
-    let md = "```mermaid\nflowchart TD\n    Start --> Finish\n```";
-    let lines = with_mermaid_rendering_override(Some(true), || {
-        mermaid::with_image_protocol_override(Some(false), || {
-            render_markdown_lazy(md, Some(80), 0..usize::MAX)
-        })
-    });
-    let text = lines_to_string(&lines);
-
-    assert!(text.contains("┌─ mermaid"), "missing source header: {text}");
-    assert!(text.contains("Start --> Finish"), "missing source: {text}");
-    assert!(lines.iter().all(|line| {
-        mermaid::parse_image_placeholder(line).is_none()
-            && mermaid::parse_inline_image_placeholder(line).is_none()
-    }));
-}
-
-#[test]
-fn streaming_mermaid_without_native_protocol_keeps_source_visible() {
-    let md = "```mermaid\nflowchart TD\n    Stream --> Source\n```";
-    let lines = with_mermaid_rendering_override(Some(true), || {
-        mermaid::with_image_protocol_override(Some(false), || {
-            with_streaming_render_context(|| render_markdown_with_width(md, Some(80)))
-        })
-    });
-    let text = lines_to_string(&lines);
-
-    assert!(text.contains("┌─ mermaid"), "missing source header: {text}");
-    assert!(text.contains("Stream --> Source"), "missing source: {text}");
-    assert!(!text.contains("rendering mermaid diagram"), "{text}");
-    assert!(lines.iter().all(|line| {
-        mermaid::parse_image_placeholder(line).is_none()
-            && mermaid::parse_inline_image_placeholder(line).is_none()
-    }));
-}
-
-#[cfg(feature = "mermaid-renderer")]
-#[test]
-fn mermaid_gate_accepts_native_protocol_and_rejects_halfblock_fallback() {
-    with_mermaid_rendering_override(Some(true), || {
-        mermaid::with_image_protocol_override(Some(false), || {
-            assert!(!should_render_mermaid_block(Some("mermaid")));
-        });
-        mermaid::with_image_protocol_override(Some(true), || {
-            assert!(should_render_mermaid_block(Some("mermaid")));
-        });
-    });
-}
-
-#[cfg(feature = "mermaid-renderer")]
-#[test]
-fn rejected_mermaid_preserves_copyable_source_in_full_and_lazy_markdown() {
-    mermaid::with_image_protocol_override(Some(true), || {
-        for source in [
-            "sequenceDiagram\n    Alice->>Bob: Hello",
-            "graph LR\n    A[開始] --> B[完了]",
-            "flowchart TD\n    A -->",
-        ] {
-            let md = format!("Before\n\n```mermaid\n{source}\n```\n\nAfter");
-            let render = || {
-                (
-                    render_markdown_with_width(&md, Some(80)),
-                    render_markdown_lazy(&md, Some(80), 0..80),
-                    render_markdown_lazy(&md, Some(80), 80..160),
-                )
-            };
-            let disabled = with_mermaid_rendering_override(Some(false), render);
-            let rejected = with_mermaid_rendering_override(Some(true), render);
-            assert_eq!(rejected, disabled, "source fallback for {source:?}");
-
-            let (full, visible, offscreen) = rejected;
-            for lines in [full, visible] {
-                let targets = extract_copy_targets_from_rendered_lines(&lines);
-                assert_eq!(targets.len(), 1);
-                assert_eq!(
-                    targets[0].kind,
-                    CopyTargetKind::CodeBlock {
-                        language: Some("mermaid".into()),
-                    }
-                );
-                assert_eq!(targets[0].content, source);
-            }
-            assert!(lines_to_string(&offscreen).contains("[mermaid block: 2 lines]"));
-        }
-    });
-}
-
-#[cfg(feature = "mermaid-renderer")]
-#[test]
-fn supported_mermaid_graph_keeps_image_output_in_full_and_lazy_markdown() {
-    let source = "graph LR\n    Input --> Output\n";
-    let md = format!("```mermaid\n{source}```");
-    with_mermaid_rendering_override(Some(true), || {
-        mermaid::with_image_protocol_override(Some(true), || {
-            let result = mermaid::render_mermaid_untracked(source, None);
-            assert!(matches!(result, mermaid::RenderResult::Image { .. }));
-            // With no real picker the renderer emits a size label instead of an
-            // inline marker. Preserve its output in either environment.
-            let expected = mermaid::result_to_lines(result, None);
-            assert_eq!(render_markdown(&md), expected);
-            assert_eq!(render_markdown_lazy(&md, None, 0..80), expected);
-        });
-    });
-}
-
-#[test]
-fn test_mixed_code_and_mermaid() {
-    // Mixed content should render both correctly
-    let md = "```rust\nfn main() {}\n```\n\n```mermaid\nflowchart TD\n    A\n```\n\n```python\nprint('hi')\n```";
-    let lines = render_markdown(md);
-
-    // Should have output for all blocks
-    assert!(
-        lines.len() >= 3,
-        "Expected multiple lines for mixed content"
-    );
-}
-
-#[cfg(feature = "mermaid-renderer")]
-#[test]
-fn test_mermaid_renders_inline_even_in_pinned_diagram_mode() {
-    // Regression: pinned/margin diagram modes must not replace the inline
-    // diagram with a "see sidebar" text stub. The transcript always renders
-    // the diagram (or its placeholder) inline; pinned mode only *adds* the
-    // dedicated pane.
-    let md = "```mermaid\nflowchart LR\n    A --> B\n```";
-    set_diagram_mode_override(Some(DiagramDisplayMode::Pinned));
-    let lines = render_markdown(md);
-    set_diagram_mode_override(None);
-    let text = lines_to_string(&lines);
-
-    assert!(
-        !text.contains("sidebar"),
-        "Pinned mode must not emit a sidebar-only stub in the transcript: {text}"
-    );
-}
+include!("rendering_mermaid_tests.rs");
 
 #[test]
 fn test_inline_math_render() {
@@ -713,7 +568,8 @@ fn test_link_strike_and_image_render() {
 
 #[test]
 fn native_search_source_links_render_in_full_and_lazy_paths() {
-    let markdown = "许可 🦀. [macOS license](<https://www.apple.com/legal/sla/docs/macOSTahoe.pdf>)";
+    let markdown =
+        "许可 🦀. [macOS license](<https://www.apple.com/legal/sla/docs/macOSTahoe.pdf>)";
     let expected = "许可 🦀. macOS license";
     for lines in [
         render_markdown_with_width(markdown, Some(120)),

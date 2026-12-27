@@ -34,8 +34,15 @@ fn path(session: &str) -> String {
 }
 
 fn load(ctx: &TenantContext, id: &str) -> Option<Display> {
-    let file = ctx.store().scoped_reader(path(id)).ok()?;
-    serde_json::from_reader(BufReader::new(file.take(4096))).ok()
+    // This sidecar is optional. Missing or malformed data must not prevent
+    // execution or override the last receipt stored with the transcript.
+    let Ok(file) = ctx.store().scoped_reader(path(id)) else {
+        return None;
+    };
+    let Ok(display) = serde_json::from_reader(BufReader::new(file.take(4096))) else {
+        return None;
+    };
+    Some(display)
 }
 
 pub(super) fn clear(ctx: &TenantContext, id: &str) -> anyhow::Result<()> {
@@ -71,7 +78,10 @@ impl Session {
         if progress.served_account.is_none() && progress.served_model.is_none() {
             return self.prior.serving.clone();
         }
-        let oauth = account_oauth_mode(self.provider, progress.served_account.as_deref()?).ok()?;
+        let Ok(oauth) = account_oauth_mode(self.provider, progress.served_account.as_deref()?)
+        else {
+            return None;
+        };
         let model = progress
             .served_model
             .as_deref()

@@ -12,9 +12,9 @@ pub(super) struct Draft {
 
 const HELD: &str = "Ctrl+S: review held input in an empty composer. Nothing resent.";
 
-// Both daemon versions refuse the new message *before* admission. The owner
-// can be this chat's receipt watcher, not necessarily another window. Never
-// infer this from a substring in a provider or tool error.
+// Only exact pre-admission refusals can say "Not sent." A busy owner can be
+// this chat's receipt watcher, not necessarily another window. Never infer
+// this from a substring in a provider or tool error.
 pub(super) fn busy_notice(reason: &str) -> Option<&'static str> {
     const LEGACY: &str =
         "hosted turn outcome unknown: session already has an active turn in another window";
@@ -22,7 +22,7 @@ pub(super) fn busy_notice(reason: &str) -> Option<&'static str> {
         crate::serverless_client::HOSTED_BUSY | LEGACY => {
             Some("Not sent. The previous turn is still running or being checked.")
         }
-        _ => None,
+        message => crate::serverless_client::pending_check_notice(message),
     }
 }
 
@@ -132,9 +132,14 @@ impl App {
                 self.cursor_pos = self.input.len();
             }
         }
-        let mut attachments = std::mem::take(&mut self.queued_command_attachments).into_iter();
-        for command in std::mem::take(&mut self.queued_commands) {
-            self.hold_hosted_input(command, attachments.next().unwrap_or_default());
+        // Preserve trailing text-only commands even when there are fewer
+        // attachment entries than commands in a restored queue.
+        let attachments = std::mem::take(&mut self.queued_command_attachments)
+            .into_iter()
+            .chain(std::iter::repeat_with(Vec::new));
+        let commands = std::mem::take(&mut self.queued_commands);
+        for (command, images) in commands.into_iter().zip(attachments) {
+            self.hold_hosted_input(command, images);
         }
         if let Some(text) = self.interleave_message.take() {
             let images = std::mem::take(&mut self.interleave_images);
@@ -168,17 +173,16 @@ impl App {
         // ACK is not injection. Keep sent interrupts separate, keyed by the
         // original request id, even when two attachments have identical text.
         for (slot, text) in self.pending_soft_interrupts.iter().enumerate() {
-            let id = self
+            let images = self
                 .sent_soft_interrupts
                 .get(slot)
                 .filter(|(_, sent)| sent == text)
-                .map(|(id, _)| *id);
-            let images = self
-                .pending_soft_interrupt_images
-                .iter()
-                .find(|(request, _)| Some(*request) == id)
-                .map(|(_, images)| images.clone())
-                .unwrap_or_default();
+                .and_then(|(id, _)| {
+                    self.pending_soft_interrupt_images
+                        .iter()
+                        .find(|(request, _)| request == id)
+                })
+                .map_or_else(Vec::new, |(_, images)| images.clone());
             drafts.push(Draft {
                 session: session.to_owned(),
                 text: text.clone(),

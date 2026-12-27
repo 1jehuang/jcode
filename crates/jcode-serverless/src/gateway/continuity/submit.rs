@@ -11,32 +11,51 @@ struct Message {
     session_id: String,
     revision: String,
     content: String,
+    #[serde(default)]
+    images: Vec<(String, String)>,
 }
 
-pub(in crate::gateway) fn message(
+pub(in crate::gateway) async fn message(
     provider: &str,
     body: &[u8],
 ) -> Result<(String, TurnRequest, String)> {
     let Message {
         session_id,
         revision,
-        content,
+        mut content,
+        images,
     } = serde_json::from_slice(body)?;
     ensure!(
         native_id(&session_id) && uuid(&revision),
         "invalid native session or revision"
     );
     ensure!(
-        !content.trim().is_empty() && content.len() <= 200_000,
+        content.len() <= 200_000 && images.len() <= 4,
         "invalid native message"
     );
-    let current = jcode_message_types::Message::user_with_images(&content, vec![]);
+    // Desktop reconciliation needs a nonempty caption even for a photo-only
+    // turn. Keep the actual media in the gateway's authoritative history.
+    if content.trim().is_empty() {
+        ensure!(!images.is_empty(), "empty native message");
+        content = "Media attached.".into();
+    }
+    let (content, current) = tokio::task::spawn_blocking(move || -> Result<_> {
+        ensure!(
+            images
+                .iter()
+                .all(|(mime, data)| mobile::valid_media(mime, data)),
+            "invalid native attachment"
+        );
+        let message = jcode_message_types::Message::user_with_images(&content, images);
+        Ok((content, serde_json::to_value(message)?))
+    })
+    .await??;
     let req = TurnRequest {
         provider: provider.to_owned(),
         prompt: content,
         plan_title: None,
         context: Some(TurnContext {
-            current_message: Some(serde_json::to_value(current)?),
+            current_message: Some(current),
             ..mobile::turn_context()
         }),
     };

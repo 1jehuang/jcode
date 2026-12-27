@@ -167,6 +167,10 @@ pub fn classify_message(message: &str) -> Option<String> {
 // Check each cause before flattening the chain. The gateway client can also
 // receive the same provider failure as a single, already wrapped receipt.
 fn network_diagnostic(message: &str) -> Option<String> {
+    // Check the exact receipt before lowercasing its "timed out" wording.
+    if serverless_upload_exhausted(message) {
+        return None;
+    }
     let cause = message
         .strip_prefix("turn failed (502 Bad Gateway): turn execution or persistence failed: ")
         .unwrap_or(message);
@@ -186,7 +190,10 @@ pub(crate) enum ProviderOverload {
 /// not an upstream reset in its prose or a past overload quoted by a later fault.
 pub(crate) fn provider_overload(message: &str) -> Option<ProviderOverload> {
     if let Some(body) = message.strip_prefix("Retryable stream error: ") {
-        let frame: serde_json::Value = serde_json::from_str(body).ok()?;
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(body) else {
+            // A malformed frame is not evidence of provider overload.
+            return None;
+        };
         return (frame["type"] == "overloaded_error"
             || (frame["type"] == "error" && frame["error"]["type"] == "overloaded_error"))
             .then_some(ProviderOverload::Server);
@@ -218,6 +225,20 @@ pub use jcode_provider_core::recovery::{
 /// let an outer retry or account switch start another wait for the same draft.
 pub const SERVERLESS_RECONNECT_EXHAUSTED: &str = "Could not reconnect to the Jcode serverless runtime. Your message was not sent. Retry when connected.";
 
+pub const SERVERLESS_UPLOAD_EXHAUSTED: &str =
+    "Not sent. The upload timed out before work started. Retry when connected.";
+
+/// Old daemons used a no-replay marker even for this pre-work refusal. Only
+/// the complete receipt is conclusive, never a quoted error or a bare 408.
+pub fn serverless_upload_exhausted(message: &str) -> bool {
+    const LEGACY: &str = concat!(
+        "hosted turn not replayable: 408 Request Timeout: body read timeout. ",
+        "Your message did not fully reach the gateway, likely because the network connection dropped. ",
+        "It was not resent, so send it again once you are back online."
+    );
+    matches!(message, SERVERLESS_UPLOAD_EXHAUSTED | LEGACY)
+}
+
 /// Only for requests made before submitting a turn. A 502 from a turn POST
 /// is not evidence that the gateway didn't execute it.
 pub(crate) fn transient_gateway_status(code: u16) -> bool {
@@ -225,6 +246,9 @@ pub(crate) fn transient_gateway_status(code: u16) -> bool {
 }
 
 pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
+    if serverless_upload_exhausted(message) {
+        return Some(HostedTurnStop::RetryBudget);
+    }
     jcode_provider_core::recovery::turn_stop(message).or_else(|| {
         message
             .contains(SERVERLESS_RECONNECT_EXHAUSTED)
@@ -763,6 +787,23 @@ mod tests {
         ] {
             assert!(classify_message(message).is_some(), "{message}");
         }
+    }
+
+    #[test]
+    fn serverless_upload_exhaustion_stops_network_recovery() {
+        let message = SERVERLESS_UPLOAD_EXHAUSTED;
+        assert_eq!(hosted_turn_stop(message), Some(HostedTurnStop::RetryBudget));
+        assert!(classify_message(message).is_none());
+        let error = anyhow::Error::msg(message).context("connection reset by peer");
+        assert!(classify_network_interruption(error.as_ref()).is_none());
+        assert_eq!(
+            hosted_turn_stop("408 Request Timeout: body read timeout"),
+            None
+        );
+        assert_eq!(
+            hosted_turn_stop(&format!("hosted turn outcome unknown: {message}")),
+            Some(HostedTurnStop::Unknown)
+        );
     }
 
     #[test]

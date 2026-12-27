@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real CLI, gateway, worker and provider transports. Only external HTTP APIs are fixtures."""
+import argparse
 import http.server
 import json
 import os
@@ -7,7 +8,6 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
-import sys
 import tempfile
 import threading
 import urllib.request
@@ -52,7 +52,7 @@ class APIs(http.server.BaseHTTPRequestHandler):
         self.reply('data: ' + json.dumps(event) + '\n\n', 'text/event-stream')
 
 
-def run(root, binary):
+def run(root, binary, expected_revision=None):
     base = f'http://127.0.0.1:{apis.server_port}'
     (root / 'tmp').mkdir(mode=0o700)
 
@@ -61,6 +61,13 @@ def run(root, binary):
         home.mkdir()
         return dict(PATH=os.defpath, HOME=str(home), JCODE_HOME=str(home / '.jcode'), TMPDIR=str(root / 'tmp'),
                     JCODE_TEST_SESSION='1', JCODE_NO_TELEMETRY='1', HTTPS_PROXY='http://127.0.0.1:1', NO_PROXY='127.0.0.1', JCODE_API_BASE=base + '/v1', JCODE_SOCKET=str(home / 'sock'))
+
+    if expected_revision is not None:
+        version = subprocess.check_output([binary, '--no-selfdev', '--no-update', '--version'],
+                                          env=isolated('version'), cwd=root, text=True, timeout=10).strip()
+        if 'dirty' in version or not version.endswith(f'({expected_revision})'):
+            raise SystemExit(f'Refusing gateway: expected clean revision {expected_revision}, got {version!r}')
+        print('Verified gateway revision:', expected_revision)
 
     admin = secrets.token_hex(24)
     env = dict(isolated('host'), JCODE_PROXY_SIGNING_KEY=secrets.token_hex(32), JCODE_ADMIN_TOKEN=admin)
@@ -122,8 +129,16 @@ def run(root, binary):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary', type=Path)
+    parser.add_argument('--expected-revision', help='Exact short Git hash expected in --version')
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error('Canary checks require Python assertions. Remove -O or PYTHONOPTIMIZE.')
+    if args.expected_revision is not None and not re.fullmatch('[0-9a-f]{7,40}', args.expected_revision):
+        parser.error('Expected a lowercase Git revision')
     key = 'fake-gemini-' + secrets.token_hex(18)
     calls = []
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), APIs) as apis, tempfile.TemporaryDirectory() as tmp:
         threading.Thread(target=apis.serve_forever, daemon=True).start()
-        run(Path(tmp), Path(sys.argv[1]).resolve())
+        run(Path(tmp), args.binary.resolve(strict=True), args.expected_revision)

@@ -1,0 +1,36 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "Login options after a quota limit",
+  "caption": "Reopening the chat now shows how to switch logins or check the reset time.",
+  "alt_before": "The restored error starts with HTTP 429 and reports an exhausted account.",
+  "alt_after": "The notice points to /model, /account and automatic switching among approved logins.",
+  "size": [
+    64,
+    34
+  ],
+  "history": {
+    "provider_name": "serverless",
+    "server_name": "hosted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Check the parser."
+      },
+      {
+        "role": "error",
+        "content": "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota"
+      }
+    ]
+  },
+  "ready": "Check the parser",
+  "expect": {
+    "before": "turn failed \\(429 Too Many Requests\\)",
+    "after": "auto-account allows switching among approved accounts"
+  },
+  "crop": {
+    "first": "✗",
+    "last": "exhausted its usage quota|approved accounts"
+  },
+  "highlight_side": "after"
+}
