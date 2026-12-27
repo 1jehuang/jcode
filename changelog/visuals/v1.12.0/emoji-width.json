@@ -7,7 +7,7 @@
   "alt_after": "The entire filename, including the emoji and the PNG extension, fits on one row.",
   "size": [
     64,
-    34
+    24
   ],
   "history": {
     "messages": [
@@ -26,9 +26,8 @@
     "before": "emoji-preview-👩‍💻\\s*\\.p\\s+ng$",
     "after": "emoji-preview-👩‍💻\\s*\\.png$"
   },
-  "crop": {
+  "focus": {
     "first": "docs/contributors/terminal",
     "last": "(?:\\.png|^\\s*ng)$"
-  },
-  "highlight_side": "after"
+  }
 }

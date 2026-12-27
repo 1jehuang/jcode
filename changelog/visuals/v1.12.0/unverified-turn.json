@@ -6,8 +6,8 @@
   "alt_before": "A long diagnostic says the last serverless turn could not be verified.",
   "alt_after": "The message says the last turn is unverified and to reopen the original chat.",
   "size": [
-    64,
-    34
+    80,
+    24
   ],
   "history": {
     "provider_name": "serverless",
@@ -15,11 +15,11 @@
     "messages": [
       {
         "role": "user",
-        "content": "Check the parser."
+        "content": "Build the documentation site."
       },
       {
         "role": "assistant",
-        "content": "I’ll check the parser first."
+        "content": "I’ll check the links before the build."
       }
     ]
   },
@@ -51,26 +51,25 @@
       }
     },
     {
-      "keys": "Check the notes"
+      "keys": "Preview the home"
     },
     {
-      "wait": "Check the notes"
+      "wait": "Preview the home"
     },
     {
-      "keys": " later"
+      "keys": " page"
     },
     {
-      "wait": "Check the notes later"
+      "wait": "Preview the home page"
     }
   ],
-  "ready": "Check the parser",
+  "ready": "Build the documentation site",
   "expect": {
     "before": "hosted turn outcome unknown: Could not verify",
     "after": "Last turn unverified\\. Reopen the original chat\\. Nothing\\s+resent"
   },
-  "crop": {
+  "focus": {
     "first": "✗",
     "last": "resent\\."
-  },
-  "highlight_side": "after"
+  }
 }

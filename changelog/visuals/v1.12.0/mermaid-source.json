@@ -6,8 +6,8 @@
   "alt_before": "A Mermaid error panel reports an invalid flowchart edge.",
   "alt_after": "A code block shows the original flowchart and its unfinished arrow.",
   "size": [
-    64,
-    34
+    68,
+    24
   ],
   "history": {
     "messages": [
@@ -26,9 +26,8 @@
     "before": "Parse error: invalid flowchart edge syntax: Check -->",
     "after": "flowchart TD\\s+│\\s+Check -->"
   },
-  "crop": {
+  "focus": {
     "first": "┌─ mermaid",
     "last": "└─"
-  },
-  "highlight_side": "after"
+  }
 }

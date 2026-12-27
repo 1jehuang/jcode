@@ -6,8 +6,8 @@
   "alt_before": "A 409 conflict says the hosted turn is not replayable.",
   "alt_after": "The notice says the account ran out of quota after progress and the prompt was not resent.",
   "size": [
-    64,
-    34
+    68,
+    24
   ],
   "history": {
     "provider_name": "serverless",
@@ -15,7 +15,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "Check the parser."
+        "content": "Run the tests and list the failures."
       },
       {
         "role": "error",
@@ -23,14 +23,13 @@
       }
     ]
   },
-  "ready": "Check the parser",
+  "ready": "Run the tests and list the failures",
   "expect": {
     "before": "hosted turn not replayable",
-    "after": "Check completed tools before continuing\\. Jcode\\s+did not resend the prompt"
+    "after": "Check completed tools before continuing\\. Jcode did not resend\\s+the prompt\\."
   },
-  "crop": {
+  "focus": {
     "first": "✗",
-    "last": "exhausted its usage quota|did not resend the prompt"
-  },
-  "highlight_side": "after"
+    "last": "its usage quota|the prompt\\."
+  }
 }

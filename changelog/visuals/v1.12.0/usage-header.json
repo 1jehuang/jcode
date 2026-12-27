@@ -7,7 +7,7 @@
   "alt_after": "The Usage heading and the Design team status share the top border.",
   "size": [
     64,
-    34
+    24
   ],
   "history": {
     "messages": [
@@ -26,9 +26,8 @@
     "before": "│\\s+● Design team · Approaching the usage limit",
     "after": "╭─ Usage\\s+● Design team · Approaching the usage limit"
   },
-  "crop": {
+  "focus": {
     "first": "╭─ Usage",
     "last": "Design team"
-  },
-  "highlight_side": "after"
+  }
 }

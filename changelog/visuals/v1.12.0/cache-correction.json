@@ -6,8 +6,8 @@
   "alt_before": "The cache total still includes 2,048 tokens.",
   "alt_after": "The cache total no longer includes the withdrawn read.",
   "size": [
-    64,
-    34
+    80,
+    24
   ],
   "history": {
     "provider_name": "openai",
@@ -126,49 +126,13 @@
       "wait": "Cache stats"
     },
     {
-      "keys": "\u001b[5~"
+      "keys": "\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~"
     },
     {
-      "wait": "Cache stats"
+      "wait": "KV cache stats"
     },
     {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
+      "keys": "\u001b[6~\u001b[6~\u001b[6~\u001b[6~\u001b[6~"
     }
   ],
   "ready": "Check the parser",
@@ -176,9 +140,8 @@
     "before": "total_cache_read_tokens: 2.05k \\(2,048\\)",
     "after": "total_cache_read_tokens: 0"
   },
-  "crop": {
+  "focus": {
     "first": "total_cache_read_tokens:",
     "last": "total_cache_read_tokens:"
-  },
-  "highlight_side": "after"
+  }
 }
