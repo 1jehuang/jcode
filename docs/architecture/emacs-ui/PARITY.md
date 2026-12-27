@@ -37,7 +37,7 @@
 | 18 | 队列消息状态 | input buffer mode-line 显示 pending 数 | P1 | `session_status.pending_soft_interrupts` |
 | 19 | prompt 历史召回 | `comint-input-ring` 风格 ring | P1 | 本地持久化可选 |
 | 20 | `!cmd` shell 直发 | `jcode-emacs-shell-command`（显式命令，不解析前缀） | P2 | API 无 `input_shell`；v1 不提供 |
-| 21 | 附件图片粘贴/拖拽 | `jcode-emacs-attach-image`（`C-c j a`）读文件 → base64 | P1 | `send_message.images` |
+| 21 | 附件图片粘贴/拖拽 | `jcode-emacs-attach-image`（`C-c j v`）读文件 → base64 | P1 | `send_message.images` |
 
 ## 4. 会话管理
 
@@ -46,7 +46,7 @@
 | 22 | `/resume` 会话选择器 | `jcode-emacs-session-picker`（`completing-read` + 注释显示标题/目录/时间/saved） | P0 | `list_sessions` |
 | 23 | 新建会话（可指定目录） | `jcode-emacs-new-session`（读 `default-directory`） | P0 | `create_session` |
 | 24 | fork / transfer | `jcode-emacs-fork-session` / `-transfer-session` | P1 | `session_fork` capability |
-| 25 | archive / restore / rename | 会话 picker 内 `a` / `r` / `R` 键 | P1 | `archive_session` 等 |
+| 25 | archive / restore / rename | `C-c j a` / `r` / `R`（`jcode-emacs-archive/restore/rename-session`；attach-image 为 `v`） | P1 | 对齐命令表（picker 用 `completing-read`，不单独建键位） |
 | 26 | session recovery 续跑提示 | 转录内提示卡 + `y/n` 确认后 `send_message` | P1 | `session_recovery` |
 | 27 | 标题自动更新 | header-line + buffer 名更新 | P1 | `session_renamed` |
 | 28 | 多窗口 workspace | 原生窗口/`tab-bar` + 每 session 一 buffer | P2 | 不实现 TUI workspace |

@@ -123,9 +123,10 @@ and background progress when available."
            (turn-usage (jcode-emacs--session-last-turn-usage session))
            (tin (and (hash-table-p turn-usage) (gethash "input" turn-usage)))
            (tout (and (hash-table-p turn-usage) (gethash "output" turn-usage)))
+           ;; `token_usage' is the latest provider call, not a turn total.
            (turn-part (if (and (numberp tin) (numberp tout))
-                          (format "turn in %d / out %d" tin tout)
-                        "turn -"))
+                          (format "in %d / out %d" tin tout)
+                        "in - / out -"))
            (parts nil))
       (when (and (stringp title) (not (string-empty-p title)))
         (push (format "[%s]" title) parts))

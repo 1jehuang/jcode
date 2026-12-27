@@ -48,7 +48,12 @@
   (read-buffer "")
   event-handler
   status-callback
-  owner-buffer)
+  owner-buffer
+  (ready-callbacks nil)
+  session
+  (reconnect-attempts 0)
+  reconnect-timer
+  reconnect-disabled)
 
 (defun jcode-emacs-protocol-log (format-string &rest args)
   "Append a timestamped diagnostic line to `*jcode-emacs-log*'."
@@ -127,8 +132,17 @@ Returns non-nil when the negotiated version is supported."
             (jcode-emacs--connection-server-version conn) server
             (jcode-emacs--connection-capabilities conn)
             (jcode-emacs-protocol--normalize-capabilities capabilities)
+            (jcode-emacs--connection-reconnect-attempts conn) 0
+            (jcode-emacs--connection-reconnect-disabled conn) nil
             (jcode-emacs--connection-status conn) 'ready)
       (jcode-emacs-protocol--notify-status conn)
+      (let ((callbacks (nreverse (jcode-emacs--connection-ready-callbacks conn))))
+        (setf (jcode-emacs--connection-ready-callbacks conn) nil)
+        (dolist (cb callbacks)
+          (condition-case err
+              (funcall cb conn)
+            (error
+             (jcode-emacs-protocol-log "ready callback error: %S" err)))))
       t)))
 
 (defun jcode-emacs-protocol-fatal (conn message)
@@ -279,6 +293,20 @@ Returns the request id."
                 (funcall callback frame)
               (error
                (jcode-emacs-protocol-log "timeout callback error: %S" err)))))))))
+
+(defun jcode-emacs-protocol-when-ready (conn function)
+  "Call FUNCTION with CONN once its `hello' handshake is ready.
+When CONN is already ready, calls FUNCTION synchronously.  For dead
+connections (`disconnected'/`error') nothing is queued; returns nil."
+  (let ((status (jcode-emacs--connection-status conn)))
+    (cond
+     ((eq status 'ready)
+      (funcall function conn)
+      conn)
+     ((eq status 'connecting)
+      (push function (jcode-emacs--connection-ready-callbacks conn))
+      conn)
+     (t nil))))
 
 (defun jcode-emacs-protocol-hello (conn &optional callback timeout)
   "Send the `hello' handshake on CONN.

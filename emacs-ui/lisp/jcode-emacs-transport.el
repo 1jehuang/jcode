@@ -24,6 +24,18 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
 (defvar jcode-emacs--connection nil
   "Currently active jcode-emacs bridge connection, or nil.")
 
+(defvar jcode-emacs-reconnect-max-attempts 5
+  "Maximum consecutive reconnect attempts after a disconnect.")
+
+(defvar jcode-emacs-reconnect-initial-delay 0.1
+  "Initial reconnect delay in seconds.")
+
+(defvar jcode-emacs-reconnect-max-delay 5.0
+  "Maximum reconnect delay in seconds.")
+
+(defvar jcode-emacs-reconnect-backoff-factor 2.0
+  "Factor applied to the reconnect delay after each failed attempt.")
+
 (declare-function jcode-emacs-protocol-fatal "jcode-emacs-protocol" (conn message))
 (declare-function jcode-emacs-protocol-hello "jcode-emacs-protocol" (conn &optional callback timeout))
 (declare-function jcode-emacs-protocol--notify-status "jcode-emacs-protocol" (conn))
@@ -79,14 +91,17 @@ Records disconnects and nonzero exits without touching user buffers."
         (setf (jcode-emacs--connection-process conn) nil)
         (jcode-emacs-transport--cancel-pending conn)
         (unless (jcode-emacs--connection-fatal conn)
-          (setf (jcode-emacs--connection-status conn)
-                (if (and (integerp status) (zerop status))
-                    'disconnected
-                  'error))
-          (unless (and (integerp status) (zerop status))
-            (setf (jcode-emacs--connection-last-error conn)
+          (if (or (eq (jcode-emacs--connection-transport conn) 'socket)
+                  (and (integerp status) (zerop status)))
+              (setf (jcode-emacs--connection-status conn) 'disconnected
+                    (jcode-emacs--connection-last-error conn)
+                    (format "connection closed: %s"
+                            (string-trim (or event ""))))
+            (setf (jcode-emacs--connection-status conn) 'error
+                  (jcode-emacs--connection-last-error conn)
                   (format "jcode api-bridge exited with status %s" status)))
-          (jcode-emacs-protocol--notify-status conn))))))
+          (jcode-emacs-protocol--notify-status conn)
+          (jcode-emacs-transport--schedule-reconnect conn))))))
 
 (defun jcode-emacs-transport--api-socket-path ()
   "Resolve the default harness API Unix socket path.
@@ -111,6 +126,74 @@ then `temporary-file-directory'; the file name is `jcode-api.sock'."
    ((executable-find command))
    (t nil)))
 
+(defun jcode-emacs-transport--cancel-reconnect (conn)
+  "Cancel CONN's pending reconnect timer, if any."
+  (when (jcode-emacs--connection-reconnect-timer conn)
+    (cancel-timer (jcode-emacs--connection-reconnect-timer conn))
+    (setf (jcode-emacs--connection-reconnect-timer conn) nil)))
+
+(defun jcode-emacs-transport--reconnect-delay (attempt)
+  "Return the backoff delay in seconds for reconnect ATTEMPT (0-based)."
+  (let ((base (if (boundp 'jcode-emacs-reconnect-initial-delay)
+                  jcode-emacs-reconnect-initial-delay
+                0.1))
+        (factor (if (boundp 'jcode-emacs-reconnect-backoff-factor)
+                    jcode-emacs-reconnect-backoff-factor
+                  2.0))
+        (cap (if (boundp 'jcode-emacs-reconnect-max-delay)
+                 jcode-emacs-reconnect-max-delay
+               5.0)))
+    (min cap (* base (expt factor (max 0 attempt))))))
+
+(defun jcode-emacs-transport--schedule-reconnect (conn)
+  "Schedule a bounded exponential-backoff reconnect for CONN."
+  (when (and (not (jcode-emacs--connection-fatal conn))
+             (not (jcode-emacs--connection-reconnect-disabled conn))
+             (not (jcode-emacs--connection-reconnect-timer conn)))
+    (let* ((attempts (or (jcode-emacs--connection-reconnect-attempts conn) 0))
+           (max-attempts (if (boundp 'jcode-emacs-reconnect-max-attempts)
+                             jcode-emacs-reconnect-max-attempts
+                           5)))
+      (if (>= attempts max-attempts)
+          (progn
+            (setf (jcode-emacs--connection-last-error conn)
+                  (format "reconnect failed after %d attempts" attempts))
+            (jcode-emacs-protocol--notify-status conn))
+        (let ((delay (jcode-emacs-transport--reconnect-delay attempts)))
+          (setf (jcode-emacs--connection-reconnect-timer conn)
+                (run-with-timer delay nil
+                                #'jcode-emacs-transport--reconnect-attempt conn))
+          (jcode-emacs-protocol--notify-status conn))))))
+
+(defun jcode-emacs-transport--reconnect-attempt (conn)
+  "Perform one reconnect attempt for CONN, scheduling the next on failure."
+  (setf (jcode-emacs--connection-reconnect-timer conn) nil)
+  (unless (or (jcode-emacs--connection-fatal conn)
+              (jcode-emacs--connection-reconnect-disabled conn))
+    (let ((attempt (1+ (or (jcode-emacs--connection-reconnect-attempts conn) 0))))
+      (setf (jcode-emacs--connection-reconnect-attempts conn) attempt)
+      (condition-case err
+          (let ((started (jcode-emacs-transport-start conn)))
+            (if (or started (jcode-emacs--connection-process conn)
+                    (jcode-emacs--connection-send-function conn))
+                (progn
+                  (jcode-emacs-protocol-hello
+                   conn
+                   (lambda (frame)
+                     (when (and (hash-table-p frame)
+                                (equal (gethash "ev" frame) "hello_ok"))
+                       (setf (jcode-emacs--connection-reconnect-attempts conn) 0
+                             (jcode-emacs--connection-reconnect-disabled conn) nil))))
+                  (jcode-emacs-protocol--notify-status conn))
+              (jcode-emacs-transport--schedule-reconnect conn)))
+        (error
+         (setf (jcode-emacs--connection-status conn) 'disconnected
+               (jcode-emacs--connection-last-error conn)
+               (format "reconnect attempt %d failed: %s"
+                       attempt (error-message-string err)))
+         (jcode-emacs-protocol--notify-status conn)
+         (jcode-emacs-transport--schedule-reconnect conn))))))
+
 (defun jcode-emacs-transport-start (conn &optional command)
   "Start the bridge for CONN according to its `transport' slot.
 COMMAND overrides `jcode-emacs-jcode-command' for stdio transport.
@@ -126,17 +209,29 @@ Returns the process object."
     (pcase kind
       ('socket
        (let ((path (jcode-emacs-transport--api-socket-path)))
-         (unless (file-exists-p path)
-           (error "jcode-emacs: API socket not found: %s" path))
-         (setq proc
-               (make-network-process
-                :name "jcode-emacs"
-                :family 'local
-                :service path
-                :coding 'utf-8-unix
-                :filter (lambda (p chunk) (jcode-emacs-transport--filter conn p chunk))
-                :sentinel (lambda (p event) (jcode-emacs-transport--sentinel conn p event))
-                :noquery t))))
+         (condition-case err
+             (progn
+               (unless (file-exists-p path)
+                 (error "API socket not found: %s" path))
+               (setq proc
+                     (make-network-process
+                      :name "jcode-emacs"
+                      :family 'local
+                      :service path
+                      :coding 'utf-8-unix
+                      :filter (lambda (p chunk) (jcode-emacs-transport--filter conn p chunk))
+                      :sentinel (lambda (p event) (jcode-emacs-transport--sentinel conn p event))
+                      :noquery t)))
+           (error
+            (let ((reason (error-message-string err)))
+              (when (string-match-p "^make client process failed" reason)
+                (setq reason (car (split-string reason ","))))
+              (setf (jcode-emacs--connection-status conn) 'disconnected
+                    (jcode-emacs--connection-process conn) nil
+                    (jcode-emacs--connection-last-error conn)
+                    (format "API socket connection failed: %s" reason)))
+            (jcode-emacs-protocol--notify-status conn)
+            (setq proc nil)))))
       (_
        (let* ((wanted (or command jcode-emacs-jcode-command))
               (resolved (jcode-emacs-transport--resolve-executable wanted)))
@@ -153,7 +248,8 @@ Returns the process object."
                 :noquery t
                 :filter (lambda (p chunk) (jcode-emacs-transport--filter conn p chunk))
                 :sentinel (lambda (p event) (jcode-emacs-transport--sentinel conn p event)))))))
-    (setf (jcode-emacs--connection-process conn) proc)
+    (when proc
+      (setf (jcode-emacs--connection-process conn) proc))
     proc))
 
 (defun jcode-emacs-transport-send (conn payload)
@@ -182,6 +278,7 @@ writes to the live process."
 (defun jcode-emacs-transport--teardown (conn)
   "Cancel pending work and delete CONN's process without changing status."
   (jcode-emacs-transport--cancel-pending conn)
+  (jcode-emacs-transport--cancel-reconnect conn)
   (let ((proc (jcode-emacs--connection-process conn)))
     (setf (jcode-emacs--connection-process conn) nil)
     (when (processp proc)
@@ -191,6 +288,8 @@ writes to the live process."
 
 (defun jcode-emacs-transport-stop (conn)
   "Stop CONN's process and mark it disconnected (unless it already errored)."
+  (setf (jcode-emacs--connection-reconnect-disabled conn) t)
+  (jcode-emacs-transport--cancel-reconnect conn)
   (jcode-emacs-transport--teardown conn)
   (unless (eq (jcode-emacs--connection-status conn) 'error)
     (setf (jcode-emacs--connection-status conn) 'disconnected))
@@ -204,9 +303,11 @@ writes to the live process."
       (user-error "jcode-emacs: not connected; run M-x jcode-emacs first"))
     (jcode-emacs-transport-stop conn)
     (setf (jcode-emacs--connection-fatal conn) nil
-          (jcode-emacs--connection-last-error conn) nil)
-    (jcode-emacs-transport-start conn)
-    (jcode-emacs-protocol-hello conn)
+          (jcode-emacs--connection-last-error conn) nil
+          (jcode-emacs--connection-reconnect-attempts conn) 0
+          (jcode-emacs--connection-reconnect-disabled conn) nil)
+    (when (jcode-emacs-transport-start conn)
+      (jcode-emacs-protocol-hello conn))
     conn))
 
 (provide 'jcode-emacs-transport)

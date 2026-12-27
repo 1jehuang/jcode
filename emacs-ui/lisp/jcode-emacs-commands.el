@@ -35,6 +35,8 @@
 
 ;;; Help
 
+(defvar jcode-emacs-command-map)
+
 (defun jcode-emacs-help ()
   "Display the jcode-emacs command index in `*jcode-emacs-help*'.
 Also points at `describe-mode' and `describe-key' for buffer-local help."
@@ -44,7 +46,9 @@ Also points at `describe-mode' and `describe-key' for buffer-local help."
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert "# jcode-emacs help\n\n")
-        (insert "Prefix: C-c j\n\n")
+        (insert (format "Prefix: %s\n\n"
+                        (or (and (boundp 'jcode-emacs-prefix) jcode-emacs-prefix)
+                            "C-c j")))
         (map-keymap
          (lambda (event binding)
            (when (symbolp binding)
@@ -357,15 +361,15 @@ Applies the reply to the todo panel and calls CALLBACK with the snapshot."
     (define-key map (kbd "n") #'jcode-emacs-new-session)
     (define-key map (kbd "f") #'jcode-emacs-fork-session)
     (define-key map (kbd "t") #'jcode-emacs-transfer-session)
-    (define-key map (kbd "A") #'jcode-emacs-archive-session)
-    (define-key map (kbd "U") #'jcode-emacs-restore-session)
+    (define-key map (kbd "a") #'jcode-emacs-archive-session)
+    (define-key map (kbd "r") #'jcode-emacs-restore-session)
     (define-key map (kbd "R") #'jcode-emacs-rename-session)
     (define-key map (kbd "c") #'jcode-emacs-clear)
     (define-key map (kbd "l") #'jcode-emacs-clear-view)
     (define-key map (kbd "w") #'jcode-emacs-rewind)
     (define-key map (kbd "p") #'jcode-emacs-compact)
     (define-key map (kbd "m") #'jcode-emacs-select-model)
-    (define-key map (kbd "a") #'jcode-emacs-attach-image)
+    (define-key map (kbd "v") #'jcode-emacs-attach-image)
     (define-key map (kbd "o") #'jcode-emacs-todos)
     (define-key map (kbd "I") #'jcode-emacs-insert-todos)
     map)
@@ -377,7 +381,37 @@ Applies the reply to the todo panel and calls CALLBACK with the snapshot."
 (when (fboundp 'jcode-emacs-soft-interrupt)
   (define-key jcode-emacs-command-map (kbd "i") #'jcode-emacs-soft-interrupt))
 
-(define-key global-map (kbd "C-c j") jcode-emacs-command-map)
+(defvar jcode-emacs-mode-map (make-sparse-keymap)
+  "Keymap for buffer-local jcode-emacs prefix bindings (ADR-0005).")
+
+(defvar jcode-emacs--installed-prefix nil
+  "Prefix currently installed by `jcode-emacs-install-keybindings'.")
+
+(defun jcode-emacs-install-keybindings ()
+  "Install `jcode-emacs-prefix' in jcode-emacs mode maps only.
+Never modifies `global-map', so user global bindings are preserved.
+Set `jcode-emacs-prefix' to nil/empty to skip installation."
+  (let ((maps (delq nil (list jcode-emacs-mode-map
+                             (and (boundp 'jcode-chat-mode-map)
+                                  jcode-chat-mode-map)
+                             (and (boundp 'jcode-emacs-input-mode-map)
+                                  jcode-emacs-input-mode-map))))
+        (prefix (and (boundp 'jcode-emacs-prefix) jcode-emacs-prefix)))
+    (when (and (stringp jcode-emacs--installed-prefix)
+               (not (string-empty-p jcode-emacs--installed-prefix)))
+      (dolist (map maps)
+        (define-key map (kbd jcode-emacs--installed-prefix) nil)))
+    (setq jcode-emacs--installed-prefix nil)
+    (when (and (stringp prefix) (not (string-empty-p prefix)))
+      (dolist (map maps)
+        (define-key map (kbd prefix) jcode-emacs-command-map))
+      (when (boundp 'jcode-chat-mode-map)
+        (define-key jcode-chat-mode-map
+          (kbd (concat prefix " TAB"))
+          #'jcode-emacs-chat-toggle-fold))
+      (setq jcode-emacs--installed-prefix prefix))))
+
+(jcode-emacs-install-keybindings)
 
 (provide 'jcode-emacs-commands)
 
