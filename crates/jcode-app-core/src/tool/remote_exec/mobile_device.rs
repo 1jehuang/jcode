@@ -10,7 +10,16 @@ use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 use tokio::sync::Notify;
 
 const MAX_DEVICES: usize = 8;
+// Native session workers are sanitized to never contain ':'. A worker with
+// the same display name can never stand in for this selector (or vice versa).
+pub(crate) const OWNER_PREFIX: &str = "owner:";
 const OFFLINE: &str = "Shared device unavailable. No command was run. Use env action=list, then explicitly switch to an available device or connect a sandbox.";
+
+pub(crate) struct Inventory {
+    pub(crate) rows: String,
+    pub(crate) warning: String,
+    pub(crate) active: bool,
+}
 
 struct Connection {
     device: MobileDevice,
@@ -21,10 +30,7 @@ struct Connection {
 impl Connection {
     fn online(&self, workspace: &MobileWorkspace) -> Option<&Arc<Client>> {
         let client = self.client.get()?;
-        (self.device.permits(workspace)
-            && client.alive.load(Ordering::Acquire)
-            && !client.frames.is_closed())
-        .then_some(client)
+        (self.device.permits(workspace) && client.online()).then_some(client)
     }
 }
 
@@ -116,6 +122,9 @@ impl Pool {
     }
 
     fn visible(&self, workspace: &MobileWorkspace) -> Vec<Arc<Connection>> {
+        if !authorized(workspace) {
+            return Vec::new();
+        }
         self.devices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -127,31 +136,59 @@ impl Pool {
             .collect()
     }
 
-    pub(crate) fn list(&self, workspace: &MobileWorkspace) -> (String, String) {
+    pub(crate) fn has_owner(&self, workspace: &MobileWorkspace) -> bool {
+        self.visible(workspace)
+            .iter()
+            .any(|link| link.device.is_owner_device())
+    }
+
+    pub(crate) fn list(&self, workspace: &MobileWorkspace) -> Inventory {
         let visible = self.visible(workspace);
         let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let selected = envs
             .get(workspace.session())
-            .and_then(|entry| entry.shared.as_ref());
-        let mut result = String::new();
+            .filter(|entry| entry.permits(workspace))
+            .and_then(|entry| entry.shared.as_ref())
+            .filter(|s| s.workspace.same_turn(workspace))
+            .and_then(|s| s.connection.as_ref());
+        let mut rows = String::new();
+        let mut active = false;
+        let prefix = if dispatch::native(workspace.session()) {
+            OWNER_PREFIX
+        } else {
+            ""
+        };
         for link in visible {
-            let active = if selected.is_some_and(|s| Arc::ptr_eq(&s.connection, &link)) {
+            let mark = if selected.is_some_and(|s| Arc::ptr_eq(s, &link)) {
+                active = true;
                 " (active)"
             } else {
                 ""
             };
-            result.push_str(&format!("\n- {}{active}: online", link.device.name()));
+            let owner = if link.device.is_owner_device() {
+                " (owner-enrolled, no permission prompt needed)"
+            } else {
+                ""
+            };
+            rows.push_str(&format!(
+                "\n- {prefix}{}{mark}: online{owner}",
+                link.device.name()
+            ));
         }
         // A lost selection is a warning, not another available device. The
         // same name may already belong to a new, unselected connection.
         let warning = match selected {
-            Some(s) if s.connection.online(workspace).is_none() => format!(
-                "\nPreviously selected connection lost for {}. Re-select explicitly before running tools.",
-                s.connection.device.name()
+            Some(s) if s.online(workspace).is_none() => format!(
+                "\nPreviously selected connection lost for {prefix}{}. Re-select explicitly before running tools.",
+                s.device.name()
             ),
             _ => String::new(),
         };
-        (result, warning)
+        Inventory {
+            rows,
+            warning,
+            active,
+        }
     }
 
     pub(crate) async fn wait(&self, workspace: &MobileWorkspace, name: &str, seconds: u64) -> bool {
@@ -160,7 +197,7 @@ impl Pool {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if !workspace.is_live() {
+            if !authorized(workspace) {
                 return false;
             }
             if self
@@ -177,23 +214,19 @@ impl Pool {
     }
 
     pub(crate) fn select(&self, workspace: &MobileWorkspace, name: &str) -> Result<PathBuf> {
-        anyhow::ensure!(
-            workspace.is_live() && workspace.mobile_id().is_some(),
-            "Cloud authorization expired"
-        );
         let link = self
             .visible(workspace)
             .into_iter()
             .find(|c| c.device.name() == name);
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.get_mut(workspace.session()).context(OFFLINE)?;
-        let _permit = entry.sandbox_turn.upgrade().context(OFFLINE)?;
+        anyhow::ensure!(entry.permits(workspace), OFFLINE);
         let connection = link.context(OFFLINE)?;
         let client = connection.online(workspace).context(OFFLINE)?.clone();
         let cwd = connection.device.directory().to_owned();
         entry.shared = Some(Selection {
             workspace: workspace.clone(),
-            connection,
+            connection: Some(connection),
         });
         drop(envs);
         client.observe(workspace.session(), false);
@@ -201,24 +234,61 @@ impl Pool {
     }
 }
 
-/// Clear only the current turn's route. The previous target may still be
-/// serving an earlier call, but cannot be used as an implicit fallback.
-pub(crate) fn begin_selection(workspace: &MobileWorkspace) -> Result<()> {
+impl SessionEnvs {
+    fn permits(&self, workspace: &MobileWorkspace) -> bool {
+        self.sandbox_turn
+            .upgrade()
+            .is_some_and(|permit| permit.allows_device(workspace))
+    }
+}
+
+fn authorized(workspace: &MobileWorkspace) -> bool {
+    SESSION_ENVS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(workspace.session())
+        .is_some_and(|e| e.permits(workspace))
+}
+
+/// Route choice is only a hint. Both the private and native paths recheck
+/// the actual binding under SESSION_ENVS through enqueue, without fallback.
+pub(super) fn routed(session: &str) -> bool {
+    sandbox::managed(session)
+        || (dispatch::native(session)
+            && SESSION_ENVS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(session)
+                .is_some_and(|e| e.shared.is_some()))
+}
+
+/// A failed selection must not send the next tool to the previous target.
+/// For native sessions shadow (do not overwrite) the persistent preference.
+pub(crate) fn begin_selection(workspace: &MobileWorkspace, owner_request: bool) -> Result<()> {
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    anyhow::ensure!(
-        workspace.is_live() && workspace.mobile_id().is_some(),
-        "Cloud authorization expired"
-    );
     let entry = envs.get_mut(workspace.session()).context(OFFLINE)?;
-    let _permit = entry.sandbox_turn.upgrade().context(OFFLINE)?;
-    entry.active = None;
-    entry.shared = None;
+    anyhow::ensure!(entry.permits(workspace), "Cloud authorization expired");
+    if sandbox::managed(workspace.session()) {
+        entry.active = None;
+        entry.shared = None;
+    } else if owner_request || entry.shared.is_some() {
+        entry.shared = Some(Selection {
+            workspace: workspace.clone(),
+            connection: None,
+        });
+    }
     Ok(())
 }
 
 pub(super) struct Selection {
     workspace: MobileWorkspace,
-    connection: Arc<Connection>,
+    // None is a blocked native route, not permission to fall back.
+    connection: Option<Arc<Connection>>,
+}
+
+enum Binding<'a> {
+    Device(&'a MobileDevice, &'a MobileWorkspace),
+    Sandbox(Option<&'a MobileWorkspace>),
 }
 
 /// Used for routed calls and for usage reporting only. Never share a device
@@ -233,10 +303,27 @@ pub(super) fn submit(
     session: &str,
     call: impl FnOnce(Option<PathBuf>) -> Frame,
 ) -> Result<(Arc<Client>, transport::Request)> {
-    with_current(session, |client, cwd, github| {
+    with_current(session, |client, cwd, binding| {
         let mut frame = call(cwd);
         let mut ticket = None;
-        if let Some(workspace) = github
+        if let Binding::Device(device, workspace) = binding {
+            let Frame::Call {
+                name,
+                session_id,
+                working_dir,
+                ..
+            } = &mut frame
+            else {
+                anyhow::bail!(OFFLINE);
+            };
+            anyhow::ensure!(
+                session_id == session
+                    && ROUTED.contains(&name.as_str())
+                    && working_dir.as_deref() == Some(device.directory()),
+                OFFLINE
+            );
+            *session_id = device.frame_session(workspace).context(OFFLINE)?;
+        } else if let Binding::Sandbox(Some(workspace)) = binding
             && client.guest.get().is_some()
             && let Frame::Call { name, input, .. } = &mut frame
             && name == "bash"
@@ -284,19 +371,26 @@ impl Frame {
 
 fn with_current<T>(
     session: &str,
-    use_client: impl FnOnce(&Arc<Client>, Option<PathBuf>, Option<&MobileWorkspace>) -> Result<T>,
+    use_client: impl FnOnce(&Arc<Client>, Option<PathBuf>, Binding<'_>) -> Result<T>,
 ) -> Result<T> {
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = envs.get(session).context(sandbox::NO_ENV)?;
     let permit = entry.sandbox_turn.upgrade().context(sandbox::NO_ENV)?;
     if let Some(selection) = &entry.shared {
-        let link = &selection.connection;
-        anyhow::ensure!(selection.workspace.session() == session, OFFLINE);
+        let link = selection.connection.as_ref().context(OFFLINE)?;
+        anyhow::ensure!(
+            selection.workspace.session() == session && permit.allows_device(&selection.workspace),
+            OFFLINE
+        );
         let client = link.online(&selection.workspace).context(OFFLINE)?;
-        return use_client(client, Some(link.device.directory().to_owned()), None);
+        return use_client(
+            client,
+            Some(link.device.directory().to_owned()),
+            Binding::Device(&link.device, &selection.workspace),
+        );
     }
     anyhow::ensure!(
-        entry.active.as_deref() == Some(sandbox::SLOT),
+        sandbox::managed(session) && entry.active.as_deref() == Some(sandbox::SLOT),
         sandbox::NO_ENV
     );
     let slot = entry
@@ -307,6 +401,6 @@ fn with_current<T>(
     use_client(
         slot.client.as_ref().context(sandbox::NO_ENV)?,
         slot.config.working_dir.clone(),
-        permit.github.as_ref(),
+        Binding::Sandbox(permit.workspace.as_ref().filter(|w| w.github_enabled())),
     )
 }
