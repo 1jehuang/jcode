@@ -235,6 +235,8 @@ impl App {
                         "If this chat is pinned, /model auto-account allows switching among approved accounts."
                     )
                     .into();
+                } else if let Some(notice) = Self::hosted_cause_notice(error) {
+                    message.content = notice;
                 }
             }
         }

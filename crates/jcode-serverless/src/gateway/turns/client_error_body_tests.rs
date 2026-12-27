@@ -1,6 +1,39 @@
 use super::{client_error_body, upstream_failure_status};
 
 #[test]
+fn hosted_causes_survive_gateway_sanitization_without_weakening_receipts() {
+    use jcode_provider_core::recovery::{
+        HostedCause, PreviewUnavailable, TurnStop, hosted_cause, turn_stop,
+    };
+    let decode = PreviewUnavailable::Decode;
+    for (raw, expected) in [
+        (decode.diagnostic(), HostedCause::Video(decode)),
+        (
+            "no active provider for this worker inference request",
+            HostedCause::ModelConnection,
+        ),
+        (
+            "auth proxy did not replace rejected credential: 401 Unauthorized sk-secret",
+            HostedCause::Login,
+        ),
+        (
+            "Received multimodal data but multimodal processing is not enabled. Use --enable-multimodal flag to enable multimodal processing.",
+            HostedCause::UnsupportedMedia,
+        ),
+    ] {
+        let detail = format!("hosted turn not replayable: {raw}");
+        let body = client_error_body(&detail);
+        let response = format!("turn failed (502 Bad Gateway): {body}");
+        assert_eq!(turn_stop(&response), Some(TurnStop::CommittedWork));
+        assert_eq!(hosted_cause(&response), Some(expected), "{body}");
+        assert!(!body.contains("sk-secret"));
+        let unknown = client_error_body(&format!("hosted turn outcome unknown: {detail}"));
+        assert_eq!(turn_stop(&unknown), Some(TurnStop::Unknown));
+        assert_eq!(hosted_cause(&unknown), None);
+    }
+}
+
+#[test]
 fn rejected_worker_logins_are_conflicts_without_raw_errors_or_turn_replays() {
     for (error, hint) in [
         (
