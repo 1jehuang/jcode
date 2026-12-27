@@ -12,7 +12,10 @@ use std::io::Read;
 mod projection;
 
 const MIN_SNAPSHOT_BYTES: u64 = 1024 * 1024;
-const MAX_JOURNAL_BYTES: u64 = 512 * 1024;
+// The writer checks its 512 KiB watermark *after* appending a complete
+// record. Leave bounded room for that last write while it builds the next
+// snapshot. The cursor retains the digest, never this temporary buffer.
+const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 // Pool the old eight 64K-ID allowances. A single long conversation crossing
 // 65,536 rows must not make every subsequent save reload a multi-hundred-MiB
 // snapshot. Charge spare slots too, and leave room for at least one peer.
@@ -74,16 +77,40 @@ fn journal_bytes(path: &Path, len: u64) -> Option<Vec<u8>> {
     if len > MAX_JOURNAL_BYTES {
         return None;
     }
-    let Ok(file) = std::fs::File::open(crate::session::session_journal_path_from_snapshot(path))
+    let Ok(mut file) =
+        std::fs::File::open(crate::session::session_journal_path_from_snapshot(path))
     else {
         return None;
     };
-    let mut bytes = Vec::with_capacity(len as usize);
-    if file.take(len + 1).read_to_end(&mut bytes).is_err() {
+    // Don't double the whole allocation to detect a single extra byte.
+    let mut bytes = vec![0; len as usize];
+    if file.read_exact(&mut bytes).is_err() {
         crate::logging::debug("Mobile journal read failed, falling back to the session loader");
         return None;
     }
-    (bytes.len() == len as usize && bytes.ends_with(b"\n")).then_some(bytes)
+    (bytes.ends_with(b"\n") && file.read(&mut [0]).ok()? == 0).then_some(bytes)
+}
+
+// Older peers can sample the byte offset before loading a long snapshot,
+// then actually upload more complete entries. Locate a candidate boundary
+// only on that mismatch. IgnoredAny is zero-sized. Normal replay must still
+// validate every record, ID and wire hash before skipping any messages.
+fn ack_extension(bytes: &[u8], mut missing: usize) -> Option<usize> {
+    #[derive(Deserialize)]
+    struct Count {
+        #[serde(default)]
+        append_messages: Vec<serde::de::IgnoredAny>,
+    }
+    let mut end = 0;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        let entry = serde_json::from_slice::<Count>(line).ok()?;
+        missing = missing.checked_sub(entry.append_messages.len())?;
+        end += line.len();
+        if missing == 0 {
+            return Some(end);
+        }
+    }
+    None
 }
 
 fn id_digest(id: &str) -> u64 {
@@ -216,12 +243,18 @@ impl Cursor {
         // Another daemon may have already uploaded part or all of the tail.
         // Rebuild that exact prefix before trusting its count and fingerprint.
         // This also handles a plan refresh with no new messages at all.
-        let (confirmed, pending) = tail.split_at((ack[3] - self.revision[3]) as usize);
+        let (confirmed, mut pending) = tail.split_at((ack[3] - self.revision[3]) as usize);
         let mut peer_messages = if confirmed.is_empty() {
             Vec::new()
         } else {
             self.replay(id, confirmed)?.0.messages
         };
+        if progress.uploaded > self.ids.len() {
+            let len = ack_extension(pending, progress.uploaded - self.ids.len())?;
+            let (extra, rest) = pending.split_at(len);
+            peer_messages.append(&mut self.replay(id, extra)?.0.messages);
+            pending = rest;
+        }
         if progress.uploaded != self.ids.len() || progress.fingerprint != Some(self.wire.finish()) {
             return None;
         }

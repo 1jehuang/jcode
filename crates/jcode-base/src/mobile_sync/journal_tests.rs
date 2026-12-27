@@ -380,6 +380,131 @@ fn peer_ack_covers_only_the_verified_part_of_the_tail() {
     DIRTY_SESSIONS.lock().unwrap().clear();
 }
 
+#[test]
+fn sampled_peer_revision_can_precede_the_verified_ack_by_whole_entries() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress, base) = seed(1);
+    session.add_message(Role::Assistant, vec![text("already observed")]);
+    session.save().unwrap();
+    let sampled = session_revision(&path);
+    let warm = base
+        .clone()
+        .advance(&path, &session.id, sampled, &progress)
+        .unwrap()
+        .cursor
+        .unwrap();
+    // Older writers stat before loading the snapshot, then include the newer
+    // journal in both the HTTP payload and its successful count and digest.
+    session.add_message(Role::User, vec![text("late question")]);
+    session.save().unwrap();
+    session.add_message(Role::Assistant, vec![text("late answer")]);
+    session.add_message(Role::User, vec![text("<system-reminder>hidden")]);
+    session.save().unwrap();
+    let mut ack = SessionProgress {
+        revision: Some(sampled),
+        uploaded: session.messages.len(),
+        fingerprint: Some(wire_fingerprint(
+            &wire_messages(&session, 0),
+            session.messages.len(),
+        )),
+        ..progress.clone()
+    };
+    let latest = session_revision(&path);
+    assert!(latest[3] > sampled[3]);
+    let full = warm
+        .clone()
+        .advance(&path, &session.id, latest, &ack)
+        .expect("verified peer ACK");
+    assert!(full.messages.is_empty());
+    assert_eq!(full.session.messages.len(), 3);
+    session.add_message(Role::Assistant, vec![text("not yet uploaded")]);
+    session.save().unwrap();
+    let revision = session_revision(&path);
+    let delta = prepare(&path, &session.id, revision, &ack, Some(base.clone()))
+        .unwrap()
+        .unwrap();
+    assert!(!delta.loaded_snapshot);
+    assert_eq!(delta.session.messages.len(), 5);
+    assert_eq!(delta.messages, wire_messages(&session, ack.uploaded));
+    assert_eq!(
+        delta.fingerprint,
+        wire_fingerprint(&wire_messages(&session, 0), session.messages.len())
+    );
+    // A count just before the hidden row has the very same digest but is not
+    // a complete journal entry. A broken original boundary is invalid too.
+    for bad in [
+        SessionProgress {
+            uploaded: ack.uploaded - 1,
+            ..ack.clone()
+        },
+        SessionProgress {
+            uploaded: usize::MAX,
+            ..ack.clone()
+        },
+        SessionProgress {
+            fingerprint: progress.fingerprint,
+            ..ack.clone()
+        },
+        SessionProgress {
+            revision: Some([sampled[0], sampled[1], sampled[2], sampled[3] - 1]),
+            ..ack.clone()
+        },
+    ] {
+        assert!(
+            base.clone()
+                .advance(&path, &session.id, revision, &bad)
+                .is_none()
+        );
+    }
+    ack.revision = progress.revision;
+    assert!(base.advance(&path, &session.id, revision, &ack).is_some());
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
+fn checkpoint_rollover_append_does_not_reload_the_snapshot() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress) = long_snapshot(5000, 3600);
+    let cursor = projection::prepare(&path, &session.id, session_revision(&path), &progress)
+        .unwrap()
+        .cursor
+        .unwrap();
+    session.add_message(
+        Role::Assistant,
+        vec![text("crossing the checkpoint threshold")],
+    );
+    session.save().unwrap();
+    let journal = crate::session::session_journal_path_from_snapshot(&path);
+    let line = std::fs::read(&journal).unwrap();
+    // Reproduce the interval between the append and atomic replacement.
+    let mut bytes = vec![b' '; 512 * 1024];
+    bytes.extend_from_slice(&line);
+    std::fs::write(&journal, &bytes).unwrap();
+    let revision = session_revision(&path);
+    let loads = SNAPSHOT_LOADS.get();
+    for previous in [Some(cursor), None] {
+        let next = prepare(&path, &session.id, revision, &progress, previous)
+            .unwrap()
+            .unwrap();
+        assert_eq!(SNAPSHOT_LOADS.get(), loads, "loaded the entire checkpoint");
+        assert_eq!(next.messages, wire_messages(&session, progress.uploaded));
+        assert_eq!(next.cursor.unwrap().revision, revision);
+    }
+    assert!(journal_bytes(&path, u64::MAX).is_none());
+    assert!(journal_bytes(&path, revision[3] + 1).is_none());
+    std::fs::write(&journal, [bytes.as_slice(), b"\n"].concat()).unwrap();
+    assert!(journal_bytes(&path, revision[3]).is_none());
+    std::fs::write(&journal, vec![b'\n'; 1024 * 1024 + 1]).unwrap();
+    assert!(journal_bytes(&path, 1024 * 1024 + 1).is_none());
+    std::fs::write(&journal, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(journal_bytes(&path, revision[3] - 1).is_none());
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
 fn long_snapshot(rows: usize, bytes: usize) -> (Session, PathBuf, SessionProgress) {
     let mut session = Session::create_with_id("cold-ack".into(), None, Some("large".into()));
     session.is_debug = false;
