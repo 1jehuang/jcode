@@ -1182,6 +1182,12 @@ cycle of the affected job, not the first few minutes after a switch.
   completion marker on a turn already marked non-replayable. It does not
   identify which connection failed or prove a tool ran. Check the original
   receipts and do not repeat the turn automatically.
+* `model_id_or_access` means the worker could not find the requested model
+  or the selected login lacks access. Check the exact ID with `/refresh-model-list`
+  on the model device. This does not establish a plan or login failure.
+* `account_quota_exhausted` is the selected account’s specific quota denial,
+  not a generic provider rate limit. Check `/account` for limits and reset
+  times. The report does not authorize switching accounts or repeating a turn.
 * For `model_plan`, refresh the signed-in model list with
   `/refresh-model-list` and select a supported model with `/model`.
   For `account_cooldown` check `/account`. For `login_renewal_unavailable`

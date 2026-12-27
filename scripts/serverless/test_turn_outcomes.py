@@ -90,6 +90,36 @@ class TurnOutcomes(unittest.TestCase):
         self.assertEqual(report['turns'], 11)
         self.assertNotIn('private', json.dumps(report))
 
+    def test_worker_model_access_is_not_a_plan_or_login_rejection(self):
+        detail = ('The model does not exist or this login cannot use it. Run /refresh-model-list '
+                  'and choose an available model with /model.')
+        rows = [entry('400', detail),
+                entry('400 Bad Request', 'turn execution or persistence failed: ' + detail),
+                entry('400', detail, 'openai'), entry('409', detail),
+                entry('400', 'private quote: ' + detail), entry('400', detail + ' private'),
+                entry('400', 'hosted turn not replayable: ' + detail),
+                entry('400', 'hosted turn outcome unknown: ' + detail)]
+        report = summarize(rows, ledger=True)
+        self.assertEqual(report['outcomes']['worker'], dict(model_id_or_access=2, other=4, unknown_turn=1))
+        self.assertEqual(report['outcomes']['openai'], dict(other=1))
+        self.assertNotIn('private', json.dumps(report))
+
+    def test_selected_vault_quota_is_not_a_generic_provider_429(self):
+        detail = 'selected serverless account has exhausted its usage quota'
+        rows = [entry('429 Too Many Requests', 'turn execution or persistence failed: ' + detail, 'openai'),
+                entry('429', detail, 'anthropic'), entry('429', detail),
+                entry('409', detail, 'openai'), entry('429', 'private quote: ' + detail, 'openai'),
+                entry('429', detail + ' private', 'openai'), entry('429', 'rate limit', 'openai'),
+                entry('502', 'hosted turn not replayable: ' + detail, 'openai'),
+                entry('429', 'tool outcome unknown: ' + detail, 'openai')]
+        report = summarize([b'gateway turn private-id/chat: ' + row for row in rows])
+        self.assertEqual(report, summarize(rows, ledger=True))
+        self.assertEqual(report['outcomes']['openai'], dict(account_quota_exhausted=1, other=2,
+                                                           rate_limited=3, unknown_tool_other=1))
+        self.assertEqual(report['outcomes']['anthropic'], dict(account_quota_exhausted=1))
+        self.assertEqual(report['outcomes']['worker'], dict(rate_limited=1))
+        self.assertNotIn('private', json.dumps(report))
+
     def test_reservations_and_committed_stream_end_require_the_exact_route_and_stop(self):
         cost = ('OpenRouter cannot reserve the maximum cost of this request with the available credits. '
                 'Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or choose a lower-cost model '
