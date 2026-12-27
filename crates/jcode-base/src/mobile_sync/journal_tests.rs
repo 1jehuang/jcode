@@ -182,15 +182,34 @@ fn peer_and_pending_replay_only_notices_never_reload_or_rehash_the_snapshot() {
     session.record_replay_display_message(
         "error",
         Some("PRIVATE".into()),
+        "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted turn not replayable: The submitting client could not decode this video. Check the file and install FFmpeg 6 or newer on that device.",
+    );
+    session.save().unwrap();
+    let (video, ack) = advance(unrelated.cursor.unwrap(), &ack);
+    assert_eq!(video.messages.len(), 1);
+    let row = &video.messages[0];
+    assert_eq!(row.seq, 3);
+    assert_eq!(row.role, "system");
+    assert!(row.text.contains("video"));
+    assert!(row.text.contains("FFmpeg 6 or newer"));
+    assert!(row.text.contains("repeat"));
+    assert!(!row.text.contains("PRIVATE"));
+    assert!(!row.text.contains("502"));
+    assert_eq!(ack.uploaded, failed.uploaded);
+    assert_eq!(ack.fingerprint, failed.fingerprint);
+
+    session.record_replay_display_message(
+        "error",
+        Some("PRIVATE".into()),
         "turn failed (409 Conflict): hosted turn not replayable: PRIVATE usage_limit_reached",
     );
     session.save().unwrap();
-    let (stopped, ack) = advance(unrelated.cursor.unwrap(), &ack);
+    let (stopped, ack) = advance(video.cursor.unwrap(), &ack);
     assert_eq!(stopped.messages.len(), 1);
     assert_eq!(stopped.messages[0].seq, 3);
     assert_eq!(
         stopped.messages[0].text,
-        "This turn cannot be replayed.\nCheck the session on the computer."
+        "Hosted turn failed (HTTP 409).\nJcode stopped to avoid repeating work. Check the chat and workspace before continuing."
     );
     assert_eq!(ack.fingerprint, failed.fingerprint);
 

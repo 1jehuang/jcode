@@ -989,6 +989,30 @@ polls and lookups for other turns do not suppress handoff. A disconnect after
 the gateway has already yielded can still leave an unclaimed receipt until
 expiry.
 
+## Why a hosted turn stopped
+
+A **cause** explains what failed. A **receipt** tells you whether an action
+might already have run. For example, a video preview can fail after a file
+was written. Jcode won't send the prompt again automatically because that
+could repeat the write. Check the file and ask Jcode to continue from the
+last completed step. An **unknown outcome** is different: verify the effects
+in the original workspace before asking for anything that might repeat them.
+Only an explicit **not sent** notice confirms the request never started.
+
+For Codex frame previews, an unavailable decoder for a tool result or an old
+clip no longer stops the chat. Both the model and the user get an omission
+notice. A new direct attachment still requires a successful preview. Video
+decoding happens on the submitting computer, not the gateway. That computer
+needs FFmpeg 6 or newer with both ffprobe and ffmpeg on PATH and fd support.
+
+The local daemon's debug session row can include `last_turn_failure` on an
+idle, unchanged conversation for up to 30 minutes. Look at `category` (for
+example `not_replayable`), `hosted_cause` (for example `{"video":"decode"}`),
+`http_status` (the outer gateway status) and `age_secs` separately. Only
+recognized messages get a cause. A status alone never establishes whether
+work ran. Neither this record nor the phone notice copies arbitrary error
+text or authorizes a resend.
+
 ## Continuing locally after a terminal failure
 
 When the terminal offers **F2**, it can reopen the same saved conversation in a

@@ -3,7 +3,8 @@
 //! Never infer this from a transport, binding, validation or arbitrary tool error.
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PreviewUnavailable {
     Decode,
     Dependency,

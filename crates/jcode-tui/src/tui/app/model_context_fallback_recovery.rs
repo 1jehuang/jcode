@@ -209,6 +209,9 @@ impl App {
         if let Some(notice) = hosted_unknown_notice(reason) {
             return notice.into();
         }
+        if let Some(notice) = Self::hosted_cause_notice(reason) {
+            return notice;
+        }
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         let compact = reason.find('{').and_then(|start| {
             let mut values = serde_json::Deserializer::from_str(&reason[start..])
@@ -227,6 +230,22 @@ impl App {
             Some(format!("{}{}", &reason[..start], message))
         });
         crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
+    }
+
+    pub(in super::super) fn hosted_cause_notice(error: &str) -> Option<String> {
+        use crate::network_retry::{HostedTurnStop::*, hosted_turn_stop};
+        // Already actionable client notices (such as an unsent draft) keep
+        // their exact wording. Only compact a real gateway envelope.
+        jcode_provider_core::recovery::hosted_turn_status(error)?;
+        let cause = jcode_provider_core::recovery::hosted_cause(error)?;
+        let receipt = match hosted_turn_stop(error) {
+            Some(Unknown | Cancelled) => return None,
+            Some(CommittedWork) => {
+                " The turn made progress. Check completed tools before continuing. Jcode did not resend the prompt."
+            }
+            Some(RetryBudget) | None => "",
+        };
+        Some(format!("{} {}{receipt}", cause.summary(), cause.action()))
     }
 
     /// Stop this dispatch, not the user's poke preference for future turns.
@@ -270,8 +289,11 @@ impl App {
             crate::tui::app::commands::disable_auto_poke(self);
         }
         let notice = match stop {
-            // The compact quota notice already explains the completed work.
-            Some(CommittedWork) if crate::network_retry::committed_hosted_quota_error(cause) => {
+            // The compact notice already explains the completed work.
+            Some(CommittedWork)
+                if crate::network_retry::committed_hosted_quota_error(cause)
+                    || Self::hosted_cause_notice(cause).is_some() =>
+            {
                 return;
             }
             Some(CommittedWork) => {
