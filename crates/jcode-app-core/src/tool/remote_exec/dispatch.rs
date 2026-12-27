@@ -25,7 +25,7 @@ fn with_native_client<T>(
     let workers = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     entry
         .and_then(|entry| {
-            let name = entry.active.as_deref()?;
+            let name = entry.active_slot()?;
             let slot = entry.envs.get(name)?;
             if name == sandbox::SLOT {
                 entry.sandbox_turn.upgrade()?;

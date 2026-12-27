@@ -55,6 +55,17 @@ pub async fn run() -> Result<()> {
 }
 
 async fn run_with_args(args: Args) -> Result<()> {
+    // Local laptop consent and revocation must not depend on the current
+    // project, normal config, provider initialization or an update check.
+    #[cfg(target_os = "linux")]
+    if matches!(
+        args.command,
+        Some(Command::Server {
+            action: super::args::ServerCommand::Laptop { .. }
+        })
+    ) {
+        return dispatch::run_main(args).await;
+    }
     // Data belongs to the executable, not to the application/TUI dependency
     // chain. Every entrypoint using this startup path gets version-matched docs.
     crate::register_bundled_docs();

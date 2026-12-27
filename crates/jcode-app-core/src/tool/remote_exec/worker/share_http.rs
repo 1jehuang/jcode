@@ -76,7 +76,7 @@ fn expect(response: &Response, expected: StatusCode) -> Result<(), Failure> {
     })
 }
 
-async fn grant(mut response: Response, tenant: &str) -> Result<HeaderValue, Failure> {
+async fn grant(mut response: Response, tenant: &str) -> Result<(HeaderValue, SystemTime), Failure> {
     expect(&response, StatusCode::OK)?;
     if response
         .content_length()
@@ -100,7 +100,11 @@ async fn grant(mut response: Response, tenant: &str) -> Result<HeaderValue, Fail
 
 // Check consistency and freshness locally. Only the gateway can verify the
 // signature. It must verify both the grant and the bearer before sending 101.
-fn checked_grant(body: &[u8], tenant: &str, now: u64) -> Result<HeaderValue, Failure> {
+fn checked_grant(
+    body: &[u8],
+    tenant: &str,
+    now: u64,
+) -> Result<(HeaderValue, SystemTime), Failure> {
     if !body.trim_ascii_start().starts_with(b"{") {
         return Err(BAD_GRANT);
     }
@@ -124,7 +128,11 @@ fn checked_grant(body: &[u8], tenant: &str, now: u64) -> Result<HeaderValue, Fai
     }
     let mut grant = HeaderValue::from_str(&ex.grant).map_err(|_| BAD_GRANT)?;
     grant.set_sensitive(true);
-    Ok(grant)
+    let expiry = expires.min(now.saturating_add(ex.expires_in));
+    let until = UNIX_EPOCH
+        .checked_add(Duration::from_secs(expiry))
+        .ok_or(BAD_GRANT)?;
+    Ok((grant, until))
 }
 
 fn upgrade(
@@ -142,7 +150,7 @@ fn upgrade(
         .header(CONNECTION, "Upgrade")
         .header(ENV_NAME_HEADER, &device.name)
         .header(WORKDIR_HEADER, device.workdir.as_bytes())
-        .header(MOBILE_SHARE_HEADER, &device.scope)
+        .header(MOBILE_SHARE_HEADER, device.scope.as_str())
 }
 
 async fn upgraded(response: Response) -> Result<Upgraded, Failure> {
@@ -167,14 +175,14 @@ pub(super) async fn connect(
     device: &Device,
     login: &Login,
     token: SecretString,
-) -> Result<Upgraded, Failure> {
+) -> Result<(Upgraded, SystemTime), Failure> {
     let response = exchange(client, &token).send().await?;
-    let grant = grant(response, &login.tenant).await?;
+    let (grant, expires) = grant(response, &login.tenant).await?;
     login
         .refresh()
         .map_err(|_| Failure::Stop(SIGN_IN_CHANGED))?;
     let response = upgrade(client, device, &token, grant).send().await?;
-    upgraded(response).await
+    Ok((upgraded(response).await?, expires))
 }
 
 #[cfg(test)]
