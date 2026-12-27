@@ -32,7 +32,10 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 mod actions;
 #[path = "mobile_context.rs"]
 mod context;
+#[path = "mobile_views.rs"]
+mod views;
 pub(super) use context::mobile_session_info;
+pub(super) use views::Views;
 
 /// How long an idle-looking session may hold its agent lock (history load,
 /// attach, save) before the message is queued instead of started.
@@ -287,6 +290,14 @@ impl DaemonSessions {
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 impl LocalSessionHost for DaemonSessions {
+    fn close_tokens(&self, sessions: &[LiveSession]) -> HashMap<String, String> {
+        self.view_generations(sessions)
+    }
+
+    fn close_views(&self, session: &str, token: &str, expires_at_ms: u64) -> Result<()> {
+        self.request_view_close(session, token, expires_at_ms)
+    }
+
     fn session_actions(&self) -> Option<&dyn LocalSessionActions> {
         Some(self)
     }

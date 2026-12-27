@@ -453,6 +453,7 @@ pub(super) async fn handle_client(
 
     // Per-client event channel (not shared with other clients)
     let _sdk_connection_guard = crate::tool::sdk::ConnectionGuard(client_connection_id.clone());
+    let mut mobile_view = None;
     let _focus_guard = crate::stream_batching::ConnectionFocusGuard(client_connection_id.clone());
     let (client_event_tx, mut client_event_rx) =
         tokio::sync::mpsc::unbounded_channel::<ServerEvent>();
@@ -1003,6 +1004,18 @@ pub(super) async fn handle_client(
             });
             continue;
         }
+        // Withdraw the old view before any asynchronous switch. Even a
+        // same-session reattach needs a new close generation.
+        let view_change = match &request {
+            Request::Subscribe { client_name, .. } | Request::ResumeSession { client_name, .. } => {
+                Some(client_name.clone())
+            }
+            Request::Clear { .. } => Some(connection_client_name.clone()),
+            _ => None,
+        };
+        if view_change.is_some() {
+            mobile_view.take();
+        }
         if let Request::Subscribe { client_name: Some(name), .. }
         | Request::ResumeSession { client_name: Some(name), .. } = &request
         {
@@ -1446,6 +1459,7 @@ pub(super) async fn handle_client(
             }
 
             Request::PrepareDisconnect { id } => {
+                mobile_view.take();
                 drop(crate::tool::sdk::ConnectionGuard(client_connection_id.clone()));
                 let json = encode_event(&ServerEvent::Done { id });
                 let mut w = writer.lock().await;
@@ -3237,6 +3251,9 @@ pub(super) async fn handle_client(
                 handle_client_debug_response(id, output, &client_debug_response_tx);
             }
         }
+        if let Some(Some(name)) = view_change && client_subscribed && !continue_on_disconnect {
+            mobile_view = sessions.mobile_views.attach(&client_connection_id, &client_session_id, &name);
+        }
         if let Some(name) = connection_client_name.as_deref() {
             crate::mobile_push::note_client_attached(&client_session_id, name);
         }
@@ -3263,6 +3280,7 @@ pub(super) async fn handle_client(
     Ok(())
     }.await;
 
+    drop(mobile_view);
     drop(_sdk_connection_guard);
 
     // A failed existing-only attach never offered its placeholder to the client.
