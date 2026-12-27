@@ -49,7 +49,24 @@ reusable token stays with the HTTP turn, outside the provider, session, worker
 protocol and durable checkpoint. GitHub enforces repository access. The login
 and numeric ID are for commit attribution only.
 
-Only Bash on the private mobile sandbox socket receives temporary Git config.
+On a live computer-backed serverless chat, send a **new message** from the
+linked phone. This requires an updated phone, an updated Jcode process on the
+computer and a gateway advertising both `sandbox.github.v1` and
+`sandbox.github.relay.v1`. The phone sends an authenticated GitHub envelope
+directly to `POST /v1/mobile/github/relay` after the account service accepts
+the local message. The computer forwards only the service's command UUID on
+the initial authorized turn request. Neither the message nor the command
+queue carries GitHub credentials.
+
+The gateway matches the verified account, session and command in memory in
+either arrival order. An unmatched delivery expires after 120 seconds. The
+first sandbox Bash command fixes Git access for the turn. A missing link does
+not retry, delay the turn for a match or fall back to another message. Busy
+queues, slash commands and resume requests do not opt in. If the link was
+missed, send a fresh phone message after the current turn finishes. Check the
+remote ref before repeating a push with an unknown outcome.
+
+Only Bash on the private sandbox socket receives temporary Git config.
 It rewrites GitHub HTTPS and SSH remotes for that process and sends a disposable
 bearer header to the gateway's smart HTTP route. Code in the same account's
 guest can use the grant while active. Receipt, cancellation, lost worker or end
