@@ -486,6 +486,9 @@ pub(super) async fn run(
         };
         let matches =
             |p: &SessionProgress| p.wire_version == WIRE_VERSION && p.revision == Some(revision);
+        // A fresh save resets failure backoff. Keep the verified prefix first
+        // so an append can reuse it, but a rewritten prefix will still fail its hash.
+        let accepted = memory.failures.get(&id).and_then(|f| f.accepted.clone());
         if memory.deferred(&id, revision, fresh, Instant::now()) {
             unchanged_count += 1;
             continue;
@@ -514,7 +517,6 @@ pub(super) async fn run(
                 continue;
             }
         }
-        let accepted = memory.failures.get(&id).and_then(|f| f.accepted.clone());
         state = load_state_snapshot();
         if !state.enabled || state.generation != target.generation {
             if fresh {
