@@ -127,7 +127,7 @@ pub(super) struct Client {
     pub(super) client_env: Option<String>,
     pub(super) frames: mpsc::UnboundedSender<Frame>,
     pub(super) alive: Arc<AtomicBool>,
-    pub(super) guest: std::sync::OnceLock<[u8; 32]>,
+    pub(super) guest: std::sync::OnceLock<sandbox::Guest>,
     probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
     terminal_bash: std::sync::OnceLock<()>,
     pending: StdMutex<Pending>,
@@ -219,7 +219,7 @@ impl Client {
     pub(super) fn activity_target(&self) -> Option<jcode_serverless::gateway::ExecutionTarget> {
         use jcode_serverless::gateway::ExecutionTarget;
         Some(match self.guest.get() {
-            Some(id) => ExecutionTarget::Sandbox(*id),
+            Some(guest) => ExecutionTarget::Sandbox(guest.id),
             None => ExecutionTarget::Device(self.announced_name.clone()?),
         })
     }

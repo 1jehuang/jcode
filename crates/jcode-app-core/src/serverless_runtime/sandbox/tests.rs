@@ -53,7 +53,7 @@ impl Connector for Fixture {
         &self,
         workspace: &MobileWorkspace,
         _key: Arc<PrivateKey>,
-    ) -> Result<(Box<dyn Stream>, [u8; 32])> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32], std::net::Ipv4Addr)> {
         ensure!(
             !self.reject.load(Ordering::SeqCst),
             "fixture declined admission"
@@ -61,7 +61,11 @@ impl Connector for Fixture {
         self.opens.fetch_add(1, Ordering::SeqCst);
         ensure!(workspace.directory() == "/home/jcode");
         if self.docker {
-            return Ok((ssh::fixture().await?, [1; 32]));
+            return Ok((
+                ssh::fixture().await?,
+                [1; 32],
+                std::net::Ipv4Addr::new(192, 0, 2, 1),
+            ));
         }
         let (stream, peer) = tokio::io::duplex(65536);
         let commands = self.guest_commands.clone();
@@ -101,7 +105,11 @@ impl Connector for Fixture {
                     .unwrap();
             }
         });
-        Ok((Box::new(stream), [1; 32]))
+        Ok((
+            Box::new(stream),
+            [1; 32],
+            std::net::Ipv4Addr::new(192, 0, 2, 1),
+        ))
     }
 }
 
