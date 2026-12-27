@@ -160,18 +160,21 @@ impl Input {
             "-format_whitelist",
             FORMATS,
             "-codec_whitelist",
-            CODECS,
         ]);
-        if matches!(tool, Tool::Decode) {
-            cmd.args([
+        // ffprobe opens *all* streams before selecting any, including the
+        // optional timed-text track of a captioned MP4. Only the probe needs
+        // it. Frame/audio extraction still maps one approved A/V stream.
+        match tool {
+            Tool::Probe => cmd.arg(format!("{CODECS},mov_text")),
+            Tool::Decode => cmd.arg(CODECS).args([
                 "-nostdin",
                 "-xerror",
                 "-filter_threads",
                 "1",
                 "-filter_complex_threads",
                 "1",
-            ]);
-        }
+            ]),
+        };
         Ok(cmd)
     }
 }
