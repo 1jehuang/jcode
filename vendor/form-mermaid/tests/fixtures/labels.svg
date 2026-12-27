@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="364" height="248" viewBox="0 0 91 62" role="img" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="3.5" font-weight="600" fill="#18324e" stroke-width=".42" stroke-linejoin="round" text-anchor="middle" xml:space="preserve">
+<defs><marker id="form-grid-head" markerUnits="userSpaceOnUse" markerWidth="2.8" markerHeight="2.4" viewBox="0 0 2.8 2.4" refX="2.8" refY="1.2" orient="auto-start-reverse"><path d="M0 0L2.8 1.2 0 2.4 .48 1.2Z" fill="#344966"/></marker></defs>
+<rect width="100%" height="100%" fill="#fff"/>
+<g data-edge="0" data-from="0" data-to="1"><polyline points="24,36 54,36" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="1" data-from="0" data-to="1"><polyline points="16,44 16,51 66,51 66,42" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="2" data-from="1" data-to="1"><polyline points="78,36 89,36 89,21 69,21 69,30" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-edge="3" data-from="1" data-to="0"><polyline points="66,30 66,11 16,11 16,28" fill="none" stroke="#344966" marker-end="url(#form-grid-head)"/></g>
+<g data-label="0" fill="#405978" font-weight="500"><rect x="35" y="33" width="8" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="39" y="36" textLength="4" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Go</text></g>
+<g data-label="1" fill="#405978" font-weight="500"><rect x="32" y="48" width="14" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="39" y="51" textLength="10" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Again</text></g>
+<g data-label="2" fill="#405978" font-weight="500"><rect x="72" y="18" width="14" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="79" y="21" textLength="10" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Retry</text></g>
+<g data-label="3" fill="#405978" font-weight="500"><rect x="33" y="8" width="12" height="6" rx="1.5" fill="#fff" stroke="#dae4ee" stroke-width=".2"/><text x="39" y="11" textLength="8" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Back</text></g>
+<g data-node="0"><circle cx="16" cy="36" r="8" fill="#dcf7f0" stroke="#259483"/><text x="16" y="36" textLength="10" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Input</text></g>
+<g data-node="1"><rect x="54" y="30" width="24" height="12" fill="#edf5ff" stroke="#5a89c4" stroke-linejoin="miter"/><text x="66" y="36" textLength="12" lengthAdjust="spacingAndGlyphs" dominant-baseline="central">Select</text></g>
+</svg>

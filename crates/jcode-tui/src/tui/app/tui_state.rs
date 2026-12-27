@@ -1123,7 +1123,7 @@ impl crate::tui::TuiState for App {
     }
 
     fn has_stashed_input(&self) -> bool {
-        self.stashed_input.is_some()
+        self.stashed_input.is_some() || self.has_hosted_draft()
     }
 
     fn context_snapshot(&self) -> crate::tui::ContextSnapshot {

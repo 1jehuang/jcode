@@ -30,7 +30,16 @@ impl OpenAIProvider {
     ) -> (Value, Option<persistent_reasoning::Fallback>) {
         let model_id = self.model_id().await;
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
-        self.prepare_response_request(&model_id, messages, tools, system, is_chatgpt_mode)
+        let (request, fallback) =
+            self.prepare_response_request(&model_id, messages, tools, system, is_chatgpt_mode);
+        // Speculative prewarm uses prepare_response_request directly and must
+        // not clear the foreground conversation's compaction safety net.
+        self.auto_compaction_suspended.store(
+            self.native_compaction_mode == OpenAINativeCompactionMode::Auto
+                && request.get("context_management").is_none(),
+            AtomicOrdering::Relaxed,
+        );
+        (request, fallback)
     }
 
     pub(super) fn response_request_for_model(

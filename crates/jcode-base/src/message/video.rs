@@ -28,7 +28,12 @@ impl Reader for Local {
         let bytes = decode(mime, data)?;
         if let Some(call) = call {
             return match decoder::read(&bytes, call).await {
-                Err(err) if !decoder::dependency_error(&err) => Ok(Value::String(err.to_string())),
+                // Only a read accepts a diagnostic receipt. A metadata result
+                // must contain real measurements, never prose or placeholders.
+                Err(err) if !decoder::dependency_error(&err) => {
+                    ensure!(call["type"] == "video_read_call", METADATA_ERROR);
+                    Ok(Value::String(err.to_string()))
+                }
                 result => result,
             };
         }
@@ -38,6 +43,25 @@ impl Reader for Local {
             json!({"timestamp_seconds":timestamp, "image_url":format!("data:image/jpeg;base64,{jpeg}")})
         }).collect()))
     }
+}
+
+pub const METADATA_ERROR: &str = "Could not read video metadata on the submitting device. Check the file, try an H.264 MP4, or remove the attachment.";
+
+/// Verify the exact inline shape at both the worker and provider boundaries.
+/// Older submitting clients may return a decoder diagnostic instead.
+pub fn valid_metadata(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| fields.len() == 5)
+        && value["has_audio"].is_boolean()
+        && ["width", "height"].iter().all(|key| {
+            value[*key]
+                .as_u64()
+                .is_some_and(|n| (1..=4096).contains(&n))
+        })
+        && ["duration_seconds", "source_fps"].iter().all(|key| {
+            value[*key]
+                .as_f64()
+                .is_some_and(|n| n.is_finite() && n > 0.0)
+        })
 }
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;

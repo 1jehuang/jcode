@@ -46,7 +46,7 @@ async fn first_hop_after_quota_failure_skips_spent_priority_login_until_provider
     server.await.unwrap();
     assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
     let now = routing::now_unix_ms();
-    let state = provider.routing_state.lock().unwrap();
+    let state = provider.routing_state.read().await.unwrap();
     let first = |delay| {
         state.candidates(&manifest, "openai", now + delay).unwrap()[0]
             .account_key
@@ -74,6 +74,220 @@ async fn byok_openai_retries_pre_header_503_on_same_account() {
     }
     assert_eq!(text, "recovered");
     server.await.unwrap();
+}
+
+pub(super) fn openai_overload_after(frames: impl IntoIterator<Item = serde_json::Value>) -> String {
+    let error = serde_json::json!({"type":"error", "error":{
+        "type":"service_unavailable_error", "code":"server_is_overloaded",
+        "message":"Our servers are currently overloaded. Upstream connection reset."
+    }});
+    frames
+        .into_iter()
+        .chain([error])
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect()
+}
+
+#[tokio::test]
+async fn byok_openai_overload_retries_after_reasoning_start_with_prior_tool_history() -> Result<()>
+{
+    use crate::message::{ContentBlock, Role};
+    use futures::StreamExt;
+    use serde_json::json;
+
+    // Only this inference is retryable. The prior clock call has already run.
+    let history = [
+        Message::user("What time is it?"),
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_prior_clock".into(),
+                name: "clock".into(),
+                input: json!({"action":"curr_time"}),
+                thought_signature: None,
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        },
+        Message::tool_result("call_prior_clock", "2026-12-07T14:20:00+00:00", false),
+    ];
+    let start = json!({"type":"response.output_item.added", "item":{"type":"reasoning", "id":"rs_1", "summary":[]}});
+    for (account, route, request, overloaded) in [
+        // Codex uses disabled wire effort for Persistent, without a native clock.
+        (
+            "openai:a",
+            "openai-oauth@a:gpt-6.3-astra",
+            "authorization: bearer sk-primary-regression-secret|model|gpt-6.3-astra|effort|disabled",
+            openai_overload_after([start.clone()]),
+        ),
+        // With native timing, the mock also checks the exact prior call and receipt on both POSTs.
+        (
+            "openai-api",
+            "openai-api-key:gpt-6.3-astra",
+            "authorization: bearer sk-primary-regression-secret|model|gpt-6.3-astra|effort|persistent-clock-history",
+            openai_overload_after([
+                json!({"type":"response.output_item.done", "item":{"type":"reasoning_deadline",
+                    "id":"rd_1", "deadline":"2026-12-08T14:20:00Z", "reason":"activated"}}),
+                json!({"type":"response.output_item.done", "item":{"type":"current_time_reminder",
+                    "id":"ctr_1", "current_time":"2026-12-07T14:20:00Z"}}),
+                start,
+                // The item may close with replay state but no displayed summary.
+                json!({"type":"response.output_item.done", "item":{"type":"reasoning",
+                    "id":"rs_1", "summary":[], "encrypted_content":"rejected-state"}}),
+            ]),
+        ),
+    ] {
+        let mut routing: serde_json::Value = serde_json::from_str(&openai_routing_response())?;
+        routing["routing"]["routes"][0]["account_key"] = account.into();
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, routing.to_string()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (request, 200, overloaded),
+            (request, 200, responses_sse("recovered")),
+        ])
+        .await;
+        provider.set_model(route)?;
+        provider.set_reasoning_effort("persistent")?;
+        let mut stream = provider.complete(&history, &[], "", None).await?;
+        let mut text = String::new();
+        let mut finished = false;
+        while let Some(event) = stream.next().await {
+            match event? {
+                StreamEvent::TextDelta(delta) => text.push_str(&delta),
+                StreamEvent::MessageEnd { .. } => finished = true,
+                event @ (StreamEvent::Error { .. }
+                | StreamEvent::ThinkingStart
+                | StreamEvent::OpenAIReasoning { .. }
+                | StreamEvent::ProviderNative { .. }
+                | StreamEvent::RetryRollback { .. }) => {
+                    panic!("{account} rejected attempt leaked: {event:?}")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, "recovered", "{account}");
+        assert!(finished, "{account}");
+        assert_eq!(provider.serving_account_key().as_deref(), Some(account));
+        server.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_openai_overload_keeps_one_retry_budget_and_one_login() -> Result<()> {
+    // A duration in the provider diagnostic is not an HTTP authentication error.
+    let error = serde_json::json!({"type":"response.failed", "response":{"error":{
+        "type":"server_error", "code":"server_is_overloaded", "retry_after":0,
+        "message":"Upstream connection reset after 401ms [server_is_overloaded]"
+    }}});
+    let attempt = (PRIMARY_SECRET, 200, format!("data: {error}\n\n"));
+    let routing = ("get /v1/vault/routing ", 200, openai_routing_response());
+    let (provider, server) = openai_mock(vec![
+        routing.clone(),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        attempt.clone(),
+        attempt.clone(),
+        attempt,
+        routing,
+    ])
+    .await;
+    let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        crate::network_retry::HOSTED_RETRIES_EXHAUSTED
+    );
+    assert!(format!("{error:#}").contains("401ms"));
+    assert!(!byok_error_should_rotate(&error));
+    assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+    provider.fetch_routing().await?;
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_openai_overload_never_replays_visible_summary_text_or_tool_start() -> Result<()> {
+    use futures::StreamExt;
+    use serde_json::json;
+
+    for (expected, frame) in [
+        (
+            "summary",
+            json!({"type":"response.reasoning_summary_text.delta", "delta":"summary"}),
+        ),
+        (
+            "text",
+            json!({"type":"response.output_text.delta", "delta":"text"}),
+        ),
+        (
+            "tool",
+            json!({"type":"response.output_item.added", "item":{"type":"function_call",
+            "id":"fc_1", "call_id":"call_1", "name":"lookup", "arguments":""}}),
+        ),
+    ] {
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let (provider, server) = native_mock(
+            "openai",
+            vec![
+                ("get /v1/vault/routing ", 200, openai_routing_response()),
+                (
+                    "x-jcode-provider: openai\r\n",
+                    200,
+                    credential(PRIMARY_SECRET),
+                ),
+                (PRIMARY_SECRET, 200, openai_overload_after([frame])),
+                // Keep listening so an unexpected retry fails the ordered script.
+                ("get /v1/vault/routing ", 200, openai_routing_response()),
+            ],
+            Some(gate),
+        )
+        .await;
+        // The server cannot send the overload until the output is live.
+        let mut stream = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut stream = provider.complete(&[], &[], "", None).await?;
+            while let Some(event) = stream.next().await {
+                let actual = match event? {
+                    StreamEvent::ThinkingDelta(delta) if delta == "summary" => "summary",
+                    StreamEvent::TextDelta(delta) if delta == "text" => "text",
+                    StreamEvent::ToolUseStart { id, name }
+                        if id == "call_1" && name == "lookup" =>
+                    {
+                        "tool"
+                    }
+                    _ => continue,
+                };
+                assert_eq!(actual, expected);
+                return Ok(stream);
+            }
+            anyhow::bail!("missing {expected}")
+        })
+        .await??;
+        release.send(()).unwrap();
+        let error = match stream.next().await {
+            Some(Err(error)) => error.to_string(),
+            Some(Ok(StreamEvent::Error { message, .. })) => message,
+            other => panic!("expected overload after {expected}, got {other:?}"),
+        };
+        assert!(error.contains("server_is_overloaded"), "{error}");
+        // The outer agent must not undo the provider's post-output boundary.
+        assert!(error.contains("connection reset"), "{error}");
+        assert!(
+            crate::network_retry::classify_message(&error).is_none(),
+            "{error}"
+        );
+        assert!(stream.next().await.is_none());
+        provider.fetch_routing().await?;
+        server.await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -168,7 +382,7 @@ async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
     let body = format!(
         "event: content_block_delta\ndata: {}\n\nevent: error\ndata: {}\n\n",
         serde_json::json!({"index":0,"delta":{"type":"text_delta","text":"partial output"}}),
-        serde_json::json!({"type":"overloaded_error","message":format!("429 overloaded {PRIMARY_SECRET} {TEST_GRANT}")}),
+        serde_json::json!({"type":"overloaded_error","message":format!("429 overloaded connection reset {PRIMARY_SECRET} {TEST_GRANT}")}),
     );
     let (provider, server) = byok_mock(vec![
         ("get /v1/vault/routing ", 200, routing_response()),
@@ -191,7 +405,11 @@ async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
             .count(),
         1
     );
-    assert!(events.iter().any(Result::is_err));
+    let error = events.iter().find_map(|e| e.as_ref().err()).unwrap();
+    assert!(
+        crate::network_retry::classify_network_interruption(error.as_ref()).is_none(),
+        "{error}"
+    );
     assert!(
         !events
             .iter()

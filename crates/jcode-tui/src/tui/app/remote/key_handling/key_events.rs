@@ -5,12 +5,18 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
     event: KeyEvent,
     remote: &mut RemoteConnection,
 ) -> Result<()> {
-    handle_remote_key_internal(
+    if ignore_hosted_enter_repeat(app, &event) {
+        return Ok(());
+    }
+    handle_key_with_origin(
         app,
         event.code,
         event.modifiers,
         remote,
         input::text_input_for_key_event(&event),
+        event.kind == KeyEventKind::Press
+            && event.code == KeyCode::Enter
+            && event.modifiers.is_empty(),
     )
     .await
 }
@@ -21,6 +27,17 @@ pub(super) async fn handle_remote_key_internal(
     modifiers: KeyModifiers,
     remote: &mut RemoteConnection,
     text_input: Option<String>,
+) -> Result<()> {
+    handle_key_with_origin(app, code, modifiers, remote, text_input, false).await
+}
+
+async fn handle_key_with_origin(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    remote: &mut RemoteConnection,
+    text_input: Option<String>,
+    terminal_enter: bool,
 ) -> Result<()> {
     app.wake_idle_hibernation();
     let mut code = code;
@@ -662,6 +679,32 @@ pub(super) async fn handle_remote_key_internal(
         }
     }
 
+    // Never let a queued command, replay, key repeat, or synthetic Enter
+    // acknowledge a tool effect, nor send the acknowledgement as a prompt.
+    if (code == KeyCode::Enter || input::is_alternate_enter(code, modifiers))
+        && app.input.split_whitespace().next() == Some("/acknowledge-turn")
+    {
+        if terminal_enter
+            && code == KeyCode::Enter
+            && modifiers.is_empty()
+            && let Some(session) = remote.session_id()
+            && crate::tui::app::remote::server_events::hosted_viewer(app, remote, session)
+            && app.pending_images.is_empty()
+            && !app.submit_input_on_startup
+            && let Some(challenge) = crate::serverless_client::unknown_turn_code(session)
+            && app.input.trim() == format!("/acknowledge-turn {challenge}")
+        {
+            let args = vec![session.to_owned(), challenge];
+            remote.runtime_command("acknowledge_turn", args).await?;
+            app.input.clear();
+            app.cursor_pos = 0;
+            app.set_status_notice("Checking the original serverless turn. Nothing was resent.");
+        } else {
+            app.set_status_notice("Check the workspace, then enter the exact acknowledgement in the original idle chat.");
+        }
+        return Ok(());
+    }
+
     if input::is_alternate_enter(code, modifiers) && input::try_queue_command(app) {
         return Ok(());
     }
@@ -782,7 +825,7 @@ pub(super) async fn handle_remote_key_internal(
             app.autocomplete();
         }
         KeyCode::Enter => {
-            submit_remote_enter_input(app, remote).await?;
+            submit_remote_enter_input(app, remote, terminal_enter).await?;
         }
         KeyCode::Up | KeyCode::PageUp => {
             let inc = if code == KeyCode::PageUp { 10 } else { 1 };

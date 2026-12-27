@@ -55,12 +55,23 @@ use history_fingerprint::{
 #[cfg(test)]
 #[path = "server_events/history_dedup_tests.rs"]
 mod history_dedup_tests;
+#[cfg(test)]
+#[path = "server_events/hosted_reopen_tests.rs"]
+mod hosted_reopen_tests;
+
+mod hosted;
+pub(super) use hosted::{hold_for_hosted_receipt, hosted_viewer, take_hosted_refresh};
+use hosted::{hold_unknown_hosted_send, hosted_notice, show_unknown_turn, synced_hosted_session};
 
 fn handle_server_event_inner(
     app: &mut App,
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
 ) -> bool {
+    // Invalid control events must not even trigger the transcript-on-wake path.
+    if let Some(redraw) = hosted_notice(app, remote, &event) {
+        return redraw;
+    }
     if let Some(reason) = event_dispatch::wake_reason(&event) {
         app.wake_idle_hibernation_for(reason);
     }
@@ -977,8 +988,21 @@ fn handle_server_event_inner(
             let rejected = (!is_failover_prompt && hosted_stop.is_none())
                 .then(|| hosted_route_rejection(&message))
                 .flatten();
+            // A gateway rejection is not a dropped connection, even when
+            // the provider's guidance says "temporarily unavailable". Keep
+            // the existing receipt, consent and login-specific handlers.
+            let request_rejection = (hosted_stop.is_none()
+                && rejected.is_none()
+                && !is_failover_prompt
+                && !is_permanent_refresh_rejection)
+                .then(|| event_dispatch::hosted_request_rejection(&message))
+                .flatten();
+            let worker_server_error = event_dispatch::hosted_worker_server_error(&message);
             let reset_duration = if hosted_stop.is_some()
                 || policy_stop
+                || rejected.is_some()
+                || request_rejection.is_some()
+                || worker_server_error.is_some()
                 || missing_login
                 || is_failover_prompt
                 || is_permanent_refresh_rejection
@@ -1049,13 +1073,20 @@ fn handle_server_event_inner(
                     raw_input: app.last_submitted_input.clone(),
                 }
             });
-            if !is_failover_prompt {
+            let unknown_explained = matches!(
+                hosted_stop,
+                Some(crate::network_retry::HostedTurnStop::Unknown)
+            ) && synced_hosted_session(app, remote)
+                .is_some_and(|session| show_unknown_turn(app, session));
+            if !is_failover_prompt && !unknown_explained {
                 app.push_turn_notice(
-                    DisplayMessage::error(
-                        rejected
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| App::compact_provider_failure(&message)),
-                    ),
+                    DisplayMessage::error(rejected.map(str::to_owned).unwrap_or_else(|| {
+                        App::compact_provider_failure(
+                            request_rejection
+                                .or(worker_server_error)
+                                .unwrap_or(&message),
+                        )
+                    })),
                     &message,
                 );
             }
@@ -1076,12 +1107,31 @@ fn handle_server_event_inner(
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
             if hosted_stop.is_some() || missing_login {
-                app.stop_hosted_resend(hosted_stop, &message);
+                hold_unknown_hosted_send(app, hosted_stop);
+                app.stop_hosted_resend(hosted_stop, &message, unknown_explained);
                 return false;
             }
             if policy_stop {
                 app.stop_turn_resend();
                 app.set_status_notice("Auto-poke stopped for this turn: cyber_policy");
+                return false;
+            }
+            if request_rejection.is_some() {
+                app.stop_turn_resend();
+                app.set_status_notice("The request was rejected. Not retrying.");
+                return false;
+            }
+            if worker_server_error.is_some() {
+                // Do not restart the worker's transport budget by resending
+                // the entire turn. Keep the existing manual choice for typed
+                // input, never stage a switch for a background continuation.
+                app.stop_turn_resend();
+                app.set_status_notice("Provider error. Automatic resend stopped.");
+                if let Some(draft) =
+                    failed_fallback_payload.filter(|p| !p.is_system && !p.auto_retry)
+                {
+                    app.offer_fallback_after_error_with_payload(&message, Some(draft));
+                }
                 return false;
             }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
@@ -1109,10 +1159,8 @@ fn handle_server_event_inner(
                 return false;
             }
             if rejected.is_some() {
-                app.restore_terminal_remote_retry_input();
-                app.clear_pending_remote_retry();
+                app.stop_turn_resend();
                 crate::tui::app::commands::disable_auto_poke(app);
-                app.overnight_auto_poke = None;
                 app.set_status_notice(
                     "Not retrying. Send again after resolving the account or model issue.",
                 );
@@ -1652,6 +1700,15 @@ fn handle_server_event_inner(
                 clear_auto_reload_loop_guard();
             }
 
+            // A cold attach can lack both a session stub and a runtime hint.
+            // Classify the old snapshot before the initial History clears its
+            // retry deadline and releases the queue. Local retries stay armed.
+            if (std::mem::take(&mut app.reload_input_unclassified)
+                || app.reload_recovery_blocks_queue())
+                && hosted
+            {
+                app.hold_hosted_reload_input();
+            }
             remote.set_session_id(session_id.clone());
             app.bind_remote_session(&session_id);
             history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
@@ -1687,6 +1744,18 @@ fn handle_server_event_inner(
 
             if session_changed {
                 if !preserve_startup_send {
+                    // A cold resume without a provider hint could not classify
+                    // the saved retry earlier. The initial bind must not drop
+                    // its text and attachments when clearing the deadline.
+                    if hosted
+                        && prev_session_id.is_none()
+                        && app.resume_session_id.as_deref() == Some(session_id.as_str())
+                        && app.rate_limit_pending_message.is_some()
+                        && !crate::tui::is_ssh_remote()
+                        && !app.is_replay
+                    {
+                        app.hold_hosted_sends(true);
+                    }
                     app.rate_limit_pending_message = None;
                 }
                 app.rate_limit_reset = None;
@@ -2073,7 +2142,11 @@ fn handle_server_event_inner(
                     }
                 }
 
-                if history_matches_pending_startup_prompt(app) {
+                // Equal text alone cannot prove a newly staged prompt was
+                // already sent while the previous turn still needs review.
+                if !hold_for_hosted_receipt(app, remote)
+                    && history_matches_pending_startup_prompt(app)
+                {
                     crate::logging::info(
                         "Reload-restored startup prompt already present in server history; skipping client resubmit",
                     );
@@ -2157,7 +2230,8 @@ fn handle_server_event_inner(
             let reload_recovery = reload_recovery.or_else(|| {
                 ReloadContext::recovery_directive(None, was_interrupted == Some(true), "", None)
             });
-            if let Some(reload_recovery) = reload_recovery
+            if !hosted
+                && let Some(reload_recovery) = reload_recovery
                 && !app.display_messages.is_empty()
             {
                 crate::logging::info(&format!(
@@ -2199,6 +2273,10 @@ fn handle_server_event_inner(
                 app.push_display_message(DisplayMessage::system(message.to_string()));
             }
 
+            if should_apply_history_payload && hosted_viewer(app, remote, &session_id) {
+                app.show_hosted_drafts();
+                show_unknown_turn(app, &session_id);
+            }
             // History is the completion signal for a session attach/resume and
             // can replace the entire visible transcript. Request a frame now so
             // the new session does not appear stuck until another event arrives.

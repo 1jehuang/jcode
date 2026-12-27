@@ -429,6 +429,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         selfdev: Some(true),
         target_session_id: Some("sess_target".to_string()),
         require_live: true,
+        relay_handoff: None,
         client_instance_id: Some("client-123".to_string()),
         client_has_local_history: true,
         history_base: None,
@@ -454,6 +455,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
         selfdev,
         target_session_id,
         require_live,
+        relay_handoff: None,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -490,6 +492,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     let json = r#"{"type":"subscribe","id":91}"#;
     let decoded = parse_request_json(json)?;
     assert!(!serde_json::to_string(&decoded)?.contains("require_live"));
+    assert!(!serde_json::to_string(&decoded)?.contains("relay_handoff"));
     let Request::Subscribe {
         system_prompt: _,
         tool_allowlist: _,
@@ -502,6 +505,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
         selfdev,
         target_session_id,
         require_live,
+        relay_handoff: None,
         client_instance_id,
         client_has_local_history,
         history_base: _,
@@ -610,6 +614,7 @@ fn test_message_request_roundtrip_preserves_images_video_and_system_reminder() -
         system_reminder: Some("be concise".to_string()),
         active_skill: Some("verification".to_string()),
         no_reply: true,
+        reconcile_turn: None,
     };
     let json = serde_json::to_string(&req)?;
     let decoded = parse_request_json(&json)?;

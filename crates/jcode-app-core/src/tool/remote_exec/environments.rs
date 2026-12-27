@@ -40,14 +40,14 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
         .map(|(name, slot)| EnvStatus {
             name: sandbox::display_name(name).to_owned(),
             online: slot.online(),
-            active: entry.active.as_deref() == Some(name),
+            active: entry.active_slot() == Some(name.as_str()),
             working_dir: slot.config.working_dir.clone(),
             connected_secs_ago: slot
                 .connected_at
                 .map(|t| t.elapsed().map_or(0, |d| d.as_secs())),
         })
         .collect::<Vec<_>>();
-    if entry.active.as_deref() == Some(sandbox::SLOT) && !statuses.iter().any(|slot| slot.active) {
+    if entry.active_slot() == Some(sandbox::SLOT) && !statuses.iter().any(|slot| slot.active) {
         statuses.push(EnvStatus {
             name: sandbox::NAME.into(),
             online: false,
@@ -65,11 +65,14 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
         !session_id.starts_with(SWARM_CHILD_PREFIX) && !sandbox::managed(session_id),
         "this session is pinned to its attached worker"
     );
-    anyhow::ensure!(
-        name != sandbox::SLOT && name != sandbox::NAME,
-        "Use env action=sandbox to select a sandbox."
-    );
-    let (config, client) = {
+    if matches!(name, sandbox::SLOT | sandbox::NAME) {
+        anyhow::ensure!(
+            sandbox::native_recovery(session_id),
+            "Sandbox selection is unavailable on this turn."
+        );
+        anyhow::bail!("Use env action=sandbox to select a sandbox.");
+    }
+    let client = {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.get_mut(session_id).with_context(|| {
             "no execution environments are registered for this session".to_string()
@@ -91,19 +94,21 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
                 "execution environment `{name}` is offline. Use `env wait` with name=`{name}` to wait for it."
             );
         }
-        let out = (slot.config.clone(), slot.client.clone());
-        entry.active = Some(name.to_string());
-        out
-    };
-    {
-        let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(session_id.to_string(), config);
-    }
-    if let Some(client) = client {
-        CLIENTS
+        SESSION_WORKERS
             .lock()
-            .await
-            .insert(session_id.to_string(), client.clone());
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_owned(), slot.config.clone());
+        entry.active = Some(name.to_string());
+        entry.shared = None;
+        slot.client.clone()
+    };
+    if let Some(client) = client {
+        if !dispatch::native(session_id) {
+            CLIENTS
+                .lock()
+                .await
+                .insert(session_id.to_string(), client.clone());
+        }
         client.observe(session_id, false);
     }
     ENV_CHANGED.notify_waiters();

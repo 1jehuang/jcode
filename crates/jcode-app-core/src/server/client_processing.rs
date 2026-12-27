@@ -235,6 +235,7 @@ async fn pinned_quota_prompt_is_manual_and_only_for_the_rejected_pin() -> Result
         SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
         SERVERLESS_VAULT_KEYS_ENV, ServerlessGatewayProvider,
     };
+    use anyhow::Context;
     use jcode_env::EnvVarGuard;
 
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
@@ -253,9 +254,11 @@ async fn pinned_quota_prompt_is_manual_and_only_for_the_rejected_pin() -> Result
     agent.set_model("openai-oauth@primary:gpt-6.3-astra")?;
     agent.append_user_context_message("private input", vec![])?;
     let quota = "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota";
-    let error = pinned_quota_prompt(&agent, quota, "private input").unwrap();
+    let error = pinned_quota_prompt(&agent, quota, "private input")
+        .context("a rejected pin should offer manual failover")?;
     assert!(!error.contains("private input"));
-    let offer = crate::provider::parse_failover_prompt_message(&error).unwrap();
+    let offer = crate::provider::parse_failover_prompt_message(&error)
+        .context("the manual failover offer should be parseable")?;
     assert_eq!(offer.from_label, "openai-oauth@primary");
     assert!(offer.target_route.is_none());
     assert_eq!(offer.reason, quota);
@@ -276,7 +279,7 @@ async fn pinned_quota_prompt_is_manual_and_only_for_the_rejected_pin() -> Result
 pub(super) async fn start_processing_message(
     sessions: &SessionAgents,
     retry: Option<&mut account_retry::AccountRetry>,
-    message: ProcessingMessage,
+    mut message: ProcessingMessage,
     client_session_id: &str,
     state: &mut ProcessingState<'_>,
     agent: &Arc<Mutex<Agent>>,
@@ -306,9 +309,15 @@ pub(super) async fn start_processing_message(
 
     // Serialize recovery acceptance with the agent lock across connections.
     // A stale History frame may submit the same reminder after its first turn.
-    let mut agent_guard = agent.lock().await;
-    let turn_lease = match agent_guard.claim_server_turn() {
-        Ok(lease) => lease,
+    let owner = match message.pending_check.take() {
+        Some(check) => check.apply(agent, sessions, client_session_id).await,
+        None => Ok(agent.lock().await),
+    };
+    let (mut agent_guard, turn_lease) = match owner.and_then(|owner| {
+        let lease = owner.claim_server_turn()?;
+        Ok((owner, lease))
+    }) {
+        Ok(accepted) => accepted,
         Err(error) => {
             let _ = client_event_tx.send(ServerEvent::Error {
                 id,
@@ -345,6 +354,7 @@ pub(super) async fn start_processing_message(
         images,
         mut system_reminder,
         active_skill,
+        pending_check: _,
         server_failover,
     } = message;
     let reminder_already_delivered = match system_reminder.as_deref() {

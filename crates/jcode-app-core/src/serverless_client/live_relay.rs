@@ -365,9 +365,31 @@ pub(super) fn progress_channel() -> (ProgressSender, mpsc::Receiver<Progress>) {
 pub(super) struct ProgressOffset {
     events: usize,
     text: usize,
+    // The wire cursor counts even newer display events we cannot render.
+    skipped: usize,
 }
 
 impl ProgressOffset {
+    pub(super) fn skip_event(&mut self) {
+        self.skipped += 1;
+    }
+
+    pub(super) fn request_header(self) -> Option<String> {
+        let events = self.events + self.skipped;
+        (events != 0 || self.text != 0).then(|| format!("{events}:{}", self.text))
+    }
+
+    // A legacy owner can return a full snapshot even when we requested a
+    // suffix. It replaces, rather than extends, our absolute position.
+    pub(super) fn snapshot(&mut self, frame: LiveTurnProgress) -> Progress {
+        *self = Self {
+            events: frame.events.len(),
+            text: frame.text.len(),
+            skipped: 0,
+        };
+        Progress::Snapshot(frame)
+    }
+
     // The SSE response starts at zero, even if polling already rendered a
     // prefix. Keep its absolute positions, not the history behind them.
     pub(super) fn delta(&mut self, frame: LiveTurnProgress, workers_changed: bool) -> Progress {
@@ -436,7 +458,7 @@ impl LiveRelay {
                 };
                 return Vec::new();
             }
-            // Polling and receipt recovery always return the complete prefix.
+            // Legacy polls and unprojected receipts include the complete prefix.
             Progress::Snapshot(p) => (ProgressOffset::default(), p, true),
             Progress::Delta {
                 start,

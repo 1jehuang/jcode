@@ -206,6 +206,7 @@ async fn network_hint_rechecks_gateway_before_backoff_and_is_not_proof_of_recove
     let env = worker.client_env.to_string();
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
     let native = NativeTurn {
+        local_input: None,
         execution: &worker,
         generation: worker.generation(),
         progress: &tx,

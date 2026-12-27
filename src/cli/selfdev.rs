@@ -97,6 +97,22 @@ async fn wait_for_reloading_server() -> bool {
     }
 }
 
+fn ensure_selfdev_canary(id: &str) {
+    // Most resumes are already canaries. Don't deserialize the entire
+    // transcript before launching the client just to read this flag.
+    if session::Session::load_startup_stub(id).is_ok_and(|s| s.is_canary) {
+        return;
+    }
+    // Never checkpoint a metadata stub. Recheck the full session in case it
+    // changed or the ordinary loader had to recover from a backup.
+    if let Ok(mut session) = session::Session::load(id)
+        && !session.is_canary
+    {
+        session.set_canary("self-dev");
+        let _ = session.save();
+    }
+}
+
 pub async fn run_self_dev(
     should_build: bool,
     resume_session: Option<String>,
@@ -112,12 +128,7 @@ pub async fn run_self_dev(
     startup_profile::mark("selfdev_session_create");
     let is_resume = resume_session.is_some();
     let session_id = if let Some(id) = resume_session {
-        if let Ok(mut session) = session::Session::load(&id)
-            && !session.is_canary
-        {
-            session.set_canary("self-dev");
-            let _ = session.save();
-        }
+        ensure_selfdev_canary(&id);
         id
     } else {
         let mut session =

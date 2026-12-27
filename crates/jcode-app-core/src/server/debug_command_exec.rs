@@ -14,6 +14,48 @@ use tokio::sync::{Mutex, RwLock};
 
 use super::SessionAgents;
 
+/// A provider-only switch should use the same catalog as the model picker.
+/// Select the exact login, rather than redispatching a bare model name (which
+/// can be served by several different providers).
+fn debug_provider_route(
+    provider: &str,
+    mut routes: Vec<jcode_provider_core::ModelRoute>,
+    claude_exhausted: bool,
+) -> Result<jcode_provider_core::RouteSelection> {
+    use jcode_provider_core::ModelRouteApiMethod as Method;
+    routes.retain(|route| {
+        let method = route.api_method_kind();
+        match provider {
+            "claude" | "anthropic" => method.is_anthropic_credential_route(),
+            "openai" | "codex" => method.is_openai_credential_route(),
+            "openrouter" => method == Method::OpenRouter,
+            "cursor" => method == Method::Cursor,
+            "copilot" => method == Method::Copilot,
+            "gemini" => method == Method::CodeAssistOAuth,
+            "antigravity" => method == Method::Antigravity,
+            "grok-build" => method == Method::GrokBuild,
+            "bedrock" => method == Method::Bedrock,
+            _ => false,
+        }
+    });
+    // Keep the subscription's existing quota fallback, without redirecting
+    // an exhausted OAuth login to a metered key.
+    if claude_exhausted
+        && routes
+            .iter()
+            .any(|r| r.api_method_kind() == Method::ClaudeOAuth)
+    {
+        routes.retain(|r| {
+            r.api_method_kind() == Method::ClaudeOAuth && r.model.starts_with("claude-sonnet-")
+        });
+    }
+    let route = crate::auth::lifecycle::globally_preferred_default_route(&routes)
+        .ok_or_else(|| anyhow::anyhow!("No eligible model for provider '{provider}'. Use available_models to check the catalog."))?;
+    Ok(jcode_provider_core::RouteSelection::from_model_route(
+        &route,
+    ))
+}
+
 #[derive(Clone)]
 pub(super) struct DebugInterruptContext {
     pub session_id: String,
@@ -600,29 +642,10 @@ pub(super) async fn execute_debug_command(
         let claude_usage = crate::usage::get_sync();
         let claude_usage_exhausted =
             claude_usage.five_hour >= 0.99 && claude_usage.seven_day >= 0.99;
-        let default_model = match provider.as_str() {
-            "claude" | "anthropic" => {
-                if claude_usage_exhausted {
-                    "claude-sonnet-4-6"
-                } else {
-                    jcode_provider_core::DEFAULT_CLAUDE_MODEL
-                }
-            }
-            "openai" | "codex" => jcode_provider_core::DEFAULT_OPENAI_MODEL,
-            "openrouter" => "anthropic/claude-sonnet-4",
-            "cursor" => "gpt-5",
-            "copilot" => "copilot:claude-sonnet-4",
-            "gemini" => "gemini-2.5-pro",
-            "antigravity" => "default",
-            _ => {
-                return Err(anyhow::anyhow!(
-                    "Unknown provider '{}'. Use: claude, openai, openrouter, cursor, copilot, gemini, antigravity",
-                    provider
-                ));
-            }
-        };
         let mut agent = agent.lock().await;
-        agent.set_model(default_model)?;
+        let selection =
+            debug_provider_route(&provider, agent.model_routes(), claude_usage_exhausted)?;
+        agent.set_route_selection(&selection)?;
         crate::telemetry::record_provider_switch();
         let payload = serde_json::json!({
             "model": agent.provider_model(),
@@ -720,6 +743,44 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use tokio::sync::{Mutex as AsyncMutex, RwLock};
+
+    #[test]
+    fn debug_provider_selection_uses_eligible_releases_on_the_requested_login() {
+        let pick = |provider: &str, exhausted| {
+            let routes = [
+                ("claude-oauth@work", "claude-opus-5-5", true),
+                ("claude-oauth@work", "claude-sonnet-4-6", true),
+                ("claude-oauth@work", "claude-opus-99-10", true),
+                ("claude-oauth@work", "claude-opus-100", false),
+                ("anthropic-api-key", "claude-opus-101", true),
+                ("copilot", "claude-opus-102.1", true),
+                ("jcode-subscription", "gpt-99", true),
+            ]
+            .map(
+                |(method, model, available)| jcode_provider_core::ModelRoute {
+                    model: model.into(),
+                    api_method: method.into(),
+                    provider: "fixture".into(),
+                    available,
+                    detail: String::new(),
+                    usage: None,
+                    cheapness: None,
+                },
+            );
+            super::debug_provider_route(provider, routes.into(), exhausted)
+                .map(|r| r.routed_model_spec())
+        };
+        assert_eq!(
+            pick("anthropic", false).unwrap(),
+            "claude-oauth@work:claude-opus-99-10"
+        );
+        assert_eq!(
+            pick("claude", true).unwrap(),
+            "claude-oauth@work:claude-sonnet-4-6"
+        );
+        assert_eq!(pick("copilot", false).unwrap(), "copilot:claude-opus-102.1");
+        assert!(pick("openai", false).is_err());
+    }
 
     /// Serialize env mutation on the *shared* process-wide test lock.
     ///

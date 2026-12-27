@@ -26,6 +26,10 @@ pub(super) struct IdleHibernation {
     /// Transcript mode released the transcript; it must be refetched on wake.
     transcript_dropped: bool,
     pub(super) history_reload_needed: bool,
+    // Unlike a transcript eviction, a delayed hosted reply is scoped to one
+    // attachment. A session switch between the event and tick must cancel it.
+    pub(super) hosted_refresh: Option<(String, String)>,
+    pub(super) last_hosted_refresh: Option<String>,
     wake_count: u64,
     hibernation_count: u64,
     last_wake_reason: Option<String>,
@@ -44,6 +48,8 @@ impl Default for IdleHibernation {
             notice_dirty: false,
             transcript_dropped: false,
             history_reload_needed: false,
+            hosted_refresh: None,
+            last_hosted_refresh: None,
             wake_count: 0,
             hibernation_count: 0,
             last_wake_reason: None,

@@ -291,40 +291,26 @@ pub fn reset_model_catalog_services_for_tests() {
     OPENAI_MODEL_CATALOG_SERVICE.reset_for_tests();
     ANTHROPIC_MODEL_CATALOG_SERVICE.reset_for_tests();
     // Scoped catalog hydration also seeds the unscoped context fallback.
-    CONTEXT_LIMIT_CACHE.write().unwrap().clear();
+    // A full reset restores the invariant even if a previous writer panicked.
+    let mut cache = CONTEXT_LIMIT_CACHE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.clear();
+    CONTEXT_LIMIT_CACHE.clear_poison();
 }
 
 #[cfg(test)]
 pub(crate) fn merge_openai_model_ids(dynamic_models: Vec<String>) -> Vec<String> {
-    let mut models = openai_static_model_ids();
-    let mut seen: HashSet<String> = models
-        .iter()
-        .map(|model| normalize_model_id(model))
-        .collect();
-    let mut extras = Vec::new();
-
-    for model in dynamic_models {
-        let trimmed = model.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let normalized = normalize_model_id(trimmed);
-        if normalized.is_empty() || !seen.insert(normalized) {
-            continue;
-        }
-
-        extras.push(trimmed.to_string());
-    }
-
-    extras.sort();
-    models.extend(extras);
-    models
+    merge_model_ids(openai_static_model_ids(), dynamic_models)
 }
 
 #[cfg(test)]
 pub(crate) fn merge_anthropic_model_ids(dynamic_models: Vec<String>) -> Vec<String> {
-    let mut models = anthropic_static_model_ids();
+    merge_model_ids(anthropic_static_model_ids(), dynamic_models)
+}
+
+#[cfg(test)]
+fn merge_model_ids(mut models: Vec<String>, dynamic_models: Vec<String>) -> Vec<String> {
     let mut seen: HashSet<String> = models
         .iter()
         .map(|model| normalize_model_id(model))
@@ -641,7 +627,12 @@ pub(super) fn is_agent_model_for_failover(model: &str, provider: &str) -> bool {
         return false;
     }
     if provider == "bedrock" {
-        return super::bedrock::BedrockProvider::model_supports_tools(model);
+        use super::bedrock::BedrockProvider;
+        return BedrockProvider::model_supports_tools(model)
+            && BedrockProvider::is_default_model_eligible(
+                model,
+                BedrockProvider::configured_region().as_deref(),
+            );
     }
     let base = jcode_provider_core::model_id::slash_base(&normalized);
     // These GPT specializations do not implement the normal agent tool API.

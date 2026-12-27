@@ -190,7 +190,20 @@ fn schema_contains_null_type(schema: &Value) -> bool {
         .unwrap_or(false)
 }
 
-pub fn make_schema_nullable(schema: Value) -> Value {
+pub fn make_schema_nullable(mut schema: Value) -> Value {
+    // `enum` restricts values independently of `type`. Strict mode requires
+    // the key, so both constraints must allow JSON null for omission.
+    if let Some(Value::Array(values)) = schema.get_mut("enum") {
+        if !values.contains(&Value::Null) {
+            values.push(Value::Null);
+        }
+        // OpenAI accepts a bare enum on a property, but not as an untyped
+        // branch of the fallback `anyOf` (#711).
+        if !branch_names_a_type(&schema) {
+            return schema;
+        }
+    }
+
     match schema {
         Value::Object(mut map) => {
             if let Some(Value::String(t)) = map.get("type").cloned() {
@@ -381,6 +394,65 @@ mod tests {
                 "additionalProperties": false
             })
         );
+    }
+
+    #[test]
+    fn strict_env_list_can_send_null_for_optional_operation() {
+        // `env` rejects non-null operations unless action is `sandbox`.
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["list", "sandbox"] },
+                "intent": { "type": "string" },
+                "operation": { "type": "string", "enum": ["connect", "status", "release"] }
+            },
+            "required": ["action", "intent"],
+            "additionalProperties": false
+        });
+        let compatible = openai_compatible_schema(&schema);
+        assert_eq!(compatible, schema);
+        assert!(schema_supports_strict(&compatible));
+
+        let strict = strict_normalize_schema(&compatible);
+        assert_eq!(strict["required"], json!(["action", "intent", "operation"]));
+        assert_eq!(
+            strict["properties"]["action"],
+            schema["properties"]["action"]
+        );
+        assert_eq!(
+            strict["properties"]["operation"],
+            json!({
+                "type": ["string", "null"],
+                "enum": ["connect", "status", "release", null]
+            })
+        );
+        assert_eq!(strict_normalize_schema(&strict), strict);
+    }
+
+    #[test]
+    fn nullable_enums_allow_null_exactly_once_without_untyped_branches() {
+        for (schema, expected) in [
+            (
+                json!({ "type": ["integer", "null"], "enum": [1, 2] }),
+                json!({ "type": ["integer", "null"], "enum": [1, 2, null] }),
+            ),
+            (
+                json!({ "enum": ["null", "fast"] }),
+                json!({ "enum": ["null", "fast", null] }),
+            ),
+            (
+                json!({ "anyOf": [{ "type": "boolean" }], "enum": [false] }),
+                json!({
+                    "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+                    "enum": [false, null]
+                }),
+            ),
+        ] {
+            let nullable = make_schema_nullable(schema);
+            assert_eq!(nullable, expected);
+            assert!(schema_supports_strict(&nullable));
+            assert_eq!(make_schema_nullable(nullable), expected);
+        }
     }
 
     #[test]

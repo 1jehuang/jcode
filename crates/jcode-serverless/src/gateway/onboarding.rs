@@ -98,6 +98,12 @@ impl SessionFiles {
             self.transcripts.push(id.to_owned());
         }
     }
+
+    fn sorted_by_id(mut self) -> Self {
+        self.checkpoints.sort_unstable();
+        self.transcripts.sort_unstable();
+        self
+    }
 }
 
 fn session_files(tenant_dir: &Path) -> SessionFiles {
@@ -110,7 +116,7 @@ fn session_files(tenant_dir: &Path) -> SessionFiles {
         let Some(name) = name.to_str() else { continue };
         out.observe(name);
     }
-    out
+    out.sorted_by_id()
 }
 
 /// Hide credential-looking tokens users paste while confused during setup.
@@ -206,7 +212,7 @@ fn scoped_sessions(store: &TenantStore) -> Result<SessionFiles> {
             };
             out.observe(name);
         }
-        return Ok(out);
+        return Ok(out.sorted_by_id());
     }
     Ok(session_files(store.root()))
 }
@@ -428,7 +434,10 @@ fn reconstruct(tenant_dir: &Path, checkpoints: &[String]) -> Vec<OnboardingEvent
             Some((id.clone(), row))
         })
         .collect();
-    rows.sort_by_key(|(_, c)| std::cmp::Reverse(c.updated_at_unix_s));
+    // Break timestamp ties before applying the limit, then emit oldest first.
+    rows.sort_unstable_by(|(id_a, a), (id_b, b)| {
+        (b.updated_at_unix_s, id_b).cmp(&(a.updated_at_unix_s, id_a))
+    });
     rows.truncate(MAX_RECONSTRUCTED);
     let mut events = Vec::new();
     for (id, c) in rows.into_iter().rev() {
@@ -575,6 +584,49 @@ mod tests {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn session_files_are_ordered_by_id_for_local_and_hosted_stores() {
+        let root = tempfile::tempdir().unwrap();
+        for tenant in [TenantId::Local, TenantId::remote("a").unwrap()] {
+            let store = TenantStore::for_tenant(root.path(), tenant).unwrap();
+            for id in ["z", "c", "a", "b"] {
+                store
+                    .write_scoped(format!("sessions/{id}.json"), b"{}")
+                    .unwrap();
+                store
+                    .write_scoped(format!("sessions/{id}.checkpoint.json"), b"{}")
+                    .unwrap();
+            }
+            let files = scoped_sessions(&store).unwrap();
+            assert_eq!(files.checkpoints, ["a", "b", "c", "z"]);
+            assert_eq!(files.transcripts, ["a", "b", "c", "z"]);
+        }
+    }
+
+    #[test]
+    fn tied_checkpoints_reconstruct_in_id_order_across_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ids: Vec<_> = (0..=MAX_RECONSTRUCTED)
+            .map(|i| format!("s{i:02}"))
+            .collect();
+        for id in &ids {
+            write(
+                root.path(),
+                &format!("sessions/{id}.checkpoint.json"),
+                r#"{"updated_at_unix_s":7}"#,
+            );
+        }
+        let events = reconstruct(root.path(), &ids);
+        let retained: Vec<_> = events
+            .iter()
+            .map(|e| e.session_id.as_ref().unwrap())
+            .collect();
+        assert_eq!(retained, ids[1..].iter().collect::<Vec<_>>());
+        ids.reverse();
+        assert_eq!(events, reconstruct(root.path(), &ids));
+        assert_eq!(events, snapshot_tenant("t", root.path()).events);
     }
 
     #[test]

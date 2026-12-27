@@ -153,7 +153,7 @@ fn latest_success_only_no_invented_active_login_or_requested_model() {
             ..turn("claude:failed")
         },
     ];
-    let saved = json!({"turns":[], "last_served_model":"sk-unsafe"});
+    let saved = json!({"turns":[], "last_served_model":"sk-invalid-fixture"});
     let replay = |s: &ReplaySource| {
         s.to_session(&saved, "test", &SessionInfo::default())
             .unwrap()

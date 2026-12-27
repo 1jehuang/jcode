@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn native_search_duration_includes_wait_for_final_input() {
+    use crate::protocol::ServerEvent;
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    let id = "ws_late_exec";
+    let name = "web_search";
+    app.handle_server_event(
+        ServerEvent::ToolStart {
+            id: id.into(),
+            name: name.into(),
+        },
+        &mut remote,
+    );
+    // OpenAI only supplies the authoritative query in the completed item.
+    let wait = std::time::Duration::from_millis(20);
+    std::thread::sleep(wait);
+    for event in [
+        ServerEvent::ToolInput {
+            id: Some(id.into()),
+            delta: r#"{"query":"jcode timing"}"#.into(),
+        },
+        ServerEvent::ToolExec {
+            id: id.into(),
+            name: name.into(),
+        },
+        ServerEvent::ToolDone {
+            id: id.into(),
+            name: name.into(),
+            output: "Searched: jcode timing".into(),
+            error: None,
+        },
+    ] {
+        app.handle_server_event(event, &mut remote);
+    }
+    let message = app.display_messages().last().unwrap();
+    let elapsed = message.duration_secs.unwrap();
+    let lines =
+        crate::tui::ui::render_tool_message(message, 100, crate::config::DiffDisplayMode::Off);
+    let row = lines[0].to_string();
+    assert!(elapsed >= wait.as_secs_f32(), "reported {elapsed}s: {row}");
+    let label = crate::message::Message::format_duration((elapsed as f64 * 1000.0).round() as u64);
+    assert!(row.contains(&format!("{label}, ")), "{row}");
+    assert_eq!(
+        message.tool_data.as_ref().unwrap().input["query"],
+        "jcode timing"
+    );
+}
+
+#[test]
 fn native_search_duration_includes_execution_and_preserves_late_query() {
     use crate::protocol::ServerEvent;
     let mut app = create_test_app();

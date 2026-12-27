@@ -1,61 +1,12 @@
-//! Cross-width parity probe for the mermaid layout-tier cache (commit
-//! 72bd457b, see `mermaid_cache_render.rs`: `LAYOUT_CACHE`,
-//! `layout_cache_get`, `render_mermaid_sized_internal`).
+//! Compare a cold wide PNG with one rasterized from the Form SVG cached by
+//! a narrow render. The two independent Form runs also check determinism.
 //!
-//! Every prior parity check (`part_02.rs`
-//! `layout_cache_hit_renders_byte_identical_png` and
-//! `tests/layout_cache_pixel_parity.rs`) compares a fresh render against a
-//! cached-layout render AT THE SAME width, i.e. `raster(L)` vs `raster(L)` of
-//! the same `Arc<Layout>` object, and the resize probe only checks counters
-//! and speed. This probe closes the remaining core claim: the PRODUCTION
-//! resize scenario, where a layout computed during a width-A render is reused
-//! at width B, must produce output identical to a fully cold render at width
-//! B. Because the cold width-B baseline and the reused layout come from two
-//! separate `compute_layout` runs, this also empirically tests
-//! `compute_layout` determinism (mermaid-rs-renderer layout code iterates
-//! `HashMap`s internally, e.g. `layout/ranking.rs`), which the same-width
-//! checks cannot exercise.
+//! Each cell clears only this test's private cache between the wide baseline
+//! and the narrow render. After evicting just the narrow PNG, the wide render
+//! must hit the SVG tier, even when it also switches aspect profiles. Compare
+//! bytes first, then decoded pixels to distinguish PNG encoder differences.
 //!
-//! Per-cell protocol, using only the crate's public API:
-//! 1. Render at wide width `WIDE_CELLS` cold -> PNG bytes A (layout-tier
-//!    MISS, asserted).
-//! 2. `clear_cache()`: clears RENDER_CACHE, the layout tier, and every
-//!    on-disk PNG artifact, so the world is fully cold again. NOTE: this
-//!    wipes the real shared jcode mermaid cache dir, which is fine for an
-//!    explicitly-run probe (the cache is regenerable).
-//! 3. Render at narrow width `NARROW_CELLS` (layout-tier MISS, asserted:
-//!    proves `clear_cache` cleared the layout tier too).
-//! 4. Delete the PNG-tier artifacts for the hash on disk. The memory tier
-//!    self-invalidates via the `path.exists()` check in `MermaidCache::get*`;
-//!    `discover_on_disk` finds nothing because every fixture embeds a per-run
-//!    nonce. The layout tier stays warm.
-//! 5. Render at `WIDE_CELLS` again (layout-tier HIT with zero new misses,
-//!    asserted) -> PNG bytes B, then require A == B byte-for-byte. On a byte
-//!    mismatch the probe decodes both PNGs first: pixel-equal but
-//!    byte-different is reported as a PNG-encoder-nondeterminism finding,
-//!    while a pixel difference is a real cross-width parity / layout
-//!    determinism failure reported with the exact cell, dimensions, first
-//!    differing pixel, and differing-pixel bounding box.
-//!
-//! Cells: flowchart (default profile), sequence (`DiagramData::Sequence`
-//! payload, default profile), and flowchart under a non-default aspect
-//! profile via `with_preferred_aspect_ratio` (the prior parity matrix only
-//! used the default profile).
-//!
-//! Width choice: with the default 8 px font fallback and the 4-cell width
-//! bucket, 90 cells and 200 cells land in PNG width buckets far outside the
-//! 85% `CACHE_WIDTH_MATCH_PERCENT` reuse window for both fixture
-//! complexities, so step 5 is guaranteed to be a genuine re-rasterize rather
-//! than a PNG-cache hit (also enforced by the counter assertions).
-//!
-//! `#[ignore]`-d: run explicitly, twice for fresh nonces, and once with the
-//! legacy SVG-retarget backend (`JCODE_MMDR_SIZE_API_DISABLE=1` is a
-//! compile-time toggle consumed by build.rs, so it triggers a rebuild):
-//!   cargo test -p jcode-tui-mermaid --test layout_cache_cross_width_parity -- --ignored --nocapture
-//!   JCODE_MMDR_SIZE_API_DISABLE=1 cargo test -p jcode-tui-mermaid --test layout_cache_cross_width_parity -- --ignored --nocapture
-//! The report header prints `render_size_backend` so runs are
-//! distinguishable. Global hit/miss counters are safe to delta-assert because
-//! this binary contains exactly one test.
+//! `cargo test -p jcode-tui-mermaid --test layout_cache_cross_width_parity -- --ignored --nocapture`
 
 #![cfg(feature = "renderer")]
 
@@ -72,54 +23,41 @@ const NARROW_CELLS: u16 = 90;
 /// re-render compared for parity.
 const WIDE_CELLS: u16 = 200;
 
-/// Flowchart fixture: 6 nodes / 5 edges, exercising branch + merge routing.
-const FLOWCHART_TEMPLATE: &str = "flowchart LR\n    A{cell}[Ingest] --> B{cell}{Valid?}\n    B{cell} -->|yes| C{cell}[Store]\n    B{cell} -->|no| D{cell}[Reject]\n    C{cell} --> E{cell}[Index]\n    E{cell} --> F{cell}[Serve]";
-
-/// Sequence fixture: a genuinely different layout path with a
-/// `DiagramData::Sequence` payload (lifelines + message arrows).
-const SEQUENCE_TEMPLATE: &str = "sequenceDiagram\n    participant U as User{cell}\n    participant S as Server{cell}\n    participant D as Db{cell}\n    U->>S: request {cell}\n    S->>D: query\n    D-->>S: rows\n    S-->>U: response";
+const BRANCH: &str = "flowchart LR
+    A[Ingest] --> B{Valid?}
+    B -->|yes| C[Store]
+    B -->|no| D[Reject]
+    C --> E[Index]
+    E --> F[Serve]";
+const RETRY: &str = include_str!("../../../vendor/form-mermaid/tests/fixtures/retry.mmd");
+const BUILD: &str = include_str!("../../../vendor/form-mermaid/tests/fixtures/build.mmd");
 
 struct Rendered {
     hash: u64,
     path: PathBuf,
+    width: u32,
     bytes: Vec<u8>,
 }
 
 /// Render and read back the PNG, panicking on render or read errors.
 fn render_png(label: &str, content: &str, width_cells: u16) -> Rendered {
     match render_mermaid_untracked(content, Some(width_cells)) {
-        RenderResult::Image { hash, path, .. } => {
+        RenderResult::Image {
+            hash, path, width, ..
+        } => {
             let bytes = std::fs::read(&path)
                 .unwrap_or_else(|e| panic!("{label}: read {} failed: {e}", path.display()));
-            Rendered { hash, path, bytes }
+            Rendered {
+                hash,
+                path,
+                width,
+                bytes,
+            }
         }
         RenderResult::Error(error) => {
             panic!("{label}: render at {width_cells} cells failed: {error}")
         }
     }
-}
-
-/// Delete every cached PNG for `hash` (all width variants and profile
-/// suffixes) from the on-disk cache. The in-memory RENDER_CACHE entry is
-/// invalidated on its next lookup because `path.exists()` fails, so this
-/// evicts both PNG tiers while leaving the layout tier warm.
-fn evict_pngs_for_hash(cache_dir: &Path, hash: u64) -> usize {
-    let prefix = format!("{hash:016x}_");
-    let mut removed = 0;
-    if let Ok(entries) = std::fs::read_dir(cache_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_cell_png = path.extension().and_then(|e| e.to_str()) == Some("png")
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with(&prefix));
-            if is_cell_png && std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
-        }
-    }
-    removed
 }
 
 fn decode_rgba(label: &str, bytes: &[u8]) -> image::RgbaImage {
@@ -175,7 +113,12 @@ struct CellOutcome {
 /// mechanism assertions panic (probe setup failures); the parity comparison
 /// itself is returned so every cell in the matrix gets evaluated and reported
 /// before the final verdict.
-fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> CellOutcome {
+fn run_cell(
+    label: &str,
+    content: &str,
+    expected_path_marker: Option<&str>,
+    cache_root: &Path,
+) -> CellOutcome {
     // (1) Cold render at the wide width: the parity baseline.
     let stats0 = debug_stats();
     let baseline = render_png(label, content, WIDE_CELLS);
@@ -197,15 +140,21 @@ fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> C
         );
     }
 
-    // (2) Full reset: render cache, layout tier, and disk artifacts all cold.
+    // (2) clear_cache deletes every PNG, so check the actual renderer path
+    // before clearing, not just the platform-specific environment override.
+    assert!(
+        baseline.path.starts_with(cache_root),
+        "{label}: refusing to clear a shared cache: {}",
+        baseline.path.display()
+    );
     clear_cache().unwrap_or_else(|e| panic!("{label}: clear_cache failed: {e}"));
     assert!(
         !baseline.path.exists(),
         "{label}: clear_cache must remove the wide PNG from disk"
     );
 
-    // (3) Narrow render: computes the layout that step 5 will reuse.
-    let narrow = render_png(label, content, NARROW_CELLS);
+    // (3) Always compute the reusable SVG under the default profile.
+    let narrow = with_preferred_aspect_ratio(None, || render_png(label, content, NARROW_CELLS));
     assert_eq!(
         narrow.hash, baseline.hash,
         "{label}: content hash must be stable across renders"
@@ -228,18 +177,25 @@ fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> C
          (both mapped to {})",
         narrow.path.display()
     );
+    assert!(
+        narrow.width < baseline.width,
+        "{label}: expected a narrower PNG"
+    );
+    if let Some(marker) = expected_path_marker {
+        assert!(
+            !narrow
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains(marker),
+            "{label}: narrow render must use the default profile"
+        );
+    }
 
     // (4) Evict ONLY the PNG tier; the layout tier stays warm.
-    let cache_dir = narrow
-        .path
-        .parent()
-        .expect("cached PNG must live in a cache dir")
-        .to_path_buf();
-    let removed = evict_pngs_for_hash(&cache_dir, narrow.hash);
-    assert!(
-        removed >= 1,
-        "{label}: PNG-tier eviction must remove at least the narrow PNG (removed {removed})"
-    );
+    assert!(narrow.path.starts_with(cache_root));
+    std::fs::remove_file(&narrow.path).expect("evict narrow PNG");
 
     // (5) Wide render again: must reuse the narrow render's layout and
     // rasterize output identical to the cold wide baseline.
@@ -254,6 +210,15 @@ fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> C
     assert_eq!(
         stats3.layout_cache_misses, stats2.layout_cache_misses,
         "{label}: wide re-render must not recompute the layout"
+    );
+    assert_eq!(
+        stats3.last_layout_ms,
+        Some(0.0),
+        "{label}: Form must not run on a cache hit"
+    );
+    assert_eq!(
+        stats3.layout_cache_entries, 1,
+        "{label}: widths and profiles must share one SVG"
     );
     assert_eq!(
         cached.path, baseline.path,
@@ -303,33 +268,27 @@ fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> C
 #[test]
 #[ignore = "cross-width parity probe: run explicitly with --ignored --nocapture"]
 fn layout_cache_cross_width_parity() {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let cache = tempfile::tempdir().expect("create isolated cache");
+    let _guards = ["XDG_CACHE_HOME", "LOCALAPPDATA", "HOME"]
+        .map(|key| jcode_env::EnvVarGuard::set(key, cache.path()));
+    assert_eq!(debug_stats().render_size_backend, "form-mermaid");
 
-    // (kind, template, aspect profile, expected cache-path marker).
-    let cells: [(&str, &str, Option<f32>, Option<&str>); 3] = [
-        ("flowchart", FLOWCHART_TEMPLATE, None, None),
-        ("sequence", SEQUENCE_TEMPLATE, None, None),
-        (
-            "flowchart-aspect2.0",
-            FLOWCHART_TEMPLATE,
-            Some(2.0),
-            Some("_a2000"),
-        ),
+    // (fixture, source, wide aspect profile, expected wide cache-path marker).
+    let cells = [
+        ("branch", BRANCH, None, None),
+        ("retry-loop", RETRY, None, None),
+        ("build-aspect2.0", BUILD, Some(2.0), Some("_a2000")),
     ];
 
     let mut reports = Vec::new();
     let mut encoder_findings = Vec::new();
     let mut parity_failures = Vec::new();
 
-    for (index, (kind, template, aspect, path_marker)) in cells.into_iter().enumerate() {
-        let cell_token = format!("N{nonce}X{index}");
-        let content = template.replace("{cell}", &cell_token);
+    for (kind, content, aspect, path_marker) in cells {
         let label = format!("{kind}@{NARROW_CELLS}->{WIDE_CELLS}");
-        let outcome =
-            with_preferred_aspect_ratio(aspect, || run_cell(&label, &content, path_marker));
+        let outcome = with_preferred_aspect_ratio(aspect, || {
+            run_cell(&label, content, path_marker, cache.path())
+        });
         reports.push(outcome.report);
         encoder_findings.extend(outcome.encoder_finding);
         parity_failures.extend(outcome.parity_failure);
@@ -360,9 +319,8 @@ fn layout_cache_cross_width_parity() {
     assert_eq!(reports.len(), 3, "probe must cover every matrix cell");
     assert!(
         parity_failures.is_empty(),
-        "CROSS-WIDTH PARITY FAILURES (a layout computed at width A, reused at width B, \
-         diverged from a fully cold width-B render, i.e. compute_layout nondeterminism \
-         is observable in output):\n{}",
+        "CROSS-WIDTH PARITY FAILURES (a cached Form SVG rasterized at a new width \
+         diverged from a cold render at that width):\n{}",
         parity_failures.join("\n")
     );
 }

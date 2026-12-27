@@ -270,6 +270,51 @@ async fn video_rejects_unbound_readers_and_unknown_or_repeated_references() {
 }
 
 #[tokio::test]
+async fn invalid_video_metadata_never_becomes_a_provider_request() {
+    struct LegacyReader(Value);
+    #[async_trait]
+    impl Reader for LegacyReader {
+        async fn sample(&self, _: &str, _: &str, call: Option<&Value>) -> Result<Value> {
+            assert_eq!(call.unwrap()["type"], "video_metadata_call");
+            Ok(self.0.clone())
+        }
+    }
+    for output in [
+        json!("private diagnostic"),
+        json!({"width":64,"height":48,"has_audio":false}),
+        json!({"width":64,"height":48,"has_audio":true,"source_fps":0,"duration_seconds":2}),
+    ] {
+        let (url, server) = mock(200, done(json!([metadata()]))).await;
+        let stream = SUBMITTER
+            .scope(
+                Arc::new(LegacyReader(output)),
+                provider(false, url).complete(&input(), &[], "", None),
+            )
+            .await
+            .unwrap();
+        let events = timeout(Duration::from_secs(5), stream.collect::<Vec<_>>())
+            .await
+            .unwrap();
+        let failure = events.last().unwrap().as_ref().unwrap_err().to_string();
+        assert!(failure.contains("video metadata"), "{failure}");
+        assert!(!failure.contains("private") && !failure.contains(CLIP));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Ok(StreamEvent::ConnectionPhase {
+                        phase: jcode_message_types::ConnectionPhase::SendingRequest
+                    })
+                ))
+                .count(),
+            1
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn dropping_the_video_stream_cancels_a_pending_worker_read() {
     struct Wait(
         Arc<tokio::sync::Notify>,

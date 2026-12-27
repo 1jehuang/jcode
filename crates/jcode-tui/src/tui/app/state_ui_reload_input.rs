@@ -4,7 +4,13 @@ use super::*;
 
 impl App {
     pub(in super::super) fn save_input_for_reload(&self, session_id: &str) {
-        let resume_prompt = self.rate_limit_pending_message.as_ref().filter(|pending| {
+        let hosted = self.hosted_input_guard();
+        let hold_turn = self.hosted_send_in_flight();
+        let resumable = self
+            .rate_limit_pending_message
+            .as_ref()
+            .filter(|_| !hosted && !self.reload_input_unclassified);
+        let resume_prompt = resumable.filter(|pending| {
             !pending.auto_retry
                 && !pending.is_system
                 && (!pending.content.trim().is_empty() || !pending.images.is_empty())
@@ -15,7 +21,7 @@ impl App {
         // tick resend requires `rate_limit_reset`), so persist it back into
         // the queued/hidden lists instead; the restored queue re-sends it once
         // the turn is proven idle (issue #391).
-        let inflight_continuation = self.rate_limit_pending_message.as_ref().filter(|pending| {
+        let inflight_continuation = resumable.filter(|pending| {
             pending.is_system
                 && self.rate_limit_reset.is_none()
                 && (!pending.content.trim().is_empty() || pending.system_reminder.is_some())
@@ -29,6 +35,7 @@ impl App {
             && self.pending_soft_interrupts.is_empty()
             && self.pending_soft_interrupt_requests.is_empty()
             && self.rate_limit_pending_message.is_none()
+            && !self.hosted_drafts.iter().any(|d| d.session == session_id)
             && resume_prompt.is_none()
             && !self.observe_mode_enabled
             && !self.split_view_enabled
@@ -59,35 +66,49 @@ impl App {
         }
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let path = jcode_dir.join(format!("client-input-{}", session_id));
-            let rate_limit_reset_in_ms =
-                if resume_prompt.is_some() || inflight_continuation.is_some() {
-                    None
-                } else {
-                    self.rate_limit_reset.map(|reset| {
-                        let now = Instant::now();
-                        if reset <= now {
-                            0
-                        } else {
-                            (reset - now).as_millis().min(u64::MAX as u128) as u64
-                        }
+            // Neither a lost write acknowledgement nor a quiet reload proves
+            // that a hosted turn/interrupt was never accepted. These payloads
+            // must not share the queue's attachment numbering or retry timers.
+            let in_flight = if hosted {
+                self.held_hosted_inputs(hold_turn)
+            } else {
+                Vec::new()
+            };
+            let hosted_drafts: Vec<_> = self
+                .hosted_drafts
+                .iter()
+                .chain(&in_flight)
+                .filter(|d| d.session == session_id)
+                .collect();
+            let skip_retry =
+                hold_turn || resume_prompt.is_some() || inflight_continuation.is_some();
+            let rate_limit_reset_in_ms = if skip_retry {
+                None
+            } else {
+                self.rate_limit_reset.map(|reset| {
+                    let now = Instant::now();
+                    if reset <= now {
+                        0
+                    } else {
+                        (reset - now).as_millis().min(u64::MAX as u128) as u64
+                    }
+                })
+            };
+            let rate_limit_pending_message = if skip_retry {
+                None
+            } else {
+                self.rate_limit_pending_message.as_ref().map(|pending| {
+                    serde_json::json!({
+                        "content": pending.content,
+                        "images": pending.images,
+                        "is_system": pending.is_system,
+                        "jarvis_voice": pending.jarvis_voice,
+                        "system_reminder": pending.system_reminder,
+                        "auto_retry": pending.auto_retry,
+                        "retry_attempts": pending.retry_attempts,
                     })
-                };
-            let rate_limit_pending_message =
-                if resume_prompt.is_some() || inflight_continuation.is_some() {
-                    None
-                } else {
-                    self.rate_limit_pending_message.as_ref().map(|pending| {
-                        serde_json::json!({
-                            "content": pending.content,
-                            "images": pending.images,
-                            "is_system": pending.is_system,
-                            "jarvis_voice": pending.jarvis_voice,
-                            "system_reminder": pending.system_reminder,
-                            "auto_retry": pending.auto_retry,
-                            "retry_attempts": pending.retry_attempts,
-                        })
-                    })
-                };
+                })
+            };
             let mut queued_messages = self.queued_messages.clone();
             let mut hidden_queued_system_messages = self.hidden_queued_system_messages.clone();
             // apply_restored_reload_input prepends the unsent interleave and
@@ -102,7 +123,11 @@ impl App {
                 queued_images.extend(self.interleave_images.iter());
             }
             let mut pending_soft_interrupt_resend = Vec::new();
-            for (id, content) in &self.pending_soft_interrupt_requests {
+            for (id, content) in self
+                .pending_soft_interrupt_requests
+                .iter()
+                .filter(|_| !hosted)
+            {
                 let mut text = content.clone();
                 if let Some((_, images)) = self
                     .pending_soft_interrupt_images
@@ -140,14 +165,16 @@ impl App {
                     "media_type": media_type,
                     "data": data,
                 })).collect::<Vec<_>>(),
-                "submit_on_restore": resume_prompt.is_some(),
+                "submit_on_restore": resume_prompt.is_some() || (self.reload_input_unclassified && self.submit_input_on_startup),
+                "review_if_hosted": self.reload_input_unclassified,
+                "hosted_drafts": (!self.reload_input_unclassified || !hosted_drafts.is_empty()).then_some(&hosted_drafts),
                 "queued_messages": queued_messages,
                 "queued_images": queued_images,
                 "queued_commands": self.queued_commands,
                 "queued_command_attachments": self.queued_command_attachments,
                 "hidden_queued_system_messages": hidden_queued_system_messages,
                 "interleave_message": self.interleave_message,
-                "pending_soft_interrupts": self.pending_soft_interrupts,
+                "pending_soft_interrupts": if hosted { &[][..] } else { self.pending_soft_interrupts.as_slice() },
                 "pending_soft_interrupt_resend": pending_soft_interrupt_resend,
                 "rate_limit_pending_message": rate_limit_pending_message,
                 "rate_limit_reset_in_ms": rate_limit_reset_in_ms,
@@ -161,7 +188,23 @@ impl App {
                 "final_response_todo_fingerprint": self.final_response_todo_fingerprint,
                 "peer_poke_fingerprint": self.peer_poke_fingerprint,
             });
-            let _ = std::fs::write(&path, data.to_string());
+            if hosted || self.reload_input_unclassified || !hosted_drafts.is_empty() {
+                // Publish a single owner-only copy, with no stale .bak from
+                // which an older client could pick up a dispatched message.
+                let save = || -> anyhow::Result<()> {
+                    let mut file = tempfile::NamedTempFile::new_in(&jcode_dir)?;
+                    jcode_core::fs::set_permissions_owner_only(file.path())?;
+                    serde_json::to_writer(&mut file, &data)?;
+                    file.as_file().sync_all()?;
+                    file.persist(&path)?;
+                    Ok(())
+                };
+                if save().is_err() {
+                    crate::logging::warn("Could not preserve hosted composer input for reload");
+                }
+            } else {
+                let _ = std::fs::write(&path, data.to_string());
+            }
         }
     }
 }

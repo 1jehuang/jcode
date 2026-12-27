@@ -273,6 +273,16 @@ pub(super) async fn cleanup_client_connection(
 
             match lock_result {
                 Ok(mut agent) => {
+                    // The last viewer is gone and this runtime is no longer
+                    // published. A sleeping observer otherwise keeps the OS
+                    // lock until its next poll, preventing an immediate reopen
+                    // from watching the original turn. Never wait for or take
+                    // a reader borrowed by an in-flight check.
+                    if let Some(watch) = agent.hosted_watch.upgrade()
+                        && let Ok(mut reader) = watch.try_lock()
+                    {
+                        reader.take();
+                    }
                     // Concurrency telemetry delivery blocks (bounded at
                     // ~800ms) and is pure reporting. Finishing it inline held
                     // the server-wide connections lock for ~250ms on every

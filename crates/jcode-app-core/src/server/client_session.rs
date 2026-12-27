@@ -13,7 +13,6 @@ use super::{
     unregister_session_event_sender, update_member_status,
 };
 use crate::agent::Agent;
-use crate::message::ContentBlock;
 use crate::protocol::{NotificationType, ServerEvent};
 use crate::provider::Provider;
 use crate::tool::Registry;
@@ -27,130 +26,24 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
-use super::SessionAgents;
+use super::{ChannelSubscriptions, SessionAgents};
 
-type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
-const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
+#[path = "hosted_reopen.rs"]
+mod hosted_reopen;
+pub(super) use hosted_reopen::{
+    PendingCheck, acknowledge_hosted_turn, idle_recovery, recovery_notice,
+};
 
-/// A failed live turn ends with a display-only error, not a provider message.
-/// An idle reload must not treat that user row as permission to try again,
-/// including after a later system notice acknowledging an account change.
-pub(super) fn failed_user_tail(session: &crate::session::Session) -> bool {
-    let Some(message) = session.messages.last() else {
-        return false;
-    };
-    if message.role != crate::message::Role::User || message.has_context_display_role() {
-        return false;
-    }
-    let Some(sent) = message.timestamp else {
-        return false;
-    };
-    // Tool results also have the user role. A plain tool tail can need a
-    // continuation, but not when the gateway explicitly stopped after work.
-    let tool_tail = message
-        .content
-        .iter()
-        .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
-    session.replay_events.iter().rev().any(|event| {
-        event.timestamp >= sent
-            && matches!(&event.kind,
-                crate::session::StoredReplayEventKind::DisplayMessage { role, title: None, content }
-                    if role == "error" && (!tool_tail || crate::network_retry::committed_hosted_quota_error(content)))
-    })
-}
-
-pub(super) fn pending_at_reload(id: &str, last: Option<&crate::session::StoredMessage>) -> bool {
-    let Some(m) = last else { return false };
-    match m.role {
-        crate::message::Role::User => {
-            !m.has_context_display_role() && !super::runtime_upgrade::checkpointed_user_tail(id, m)
-        }
-        // A tool request at the tail never persisted its result.
-        crate::message::Role::Assistant => m
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::ToolUse { .. })),
-    }
-}
-
-pub(super) fn session_was_interrupted_by_reload(agent: &Agent) -> bool {
-    let messages = agent.messages();
-    let Some(last) = messages.last() else {
-        return false;
-    };
-
-    last.content.iter().any(|block| match block {
-        ContentBlock::Text { text, .. } => {
-            text.ends_with("[generation interrupted - server reloading]")
-        }
-        ContentBlock::ToolResult {
-            content, is_error, ..
-        } => {
-            content == "Reload initiated. Process restarting..."
-                || (is_error.unwrap_or(false)
-                    && (content.contains("interrupted by server reload")
-                        || content.contains("Skipped - server reloading")))
-        }
-        _ => false,
-    })
-}
-
-pub(super) fn restored_session_was_interrupted(
-    session_id: &str,
-    previous_status: &crate::session::SessionStatus,
-    agent: &Agent,
-) -> bool {
-    if failed_user_tail(agent.session_for_history()) {
-        return false;
-    }
-    let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
-    let pending_turn = pending_at_reload(session_id, agent.messages().last());
-    let closed_pending_turn_during_reload =
-        matches!(previous_status, crate::session::SessionStatus::Closed)
-            && pending_turn
-            && crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-
-    if pending_turn && matches!(previous_status, crate::session::SessionStatus::Active) {
-        crate::logging::info(&format!(
-            "Session {} was Active with a pending user message or tool call - treating as interrupted",
-            session_id
-        ));
-    }
-
-    if last_is_reload_interrupted {
-        crate::logging::info(&format!(
-            "Session {} contains reload interruption markers - will auto-resume",
-            session_id
-        ));
-    }
-
-    if closed_pending_turn_during_reload {
-        crate::logging::info(&format!(
-            "Session {} was Closed with a pending user message or tool call during a recent reload - treating as interrupted",
-            session_id
-        ));
-    }
-
-    matches!(
-        previous_status,
-        crate::session::SessionStatus::Crashed { .. }
-    ) || (matches!(previous_status, crate::session::SessionStatus::Active) && pending_turn)
-        || last_is_reload_interrupted
-        || closed_pending_turn_during_reload
-}
+#[path = "session_startup.rs"]
+mod session_startup;
+pub(super) use session_startup::{
+    failed_user_tail, pending_at_reload, persist_new_execution_session,
+    restored_session_was_interrupted, session_was_interrupted_by_reload,
+};
 
 #[path = "session_reload_signals.rs"]
 mod session_reload_signals;
 use session_reload_signals::*;
-
-/// An idle execution container can disappear before the first prompt. Commit
-/// the root and its working directory before the phone learns its session ID.
-pub(super) fn persist_new_execution_session(agent: &mut Agent) -> Result<()> {
-    if crate::serverless_client::mobile_execution() {
-        super::run_blocking_io(|| agent.persist_session_now())?;
-    }
-    Ok(())
-}
 
 // Retire the old SDK owner before publishing the new session to this client.
 // Once History or Done is visible, a peer can immediately start a turn on
@@ -1274,11 +1167,18 @@ async fn claim_live_target_agent(
     Some(target)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ResumeTarget {
+    Normal,
+    LiveOnly,
+    RelayHandoff { digest: [u8; 32], selfdev: bool },
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_resume_session(
     id: u64,
     session_id: String,
-    require_live: bool,
+    target: ResumeTarget,
     working_dir_override: Option<&str>,
     client_instance_id: Option<&str>,
     client_has_local_history: bool,
@@ -1344,20 +1244,30 @@ pub(super) async fn handle_resume_session(
     // Migration may replace the transcript on disk, but not runtime ownership.
     // Refresh the canonical idle owner in place instead of restoring a second
     // Agent into this connection's temporary placeholder.
-    resume_guard.refresh_stale(working_dir_override).await?;
-    let live_target_agent = claim_live_target_agent(
-        &session_id,
-        client_connection_id,
-        incoming_client_instance_id.as_deref(),
-        agent,
-        sessions,
-        client_connections,
-    )
-    .await;
+    let live_target_agent = if matches!(target, ResumeTarget::RelayHandoff { .. }) {
+        // Even refreshing an idle owner can save state. A guarded handoff
+        // must go through the vacant-slot check or fail, never attach it.
+        anyhow::ensure!(
+            !allow_session_takeover,
+            crate::serverless_client::UNVERIFIED
+        );
+        None
+    } else {
+        resume_guard.refresh_stale(working_dir_override).await?;
+        claim_live_target_agent(
+            &session_id,
+            client_connection_id,
+            incoming_client_instance_id.as_deref(),
+            agent,
+            sessions,
+            client_connections,
+        )
+        .await
+    };
 
     // The target can disappear after cwd resolution. Only the claim under
     // the connection lock authorizes a live-only attach, never a saved file.
-    if require_live && live_target_agent.is_none() {
+    if matches!(target, ResumeTarget::LiveOnly) && live_target_agent.is_none() {
         drop(resume_guard);
         super::client_writer::write_direct_event(
             writer,
@@ -1520,6 +1430,7 @@ pub(super) async fn handle_resume_session(
 
         switch_client_session(client_session_id, client_connection_id, &session_id);
 
+        let hosted = hosted_reopen::Reopen::start(live_target_agent, false).await;
         send_resume_todos(&session_id, writer).await?;
         handle_get_history(
             id,
@@ -1540,6 +1451,13 @@ pub(super) async fn handle_resume_session(
             history_base,
         )
         .await?;
+        hosted.after_history(
+            &session_id,
+            live_target_agent,
+            sessions,
+            swarm_members,
+            client_event_tx,
+        );
         let _ = client_event_tx.send(ServerEvent::Done { id });
         // Resolve project-local MCP config against the resumed session's
         // working dir, not the server process cwd (issue #420).
@@ -1728,9 +1646,18 @@ pub(super) async fn handle_resume_session(
         "[TIMING] resume pre-restore: session={}, pre_lock={}ms",
         session_id, pre_lock_ms
     ));
-    let restored = resume_guard
-        .restore_new(detached, working_dir_override, *client_selfdev)
-        .await;
+    let restored = match target {
+        ResumeTarget::RelayHandoff { digest, selfdev } => {
+            resume_guard
+                .restore_relay(detached, working_dir_override, digest, selfdev)
+                .await
+        }
+        _ => {
+            resume_guard
+                .restore_new(detached, working_dir_override, *client_selfdev)
+                .await
+        }
+    };
     let (restored_agent, result, is_canary, restore_lease) = match restored {
         Ok((restored_agent, previous, canary, lease)) => {
             (restored_agent, Ok(previous), canary, Some(lease))
@@ -1983,6 +1910,7 @@ pub(super) async fn handle_resume_session(
                 ));
             }
             let pre_history_ms = resume_start.elapsed().as_millis();
+            let hosted = hosted_reopen::Reopen::start(agent, was_interrupted).await;
             let history_result = async {
                 send_resume_todos(&session_id, writer).await?;
                 handle_get_history(
@@ -2014,6 +1942,7 @@ pub(super) async fn handle_resume_session(
                 super::run_blocking_io(|| guard.persist_restored_session());
             });
             history_result?;
+            hosted.after_history(&session_id, agent, sessions, swarm_members, client_event_tx);
             let history_sent_ms = resume_start.elapsed().as_millis();
             let _ = client_event_tx.send(ServerEvent::Done { id });
             // Re-send the swarm plan AFTER the History payload: the client
@@ -2068,14 +1997,28 @@ pub(super) async fn handle_resume_session(
             );
         }
         Err(error) => {
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: format!(
-                    "Failed to restore session: {}",
-                    crate::util::format_error_chain(&error)
-                ),
-                retry_after_secs: None,
-            });
+            if matches!(target, ResumeTarget::RelayHandoff { .. }) {
+                // The provisional connection closes immediately, before the
+                // ordinary event writer would necessarily drain its queue.
+                super::client_writer::write_direct_event(
+                    writer,
+                    &ServerEvent::Error {
+                        id,
+                        message: crate::serverless_client::UNVERIFIED.to_owned(),
+                        retry_after_secs: None,
+                    },
+                )
+                .await?;
+            } else {
+                let _ = client_event_tx.send(ServerEvent::Error {
+                    id,
+                    message: format!(
+                        "Failed to restore session: {}",
+                        crate::util::format_error_chain(&error)
+                    ),
+                    retry_after_secs: None,
+                });
+            }
             crate::logging::event_warn(
                 "SESSION_LIFECYCLE",
                 vec![

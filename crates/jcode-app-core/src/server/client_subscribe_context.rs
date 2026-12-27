@@ -41,11 +41,32 @@ pub(super) async fn resolve_target_subscribe_working_dir(
         working_dir,
         target_session_id,
         require_live,
+        relay_handoff,
+        allow_session_takeover,
+        continue_on_disconnect,
+        client_has_local_history,
+        history_base,
         ..
     } = request
     else {
         return Ok(());
     };
+    if relay_handoff.is_some() {
+        // A guarded handoff may not resolve a missing target/cwd from a
+        // live agent, a startup stub or a temporary session.
+        if *require_live
+            || *allow_session_takeover
+            || *continue_on_disconnect
+            || *client_has_local_history
+            || history_base.is_some()
+            || target_session_id.as_deref().is_none_or(str::is_empty)
+        {
+            return Err(crate::serverless_client::UNVERIFIED.to_owned());
+        }
+        return required_subscribe_working_dir(working_dir.as_deref())
+            .map(|_| ())
+            .map_err(|_| crate::serverless_client::UNVERIFIED.to_owned());
+    }
     let Some(target) = target_session_id else {
         if *require_live {
             return Err("Unknown session: require_live needs a target_session_id".to_string());

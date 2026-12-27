@@ -15,6 +15,7 @@ import time
 SYSTEMD = Path('/etc/systemd/system')
 LIBEXEC = Path('/usr/local/libexec')
 RELEASES = Path('/opt/jcode-serverless/releases')
+PROC = Path('/proc')
 PENDING = Path('/etc/jcode-serverless/roll-next')
 HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
 FRONT = 8788
@@ -45,7 +46,7 @@ def pid(unit):
 
 
 def environ(process):
-    fields = Path(f'/proc/{process}/environ').read_bytes().split(b'\0')
+    fields = (PROC / process / 'environ').read_bytes().split(b'\0')
     return dict(field.split(b'=', 1) for field in fields if b'=' in field)
 
 
@@ -59,10 +60,110 @@ def route():
     raise Refused('no active generation')
 
 
-def listener(port, process):
-    rows = run('ss', '-Hlnpt', f'sport = :{port}').splitlines()
-    require(len(rows) == 1 and rows[0].split()[3] == f'127.0.0.1:{port}'
+def listener(port, process, *, extended=False):
+    rows = run('ss', '-Hlnpte' if extended else '-Hlnpt', f'sport = :{port}').splitlines()
+    fields = rows[0].split() if len(rows) == 1 else []
+    require(len(fields) >= 6 and fields[0] == 'LISTEN' and fields[3] == f'127.0.0.1:{port}'
             and f'pid={process},' in rows[0], 'not a private gateway listener')
+    return fields
+
+
+def trusted(path):
+    info = path.lstat()
+    return not path.is_symlink() and info.st_uid == 0 and not info.st_mode & 0o022
+
+
+def release_binary(revision):
+    binary = RELEASES / f'gen-{revision}' / 'jcode'
+    require(all(trusted(path) for path in (RELEASES, binary.parent, binary)),
+            'unsafe release owner or mode')
+    return binary
+
+
+def check_overrides(unit):
+    dropins = ctl('show', '-p', 'DropInPaths', '--value', unit).split()
+    require(all(path == f'{SYSTEMD}/{unit}.service.d/version.conf' for path in dropins),
+            'review unsupported gateway overrides')
+
+
+def wrapper_dirs(args):
+    # Only the reviewed env wrapper is supported. Retain directories, never old peer pins.
+    require(not args or args[0] == '/usr/bin/env', 'unknown gateway wrapper')
+    keep = []
+    for arg in args[1:]:
+        name, sep, value = arg.partition('=')
+        require(sep, 'invalid environment assignment')
+        if name in ('JCODE_HOME', 'TMPDIR'):
+            require(re.fullmatch(r'/[a-zA-Z0-9/._-]+', value), 'unsafe directory')
+            keep.append(arg + ' ')
+        else:
+            require(name in ('JCODE_SERVERLESS_RECOVER_INFLIGHT', 'JCODE_RUNTIME_VERSION',
+                             'JCODE_RELOAD_CMD', 'JCODE_SERVERLESS_PHONE_PEERS'),
+                    'unexpected inline setting')
+    return ''.join(keep)
+
+
+def phone_peer(path, revision):
+    def decimal(value, bits):
+        require(re.fullmatch('[1-9][0-9]{0,19}', value) and int(value) < 2**bits,
+                'invalid gateway identity')
+        return value
+
+    require(trusted(path) and path.is_file(), 'unsafe generation unit')
+    process = decimal(pid(path.stem), 31)
+    check_overrides(path.stem)
+    proc = PROC / process
+    binary = release_binary(revision)
+    command, = re.findall(r'^ExecStart=(.*)$', path.read_text(), re.M)
+    args = shlex.split(command)
+    index = args.index(str(binary))
+    wrapper_dirs(args[:index])
+    args = args[index + 1:]
+    require(('serverless-gateway' in args or 'gateway' in args)
+            and [a for a in args if a.partition('=')[0] == '--bind'] == ['--bind'],
+            'unknown gateway command')
+    addr, port = args[args.index('--bind') + 1].rsplit(':', 1)
+    require(addr == '127.0.0.1' and int(decimal(port, 16)) >= 1024 and int(port) != FRONT,
+            'not a private generation port')
+
+    def start_time():
+        # Field 22. The process name in parentheses can itself contain spaces or ')'.
+        name, sep, fields = (proc / 'stat').read_text().rpartition(')')
+        require(sep and name.startswith(f'{process} ('), 'invalid process stat')
+        return decimal(fields.split()[19], 64)
+
+    started = start_time()
+    fields = listener(port, process, extended=True)[5:]
+    users, = [f for f in fields if f.startswith('users:')]
+    owner = re.fullmatch(r'users:\(\("[^"]+",pid=' + process + r',fd=([0-9]+)\)\)', users)
+    require(owner and int(decimal(owner[1], 31)) >= 3, 'ambiguous listener owner')
+    fd = owner[1]
+    inode, = [decimal(f[4:], 64) for f in fields if f.startswith('ino:')]
+    require(os.readlink(proc / 'fd' / fd) == f'socket:[{inode}]'
+            and (proc / 'exe').readlink() == binary and (proc / 'exe').samefile(binary)
+            and start_time() == started and pid(path.stem) == process, 'gateway identity changed')
+    return process, started, port, fd, inode
+
+
+def phone_peers(old, target):
+    # Re-enroll live owners, including draining generations, not the previous unit's hints.
+    peers = []
+    units = SYSTEMD.glob('jcode-serverless-genroll*.service')
+    for path in sorted(units, key=lambda p: (p.stem != old, p.name)):
+        match = re.fullmatch('jcode-serverless-genroll([0-9a-f]{7,40})', path.stem)
+        if not match:
+            continue
+        try:
+            peer = phone_peer(path, match[1])
+        except (Refused, OSError, subprocess.SubprocessError, ValueError, IndexError):
+            continue  # Optional: exited, unsupported or unverifiable owners are never routed to.
+        if int(peer[2]) == target or any(p[0] == peer[0] or p[2] == peer[2] or p[4] == peer[4]
+                                         for p in peers):
+            continue
+        peers.append(peer)
+        if len(peers) == 64:
+            break
+    return ','.join(':'.join(peer) for peer in peers)
 
 
 def restore(switch, target, original):
@@ -129,7 +230,7 @@ def generation(port):
     return matches[0]
 
 
-def templates(old, new, port, target, revision, previous):
+def templates(old, new, port, target, revision, previous, peers=''):
     # Retain host-specific isolation, credentials, proxy and switch rule scope.
     def clone(path):
         text = path.read_text().replace(old.removeprefix('jcode-serverless-gen'),
@@ -138,29 +239,15 @@ def templates(old, new, port, target, revision, previous):
 
     service = clone(SYSTEMD / f'{old}.service')
     require(not (SYSTEMD / f'{new}.service.d').exists(), 'candidate has stale overrides')
-    dropins = ctl('show', '-p', 'DropInPaths', '--value', old).split()
-    require(all(path == f'{SYSTEMD}/{old}.service.d/version.conf' for path in dropins),
-            'review unsupported gateway overrides')
+    check_overrides(old)
     service = service.replace(f'{RELEASES}/gen-{previous}/', f'{RELEASES}/gen-{revision}/')
     binary = f'{RELEASES}/gen-{revision}/jcode'
     # Set these after EnvironmentFile processing, before the gateway can open shared storage.
     prefix = (f'ExecStart=/usr/bin/env JCODE_SERVERLESS_RECOVER_INFLIGHT=off '
+              f'JCODE_SERVERLESS_PHONE_PEERS={peers} '
               f'JCODE_RUNTIME_VERSION={revision} "JCODE_RELOAD_CMD={HOOK}" ')
-    # Preserve the service directories when adopting a legacy wrapper.
     def wrap(match):
-        args = shlex.split(match.group(1) or '')
-        require(not args or args[0] == '/usr/bin/env', 'unknown gateway wrapper')
-        keep = []
-        for arg in args[1:]:
-            name, sep, value = arg.partition('=')
-            require(sep, 'invalid environment assignment')
-            if name in ('JCODE_HOME', 'TMPDIR'):
-                require(re.fullmatch(r'/[a-zA-Z0-9/._-]+', value), 'unsafe directory')
-                keep.append(arg + ' ')
-            else:
-                require(name in ('JCODE_SERVERLESS_RECOVER_INFLIGHT', 'JCODE_RUNTIME_VERSION',
-                                 'JCODE_RELOAD_CMD'), 'unexpected inline setting')
-        return prefix + ''.join(keep) + binary
+        return prefix + wrapper_dirs(shlex.split(match.group(1))) + binary
     service, count = re.subn(r'^ExecStart=(.*?)' + re.escape(binary) + r'(?= )',
                              wrap, service, flags=re.M)
     require(count == 1 and f'--bind 127.0.0.1:{target}' in service, 'unknown gateway template')
@@ -212,11 +299,7 @@ def stage(files, new):
 
 
 def verify_release(revision):
-    binary = RELEASES / f'gen-{revision}' / 'jcode'
-    for path in (RELEASES, binary.parent, binary):
-        info = path.stat()
-        require(not path.is_symlink() and info.st_uid == 0 and not info.st_mode & 0o022,
-                'unsafe release owner or mode')
+    binary = release_binary(revision)
     require(revision in run(binary, '--no-selfdev', '--no-update', '--version'), 'wrong binary')
 
 
@@ -241,7 +324,8 @@ def roll(previous, revision):
         raise Refused('no free candidate port')
     new = f'jcode-serverless-genroll{revision}'
     switch = new + '-switch'
-    created = stage(templates(old, new, port, target, revision, previous), new)
+    peers = phone_peers(old, target)
+    created = stage(templates(old, new, port, target, revision, previous, peers), new)
     exposed = draining = False
     try:
         after = pid(new)
@@ -255,6 +339,8 @@ def roll(previous, revision):
                 time.sleep(1)
         env = environ(after)
         require(env.get(b'JCODE_SERVERLESS_RECOVER_INFLIGHT') == b'off', 'recovery not off')
+        require(env.get(b'JCODE_SERVERLESS_PHONE_PEERS', b'') == peers.encode(),
+                'incorrect gateway peer settings')
         probe(target, token, revision, required)
         require(route()[1] == original and pid(old) == before, 'current generation changed')
         ctl('enable', new)
@@ -297,9 +383,7 @@ def main():
     with open('/run/jcode-serverless-roll.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for path in (PENDING.parent, PENDING):
-            info = path.stat()
-            require(not path.is_symlink() and info.st_uid == 0 and not info.st_mode & 0o022,
-                    'unsafe roll-next owner or mode')
+            require(trusted(path), 'unsafe roll-next owner or mode')
         previous, revision = PENDING.read_text().split()
         roll(previous, revision)
 

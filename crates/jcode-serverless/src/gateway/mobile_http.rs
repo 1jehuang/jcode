@@ -28,7 +28,10 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 }
 
 pub(super) struct Submission {
+    pub(super) native: bool,
+    pub(super) grant_expires: u64,
     pub(super) inline_html: bool,
+    pub(super) github: bool,
     pub(super) account: Option<SecretString>,
     pub(super) turn_id: Option<String>,
     pub(super) client_version: Option<String>,
@@ -42,6 +45,10 @@ pub(super) struct Submission {
 #[derive(Debug, Clone)]
 pub struct MobileWorkspace {
     account: Weak<SecretString>,
+    // Device access must not outlive the original, verified client grant, even
+    // if inference renews its separate proxy credentials during a long turn.
+    grant_expires: u64,
+    pub(super) github: Weak<github::Access>,
     tenant: TenantId,
     session_id: String,
     scoped_session: String,
@@ -52,12 +59,22 @@ pub struct MobileWorkspace {
 enum WorkspaceOrigin {
     Native,
     Mobile { directory: Option<String> },
+    // Retain the native conversation identity, never the native device slot
+    // or any direct Cloud computer share (including --all-chats).
+    Continuation { revision: String },
 }
 
 impl MobileWorkspace {
-    pub(super) fn native(ctx: &TenantContext, session: &str, account: &Arc<SecretString>) -> Self {
+    pub(super) fn native(
+        ctx: &TenantContext,
+        session: &str,
+        account: &Arc<SecretString>,
+        grant_expires: u64,
+    ) -> Self {
         Self {
             account: Arc::downgrade(account),
+            grant_expires,
+            github: Weak::new(),
             tenant: ctx.tenant_id().clone(),
             session_id: session.to_owned(),
             scoped_session: ctx.execution_scope(session),
@@ -70,7 +87,14 @@ impl MobileWorkspace {
     }
 
     pub(crate) fn is_mobile(&self) -> bool {
-        matches!(self.origin, WorkspaceOrigin::Mobile { .. })
+        !matches!(self.origin, WorkspaceOrigin::Native)
+    }
+
+    pub(super) fn continuation_revision(&self) -> Option<&str> {
+        match &self.origin {
+            WorkspaceOrigin::Continuation { revision } => Some(revision),
+            _ => None,
+        }
     }
 
     /// A retained tool or context cannot authorize work after the HTTP turn.
@@ -86,14 +110,30 @@ impl MobileWorkspace {
         &self.scoped_session
     }
 
+    pub(super) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn device_authorized(&self) -> bool {
+        self.is_live() && !self.tenant.is_local() && self.grant_expires > now_unix_s()
+    }
+
+    /// A second HTTP turn, even in the same chat with the same bearer bytes,
+    /// cannot reuse an env tool or selection captured from the first.
+    pub fn same_turn(&self, other: &Self) -> bool {
+        self.account.ptr_eq(&other.account)
+            && self.tenant == other.tenant
+            && self.scoped_session == other.scoped_session
+    }
+
     /// Unscoped, validated ID for matching a chat-specific device share.
     pub fn mobile_id(&self) -> Option<&str> {
-        self.is_mobile().then_some(self.session_id.as_str())
+        matches!(self.origin, WorkspaceOrigin::Mobile { .. }).then_some(self.session_id.as_str())
     }
 
     pub fn directory(&self) -> &str {
         match &self.origin {
-            WorkspaceOrigin::Native => "/home/jcode",
+            WorkspaceOrigin::Native | WorkspaceOrigin::Continuation { .. } => "/home/jcode",
             WorkspaceOrigin::Mobile { directory } => directory.as_deref().unwrap_or("/home/jcode"),
         }
     }
@@ -130,7 +170,7 @@ impl MobileWorkspace {
             429 => anyhow::bail!("The sandbox startup limit was reached. Try again later."),
             _ => return Err(unavailable()),
         }
-        let value = bounded_json(response).await.ok_or_else(unavailable)?;
+        let value = bounded_json(response).await.map_err(|_| unavailable())?;
         match (status, value["state"].as_str()) {
             (202, Some("starting")) => Ok(None),
             (200, Some("ready")) => Ok(Some(value)),
@@ -139,56 +179,58 @@ impl MobileWorkspace {
     }
 }
 
-async fn bounded_json(mut response: reqwest::Response) -> Option<serde_json::Value> {
+async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > 64 * 1024 {
-            return None;
-        }
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            chunk.len() <= 64 * 1024 - bytes.len(),
+            "oversize metadata reply"
+        );
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).ok()
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Option<serde_json::Value> {
+async fn vault_metadata(ctx: &TenantContext, resource: &'static str) -> Result<serde_json::Value> {
     let CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
-        return None;
+        anyhow::bail!("missing auth proxy transport");
     };
     let host = endpoint.strip_prefix("http://").unwrap_or(endpoint);
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?
+        .build()?
         .get(format!("http://{host}/v1/vault/{resource}"))
-        .header(GRANT_HEADER, grant.expose())
+        .header(GRANT_HEADER, grant.current()?.expose())
         .send()
-        .await
-        .ok()?;
-    if response.status() != reqwest::StatusCode::OK {
-        return None;
-    }
+        .await?;
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "vault metadata unavailable"
+    );
     bounded_json(response).await
 }
 
-async fn primary_slots(ctx: &TenantContext) -> Option<Vec<String>> {
-    let value = vault_metadata(ctx, "providers").await?;
-    Some(
-        value["providers"]
-            .as_array()?
-            .iter()
-            .filter_map(|s| s.as_str())
-            .filter(|s| matches!(*s, "anthropic" | "openai"))
-            .map(str::to_owned)
-            .collect(),
-    )
+async fn primary_slots(ctx: &TenantContext) -> Vec<String> {
+    // Discovery is optional. Never advertise a model for an unverified slot.
+    let Ok(value) = vault_metadata(ctx, "providers").await else {
+        return Vec::new();
+    };
+    let Some(providers) = value["providers"].as_array() else {
+        return Vec::new();
+    };
+    providers
+        .iter()
+        .filter_map(|s| s.as_str())
+        .filter(|s| matches!(*s, "anthropic" | "openai"))
+        .map(str::to_owned)
+        .collect()
 }
 
-// The phone's discovery grant is not a model selection. Choose only the
-// provider for a blank chat, before any prompt exists. Never fetch a login,
-// infer pool membership from storage, or turn a named slot into a default.
-fn initial_provider(snapshot: serde_json::Value, now_ms: u64) -> Option<String> {
+fn validated_routing(
+    snapshot: serde_json::Value,
+) -> Option<jcode_provider_core::VaultRoutingManifest> {
     #[derive(serde::Deserialize)]
     struct Snapshot {
         routing_revision: u64,
@@ -197,13 +239,24 @@ fn initial_provider(snapshot: serde_json::Value, now_ms: u64) -> Option<String> 
     // The shared manifest has defaults for legacy uploads. Do not infer a
     // supported version when a read-only proxy response omits it.
     snapshot["routing"]["version"].as_u64()?;
-    let Snapshot {
+    let Ok(Snapshot {
         routing_revision,
         routing,
-    } = serde_json::from_value(snapshot).ok()?;
+    }) = serde_json::from_value(snapshot)
+    else {
+        return None;
+    };
     if routing_revision == 0 || crate::auth_proxy::validate_routes(&routing).is_err() {
         return None;
     }
+    Some(routing)
+}
+
+// The phone's discovery grant is not a model selection. Choose only the
+// provider for a blank chat, before any prompt exists. Never fetch a login,
+// infer pool membership from storage, or turn a named slot into a default.
+fn initial_provider(snapshot: serde_json::Value, now_ms: u64) -> Option<String> {
+    let routing = validated_routing(snapshot)?;
     // Only a primary slot can back a mobile grant. When it participates in
     // automatic routing, the executor can serve a ready sibling in its pool
     // even while that primary is cooling down. Never select the sibling by ID.
@@ -294,17 +347,11 @@ pub(super) async fn handle(
         )
         .await;
     }
-    let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid cloud request",
-        )
-        .await;
-    };
     let Some(Submission {
+        native,
+        grant_expires,
         inline_html,
+        github,
         account,
         turn_id,
         stream: stream_events,
@@ -312,15 +359,31 @@ pub(super) async fn handle(
         client_os,
     }) = submission
     else {
-        let slots = if matches!(
-            input,
+        let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid cloud request",
+            )
+            .await;
+        };
+        // The full runtime check runs on attach and after a selection. Read
+        // both metadata endpoints concurrently. Passive Info never calls either.
+        let (slots, routing) = match &input {
+            ApiRequest::GetRuntimeInfo { .. } if handlers.mobile_oauth.is_some() => {
+                let (slots, snapshot) =
+                    tokio::join!(primary_slots(ctx), vault_metadata(ctx, "routing"));
+                let routing = match snapshot {
+                    Ok(data) => validated_routing(data),
+                    Err(_) => None, // Discovery is optional. Never infer a login on failure.
+                };
+                (slots, routing)
+            }
             ApiRequest::GetRuntimeInfo { .. }
-                | ApiRequest::SetModel { .. }
-                | ApiRequest::ListModels { .. }
-        ) {
-            primary_slots(ctx).await.unwrap_or_default()
-        } else {
-            Vec::new()
+            | ApiRequest::SetModel { .. }
+            | ApiRequest::ListModels { .. } => (primary_slots(ctx).await, None),
+            _ => (Vec::new(), None),
         };
         let active = metrics
             .lock()
@@ -329,25 +392,25 @@ pub(super) async fn handle(
             .clone();
         // Save and report the same provider. Mobile exchanges a matching
         // tenant grant before submission. Older proxies keep the old default.
-        let provider = if matches!(input, ApiRequest::CreateSession { .. }) {
-            vault_metadata(ctx, "routing")
-                .await
-                .and_then(|snapshot| initial_provider(snapshot, now_unix_s().saturating_mul(1000)))
+        let provider = if matches!(input, ApiRequest::CreateSession { .. })
+            && let Ok(snapshot) = vault_metadata(ctx, "routing").await
+        {
+            initial_provider(snapshot, now_unix_s().saturating_mul(1000))
         } else {
             None
         }
         .unwrap_or_else(|| provider.to_owned());
-        let ctx = ctx.clone();
+        let worker = ctx.clone();
         let result = tokio::task::spawn_blocking(move || {
             let routes = if slots.is_empty() {
                 vec![]
             } else {
                 models(&slots)
             };
-            mobile::request(&ctx, &provider, input, &active, routes)
+            mobile::request(&worker, &provider, input, &active, routes)
         })
         .await?;
-        let output = result.unwrap_or_else(|error| {
+        let mut output = result.unwrap_or_else(|error| {
             let (code, message) = if error.is::<mobile::UnknownSession>() {
                 (ErrorCode::UnknownSession, "Cloud session not found.")
             } else {
@@ -358,6 +421,19 @@ pub(super) async fn handle(
             };
             serde_json::json!({"event": ApiEvent::Error { code, message: message.into() }})
         });
+        // Only the saved provider in a successful reply identifies the route.
+        // The nested method is a selection, not the top-level serving receipt:
+        // never pin an account, fabricate a price or overwrite actual usage.
+        if let (Some(routing), Some(resolve)) = (routing, handlers.mobile_oauth)
+            && output.get("auth_method").is_none()
+            && let Some(provider) = output["provider"].as_str()
+            && let Ok(Some(oauth)) = ctx
+                .store()
+                .with_account_health(false, || resolve(ctx.store(), &routing, provider))
+                .await
+        {
+            output["event"]["auth_method"] = if oauth { "oauth" } else { "api_key" }.into();
+        }
         return respond(
             stream,
             "200 OK",
@@ -403,7 +479,10 @@ pub(super) async fn handle(
     }
     // A tenant grant and a workspace entitlement must never be spliced across
     // two accounts, even by the holder of both credentials.
-    if verify(account.expose().to_owned()).await.as_ref().ok() != Some(ctx.tenant_id()) {
+    if !verify(account.expose().to_owned())
+        .await
+        .is_ok_and(|tenant| &tenant == ctx.tenant_id())
+    {
         return respond(
             stream,
             "403 Forbidden",
@@ -412,12 +491,48 @@ pub(super) async fn handle(
         )
         .await;
     }
-    let prepare_ctx = ctx.clone();
-    let provider = provider.to_owned();
-    let prepared =
+    // The envelope is an HTTP-only side channel. Only the original inner
+    // request can reach prepare_turn, the checkpoint, the SDK or a provider.
+    let (body, access) = if github {
+        let relay = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .github
+            .clone();
+        let Some((inner, access)) = relay.open(body) else {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid GitHub envelope",
+            )
+            .await;
+        };
+        (inner, Some(access))
+    } else {
+        (body, None)
+    };
+    let prepared = if native {
+        continuity::message(provider, body)
+            .await
+            .map(|(id, req, revision)| (id, req, WorkspaceOrigin::Continuation { revision }))
+    } else {
+        let Ok(input) = serde_json::from_slice::<ApiRequest>(body) else {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid cloud request",
+            )
+            .await;
+        };
+        let prepare_ctx = ctx.clone();
+        let provider = provider.to_owned();
         tokio::task::spawn_blocking(move || mobile::prepare_turn(&prepare_ctx, &provider, input))
-            .await?;
-    let Ok((id, mut request, directory)) = prepared else {
+            .await?
+            .map(|(id, req, directory)| (id, req, WorkspaceOrigin::Mobile { directory }))
+    };
+    let Ok((id, mut request, origin)) = prepared else {
         return respond(
             stream,
             "400 Bad Request",
@@ -433,12 +548,14 @@ pub(super) async fn handle(
     let mut ctx = ctx.clone();
     ctx.sandbox = Some(MobileWorkspace {
         account: Arc::downgrade(&owner),
+        grant_expires,
+        github: access.as_ref().map_or_else(Weak::new, Arc::downgrade),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),
         // External IDs cannot contain ':'. In particular, no reverse-attached
         // device (including an older mobile relay) can fill this worker slot.
         scoped_session: ctx.tenant_id().session_key(&format!("mobile::{id}")),
-        origin: WorkspaceOrigin::Mobile { directory },
+        origin,
     });
     // Use the same durable checkpoint, quota, turn lease, cancellation and SSE
     // implementation as the CLI. The capability cannot survive a restart.

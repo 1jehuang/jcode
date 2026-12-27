@@ -237,7 +237,11 @@ impl Agent {
             self.emit_context_messages_since(reminder_start, &event_tx);
         }
         crate::session_metrics::record_turn(&self.session.id);
-        crate::telemetry::record_turn();
+        if self.provider.name() == "serverless" {
+            crate::telemetry::record_relay_turn();
+        } else {
+            crate::telemetry::record_turn();
+        }
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
@@ -571,6 +575,9 @@ impl Agent {
         self.provider.set_session_id(&self.session.id);
         self.bind_provider_workspace();
         if self.provider.owns_agent_loop() {
+            if self.provider.name() == "serverless" {
+                self.provider.prewarm(&[], "").await;
+            }
             return;
         }
         if self.session.is_canary {
@@ -835,7 +842,8 @@ impl Agent {
             .iter()
             .flat_map(|config| config.disabled.iter().cloned())
             .collect();
-        let loader_allowed = allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
+        let loader_allowed = self.registry.turn_allows(loader)
+            && allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
             && !self.registry.tool_is_disabled(&self.disabled_tools, loader)
             && !self.registry.tool_is_disabled(&sdk_disabled, loader);
         crate::tool::load_tools::apply_deferral(
@@ -844,7 +852,10 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(&self.session.id, name),
         );
-        tools.retain(|def| crate::tool::creation_allows(&self.session.id, &def.name));
+        tools.retain(|def| {
+            self.registry.turn_allows(&def.name)
+                && crate::tool::creation_allows(&self.session.id, &def.name)
+        });
         tools
     }
 
@@ -1225,63 +1236,9 @@ impl Agent {
         self.registry.execute(name, input, ctx).await
     }
 
-    pub fn add_manual_tool_use(
-        &mut self,
-        tool_call_id: String,
-        tool_name: String,
-        input: serde_json::Value,
-    ) -> Result<String> {
-        let message_id = self.add_message(
-            Role::Assistant,
-            vec![ContentBlock::ToolUse {
-                id: tool_call_id,
-                name: tool_name,
-                input,
-                thought_signature: None,
-            }],
-        );
-        self.session.save()?;
-        Ok(message_id)
-    }
-
-    pub fn add_manual_tool_result(
-        &mut self,
-        tool_call_id: String,
-        output: crate::tool::ToolOutput,
-        duration_ms: u64,
-    ) -> Result<()> {
-        let blocks = tool_output_to_content_blocks(tool_call_id, output);
-        self.add_message_with_duration(Role::User, blocks, Some(duration_ms));
-        self.session.save()?;
-        Ok(())
-    }
-
-    pub fn add_manual_tool_error(
-        &mut self,
-        tool_call_id: String,
-        error: String,
-        duration_ms: u64,
-    ) -> Result<()> {
-        self.add_message_with_duration(
-            Role::User,
-            vec![ContentBlock::ToolResult {
-                tool_use_id: tool_call_id,
-                content: error,
-                is_error: Some(true),
-            }],
-            Some(duration_ms),
-        );
-        self.session.save()?;
-        Ok(())
-    }
-
     pub(super) fn validate_tool_allowed(&self, name: &str) -> Result<()> {
-        let unqualified_name = name.strip_prefix("functions.").unwrap_or(name);
-        let name = if crate::tool::sdk::custom(&self.session.id, unqualified_name) {
-            unqualified_name
-        } else {
-            Registry::resolve_tool_name(unqualified_name)
-        };
+        let name = Registry::resolve_tool_name_for_session(&self.session.id, name);
+        self.registry.check_turn_scope(name)?;
         anyhow::ensure!(
             crate::tool::creation_allows(&self.session.id, name),
             "Tool '{}' is not allowed by session creation policy",

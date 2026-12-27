@@ -406,7 +406,7 @@ fn routing_header_log_fields(headers: &reqwest::header::HeaderMap) -> Vec<(&'sta
 /// Stream the response from OpenAI API
 #[path = "openai_stream_http.rs"]
 mod http;
-pub(super) use http::{stream_response, stream_response_explicit};
+pub(super) use http::{TenantHttp, stream_response, stream_response_explicit};
 
 /// Result of trying to continue on a persistent WebSocket connection
 pub(super) enum PersistentWsResult {

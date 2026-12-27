@@ -4,6 +4,25 @@ pub use jcode_tool_types::recovery::{
     TurnStop, error_envelope_stop, turn_stop, turn_stop_lowercase,
 };
 
+/// Exact, sanitized gateway reason for a provider rejecting the login when
+/// the vault could not renew it. Not a retry or replay permission.
+pub const HOSTED_LOGIN_REJECTED: &str = concat!(
+    "The provider rejected this login and Jcode could not refresh it. ",
+    "Sign in again with /login, or choose another account with /model."
+);
+
+/// Exact gateway diagnostics for vault admission, before any provider request.
+/// The continuity client and terminal must agree with the gateway on these
+/// strings. Neither one alone is evidence of an uncommitted turn.
+pub const HOSTED_ACCOUNT_COOLDOWN: &str = concat!(
+    "The selected serverless account is cooling down. ",
+    "Check /account for limits and reset times, or choose another login with /model."
+);
+pub const HOSTED_POOL_UNAVAILABLE: &str = concat!(
+    "None of the accounts enabled for automatic switching are available. ",
+    "Check /account for usage and reset times, or select an account with /model."
+);
+
 /// Inspect an error envelope before a transport drops fields or formats a
 /// status. JSON allows any character in the marker to be Unicode-escaped.
 /// Do not use this on successful responses, tool arguments or text deltas.

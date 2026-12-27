@@ -158,7 +158,10 @@ def build_specs() -> dict[str, ToolSpec]:
     return specs
 
 
-def reply_queries(master_fd: int, buffer: bytes) -> bytes:
+def reply_queries(master_fd: int, buffer: bytes, *, size: tuple[int, int] | None = None) -> bytes:
+    # Keep the original synthetic geometry for fixed-size benchmarks.
+    cols, rows = size or (80, 24)
+    width, height = (cols * 8, rows * 16) if size else (800, 600)
     replies = [
         (b"\x1b[6n", b"\x1b[1;1R"),
         (b"\x1b[c", b"\x1b[?62;c"),
@@ -167,9 +170,9 @@ def reply_queries(master_fd: int, buffer: bytes) -> bytes:
         (b"\x1b]10;?\x07", b"\x1b]10;rgb:ffff/ffff/ffff\x07"),
         (b"\x1b]11;?\x07", b"\x1b]11;rgb:0000/0000/0000\x07"),
         (b"\x1b]4;0;?\x07", b"\x1b]4;0;rgb:0000/0000/0000\x07"),
-        (b"\x1b[14t", b"\x1b[4;600;800t"),
+        (b"\x1b[14t", f"\x1b[4;{height};{width}t".encode()),
         (b"\x1b[16t", b"\x1b[6;16;8t"),
-        (b"\x1b[18t", b"\x1b[8;24;80t"),
+        (b"\x1b[18t", f"\x1b[8;{rows};{cols}t".encode()),
         (b"\x1b[?1016$p", b"\x1b[?1016;1$y"),
         (b"\x1b[?2027$p", b"\x1b[?2027;1$y"),
         (b"\x1b[?2031$p", b"\x1b[?2031;1$y"),

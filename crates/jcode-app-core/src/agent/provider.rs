@@ -306,6 +306,9 @@ impl Agent {
         } else {
             self.provider.set_route_selection(selection)?;
         }
+        if let Some(receipts) = self.mobile_receipts.get() {
+            receipts.clear_model();
+        }
         let resolved_model = self.provider.model();
         self.session.provider_key = Some(selection.runtime_key.stable_id());
         self.session.pin_route(selection.api_method.clone());
@@ -334,6 +337,9 @@ impl Agent {
         automatic_source: Option<&str>,
     ) -> Result<()> {
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
+        if let Some(receipts) = self.mobile_receipts.get() {
+            receipts.clear_model();
+        }
         if self.unresolved_relay_route() {
             // A successful manual choice replaces the unavailable relay pin,
             // even when the local provider does not expose an active method.

@@ -93,7 +93,15 @@ fn render_single_line_system_notice(
     // readable. Markdown or a newline alone is not a reason to expand a notice.
     if matches!(
         msg.title.as_deref(),
-        Some("Skills" | "Context" | "Support" | "Cloud transfer" | "Todo completion" | "Rewind")
+        Some(
+            "Skills"
+                | "Context"
+                | "Support"
+                | "Cloud transfer"
+                | "Todo completion"
+                | "Rewind"
+                | "Hosted turn"
+        )
     ) || msg.content.starts_with("Shell command · ")
         || msg.content.starts_with("Authentication Status:")
         || (msg.content.contains('\n') && msg.content.contains("/cancel"))
@@ -4006,18 +4014,19 @@ fn render_compact_swarm_await(content: &str, width: u16) -> Vec<Line<'static>> {
     lines
 }
 
+fn compact_plan_header(detail: &str, color: Color) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("🐝 ", Style::default().fg(rgb(255, 200, 100))),
+        Span::styled("Plan", Style::default().fg(rgb(186, 139, 255)).bold()),
+        Span::styled(format!(" · {detail}"), Style::default().fg(color)),
+    ])
+}
+
 fn render_compact_plan_graph(title: &str, content: &str, width: u16) -> Option<Vec<Line<'static>>> {
     let version = title.strip_prefix("Plan graph · ")?.trim();
     let centered = markdown::center_code_blocks();
     let body_width = width.saturating_sub(3).max(1) as usize;
-    let mut lines = vec![Line::from(vec![
-        Span::styled("🐝 ", Style::default().fg(rgb(255, 200, 100))),
-        Span::styled("Plan", Style::default().fg(rgb(186, 139, 255)).bold()),
-        Span::styled(
-            format!(" · {version}"),
-            Style::default().fg(rgb(150, 150, 160)),
-        ),
-    ])];
+    let mut lines = vec![compact_plan_header(version, rgb(150, 150, 160))];
     let mut fill_rows = 0usize;
     for mut line in markdown::render_markdown_with_width(content.trim(), Some(body_width)) {
         if let Some((_, rows, _)) = mermaid::parse_inline_image_placeholder(&line) {
@@ -4047,14 +4056,7 @@ fn render_compact_plan_update(
 ) -> Option<Vec<Line<'static>>> {
     title.strip_prefix("Plan · ")?;
     let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
-        &Line::from(vec![
-            Span::styled("🐝 ", Style::default().fg(rgb(255, 200, 100))),
-            Span::styled("Plan", Style::default().fg(rgb(186, 139, 255)).bold()),
-            Span::styled(
-                format!(" · {}", content.trim()),
-                Style::default().fg(rgb(225, 225, 235)),
-            ),
-        ]),
+        &compact_plan_header(content.trim(), rgb(225, 225, 235)),
         width.max(1) as usize,
     )];
     if markdown::center_code_blocks() {

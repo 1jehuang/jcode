@@ -1,0 +1,9 @@
+flowchart LR
+  n0("Start")
+  n1{"Ready?"}
+  n2["Retry"]
+  n3("Done")
+  n0 --> n1
+  n1 -->|"Yes"| n3
+  n1 -->|"No"| n2
+  n2 --> n1
