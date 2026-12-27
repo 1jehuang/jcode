@@ -12,9 +12,9 @@ pub(super) struct Draft {
 
 const HELD: &str = "Ctrl+S: review held input in an empty composer. Nothing resent.";
 
-// Both daemon versions refuse the new message *before* admission. The owner
-// can be this chat's receipt watcher, not necessarily another window. Never
-// infer this from a substring in a provider or tool error.
+// Only exact pre-admission refusals can say "Not sent." A busy owner can be
+// this chat's receipt watcher, not necessarily another window. Never infer
+// this from a substring in a provider or tool error.
 pub(super) fn busy_notice(reason: &str) -> Option<&'static str> {
     const LEGACY: &str =
         "hosted turn outcome unknown: session already has an active turn in another window";
@@ -22,7 +22,7 @@ pub(super) fn busy_notice(reason: &str) -> Option<&'static str> {
         crate::serverless_client::HOSTED_BUSY | LEGACY => {
             Some("Not sent. The previous turn is still running or being checked.")
         }
-        _ => None,
+        message => crate::serverless_client::pending_check_notice(message),
     }
 }
 
