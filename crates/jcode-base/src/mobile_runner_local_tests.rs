@@ -77,6 +77,7 @@ struct FakeHost {
     usage_reads: AtomicUsize,
     fail: Option<&'static str>,
     delivered: Mutex<Vec<(String, String)>>,
+    claims: Mutex<Vec<(String, String)>>,
     inline_html: Mutex<Vec<bool>>,
     images: Mutex<Vec<(String, String)>>,
     accepts_images: bool,
@@ -116,6 +117,20 @@ impl LocalSessionHost for FakeHost {
     fn cached_account_usage(&self) -> LiveAccountUsage {
         self.usage_reads.fetch_add(1, Ordering::Relaxed);
         self.usage.clone()
+    }
+    fn deliver_claimed_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+        command_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.claims
+            .lock()
+            .unwrap()
+            .push((session_id.into(), command_id.into()));
+        self.deliver_prompt(session_id, text, images, inline_html)
     }
     fn deliver_prompt<'a>(
         &'a self,
@@ -505,8 +520,11 @@ async fn inline_html_claim_is_scoped_to_one_local_prompt() {
         ..Default::default()
     };
     let mut preview = message("session_a", "draw");
+    let command = "3d39d64e-8db0-474b-8883-2c563d09624d";
+    preview["command"]["command_id"] = command.into();
+    preview["command"]["client_id"] = "not-the-receipt".into();
     preview["command"]["supports_inline_html"] = true.into();
-    for claim in [preview, message("session_a", "plain")] {
+    for (id, claim) in [(command, preview), ("cmd-1", message("session_a", "plain"))] {
         let (base, server) = api(vec![
             (200, claim),
             (200, serde_json::json!({"command":{"status":"done"}})),
@@ -517,8 +535,27 @@ async fn inline_html_claim_is_scoped_to_one_local_prompt() {
                 .await
                 .unwrap()
         );
-        assert_eq!(server.await.unwrap().len(), 2);
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1].line,
+            format!("POST /mobile/commands/{id}/complete HTTP/1.1")
+        );
     }
+    assert_eq!(
+        *host.claims.lock().unwrap(),
+        [
+            ("session_a".into(), command.into()),
+            ("session_a".into(), "cmd-1".into())
+        ]
+    );
+    assert_eq!(
+        *host.delivered.lock().unwrap(),
+        [
+            ("session_a".into(), "draw".into()),
+            ("session_a".into(), "plain".into())
+        ]
+    );
     assert_eq!(*host.inline_html.lock().unwrap(), vec![true, false]);
 }
 
