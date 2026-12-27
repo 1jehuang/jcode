@@ -12,9 +12,15 @@ const REPLAY_BUDGET: usize = 40 * 1024 * 1024;
 const LIMIT: &str = "Video read budget exhausted. Try a shorter clip or a narrower question.";
 pub(super) use media::PREVIEW;
 
+struct Clip {
+    mime: String,
+    data: String,
+    required: bool,
+}
+
 pub(super) struct Turn {
     reader: Arc<dyn Reader>,
-    clips: HashMap<String, (String, String)>,
+    clips: HashMap<String, Clip>,
     pub(super) preview: bool,
 }
 
@@ -26,7 +32,25 @@ impl Turn {
         tenant: bool,
     ) -> Result<Option<Self>> {
         let mut clips = HashMap::new();
-        for message in messages.iter().filter(|m| m.role == Role::User) {
+        // Responses splits tool results from their attachments. Keep the
+        // latest direct user input mandatory by clip ID, even when an old
+        // copy occurs earlier or a hidden reminder follows the prompt.
+        let latest_direct = messages.iter().rposition(|m| {
+            m.role == Role::User
+                && !m
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+                && (!m.is_internal_system_reminder()
+                    || m.content
+                        .iter()
+                        .any(|b| matches!(b, ContentBlock::Video { .. })))
+        });
+        for (index, message) in messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.role == Role::User)
+        {
             for block in &message.content {
                 let ContentBlock::Video { media_type, data } = block else {
                     continue;
@@ -36,9 +60,12 @@ impl Turn {
                     return Err(media::unsupported(&model));
                 }
                 media::validate(media_type, data)?;
-                clips
-                    .entry(video_id(data))
-                    .or_insert_with(|| (media_type.clone(), data.clone()));
+                let clip = clips.entry(video_id(data)).or_insert_with(|| Clip {
+                    mime: media_type.clone(),
+                    data: data.clone(),
+                    required: false,
+                });
+                clip.required |= Some(index) == latest_direct;
             }
         }
         if clips.is_empty() {
@@ -65,7 +92,7 @@ impl Turn {
         }))
     }
 
-    fn resolve(&self, item: &Value) -> Result<&(String, String)> {
+    fn resolve(&self, item: &Value) -> Result<&Clip> {
         ensure!(
             item["execution"] == "client" && item.get("file_id").is_none(),
             "Invalid video execution mode"
@@ -78,7 +105,8 @@ impl Turn {
 
     /// The Codex endpoint rejects video_read. Replace only the reference at
     /// its original position, never rebadge the video itself as an image.
-    pub(super) async fn render_preview(&self, request: &mut Value) -> Result<()> {
+    pub(super) async fn render_preview(&self, request: &mut Value) -> Result<&'static str> {
+        let mut status = PREVIEW;
         let mut remaining = REPLAY_BUDGET;
         for message in request["input"]
             .as_array_mut()
@@ -98,9 +126,17 @@ impl Turn {
                     parts.push(part);
                     continue;
                 }
-                let (mime, data) = self.resolve(&part)?;
-                let Value::Array(frames) = self.reader.sample(mime, data, None).await? else {
-                    anyhow::bail!("Could not sample video preview");
+                let clip = self.resolve(&part)?;
+                let frames = match self.reader.sample(&clip.mime, &clip.data, None).await {
+                    Ok(Value::Array(frames)) => frames,
+                    Ok(_) => anyhow::bail!("Could not sample video preview"),
+                    Err(err) if !clip.required && err.is::<media::PreviewUnavailable>() => {
+                        parts.push(json!({"type":"input_text", "text":"[Video preview unavailable. This preview contains no frames or audio.]"}));
+                        status =
+                            "Could not decode an optional video preview. Continuing without it.";
+                        continue;
+                    }
+                    Err(err) => return Err(err),
                 };
                 ensure!((1..=12).contains(&frames.len()), "Invalid video preview");
                 parts.push(json!({"type":"input_text", "text":format!("[{PREVIEW}. {} frames follow.]", frames.len())}));
@@ -119,7 +155,7 @@ impl Turn {
                 parts.push(json!({"type":"input_text", "text":"[End of sampled video]"}));
             }
         }
-        Ok(())
+        Ok(status)
     }
 }
 
@@ -190,7 +226,7 @@ impl Exchange {
                 .filter(|s| !s.is_empty() && s.len() <= 256)
                 .context("Missing video call ID")?;
             ensure!(self.calls.insert(call.into()), "Duplicate video call ID");
-            let (mime, data) = turn.resolve(item)?;
+            let Clip { mime, data, .. } = turn.resolve(item)?;
             let mut reply =
                 json!({"type":"video_metadata_call_output", "execution":"client", "call_id":call});
             if item["type"] == "video_read_call" {

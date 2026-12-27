@@ -60,8 +60,7 @@ pub(crate) async fn stream_response_explicit(
         else {
             return Ok(());
         };
-        rendered?;
-        detail = video::PREVIEW.to_owned();
+        detail = rendered?.to_owned();
     }
     loop {
         let mut round = Round {
