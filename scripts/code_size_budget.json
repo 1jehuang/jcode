@@ -107,7 +107,7 @@
     "crates/jcode-tui/src/tui/ui_input.rs": 2229,
     "crates/jcode-tui/src/tui/ui_messages.rs": 4459,
     "crates/jcode-tui/src/tui/ui_pinned.rs": 1233,
-    "crates/jcode-tui/src/tui/ui_prepare.rs": 2576,
+    "crates/jcode-tui/src/tui/ui_prepare.rs": 2590,
     "crates/jcode-tui/src/tui/ui_tools.rs": 1462,
     "crates/jcode-tui/src/tui/ui_viewport.rs": 1366,
     "src/bin/memory_recall_bench.rs": 2638,
