@@ -827,6 +827,85 @@ async fn silent_worker_keeps_the_unknown_marker_and_recovery_advice() {
     }
 }
 
+#[tokio::test]
+async fn committed_worker_loss_retains_one_unknown_boundary_and_specific_advice() {
+    use anyhow::Context;
+    use jcode_provider_core::recovery::{HOSTED_UNKNOWN, INFERENCE_NO_REPLAY};
+    for committed in [false, true] {
+        for deadline in [false, true] {
+            let lost = if deadline {
+                tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>())
+                    .await
+                    .context("worker reply deadline expired")
+                    .unwrap_err()
+            } else {
+                anyhow::anyhow!("execution worker disconnected")
+            };
+            // The reverse RPC, checked stream and agent each preserve their
+            // own boundary. A later inference can also have prior tool work.
+            let lost = lost
+                .context("hosted turn outcome unknown: inference worker disconnected or silent")
+                .context("hosted turn outcome unknown: worker failed after dispatch")
+                .context(INFERENCE_NO_REPLAY);
+            let (status, error) = execution_failure(lost, committed);
+            let body = client_error_body(&format!("{error:#}"));
+            assert_eq!(status, "502 Bad Gateway");
+            assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+            assert_eq!(body.matches(HOSTED_UNKNOWN).count(), 1, "{body}");
+            assert_eq!(body.contains("reply deadline expired"), deadline, "{body}");
+            assert_eq!(
+                body.contains("connection to the device"),
+                !deadline,
+                "{body}"
+            );
+            assert!(body.contains("workspace") && body.contains("may have run"));
+            for raw in [
+                "worker failed after dispatch",
+                INFERENCE_NO_REPLAY,
+                "deadline has elapsed",
+                "/login",
+            ] {
+                assert!(!body.contains(raw), "{body}");
+            }
+            assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+        }
+    }
+}
+
+#[test]
+fn unverified_worker_error_is_not_a_confirmed_disconnect_or_a_replay_hint() {
+    use jcode_provider_core::recovery::{HOSTED_UNKNOWN, INFERENCE_NO_REPLAY};
+    let loss = "inference worker disconnected or silent: execution worker disconnected";
+    for inner in [
+        format!("provider quoted {HOSTED_UNKNOWN} {loss}"),
+        format!("{HOSTED_UNKNOWN} {loss} with extra details"),
+        "private-provider-detail 429 retry now".to_owned(),
+    ] {
+        let err = anyhow::Error::msg(inner)
+            .context("hosted turn outcome unknown: worker failed after dispatch")
+            .context(INFERENCE_NO_REPLAY);
+        let (status, error) = execution_failure(err, true);
+        let body = client_error_body(&format!("{error:#}"));
+        assert_eq!(status, "502 Bad Gateway");
+        assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+        assert_eq!(body.matches(HOSTED_UNKNOWN).count(), 1, "{body}");
+        assert!(
+            body.contains("model worker") && body.contains("workspace"),
+            "{body}"
+        );
+        for text in [
+            "private-provider-detail",
+            "retry now",
+            "connection to the device",
+            "reply deadline",
+            "429",
+        ] {
+            assert!(!body.contains(text), "{body}");
+        }
+        assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+    }
+}
+
 #[test]
 fn transport_errors_and_unrecognized_worker_failures_do_not_expose_keys() {
     for detail in [

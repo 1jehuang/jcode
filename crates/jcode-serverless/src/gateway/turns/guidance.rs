@@ -160,39 +160,56 @@ pub(super) fn client_error_body(detail: &str) -> String {
     )
 }
 
-fn sanitized_error_detail(detail: &str) -> String {
-    // A committed inference disconnect used to print three nested stop
-    // markers. Preserve the stronger uncertainty and never suggest replay.
-    if let Some(cause) = detail.strip_prefix(HOSTED_UNKNOWN) {
-        let cause = cause.trim_start();
-        let cause = cause
-            .strip_prefix(HOSTED_NO_REPLAY)
-            .unwrap_or(cause)
-            .trim_start();
-        let cause = cause
+/// Only recognize a connection loss from the complete reverse inference chain.
+/// An agent-style model may have done work before its stream ended. Never
+/// expose its arbitrary diagnostic, or promote a quoted status to retry advice.
+fn worker_loss(detail: &str) -> Option<&'static str> {
+    use jcode_provider_core::recovery::INFERENCE_NO_REPLAY;
+    let cause = detail.strip_prefix(HOSTED_UNKNOWN)?.trim_start();
+    let cause = cause
+        .strip_prefix(HOSTED_NO_REPLAY)
+        .unwrap_or(cause)
+        .trim_start();
+    // The agent adds this context after a tool or MessageEnd, independently
+    // of the gateway's commitment marker. Require the separator and inner stop.
+    let cause = if let Some(rest) = cause.strip_prefix(INFERENCE_NO_REPLAY) {
+        rest.strip_prefix(": ")?
+            .strip_prefix(HOSTED_UNKNOWN)?
+            .trim_start()
+    } else {
+        cause
             .strip_prefix(HOSTED_UNKNOWN)
             .unwrap_or(cause)
-            .trim_start();
-        let cause = cause
-            .strip_prefix("worker failed after dispatch: hosted turn outcome unknown: ")
-            .unwrap_or(cause);
-        // Request::recv retains Tokio's Elapsed source. Recognize its exact
-        // chain as well as the older context-only diagnostic.
-        let reason = match cause {
-            "inference worker disconnected or silent: execution worker disconnected" => {
-                Some("The device running the model stopped responding.")
-            }
-            "inference worker disconnected or silent: worker reply deadline expired"
-            | "inference worker disconnected or silent: worker reply deadline expired: deadline has elapsed" => {
-                Some("The device running the model stopped responding (reply deadline expired).")
-            }
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            return format!(
-                "{HOSTED_UNKNOWN} {reason} Reconnect it and check the conversation and workspace before resending. The request may have run."
-            );
+            .trim_start()
+    };
+    let dispatched = cause.strip_prefix("worker failed after dispatch: ");
+    let loss = dispatched
+        .and_then(|reason| reason.strip_prefix(HOSTED_UNKNOWN))
+        .map(str::trim_start)
+        .unwrap_or(cause);
+    match loss {
+        "inference worker disconnected or silent: execution worker disconnected"
+        | "inference worker disconnected: inference worker disconnected" => Some(
+            "The connection to the device running the model closed before a final reply arrived. Reconnect that device.",
+        ),
+        "inference worker disconnected or silent: worker reply deadline expired"
+        | "inference worker disconnected or silent: worker reply deadline expired: deadline has elapsed" => {
+            Some(
+                "The device running the model did not reply in time (reply deadline expired). Reconnect that device.",
+            )
         }
+        _ if dispatched.is_some() => {
+            Some("The model worker reported an error after the request was sent.")
+        }
+        _ => None,
+    }
+}
+
+fn sanitized_error_detail(detail: &str) -> String {
+    if let Some(reason) = worker_loss(detail) {
+        return format!(
+            "{HOSTED_UNKNOWN} {reason} The request may have run. Check the conversation and workspace before continuing. Do not repeat the request automatically."
+        );
     }
     let stop = jcode_provider_core::recovery::turn_stop(detail);
     // A reverse worker and the gateway can both mark the same completed work.
