@@ -24,7 +24,7 @@ Emacs 需要一个与 daemon 通信的通道。仓库中存在多种可用入口
 ## Decision
 
 **主传输：`jcode api-bridge --stdio` 子进程，NDJSON harness API v1。**
-**可选传输：连接已存在的 API socket，用于多客户端共享同一个 bridge。** 路径解析以 `jcode_harness_api::api_socket_path()` / `runtime_dir()` 为唯一真相（`crates/jcode-harness-api/src/sockets.rs`）：`JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` → `XDG_RUNTIME_DIR` → macOS `TMPDIR` → 临时目录 fallback，文件名为 `jcode-api.sock`。注：`src/lib.rs` 顶部 doc comment 里的 `~/.jcode` 已过时，以该函数为准。
+**可选传输：连接已存在的 API socket，用于多客户端共享同一个 bridge。** 路径解析以 `jcode_harness_api::api_socket_path()` / `runtime_dir()` 为唯一真相（`crates/jcode-harness-api/src/sockets.rs`）：`JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` → `XDG_RUNTIME_DIR` → macOS `TMPDIR` → 临时目录 fallback，文件名为 `jcode-api.sock`。注：`crates/jcode-harness-api-server/src/lib.rs` 顶部 doc comment 里的 `~/.jcode` 已过时，以该函数为准。
 
 - 一个 Emacs session buffer 对应一个 bridge 子进程（见 ADR-0004）；
 - `--stdio` 自动拉起 daemon（"Starts the shared daemon if needed"），避免用户手工启动；
