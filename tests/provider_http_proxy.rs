@@ -8,7 +8,8 @@ async fn provider_http_respects_socks_and_no_proxy() {
     // The shared client reads proxy settings once. Use a fresh process per case
     // so no test changes the environment of another test.
     if let Ok(port) = std::env::var("JCODE_TEST_PROXY_PORT") {
-        let url = format!("http://127.0.0.1:{}/", port.parse::<u16>().unwrap());
+        let host = std::env::var("JCODE_TEST_PROXY_HOST").unwrap();
+        let url = format!("http://{host}:{}/", port.parse::<u16>().unwrap());
         let client = jcode_provider_core::shared_http_client();
         let response = client
             .get(url)
@@ -19,16 +20,18 @@ async fn provider_http_respects_socks_and_no_proxy() {
         return;
     }
 
-    for (variable, bypass) in [
-        ("HTTP_PROXY", ""),
-        ("ALL_PROXY", ""),
-        ("HTTP_PROXY", "127.0.0.1"),
+    // `.invalid` never resolves locally, so it only works if the proxy gets the name.
+    for (variable, host, bypass) in [
+        ("HTTP_PROXY", "provider.invalid", ""),
+        ("ALL_PROXY", "provider.invalid", ""),
+        ("HTTP_PROXY", "127.0.0.1", "127.0.0.1"),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "provider_http_respects_socks_and_no_proxy"])
             .env("JCODE_TEST_PROXY_PORT", addr.port().to_string())
+            .env("JCODE_TEST_PROXY_HOST", host)
             .env_remove("REQUEST_METHOD")
             .env_remove("ALL_PROXY")
             .env_remove("all_proxy")
@@ -45,16 +48,19 @@ async fn provider_http_respects_socks_and_no_proxy() {
             .unwrap()
             .unwrap();
         if bypass.is_empty() {
-            // Accept anonymous SOCKS5 and acknowledge CONNECT to our loopback target.
+            // Accept anonymous SOCKS5 and check that CONNECT carries the hostname.
             let mut greeting = [0; 3];
             socket.read_exact(&mut greeting).await.unwrap();
             assert_eq!(greeting, [5, 1, 0]);
             socket.write_all(&[5, 0]).await.unwrap();
 
-            let mut connect = [0; 10];
-            socket.read_exact(&mut connect).await.unwrap();
             let [hi, lo] = addr.port().to_be_bytes();
-            assert_eq!(connect, [5, 1, 0, 1, 127, 0, 0, 1, hi, lo]);
+            let mut expected = vec![5, 1, 0, 3, host.len() as u8];
+            expected.extend(host.as_bytes());
+            expected.extend([hi, lo]);
+            let mut connect = vec![0; expected.len()];
+            socket.read_exact(&mut connect).await.unwrap();
+            assert_eq!(connect, expected);
             socket
                 .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, hi, lo])
                 .await
