@@ -44,7 +44,29 @@
 \\{jcode-emacs-input-mode-map}"
   (setq-local jcode-emacs-input--session nil)
   (setq-local jcode-emacs-input--draft "")
-  (setq-local jcode-emacs-input--ring-index nil))
+  (setq-local jcode-emacs-input--ring-index nil)
+  (setq-local mode-line-process '(:eval (jcode-emacs-input-status-line
+                                         jcode-emacs-input--session))))
+
+(defun jcode-emacs-input-status-line (session)
+  "Return the input mode-line status for SESSION.
+Shows whether a turn is active and how many soft interrupts are pending."
+  (if (null session)
+      ""
+    (let ((pending (or (jcode-emacs--session-pending-soft-interrupts session) 0)))
+      (concat (if (jcode-emacs-session-turn-active-p session)
+                  " [turn active]"
+                " [ready]")
+              (if (> pending 0)
+                  (format " [pending %d]" pending)
+                "")))))
+
+(defun jcode-emacs-input-refresh-mode-line (session)
+  "Request redisplay of SESSION's input buffer mode-line."
+  (let ((buf (jcode-emacs--session-input-buffer session)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (force-mode-line-update)))))
 
 (defun jcode-emacs-input-open (session)
   "Create and return the input buffer for SESSION."
