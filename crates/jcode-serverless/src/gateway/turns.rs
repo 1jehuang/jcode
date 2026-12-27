@@ -272,7 +272,12 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
         authorized = ctx.clone();
-        authorized.sandbox = Some(MobileWorkspace::native(ctx, session_id, auth.account));
+        authorized.sandbox = Some(MobileWorkspace::native(
+            ctx,
+            session_id,
+            auth.account,
+            migration.grant_expires,
+        ));
         &authorized
     } else {
         ctx

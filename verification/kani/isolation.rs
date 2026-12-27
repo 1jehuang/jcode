@@ -1,5 +1,86 @@
 #[path = "../../crates/jcode-serverless/src/isolation.rs"]
 mod policy;
+use policy as isolation; // The production device module uses crate::isolation.
+
+#[path = "../../crates/jcode-serverless/src/gateway/mobile_device/scope.rs"]
+mod scope;
+
+fn device_account(bytes: &[u8; 4]) -> &str {
+    if kani::any() {
+        return "local";
+    }
+    kani::assume(bytes.iter().all(|&b| policy::valid_byte(b)));
+    let n: usize = kani::any();
+    kani::assume((1..=bytes.len()).contains(&n));
+    &std::str::from_utf8(bytes).unwrap()[..n]
+}
+
+// Parsed grant, owner-wide, permits a second direct chat.
+fn device_scope() -> (scope::DeviceScope, bool, bool) {
+    use scope::DeviceScope;
+    match kani::any::<u8>() {
+        0 => (DeviceScope::parse("session_exec-a").unwrap(), false, false),
+        1 => (DeviceScope::parse("*").unwrap(), false, true),
+        _ => (DeviceScope::parse("@owner-v1").unwrap(), true, true),
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn hosted_device_turns_are_scoped() {
+    let (a, b) = (kani::any(), kani::any());
+    let (owner, tenant) = (device_account(&a), device_account(&b));
+    let (scope, wide, other) = device_scope();
+    let direct = kani::any();
+    let (id, expected) = match kani::any::<u8>() {
+        0 => ("session_exec-a", direct || wide),
+        1 => ("session_exec-aa", if direct { other } else { wide }),
+        2 => ("native", !direct && wide),
+        3 => ("session_exec-", !direct && wide),
+        4 => ("session_exec-a::b", false),
+        _ => ("", false),
+    };
+    let accepted = scope.permits_turn(owner, tenant, id, direct);
+    if owner != tenant || owner == "local" {
+        assert!(!accepted, "device turn requires same remote owner");
+    } else {
+        assert!(
+            accepted == expected,
+            "device turn respects provenance and scope"
+        );
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn hosted_device_frames_are_scoped() {
+    let bytes = kani::any();
+    let owner = device_account(&bytes);
+    let (scope, wide, other) = device_scope();
+    let (frame, tenant, expected) = match kani::any::<u8>() {
+        0 => ("a::mobile::session_exec-a", "a", !wide),
+        1 => ("a::mobile::session_exec-aa", "a", !wide && other),
+        2 => ("a::owner::native", "a", wide),
+        3 => ("a::owner::mobile::native", "a", wide),
+        4 => ("a::owner::mobile::session_exec-a", "a", wide),
+        5 => ("aa::owner::native", "aa", wide),
+        6 => ("aa::mobile::session_exec-a", "aa", !wide),
+        7 => ("local::owner::native", "local", false),
+        8 => ("a::native", "a", false),
+        9 => ("a::mobile::native", "a", false),
+        10 => ("a::owner::mobile::a::b", "a", false),
+        _ => ("a::owner::", "a", false),
+    };
+    let accepted = scope.permits_frame(owner, frame);
+    if owner != tenant || owner == "local" {
+        assert!(!accepted, "device frame requires same remote owner");
+    } else {
+        assert!(
+            accepted == expected,
+            "device frame requires exact scope namespace"
+        );
+    }
+}
 
 #[kani::proof]
 #[kani::unwind(132)]

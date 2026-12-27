@@ -445,7 +445,11 @@ async fn disconnect(lose_receipt: bool) -> Result<()> {
 }
 
 fn saved_receipt<'a>(saved: &'a Value, id: &str) -> &'a str {
-    saved["context"]["history"]
+    receipt(&saved["context"]["history"], id)
+}
+
+pub(super) fn receipt<'a>(history: &'a Value, id: &str) -> &'a str {
+    history
         .as_array()
         .unwrap()
         .iter()

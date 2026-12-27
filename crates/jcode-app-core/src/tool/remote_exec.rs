@@ -426,6 +426,17 @@ struct SwarmTarget {
 }
 
 impl SessionEnvs {
+    /// A shared device is a turn-local override. Keep the ordinary native
+    /// preference underneath, but never use or display it as the current
+    /// route while a share is selected, lost, or awaiting admission.
+    fn active_slot(&self) -> Option<&str> {
+        if self.shared.is_some() {
+            None
+        } else {
+            self.active.as_deref()
+        }
+    }
+
     // A pinned slot is not permission to use a warm native sandbox once
     // the parent has lost authorization. Never follow its mutable selection.
     fn swarm_slot(&self, parent: &str, name: &str) -> Option<&EnvSlot> {
@@ -473,7 +484,7 @@ pub(crate) fn bind_swarm_child(
     let name = envs
         .get(parent)
         .and_then(|entry| {
-            let name = entry.active.as_ref()?;
+            let name = entry.active_slot()?;
             entry.swarm_slot(parent, name).map(|_| name)
         })
         .context(
@@ -501,7 +512,7 @@ pub(crate) fn bind_swarm_child(
         child.to_owned(),
         Arc::new(SwarmTarget {
             parent: parent.to_owned(),
-            name: name.clone(),
+            name: name.to_owned(),
         }),
     );
     let activity = jcode_serverless::gateway::EnvironmentActivity::worker_lifetime(parent);
@@ -586,7 +597,7 @@ pub use environments::{EnvStatus, EnvWaitOutcome, list_envs, switch_env, wait_fo
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
 fn env_hint(session_id: &str) -> String {
-    if sandbox::managed(session_id) {
+    if mobile_device::routed(session_id) {
         return " Verify the previous outcome before retrying. Use env action=list to check the current device or sandbox.".into();
     }
     if sandbox::selected(session_id) {
@@ -701,9 +712,9 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let managed = sandbox::managed(session_id);
-    let client = if managed || dispatch::native(session_id) {
-        let selected = if managed {
+    let private = mobile_device::routed(session_id);
+    let client = if private || dispatch::native(session_id) {
+        let selected = if private {
             mobile_device::current(session_id)
         } else {
             dispatch::native_client(session_id)
@@ -734,6 +745,11 @@ pub(crate) async fn selected_worker_usage(
     let Some(client) = client else {
         return (None, None);
     };
+    // Even if a native worker and a share announce identical hostnames, a
+    // share can never be the submitting worker for callbacks or handoff.
+    if private && dispatch::native(session_id) {
+        return (client.announced_name.clone(), Some(false));
+    }
     let local = submitting_env
         .filter(|id| !id.is_empty())
         .zip(client.client_env.as_deref().filter(|id| !id.is_empty()))
@@ -865,13 +881,13 @@ async fn submit_with_budget(
         tool_call_id: ctx.tool_call_id.clone(),
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
     };
-    let (client, mut request) = if dispatch::native(&ctx.session_id) {
+    let (client, mut request) = if mobile_device::routed(&ctx.session_id) {
+        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
+        mobile_device::submit(&ctx.session_id, call)?
+    } else if dispatch::native(&ctx.session_id) {
         dispatch::submit_native(&ctx.session_id, call).await?
     } else if ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
         dispatch::submit_swarm(&ctx.session_id, call).await?
-    } else if sandbox::managed(&ctx.session_id) {
-        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
-        mobile_device::submit(&ctx.session_id, call)?
     } else {
         let (client, configured_dir) = client_for(&ctx.session_id).await?;
         let request = client.submit(call(configured_dir))?;
@@ -1068,6 +1084,8 @@ mod worker;
 mod worker_callbacks;
 #[cfg(unix)]
 pub(super) use worker::RequestGroup;
+#[cfg(target_os = "linux")]
+pub use worker::laptop;
 #[cfg(test)]
 pub(crate) use worker::serve_test_share;
 #[cfg(test)]

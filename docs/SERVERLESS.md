@@ -246,6 +246,60 @@ children cannot inherit the shared laptop. A warm guest can be reused with
 A missing selection or lost device
 never routes tools to a warm sandbox, native worker or gateway command pool.
 
+### Persistent owner laptop access (Linux)
+
+On a gateway advertising `env.owner_device.v1`, an installed Linux client
+can make one computer available to **all current and future verified hosted
+chats on the same Jcode account**. This includes direct Cloud chats, phone
+continuations and native hosted turns with fresh account authorization. It
+is separate from a native reverse worker and the foreground shares above.
+Nothing is enabled by signing in, updating, or using `--all-chats`.
+
+**Enrolling grants full shell and file access as your local user.** Use it
+only on a trusted account. The starting directory is not a security boundary.
+With your normal saved production login and a systemd user manager, run the
+installed version once (not a development checkout or a session with
+`JCODE_HOME` set):
+
+```sh
+jcode server laptop enable --name laptop
+jcode server laptop status
+```
+
+The default name is `laptop` and the default starting directory is your home.
+Use `--workdir /absolute/path` to choose another. The service starts with
+your Linux user session, connects outbound and reconnects after network
+loss or sleep. Status checks local enrollment and systemd, not network
+reachability. To check the connection, ask the agent to list environments.
+
+| Turn | Discover and select using the env tool |
+| --- | --- |
+| Direct Cloud chat or phone continuation | `action=list` then `action=switch name=laptop` |
+| Native hosted chat with account verification | `action=list` then `action=switch name=owner:laptop` |
+
+The agent can select an **owner-enrolled** computer without asking for
+permission again. Use the exact listed name. The native prefix distinguishes
+a regular session worker with the same name. Listing and waiting never
+switch. Selection applies only to the current turn and connection. A
+reconnect requires a new switch, not another enrollment. There is no
+fallback to another computer, sandbox or gateway shell. A child agent does
+not inherit the laptop. A tenant grant alone, provider login, device name,
+chat ID, old receipt or matching directory cannot authorize a call.
+
+The gateway checks the independently verified account against the signed
+grant on both connections. Only the current authorized workspace can select
+or use its account's device. The laptop checks the pinned account, login,
+local enrollment, grant lifetime, private worker namespace and directory on
+every call. Neither the service file nor the enrollment stores a bearer token.
+See `verification/hosted/README.md` for the exact bounded policy checks.
+
+To revoke, run `jcode server laptop disable` on the laptop. With an older
+launcher use `~/.jcode/builds/laptop/jcode server laptop disable`. This removes
+local consent before stopping the service. It does not undo completed work.
+Signing out or changing the saved key stops access. To change the account,
+starting directory, name or pinned binary, disable and explicitly re-enable
+using the desired installed build.
+
 ### Environment activity on mobile
 
 The row beneath the composer shows **visited** workspaces, not inventory.

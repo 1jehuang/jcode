@@ -1,5 +1,5 @@
-//! A managed sandbox is always a private slot. A direct Cloud chat can also
-//! explicitly select an authorized share, never a native or local pool worker.
+//! A managed sandbox is always a private slot. A live verified turn may
+//! separately select a share. Neither publishes a generic or callback worker.
 use super::*;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ pub(crate) fn selected(session: &str) -> bool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(session)
-            .is_some_and(|entry| entry.active.as_deref() == Some(SLOT))
+            .is_some_and(|entry| entry.active_slot() == Some(SLOT))
 }
 
 /// Only the live authenticated turn owns this permit. Retaining a session
@@ -39,8 +39,23 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
-    // The workspace contains only weak references to turn credentials.
-    pub(super) github: Option<jcode_serverless::gateway::MobileWorkspace>,
+    // Only weak references to the request credentials. The pointer identity,
+    // not the public session ID, distinguishes two turns of the same chat.
+    pub(super) workspace: Option<jcode_serverless::gateway::MobileWorkspace>,
+}
+
+impl Permit {
+    pub(super) fn allows_device(
+        &self,
+        workspace: &jcode_serverless::gateway::MobileWorkspace,
+    ) -> bool {
+        self.env_allowed
+            && workspace.device_authorized()
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.same_turn(workspace))
+    }
 }
 
 impl Drop for Turn {
@@ -70,23 +85,23 @@ pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed
         authorized,
         Permit {
             env_allowed,
-            github: None,
+            workspace: None,
         },
     )
 }
 
-pub(crate) fn enter_mobile(
+pub(crate) fn enter_workspace(
     workspace: &jcode_serverless::gateway::MobileWorkspace,
+    selected: bool,
     env_allowed: bool,
 ) -> Turn {
-    let github = workspace.github_enabled().then(|| workspace.clone());
     install(
         workspace.session(),
-        false,
+        selected,
         true,
         Permit {
             env_allowed,
-            github,
+            workspace: Some(workspace.clone()),
         },
     )
 }
@@ -100,9 +115,11 @@ fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> T
     } else {
         Default::default()
     };
+    // Never inherit an owner selection, including on a native reconnect or
+    // overlapping teardown of the previous turn.
+    entry.shared = None;
     if managed(session) {
         // A warm channel is reusable but not a selection on a new phone turn.
-        entry.shared = None;
         entry.active = None;
     } else if selected {
         entry.active = Some(SLOT.into());
@@ -247,7 +264,7 @@ pub(crate) fn check(session: &str, name: &str) -> Result<()> {
     if !ROUTED.contains(&name) || !policy::scoped(session) {
         return Ok(());
     }
-    if managed(session) {
+    if mobile_device::routed(session) {
         mobile_device::current(session)?;
         return Ok(());
     }

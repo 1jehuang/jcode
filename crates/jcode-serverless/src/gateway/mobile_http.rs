@@ -29,6 +29,7 @@ fn inline_html_requires_an_exact_mobile_request_capability() {
 
 pub(super) struct Submission {
     pub(super) native: bool,
+    pub(super) grant_expires: u64,
     pub(super) inline_html: bool,
     pub(super) github: bool,
     pub(super) account: Option<SecretString>,
@@ -44,6 +45,9 @@ pub(super) struct Submission {
 #[derive(Debug, Clone)]
 pub struct MobileWorkspace {
     account: Weak<SecretString>,
+    // Device access must not outlive the original, verified client grant, even
+    // if inference renews its separate proxy credentials during a long turn.
+    grant_expires: u64,
     pub(super) github: Weak<github::Access>,
     tenant: TenantId,
     session_id: String,
@@ -61,9 +65,15 @@ enum WorkspaceOrigin {
 }
 
 impl MobileWorkspace {
-    pub(super) fn native(ctx: &TenantContext, session: &str, account: &Arc<SecretString>) -> Self {
+    pub(super) fn native(
+        ctx: &TenantContext,
+        session: &str,
+        account: &Arc<SecretString>,
+        grant_expires: u64,
+    ) -> Self {
         Self {
             account: Arc::downgrade(account),
+            grant_expires,
             github: Weak::new(),
             tenant: ctx.tenant_id().clone(),
             session_id: session.to_owned(),
@@ -98,6 +108,22 @@ impl MobileWorkspace {
 
     pub fn session(&self) -> &str {
         &self.scoped_session
+    }
+
+    pub(super) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn device_authorized(&self) -> bool {
+        self.is_live() && !self.tenant.is_local() && self.grant_expires > now_unix_s()
+    }
+
+    /// A second HTTP turn, even in the same chat with the same bearer bytes,
+    /// cannot reuse an env tool or selection captured from the first.
+    pub fn same_turn(&self, other: &Self) -> bool {
+        self.account.ptr_eq(&other.account)
+            && self.tenant == other.tenant
+            && self.scoped_session == other.scoped_session
     }
 
     /// Unscoped, validated ID for matching a chat-specific device share.
@@ -323,6 +349,7 @@ pub(super) async fn handle(
     }
     let Some(Submission {
         native,
+        grant_expires,
         inline_html,
         github,
         account,
@@ -521,6 +548,7 @@ pub(super) async fn handle(
     let mut ctx = ctx.clone();
     ctx.sandbox = Some(MobileWorkspace {
         account: Arc::downgrade(&owner),
+        grant_expires,
         github: access.as_ref().map_or_else(Weak::new, Arc::downgrade),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),

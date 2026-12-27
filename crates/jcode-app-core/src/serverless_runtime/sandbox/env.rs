@@ -2,6 +2,7 @@
 //! Persist only the selection, never a credential, connection, or launch request.
 use super::*;
 use crate::tool::env::EnvTool;
+use crate::tool::remote_exec::mobile_device::{self, OWNER_PREFIX};
 use jcode_serverless::TenantStore;
 
 const CONTINUATION: &str = "This phone continuation has no device access. Use env action=sandbox only for self-contained work needing an isolated workspace. Device files and changes are not copied. If the task needs the original laptop or its state, wait to resume there.";
@@ -46,7 +47,11 @@ impl Pool {
             }
             (
                 None,
-                Some(worker::enter_mobile(mobile, registry.turn_allows("env"))),
+                Some(worker::enter_workspace(
+                    mobile,
+                    false,
+                    registry.turn_allows("env"),
+                )),
             )
         } else {
             let selection = Selection {
@@ -57,12 +62,11 @@ impl Pool {
             if workspace.is_none() && !selected && !worker::selected(&session) {
                 return Ok(None);
             }
-            let permit = worker::enter(
-                &session,
-                selected,
-                workspace.is_some(),
-                registry.turn_allows("env"),
-            );
+            let allowed = registry.turn_allows("env");
+            let permit = match &workspace {
+                Some(verified) => worker::enter_workspace(verified, selected, allowed),
+                None => worker::enter(&session, selected, false, allowed),
+            };
             (Some(selection), Some(permit))
         };
         registry
@@ -93,11 +97,13 @@ struct CloudEnv {
 
 impl CloudEnv {
     fn sandbox_only(&self) -> bool {
+        // A phone continuation never inherits a session worker or a mobile
+        // share. Only explicit, account-bound laptop enrollment can add one.
         self.selection.is_none()
             && self
                 .workspace
                 .as_ref()
-                .is_some_and(|w| w.mobile_id().is_none())
+                .is_some_and(|w| w.mobile_id().is_none() && !self.pool.devices.has_owner(w))
     }
 
     fn status(&self) -> ToolOutput {
@@ -132,13 +138,13 @@ impl CloudEnv {
         }
     }
 
-    async fn mobile(&self, action: Option<&str>, input: &Value) -> Result<ToolOutput> {
+    async fn shared(&self, action: Option<&str>, input: &Value) -> Result<ToolOutput> {
         let workspace = self
             .workspace
             .as_ref()
             .context("No Cloud authorization for this turn.")?;
         ensure!(
-            workspace.is_live(),
+            workspace.device_authorized(),
             "Cloud authorization expired. Start a new turn."
         );
         ensure!(
@@ -156,17 +162,16 @@ impl CloudEnv {
                 ),
             "Unexpected Cloud environment arguments."
         );
-        let Some(id) = workspace.mobile_id() else {
-            // A native session continued on a phone has no direct share ID.
-            // Never enumerate, wait on, or select an account device here.
-            ensure!(action == Some("list"), CONTINUATION);
-            return Ok(ToolOutput::new(format!(
-                "{}\n{CONTINUATION}",
-                self.status().output
-            )));
-        };
         if action == Some("list") {
-            let (devices, warning) = self.pool.devices.list(workspace);
+            let inventory = self.pool.devices.list(workspace);
+            let devices = inventory.rows;
+            if workspace.mobile_id().is_none() && devices.is_empty() {
+                return Ok(ToolOutput::new(format!(
+                    "{}\n{CONTINUATION}{}",
+                    self.status().output,
+                    inventory.warning
+                )));
+            }
             let sandbox = if remote_exec::list_envs(&self.session)
                 .iter()
                 .any(|e| e.online)
@@ -178,36 +183,49 @@ impl CloudEnv {
                 "Sandbox not attached. Use action=sandbox for isolation.".to_owned()
             };
             let devices = if devices.is_empty() {
+                let id = workspace.mobile_id().context(CONTINUATION)?;
                 format!(
                     "No computers shared. To allow this chat full shell and file access as the local user, the owner can run `jcode server share --session {id}` on the laptop. Stop it there to revoke."
                 )
             } else {
                 format!("Shared computers (switch explicitly for this turn):{devices}")
             };
-            return Ok(ToolOutput::new(format!("{sandbox}\n{devices}{warning}")));
+            return Ok(ToolOutput::new(format!(
+                "{sandbox}\n{devices}{}",
+                inventory.warning
+            )));
         }
-        let name = input["name"].as_str();
+        let selector = input["name"].as_str().unwrap_or("");
+        let name = if self.selection.is_some() {
+            selector
+                .strip_prefix(OWNER_PREFIX)
+                .context("Use the exact owner device from env action=list.")?
+        } else {
+            selector
+        };
         match action {
             Some("switch") => {
                 // No shared device has an empty name. A malformed switch must
                 // still go through select's live authorization and offline checks.
-                let name = name.unwrap_or("");
                 let directory = self.pool.devices.select(workspace, name)?;
                 Ok(ToolOutput::new(format!(
-                    "Switched to {name} for this turn. Workspace tools now run there as the local user, cwd {}. No files copied. Recheck paths before working.",
+                    "Switched to {selector} for this turn. Workspace tools now run there as the local user, cwd {}. No files copied. Recheck paths before working.",
                     directory.display()
                 )))
             }
             Some("wait") => {
-                let name = name
-                    .filter(|name| jcode_serverless::gateway::valid_device_name(name))
-                    .context("Use a shared computer name from env action=list.")?;
+                ensure!(
+                    jcode_serverless::gateway::valid_device_name(name),
+                    "Use a shared computer name from env action=list."
+                );
                 let seconds = input["timeout_seconds"].as_u64().unwrap_or(600);
                 let ready = self.pool.devices.wait(workspace, name, seconds).await;
                 Ok(ToolOutput::new(if ready {
-                    format!("{name} is online. Use env action=switch name={name} to select it.")
+                    format!(
+                        "{selector} is online. Use env action=switch name={selector} to select it."
+                    )
                 } else {
-                    format!("{name} is unavailable. No changes made.")
+                    format!("{selector} is unavailable. No changes made.")
                 }))
             }
             _ => bail!("Use env action=list, switch, wait, or sandbox."),
@@ -297,9 +315,9 @@ impl Tool for CloudEnv {
             return CONTINUATION;
         }
         if self.selection.is_none() {
-            return "Use action=list to check shared computers and sandbox without starting anything. Only when the user requests their computer, use action=switch with its name for this turn (full local shell). action=wait requires a name and does not switch. Otherwise use action=sandbox for workspace access. No files are copied. Verify the result before issuing tools.";
+            return "Use action=list to check computers and sandbox. Owner-enrolled computers are preauthorized for work needing the user's laptop or local files, without another permission prompt. Use other shares only when requested. Use action=switch with the listed name for this turn (full local shell). action=wait requires a name and does not switch. Use action=sandbox for isolated work. No files are copied. Verify the result before issuing tools.";
         }
-        "Use action=list to check devices. Keep the active workspace. For a requested device or local files, use action=wait with its name. Do not substitute a different machine. Use action=sandbox separately for requested isolation or self-contained work needing a workspace when the device is unavailable. Verify the result first. No checkout is copied. Use action=switch only for an explicit device choice. Chat needs no workspace."
+        "Use action=list to check devices. Keep the active workspace unless the task needs another. Owner-enrolled devices (owner:NAME) are preauthorized for local work without another permission prompt. Use action=switch with the exact listed name for this turn. action=wait does not select. Never substitute a machine for a requested device or sandbox. Use action=sandbox separately for isolation. Check the result before running tools. No files are copied."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -334,6 +352,11 @@ impl Tool for CloudEnv {
         ensure!(self.session == ctx.session_id, "Cloud session changed");
         let action = input["action"].as_str();
         let operation = input["operation"].as_str();
+        let owner_request = self.selection.is_some()
+            && matches!(action, Some("switch" | "wait"))
+            && input["name"]
+                .as_str()
+                .is_some_and(|n| n.trim().starts_with(OWNER_PREFIX));
         // Serialize route changes *before* validating arguments. A malformed
         // switch or sandbox connect must not leave the prior Cloud route live.
         // Status, list and wait are read-only and never wait on a startup.
@@ -344,15 +367,11 @@ impl Tool for CloudEnv {
         };
         if self.sandbox_only() {
             ensure!(matches!(action, Some("list" | "sandbox")), CONTINUATION);
-        } else if self.selection.is_none()
+        } else if let Some(workspace) = &self.workspace
             && (action == Some("switch")
                 || (action == Some("sandbox") && !matches!(operation, Some("status" | "release"))))
         {
-            remote_exec::mobile_device::begin_selection(
-                self.workspace
-                    .as_ref()
-                    .context("No Cloud authorization for this turn.")?,
-            )?;
+            mobile_device::begin_selection(workspace, owner_request)?;
         }
         if action == Some("sandbox") {
             return self.sandbox(&input).await;
@@ -361,11 +380,16 @@ impl Tool for CloudEnv {
             input["operation"].is_null(),
             "operation requires action=sandbox"
         );
-        let Some(selection) = &self.selection else {
-            return self.mobile(action, &input).await;
-        };
+        if self.selection.is_none() || owner_request {
+            return self.shared(action, &input).await;
+        }
         if action == Some("switch") {
-            let was_sandbox = worker::selected(&self.session);
+            let selection = self
+                .selection
+                .as_ref()
+                .context("Native selection required")?;
+            // A one-turn owner selection can temporarily hide a sticky sandbox.
+            let was_sandbox = selection.selected()?;
             let result = EnvTool::new().execute(input, ctx).await?;
             if was_sandbox && let Err(error) = selection.save(false) {
                 worker::select(&self.session);
@@ -383,6 +407,23 @@ impl Tool for CloudEnv {
             worker::refresh_device(&self.session).await;
             let mut result = EnvTool::new().execute(input, ctx).await?;
             let envs = remote_exec::list_envs(&self.session);
+            if let Some(workspace) = &self.workspace {
+                let inventory = self.pool.devices.list(workspace);
+                if !inventory.rows.is_empty() {
+                    if envs.is_empty() {
+                        result.output.clear();
+                    }
+                    result
+                        .output
+                        .push_str("Owner computers (switch with the exact name for this turn):");
+                    result.output.push_str(&inventory.rows);
+                    result.output.push('\n');
+                }
+                result.output.push_str(&inventory.warning);
+                if inventory.active {
+                    return Ok(result);
+                }
+            }
             if !envs.iter().any(|e| e.active && e.online) {
                 if envs.iter().any(|e| e.active) {
                     result.output.push_str("Environment lost. ");

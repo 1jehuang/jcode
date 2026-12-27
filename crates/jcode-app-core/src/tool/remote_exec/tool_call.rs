@@ -1,7 +1,8 @@
 //! Routed tool admission and foreground-to-background receipt handoff.
 use super::{
-    BACKGROUND_COMMAND_TIMEOUT_MS, BASH_WIRE_BUDGET, legacy_bash, receive_call, receive_watched,
-    reserved_worker_scope, sandbox, submit_call, submit_with_budget, transport, worker_foreground,
+    BACKGROUND_COMMAND_TIMEOUT_MS, BASH_WIRE_BUDGET, legacy_bash, mobile_device, receive_call,
+    receive_watched, reserved_worker_scope, submit_call, submit_with_budget, transport,
+    worker_foreground,
 };
 use crate::tool::{BACKGROUND_WAIT_GUIDANCE, Registry, ToolContext, ToolOutput, bash, codemode};
 use anyhow::Result;
@@ -64,7 +65,7 @@ pub(crate) async fn execute_registered(
         // own its receipt after the soft wait. Shared devices have hard stops.
         if reserved_worker_scope(&ctx.session_id) && input.is_object() {
             let handoff = manual_handoff(registry, &ctx.session_id);
-            if !sandbox::managed(&ctx.session_id) || handoff.is_some() {
+            if !mobile_device::routed(&ctx.session_id) || handoff.is_some() {
                 return execute_background(
                     registry,
                     input,
@@ -110,7 +111,7 @@ async fn execute_background(
     // A foreground timeout is a soft wait. An explicit background timeout
     // is a runtime limit. Only a worker offering terminal receipts can use
     // the latter without silently handing the job to its own manager.
-    let managed = sandbox::managed(&ctx.session_id);
+    let managed = mobile_device::routed(&ctx.session_id);
     let terminal_ms = (!managed).then(|| {
         let max = bash::MAX_TERMINAL_TIMEOUT_MS;
         match foreground_ms {
