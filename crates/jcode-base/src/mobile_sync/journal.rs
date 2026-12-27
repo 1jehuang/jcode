@@ -1,5 +1,5 @@
-//! A small, process-local checkpoint for large transcripts. Only the normal
-//! loader can seed it. Reuse it for sidecars and strictly appended journals
+//! A small, process-local checkpoint for large transcripts. Only a verified
+//! read can seed it. Reuse it for sidecars and strictly appended journals
 //! when the snapshot, journal prefix and acknowledged wire history still match.
 //! A miss always falls back to Session::load_from_path.
 use super::*;
@@ -8,10 +8,17 @@ use sha2::{Digest, Sha256};
 use std::collections::{VecDeque, hash_map::DefaultHasher};
 use std::io::Read;
 
+#[path = "snapshot_projection.rs"]
+mod projection;
+
 const MIN_SNAPSHOT_BYTES: u64 = 1024 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 512 * 1024;
-const MAX_MESSAGES: usize = 64 * 1024;
-const MAX_CURSORS: usize = 8;
+// Pool the old eight 64K-ID allowances. A single long conversation crossing
+// 65,536 rows must not make every subsequent save reload a multi-hundred-MiB
+// snapshot. Charge spare slots too, and leave room for at least one peer.
+const MAX_CACHED_IDS: usize = 4 * 1024 * 1024 / size_of::<u64>();
+const MAX_MESSAGES: usize = MAX_CACHED_IDS / 2;
+const MAX_CURSORS: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Cache(VecDeque<(String, Cursor)>);
@@ -24,8 +31,13 @@ impl Cache {
 
     pub(super) fn remember(&mut self, id: &str, cursor: Option<Cursor>) {
         if let Some(cursor) = cursor {
-            while self.0.len() >= MAX_CURSORS {
-                self.0.pop_front();
+            let mut slots =
+                cursor.ids.capacity() + self.0.iter().map(|(_, c)| c.ids.capacity()).sum::<usize>();
+            while self.0.len() >= MAX_CURSORS || slots > MAX_CACHED_IDS {
+                let Some((_, old)) = self.0.pop_front() else {
+                    return;
+                };
+                slots -= old.ids.capacity();
             }
             self.0.push_back((id.to_owned(), cursor));
         }
@@ -254,12 +266,19 @@ impl Cursor {
             }
             *self.meta = entry.meta;
             self.tail.replay(&entry.append_replay_events);
+            let additional = entry.append_messages.len();
+            let remaining = MAX_MESSAGES - self.ids.len();
+            if additional > remaining {
+                return None;
+            }
+            if self.ids.capacity() - self.ids.len() < additional {
+                self.ids.reserve_exact(additional.max(256).min(remaining));
+            }
             for message in entry.append_messages {
-                if self.ids.len() == MAX_MESSAGES
-                    || message
-                        .content
-                        .iter()
-                        .any(|block| matches!(block, ContentBlock::Image { .. }))
+                if message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Image { .. }))
                 {
                     return None;
                 }
@@ -309,6 +328,9 @@ pub(super) fn prepare(
     if let Some(cursor) = cursor
         && let Some(prepared) = cursor.advance(path, id, revision, progress)
     {
+        return Ok(Some(prepared));
+    }
+    if let Some(prepared) = projection::prepare(path, id, revision, progress) {
         return Ok(Some(prepared));
     }
     let prior = identity(path);

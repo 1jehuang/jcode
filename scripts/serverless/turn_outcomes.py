@@ -23,6 +23,21 @@ INFERENCE_LOSSES = {
     UNKNOWN + 'the device running the model did not reply in time (reply deadline expired). '
               'reconnect that device.' + REVIEW,
 }
+# These are complete gateway messages. An upstream quote, an unrecognized
+# route, or a different HTTP status is not evidence of the same result.
+OPENROUTER_COST = {
+    ('openrouter cannot reserve the maximum cost of this request with the available credits. '
+     'shorten the prompt, lower jcode_openrouter_max_tokens, or choose a lower-cost model '
+     'with /model.'): 'openrouter_max_cost',
+    ('openrouter rejected the output reservation. lower jcode_openrouter_max_tokens, '
+     'check your provider credits, or choose a lower-cost model with /model.'): 'openrouter_output_reservation',
+}
+OPENAI_EOF = 'openai https stream ended before message completion marker'
+COMMITTED_EOF = {
+    'hosted turn not replayable: ' + OPENAI_EOF,
+    'hosted turn not replayable: inference already performed work: ' + OPENAI_EOF,
+}
+
 ACCOUNT_MESSAGES = {
     ('400', "this model isn't available on your chatgpt account. use /model to choose an available "
             'model, then resend.'): 'model_plan',
@@ -48,7 +63,7 @@ def inference_loss(detail):
                               'inference worker disconnected'))
 
 
-def outcome(status, error):
+def outcome(status, error, provider=None):
     if status.startswith('2'):
         return 'ok'
     # Never hide uncertain work under an accompanying login or quota hint.
@@ -74,6 +89,10 @@ def outcome(status, error):
         return 'unknown_turn'
     if 'turn explicitly cancelled' in error:
         return 'explicit_cancel'
+    if provider == 'worker' and status[:3] == '409' and detail in OPENROUTER_COST:
+        return OPENROUTER_COST[detail]
+    if provider == 'openai' and status[:3] == '502' and detail in COMMITTED_EOF:
+        return 'committed_openai_https_eof'
     account = ACCOUNT_MESSAGES.get((status[:3], detail))
     if account:
         return account
@@ -113,7 +132,7 @@ def summarize(lines, ledger=False):
         if provider not in ('openai', 'anthropic', 'worker'):
             provider = 'other'
         statuses[status[:3]] += 1
-        providers[provider][outcome(status, error.lower())] += 1
+        providers[provider][outcome(status, error.lower(), provider)] += 1
     return dict(turns=sum(statuses.values()), invalid=invalid, statuses=statuses, outcomes=providers)
 
 
