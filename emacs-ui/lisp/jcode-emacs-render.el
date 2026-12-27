@@ -228,6 +228,17 @@ tracked for FIFO settlement by `message_accepted'."
    (concat "› [其他客户端输入] " content)
    content 'jcode-emacs-user-face))
 
+(defun jcode-emacs-render-soft-interrupt-preview (session content)
+  "Insert a queued preview bubble for a pending soft interrupt CONTENT.
+The bubble is NOT added to the message_accepted FIFO; it is settled by
+matching `client_id' on `soft_interrupt_injected' or retracted on
+`soft_interrupts_cancelled'."
+  (let ((block (jcode-emacs-render--insert-block
+                session 'user 'user (concat "› " content) content
+                'jcode-emacs-queued-face)))
+    (setf (jcode-emacs--block-queued block) t)
+    block))
+
 (defun jcode-emacs-render-message-accepted (session)
   "Settle the oldest queued user bubble on SESSION as accepted."
   (let* ((pending (jcode-emacs--session-pending-user-bubbles session))

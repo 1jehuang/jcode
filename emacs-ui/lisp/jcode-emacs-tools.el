@@ -1,0 +1,610 @@
+;;; jcode-emacs-tools.el --- tool cards, diff, cancel and soft interrupts -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 jcode contributors
+
+;; This file is part of jcode-emacs.
+
+;;; Commentary:
+
+;; M2 execution visibility: per-`call_id' tool cards (start/input/exec/
+;; output/done), spinner state, output truncation with TAB expansion,
+;; unified diff highlighting, cancel and soft-interrupt commands, and
+;; background progress tasks.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'diff-mode)
+(require 'jcode-emacs-session)
+(require 'jcode-emacs-render)
+
+(defvar jcode-emacs-tool-output-limit 8192
+  "Maximum visible bytes of tool output before folding.
+This variable is `defcustom'-ed in `jcode-emacs.el'.")
+
+(defconst jcode-emacs-tools-spinner-frames
+  '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
+  "Spinner frames used in running tool card headers.")
+
+(defvar jcode-emacs-tools--soft-interrupt-counter 0
+  "Counter used to generate soft interrupt client ids.")
+
+(cl-defstruct (jcode-emacs--tool-card (:constructor jcode-emacs--tool-card-create))
+  "Rendering record for one tool call card, keyed by call_id."
+  call-id
+  name
+  start
+  header-end
+  input-end
+  output-start
+  output-end
+  status
+  spinner-index
+  output-full
+  input-text
+  output-overlay
+  output-folded
+  output-done
+  error)
+
+;;; Formatting helpers
+
+(defun jcode-emacs-tools--header-text (name status spinner-index)
+  "Return the header line for tool NAME with STATUS and SPINNER-INDEX."
+  (let ((spinner (nth (mod spinner-index (length jcode-emacs-tools-spinner-frames))
+                      jcode-emacs-tools-spinner-frames)))
+    (pcase status
+      ('done (format "[tool %s ✓ done]" name))
+      ('error (format "[tool %s ✗ error]" name))
+      (_ (format "[tool %s %s running]" name spinner)))))
+
+(defun jcode-emacs-tools--prefix-bytes (string max-bytes)
+  "Return the character count of the longest prefix of STRING within MAX-BYTES."
+  (let ((acc 0)
+        (i 0)
+        (n (length string)))
+    (while (and (< i n)
+                (let ((b (string-bytes (substring string i (1+ i)))))
+                  (and (<= (+ acc b) max-bytes)
+                       (setq acc (+ acc b)))))
+      (setq i (1+ i)))
+    i))
+
+(defun jcode-emacs-tools--diff-p (text)
+  "Return non-nil when TEXT looks like a unified diff."
+  (and (stringp text)
+       (or (string-match-p "^diff --git " text)
+           (string-match-p "^@@ " text)
+           (and (string-match-p "^--- " text)
+                (string-match-p "^\\+\\+\\+ " text)))))
+
+(defun jcode-emacs-tools--apply-diff-faces (start end)
+  "Apply diff-mode faces to unified diff lines in buffer region START..END."
+  (save-excursion
+    (goto-char start)
+    (while (< (point) end)
+      (let ((line-start (point))
+            (line-end (line-end-position))
+            (line (buffer-substring-no-properties (point) (line-end-position))))
+        (cond
+         ((or (string-match-p "^diff --git " line)
+              (string-match-p "^\\+\\+\\+ " line)
+              (string-match-p "^--- " line))
+          (add-text-properties line-start line-end '(face diff-file-header)))
+         ((string-match-p "^@@ " line)
+          (add-text-properties line-start line-end '(face diff-hunk-header)))
+         ((string-match-p "^\\+" line)
+          (add-text-properties line-start line-end '(face diff-added)))
+         ((string-match-p "^-" line)
+          (add-text-properties line-start line-end '(face diff-removed))))
+        (forward-line 1)))))
+
+;;; Card creation and header updates
+
+(defun jcode-emacs-tools--create-card (session call-id name)
+  "Create and insert a tool card for CALL-ID and NAME in SESSION."
+  (let ((buf (jcode-emacs--session-buffer session)))
+    (with-current-buffer buf
+      (jcode-emacs--with-ui
+        (goto-char (point-max))
+        (let ((start-pos (point)))
+          (insert (jcode-emacs-tools--header-text name 'running 0))
+          (let ((header-end (copy-marker (point) nil)))
+            (insert "\n")
+            (insert "input: ")
+            (let ((input-end (copy-marker (point) nil)))
+              (insert "\n")
+              (insert "output:\n")
+              (let ((output-start (copy-marker (point) nil))
+                    (output-end (copy-marker (point) nil)))
+                (insert "\n")
+                (jcode-emacs--tool-card-create
+                 :call-id call-id :name name
+                 :start (copy-marker start-pos nil)
+                 :header-end header-end
+                 :input-end input-end
+                 :output-start output-start
+                 :output-end output-end
+                 :status 'running
+                 :spinner-index 0
+                 :output-full ""
+                 :input-text "")))))))))
+
+(defun jcode-emacs-tools--get-card (session call-id &optional name)
+  "Return the tool card for CALL-ID on SESSION, creating it when absent.
+NAME is used when creating the card (allows `tool_exec'/'tool_done'
+without a preceding `tool_start')."
+  (let* ((cards (jcode-emacs--session-tools session))
+         (card (gethash call-id cards)))
+    (or card
+        (let ((new (jcode-emacs-tools--create-card session call-id (or name "tool"))))
+          (puthash call-id new cards)
+          (setf (jcode-emacs--session-tool-last-call-id session) call-id)
+          new))))
+
+(defun jcode-emacs-tools--running-card-p (session)
+  "Return non-nil when SESSION has at least one running tool card."
+  (let (found)
+    (maphash (lambda (_call-id card)
+               (when (and (jcode-emacs--tool-card-p card)
+                          (eq (jcode-emacs--tool-card-status card) 'running))
+                 (setq found t)))
+             (jcode-emacs--session-tools session))
+    found))
+
+(defun jcode-emacs-tools--spinner-tick (session)
+  "Advance spinner frames for SESSION's running cards; stop when none."
+  (if (jcode-emacs-tools--running-card-p session)
+      (maphash (lambda (_call-id card)
+                 (when (eq (jcode-emacs--tool-card-status card) 'running)
+                   (jcode-emacs-tools--bump-spinner session card)))
+               (jcode-emacs--session-tools session))
+    (jcode-emacs-tools-stop-spinner session)))
+
+(defun jcode-emacs-tools--ensure-spinner-timer (session)
+  "Start SESSION's spinner timer when a running card needs animation."
+  (when (and (jcode-emacs-tools--running-card-p session)
+             (not (jcode-emacs--session-tool-spinner-timer session)))
+    (setf (jcode-emacs--session-tool-spinner-timer session)
+          (run-with-timer 0.15 0.15 #'jcode-emacs-tools--spinner-tick session))))
+
+(defun jcode-emacs-tools--update-header (session card)
+  "Rewrite CARD's header line in SESSION's buffer."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (start (jcode-emacs--tool-card-start card))
+        (header-end (jcode-emacs--tool-card-header-end card))
+        (text (jcode-emacs-tools--header-text
+               (jcode-emacs--tool-card-name card)
+               (jcode-emacs--tool-card-status card)
+               (jcode-emacs--tool-card-spinner-index card))))
+    (with-current-buffer buf
+      (jcode-emacs--with-ui
+        (let ((s (marker-position start))
+              (e (marker-position header-end)))
+          (goto-char s)
+          (delete-region s e)
+          (insert text)
+          (set-marker header-end (point)))))))
+
+(defun jcode-emacs-tools--set-status (session card status &optional error)
+  "Set CARD's STATUS/ERROR on SESSION and refresh its header."
+  (setf (jcode-emacs--tool-card-status card) status
+        (jcode-emacs--tool-card-error card) error
+        (jcode-emacs--tool-card-spinner-index card)
+        (1+ (or (jcode-emacs--tool-card-spinner-index card) 0)))
+  (if (eq status 'running)
+      (jcode-emacs-tools--ensure-spinner-timer session)
+    (unless (jcode-emacs-tools--running-card-p session)
+      (jcode-emacs-tools-stop-spinner session)))
+  (jcode-emacs-tools--update-header session card))
+
+(defun jcode-emacs-tools--bump-spinner (session card)
+  "Advance CARD's spinner frame and refresh its header."
+  (setf (jcode-emacs--tool-card-spinner-index card)
+        (1+ (or (jcode-emacs--tool-card-spinner-index card) 0)))
+  (jcode-emacs-tools--update-header session card))
+
+;;; Input and output regions
+
+(defun jcode-emacs-tools--append-input (session card delta)
+  "Append DELTA to CARD's input line on SESSION."
+  (when (and (stringp delta) (not (string-empty-p delta)))
+    (let ((buf (jcode-emacs--session-buffer session))
+          (marker (jcode-emacs--tool-card-input-end card)))
+      (with-current-buffer buf
+        (let ((pos (marker-position marker)))
+          (jcode-emacs--with-ui
+            (goto-char pos)
+            (insert delta)
+            (add-text-properties pos (+ pos (length delta))
+                                 '(face jcode-emacs-tool-face))
+            (set-marker marker (+ pos (length delta)))))
+        (setf (jcode-emacs--tool-card-input-text card)
+              (concat (or (jcode-emacs--tool-card-input-text card) "") delta))))))
+
+(defun jcode-emacs-tools--render-output (session card)
+  "Re-render CARD's output region on SESSION, applying truncation and diff faces."
+  (let* ((buf (jcode-emacs--session-buffer session))
+         (full (or (jcode-emacs--tool-card-output-full card) ""))
+         (limit (if (boundp 'jcode-emacs-tool-output-limit)
+                    jcode-emacs-tool-output-limit
+                  8192))
+         (over (and (numberp limit) (> (string-bytes full) limit)))
+         (visible (if over
+                      (substring full 0 (jcode-emacs-tools--prefix-bytes full limit))
+                    full))
+         (hidden (if over (substring full (length visible)) ""))
+         (error-text (jcode-emacs--tool-card-error card))
+         (ostart (jcode-emacs--tool-card-output-start card))
+         (oend (jcode-emacs--tool-card-output-end card)))
+    (with-current-buffer buf
+      (when (jcode-emacs--tool-card-output-overlay card)
+        (delete-overlay (jcode-emacs--tool-card-output-overlay card))
+        (setf (jcode-emacs--tool-card-output-overlay card) nil))
+      (let ((s (marker-position ostart))
+            (e (marker-position oend)))
+        (jcode-emacs--with-ui
+          (goto-char s)
+          (delete-region s e)
+          (let ((vis-start (point)))
+            (insert visible)
+            (when (> (length visible) 0)
+              (add-text-properties vis-start (point)
+                                   '(face jcode-emacs-tool-face))))
+          (when over
+            (let ((ind-start (point)))
+              (insert (format "\n… output truncated: %d bytes hidden (TAB to expand)\n"
+                              (string-bytes hidden)))
+              (add-text-properties ind-start (point)
+                                   '(face jcode-emacs-system-face)))
+            (let ((hstart (point)))
+              (insert hidden)
+              (add-text-properties hstart (point) '(face jcode-emacs-tool-face))
+              (let ((ov (make-overlay hstart (point))))
+                (overlay-put ov 'invisible t)
+                (overlay-put ov 'jcode-emacs-fold t)
+                (setf (jcode-emacs--tool-card-output-overlay card) ov))))
+          (when (and error-text (not (string-empty-p error-text)))
+            (let ((es (point)))
+              (insert (format "\nerror: %s" error-text))
+              (add-text-properties es (point) '(face jcode-emacs-error-face))))
+          (when (jcode-emacs-tools--diff-p full)
+            (jcode-emacs-tools--apply-diff-faces s (point)))
+          (set-marker ostart s)
+          (set-marker oend (point))))
+      (setf (jcode-emacs--tool-card-output-folded card) (and over t)))))
+
+(defun jcode-emacs-tools--append-output (session card text)
+  "Append TEXT to CARD's output on SESSION and re-render it."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (setf (jcode-emacs--tool-card-output-full card)
+          (concat (or (jcode-emacs--tool-card-output-full card) "") text)))
+  (jcode-emacs-tools--render-output session card))
+
+;;; Event handlers
+
+(defun jcode-emacs-tools--fallback-call-id (session call-id)
+  "Resolve CALL-ID, falling back to the most recently started tool."
+  ;; Defensive fallback for malformed frames: the bridge always supplies
+  ;; `call_id' (translate.rs uses `event["id"]'), so this is only reached
+  ;; when a frame is incomplete.
+  (if (or (null call-id) (string-empty-p (format "%s" call-id)))
+      (jcode-emacs--session-tool-last-call-id session)
+    call-id))
+
+(defun jcode-emacs-tools-handle-start (session frame)
+  "Handle `tool_start' for SESSION."
+  (let ((call-id (gethash "call_id" frame))
+        (name (or (gethash "name" frame) "tool")))
+    (when (and (stringp call-id) (not (string-empty-p call-id)))
+      (let ((card (jcode-emacs-tools--get-card session call-id name)))
+        (setf (jcode-emacs--tool-card-name card) name)
+        (jcode-emacs-tools--set-status session card 'running)))))
+
+(defun jcode-emacs-tools-handle-input-delta (session frame)
+  "Handle `tool_input_delta' for SESSION."
+  (let ((call-id (jcode-emacs-tools--fallback-call-id
+                  session (gethash "call_id" frame)))
+        (delta (gethash "delta" frame)))
+    (when call-id
+      (let ((card (jcode-emacs-tools--get-card session call-id)))
+        (jcode-emacs-tools--append-input session card delta)
+        (jcode-emacs-tools--bump-spinner session card)))))
+
+(defun jcode-emacs-tools-handle-exec (session frame)
+  "Handle `tool_exec' for SESSION."
+  (let ((call-id (jcode-emacs-tools--fallback-call-id
+                  session (gethash "call_id" frame)))
+        (name (gethash "name" frame)))
+    (when call-id
+      (let ((card (jcode-emacs-tools--get-card session call-id name)))
+        (when name
+          (setf (jcode-emacs--tool-card-name card) name))
+        (jcode-emacs-tools--set-status session card 'running)))))
+
+(defun jcode-emacs-tools-handle-output-delta (session frame)
+  "Handle `tool_output_delta' for SESSION."
+  (let ((call-id (jcode-emacs-tools--fallback-call-id
+                  session (gethash "call_id" frame)))
+        (delta (gethash "delta" frame)))
+    (when call-id
+      (let ((card (jcode-emacs-tools--get-card session call-id)))
+        (jcode-emacs-tools--append-output session card delta)
+        (when (eq (jcode-emacs--tool-card-status card) 'running)
+          (jcode-emacs-tools--bump-spinner session card))))))
+
+(defun jcode-emacs-tools-handle-done (session frame)
+  "Handle `tool_done' for SESSION."
+  (let* ((call-id (jcode-emacs-tools--fallback-call-id
+                   session (gethash "call_id" frame)))
+         (name (gethash "name" frame))
+         (output (gethash "output" frame))
+         (error-text (gethash "error" frame)))
+    (when call-id
+      (let ((card (jcode-emacs-tools--get-card session call-id name)))
+        (when name
+          (setf (jcode-emacs--tool-card-name card) name))
+        (when (and (stringp output) (not (string-empty-p output)))
+          (setf (jcode-emacs--tool-card-output-full card)
+                (concat (or (jcode-emacs--tool-card-output-full card) "") output)))
+        (setf (jcode-emacs--tool-card-output-done card) t)
+        (jcode-emacs-tools--set-status session card
+                                       (if error-text 'error 'done)
+                                       error-text)
+        (jcode-emacs-tools--render-output session card)))))
+
+;;; Cancel and soft interrupts
+
+(defun jcode-emacs-session-cancel (session)
+  "Send a `cancel' request for SESSION."
+  (let ((conn (jcode-emacs--session-connection session)))
+    (unless (jcode-emacs-session--connection-live-p conn)
+      (error "jcode-emacs: no live connection for session %s"
+             (jcode-emacs--session-id session)))
+    (jcode-emacs-protocol-request
+     conn "cancel"
+     (list (cons "session_id" (jcode-emacs--session-id session)))
+     (lambda (frame)
+       (when (and (hash-table-p frame)
+                  (equal (gethash "ev" frame) "error"))
+         (jcode-emacs-render-insert-status
+          session (format "cancel error: %s" (gethash "message" frame)) 'error)))
+     10)))
+
+(defun jcode-emacs-cancel (&optional session)
+  "Cancel the active turn for SESSION (or the current buffer's session)."
+  (interactive)
+  (let ((session (or session (jcode-emacs-session-current))))
+    (unless session
+      (user-error "jcode-emacs: no session for current buffer"))
+    (jcode-emacs-session-cancel session)
+    (message "Cancel requested")))
+
+(defun jcode-emacs-tools--next-soft-interrupt-id ()
+  "Generate an opaque client id for a soft interrupt."
+  (format "emacs-%d-%d"
+          (emacs-pid)
+          (setq jcode-emacs-tools--soft-interrupt-counter
+                (1+ jcode-emacs-tools--soft-interrupt-counter))))
+
+(defun jcode-emacs-tools--find-soft-interrupt (session client-id)
+  "Return the pending soft interrupt entry for CLIENT-ID on SESSION."
+  (cl-find-if (lambda (entry)
+                (equal (plist-get entry :client-id) client-id))
+              (jcode-emacs--session-soft-interrupts session)))
+
+(defun jcode-emacs-tools--remove-soft-interrupt (session entry)
+  "Remove soft interrupt ENTRY from SESSION and return it."
+  (setf (jcode-emacs--session-soft-interrupts session)
+        (delq entry (jcode-emacs--session-soft-interrupts session)))
+  entry)
+
+(defun jcode-emacs-session-soft-interrupt (session content &optional urgent)
+  "Send CONTENT as a soft interrupt on SESSION.
+Generates and records a `client_id' and inserts a queued preview bubble
+that is settled by `soft_interrupt_injected' or retracted on cancel.
+Returns the generated client id."
+  (let ((conn (jcode-emacs--session-connection session)))
+    (unless (jcode-emacs-session--connection-live-p conn)
+      (error "jcode-emacs: no live connection for session %s"
+             (jcode-emacs--session-id session)))
+    (let* ((client-id (jcode-emacs-tools--next-soft-interrupt-id))
+           (block (jcode-emacs-render-soft-interrupt-preview session content))
+           (entry (list :client-id client-id :block block :content content))
+           (params (list (cons "session_id" (jcode-emacs--session-id session))
+                         (cons "content" content)
+                         (cons "client_id" client-id))))
+      (when urgent
+        (setq params (append params (list (cons "urgent" t)))))
+      (setf (jcode-emacs--session-soft-interrupts session)
+            (append (jcode-emacs--session-soft-interrupts session) (list entry)))
+      (setf (jcode-emacs--session-pending-soft-interrupts session)
+            (1+ (or (jcode-emacs--session-pending-soft-interrupts session) 0)))
+      (jcode-emacs-input-refresh-mode-line session)
+      (jcode-emacs-protocol-request
+       conn "soft_interrupt" params
+       (lambda (frame)
+         (when (and (hash-table-p frame)
+                    (equal (gethash "ev" frame) "error"))
+           (let ((pending (jcode-emacs-tools--find-soft-interrupt session client-id)))
+             (when pending
+               (let ((blk (plist-get pending :block)))
+                 (jcode-emacs-tools--remove-soft-interrupt session pending)
+                 (when blk
+                   (jcode-emacs-render-retract-block session nil blk)))
+               (setf (jcode-emacs--session-pending-soft-interrupts session)
+                     (max 0 (1- (or (jcode-emacs--session-pending-soft-interrupts
+                                     session) 1))))
+               (jcode-emacs-input-refresh-mode-line session)))
+           (jcode-emacs-render-insert-status
+            session (format "soft_interrupt error: %s" (gethash "message" frame))
+            'error)))
+       10)
+      client-id)))
+
+(defun jcode-emacs-soft-interrupt (&optional session content urgent)
+  "Send a soft interrupt for SESSION with CONTENT.
+Interactively uses the input buffer draft when available, otherwise
+prompts with `read-string'."
+  (interactive)
+  (let* ((session (or session (jcode-emacs-session-current)))
+         (input-buffer (and session (jcode-emacs--session-input-buffer session))))
+    (unless session
+      (user-error "jcode-emacs: no session for current buffer"))
+    (let* ((from-input (and (null content)
+                            input-buffer
+                            (buffer-live-p input-buffer)
+                            (eq (current-buffer) input-buffer)))
+           (text (or content
+                     (and from-input
+                          (with-current-buffer input-buffer
+                            (jcode-emacs-input--current-text)))
+                     (read-string "Soft interrupt: "))))
+      (when (string-empty-p text)
+        (user-error "jcode-emacs: empty soft interrupt"))
+      (prog1 (jcode-emacs-session-soft-interrupt session text urgent)
+        (when from-input
+          (with-current-buffer input-buffer
+            (let ((inhibit-read-only t))
+              (erase-buffer))))))))
+
+(defun jcode-emacs-tools-handle-soft-interrupt-injected (session frame)
+  "Handle `soft_interrupt_injected' for SESSION.
+Settles local pending previews whose `client_id' appears in the frame."
+  (let* ((client-ids (append (gethash "client_ids" frame) nil))
+         (display-role (gethash "display_role" frame))
+         (settled 0))
+    (dolist (cid client-ids)
+      (let ((entry (jcode-emacs-tools--find-soft-interrupt session cid)))
+        (when entry
+          (let ((block (plist-get entry :block)))
+            (when block
+              (jcode-emacs-render--set-block-face
+               session block
+               (if (member display-role '("system" "background_task"))
+                   'jcode-emacs-system-face
+                 'jcode-emacs-user-face))
+              (setf (jcode-emacs--block-queued block) nil)))
+          (jcode-emacs-tools--remove-soft-interrupt session entry)
+          (setq settled (1+ settled)))))
+    (when (> settled 0)
+      (setf (jcode-emacs--session-pending-soft-interrupts session)
+            (max 0 (- (or (jcode-emacs--session-pending-soft-interrupts session) 0)
+                      settled)))
+      (jcode-emacs-input-refresh-mode-line session))))
+
+(defun jcode-emacs-session-cancel-soft-interrupts (session &optional client-ids)
+  "Send a `cancel_soft_interrupts' request for SESSION.
+When CLIENT-IDS is non-nil, cancel only those queued soft interrupts;
+otherwise clear the whole queue.  Returns the list of targeted ids.
+Replies (`soft_interrupts_cancelled' or `ok') arrive as request
+replies and retract the corresponding local previews."
+  (let ((conn (jcode-emacs--session-connection session)))
+    (unless (jcode-emacs-session--connection-live-p conn)
+      (error "jcode-emacs: no live connection for session %s"
+             (jcode-emacs--session-id session)))
+    (let* ((ids (or client-ids
+                    (mapcar (lambda (entry) (plist-get entry :client-id))
+                            (jcode-emacs--session-soft-interrupts session))))
+           (params (list (cons "session_id" (jcode-emacs--session-id session)))))
+      (when client-ids
+        (setq params (append params
+                             (list (cons "client_ids" (vconcat client-ids))))))
+      (jcode-emacs-protocol-request
+       conn "cancel_soft_interrupts" params
+       (lambda (frame)
+         (when (hash-table-p frame)
+           (let ((ev (gethash "ev" frame)))
+             (cond
+              ((equal ev "soft_interrupts_cancelled")
+               (jcode-emacs-tools-handle-soft-interrupts-cancelled session frame))
+              ((and (equal ev "ok") (null client-ids) ids)
+               (let ((reply (make-hash-table :test 'equal)))
+                 (puthash "cancelled" (vconcat ids) reply)
+                 (puthash "not_queued" [] reply)
+                 (jcode-emacs-tools-handle-soft-interrupts-cancelled session reply)))
+              ((equal ev "error")
+               (jcode-emacs-render-insert-status
+                session
+                (format "cancel_soft_interrupts error: %s"
+                        (gethash "message" frame))
+                'error))))))
+       10)
+      ids)))
+
+(defun jcode-emacs-tools-handle-soft-interrupts-cancelled (session frame)
+  "Handle `soft_interrupts_cancelled' for SESSION.
+Retracts local pending previews for cancelled or not-queued ids."
+  (let* ((ids (append (gethash "cancelled" frame) nil
+                      (gethash "not_queued" frame) nil))
+         (removed 0))
+    (dolist (cid ids)
+      (let ((entry (jcode-emacs-tools--find-soft-interrupt session cid)))
+        (when entry
+          (let ((block (plist-get entry :block)))
+            (jcode-emacs-tools--remove-soft-interrupt session entry)
+            (when block
+              (jcode-emacs-render-retract-block session nil block))
+            (setq removed (1+ removed))))))
+    (when (> removed 0)
+      (setf (jcode-emacs--session-pending-soft-interrupts session)
+            (max 0 (- (or (jcode-emacs--session-pending-soft-interrupts session) 0)
+                      removed)))
+      (jcode-emacs-input-refresh-mode-line session))))
+
+;;; Background tasks
+
+(defun jcode-emacs-tools--render-tasks-buffer (session)
+  "Render SESSION's active background tasks into `*jcode-tasks*'."
+  (let ((tasks (jcode-emacs--session-background-tasks session))
+        lines)
+    (maphash (lambda (_task-id task)
+               (push (format "%s — %s"
+                             (or (plist-get task :label) "task")
+                             (or (plist-get task :summary) ""))
+                     lines))
+             tasks)
+    (setq lines (sort lines #'string<))
+    (with-current-buffer (get-buffer-create "*jcode-tasks*")
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (dolist (line lines)
+          (insert line "\n"))))))
+
+(defun jcode-emacs-tools-handle-background-progress (session frame)
+  "Handle `background_progress' for SESSION."
+  (let ((task-id (gethash "task_id" frame))
+        (tasks (jcode-emacs--session-background-tasks session)))
+    (if (eq (gethash "done" frame) t)
+        (remhash task-id tasks)
+      (puthash task-id
+               (list :label (gethash "label" frame)
+                     :percent (gethash "percent" frame)
+                     :summary (gethash "summary" frame))
+               tasks))
+    (jcode-emacs-tools--render-tasks-buffer session)
+    (jcode-emacs-render-refresh-header session)))
+
+(defun jcode-emacs-tools-background-summary (session)
+  "Return a compact background-progress summary for SESSION, or nil."
+  (let ((tasks (jcode-emacs--session-background-tasks session))
+        summaries)
+    (when tasks
+      (maphash (lambda (_task-id task)
+                 (let ((summary (or (plist-get task :summary)
+                                    (plist-get task :label))))
+                   (when summary (push summary summaries))))
+               tasks))
+    (when summaries
+      (format "bg: %s" (mapconcat #'identity (sort summaries #'string<) " | ")))))
+
+(defun jcode-emacs-tools-stop-spinner (session)
+  "Stop SESSION's spinner timer, if any."
+  (when (jcode-emacs--session-tool-spinner-timer session)
+    (cancel-timer (jcode-emacs--session-tool-spinner-timer session))
+    (setf (jcode-emacs--session-tool-spinner-timer session) nil)))
+
+(provide 'jcode-emacs-tools)
+
+;;; jcode-emacs-tools.el ends here

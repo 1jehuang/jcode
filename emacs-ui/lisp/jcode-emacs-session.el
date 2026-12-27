@@ -48,6 +48,12 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   (queue-head nil)
   (queue-tail nil)
   flush-timer
+  (tools (make-hash-table :test 'equal))
+  tool-last-call-id
+  tool-spinner-timer
+  (background-tasks (make-hash-table :test 'equal))
+  (soft-interrupts nil)
+  (pending-soft-interrupts 0)
   (input-ring nil)
   model
   provider
@@ -78,6 +84,22 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
                   (session text &optional kind))
 (declare-function jcode-emacs-render-discard-turn-assistant "jcode-emacs-render" (session))
 (declare-function jcode-emacs-render-refresh-header "jcode-emacs-render" (session))
+(declare-function jcode-emacs-render-soft-interrupt-preview "jcode-emacs-render"
+                  (session content))
+(declare-function jcode-emacs-input-refresh-mode-line "jcode-emacs-input" (session))
+(declare-function jcode-emacs-tools-handle-start "jcode-emacs-tools" (session frame))
+(declare-function jcode-emacs-tools-handle-input-delta "jcode-emacs-tools" (session frame))
+(declare-function jcode-emacs-tools-handle-exec "jcode-emacs-tools" (session frame))
+(declare-function jcode-emacs-tools-handle-output-delta "jcode-emacs-tools" (session frame))
+(declare-function jcode-emacs-tools-handle-done "jcode-emacs-tools" (session frame))
+(declare-function jcode-emacs-tools-handle-background-progress "jcode-emacs-tools"
+                  (session frame))
+(declare-function jcode-emacs-tools-handle-soft-interrupt-injected "jcode-emacs-tools"
+                  (session frame))
+(declare-function jcode-emacs-tools-handle-soft-interrupts-cancelled "jcode-emacs-tools"
+                  (session frame))
+(declare-function jcode-emacs-tools-background-summary "jcode-emacs-tools" (session))
+(declare-function jcode-emacs-tools-stop-spinner "jcode-emacs-tools" (session))
 
 ;;; Registry and construction
 
@@ -95,6 +117,17 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   "Remove SESSION from the registry."
   (when (jcode-emacs--session-id session)
     (remhash (jcode-emacs--session-id session) jcode-emacs--sessions)))
+
+(defun jcode-emacs-session-current ()
+  "Return the session bound to the current buffer.
+Falls back to the sole registered session when the buffer is not bound."
+  (let ((chat (and (boundp 'jcode-emacs--session)
+                   (symbol-value 'jcode-emacs--session)))
+        (input (and (boundp 'jcode-emacs-input--session)
+                    (symbol-value 'jcode-emacs-input--session))))
+    (or chat input
+        (let ((all (jcode-emacs-session-list)))
+          (and (= (length all) 1) (car all))))))
 
 (defun jcode-emacs-session-create (&optional id)
   "Create (or return existing) session for ID.
@@ -210,12 +243,19 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
   "Return non-nil when SESSION has an active turn."
   (plist-get (jcode-emacs--session-turn session) :active))
 
+(defun jcode-emacs-session--refresh-ui (session)
+  "Refresh header line and input mode-line for SESSION."
+  (jcode-emacs-render-refresh-header session)
+  (when (fboundp 'jcode-emacs-input-refresh-mode-line)
+    (jcode-emacs-input-refresh-mode-line session)))
+
 (defun jcode-emacs-session--ensure-turn (session)
   "Ensure SESSION has an active turn, starting one if needed."
   (unless (jcode-emacs-session-turn-active-p session)
     (setf (jcode-emacs--session-turn session)
           (list :active t :stopped nil :reason nil :message nil :keys nil
-                :stop-line-inserted nil :started-at (float-time)))))
+                :stop-line-inserted nil :started-at (float-time)))
+    (jcode-emacs-session--refresh-ui session)))
 
 (defun jcode-emacs-session-turn-add-key (session key)
   "Record block KEY as belonging to SESSION's current turn."
@@ -244,7 +284,7 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
      'error)
     (setf (jcode-emacs--session-turn session)
           (plist-put (jcode-emacs--session-turn session) :stop-line-inserted t))
-    (jcode-emacs-render-refresh-header session)))
+    (jcode-emacs-session--refresh-ui session)))
 
 (defun jcode-emacs-session--handle-turn-done (session frame)
   "Handle `turn_done' for SESSION, discarding failed-turn assistant text."
@@ -262,10 +302,13 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
                      (plist-get turn :message)
                      (if (eq success :false) "success=false" "stopped")))
          'error)))
+    (let ((pending (gethash "pending_soft_interrupts" frame)))
+      (when (numberp pending)
+        (setf (jcode-emacs--session-pending-soft-interrupts session) pending)))
     (setf (jcode-emacs--session-turn session)
           (list :active nil :stopped nil :reason nil :message nil
                 :success (not failed) :stop-line-inserted nil :keys nil))
-    (jcode-emacs-render-refresh-header session)))
+    (jcode-emacs-session--refresh-ui session)))
 
 (defun jcode-emacs-session--handle-event (session ev frame)
   "Dispatch one event EV with FRAME to SESSION."
@@ -284,12 +327,31 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
     (jcode-emacs-render-reasoning-done session (gethash "duration_secs" frame)))
    ((equal ev "history")
     (jcode-emacs-render-history session (gethash "messages" frame)))
+   ((equal ev "tool_start")
+    (jcode-emacs-tools-handle-start session frame))
+   ((equal ev "tool_input_delta")
+    (jcode-emacs-tools-handle-input-delta session frame))
+   ((equal ev "tool_exec")
+    (jcode-emacs-tools-handle-exec session frame))
+   ((equal ev "tool_output_delta")
+    (jcode-emacs-tools-handle-output-delta session frame))
+   ((equal ev "tool_done")
+    (jcode-emacs-tools-handle-done session frame))
+   ((equal ev "background_progress")
+    (jcode-emacs-tools-handle-background-progress session frame))
+   ((equal ev "soft_interrupt_injected")
+    (jcode-emacs-tools-handle-soft-interrupt-injected session frame))
+   ((equal ev "soft_interrupts_cancelled")
+    (jcode-emacs-tools-handle-soft-interrupts-cancelled session frame))
    ((equal ev "session_status")
     (setf (jcode-emacs--session-status session) (gethash "status" frame))
-    (jcode-emacs-render-refresh-header session))
+    (let ((pending (gethash "pending_soft_interrupts" frame)))
+      (when (numberp pending)
+        (setf (jcode-emacs--session-pending-soft-interrupts session) pending)))
+    (jcode-emacs-session--refresh-ui session))
    ((equal ev "connection_phase")
     (setf (jcode-emacs--session-connection-phase session) (gethash "phase" frame))
-    (jcode-emacs-render-refresh-header session))
+    (jcode-emacs-session--refresh-ui session))
    ((equal ev "turn_stopped")
     (jcode-emacs-session--handle-turn-stopped session frame))
    ((equal ev "turn_done")
@@ -349,6 +411,10 @@ Signals an error when SESSION has no live connection."
         (setq parts (append parts (list phase))))
       (when (plist-get turn :active)
         (setq parts (append parts (list "turn active"))))
+      (when (fboundp 'jcode-emacs-tools-background-summary)
+        (let ((bg (jcode-emacs-tools-background-summary session)))
+          (when bg
+            (setq parts (append parts (list bg))))))
       (mapconcat #'identity parts " · "))))
 
 (provide 'jcode-emacs-session)

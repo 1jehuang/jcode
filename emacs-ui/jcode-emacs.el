@@ -47,6 +47,12 @@ Used by the streaming renderer; the protocol layer only queues frames."
   :type 'number
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-tool-output-limit 8192
+  "Maximum number of bytes of tool output shown before folding.
+The remainder is hidden behind a TAB-expandable overlay."
+  :type 'integer
+  :group 'jcode-emacs)
+
 (defconst jcode-emacs-version "0.1.0"
   "Version of the jcode-emacs package.")
 
@@ -74,6 +80,7 @@ Killing the buffer stops its bridge process.")
 (require 'jcode-emacs-render)
 (require 'jcode-emacs-chat-mode)
 (require 'jcode-emacs-input)
+(require 'jcode-emacs-tools)
 
 (defun jcode-emacs--check-platform ()
   "Signal a readable error on platforms without `jcode api-bridge --stdio'."
