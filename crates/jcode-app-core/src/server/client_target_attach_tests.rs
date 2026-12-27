@@ -287,6 +287,7 @@ async fn target_subscribe_reattaches_unpersisted_empty_session_after_server_relo
     let session_id = agent.session_id().to_string();
     agent.set_working_dir("/workspace/jcode-desktop");
     assert!(!crate::session::session_exists(&session_id));
+    assert!(!has_saved_target(&session_id));
 
     let pre_reload_sessions = Arc::new(crate::server::session_manager::SessionManager::new());
     pre_reload_sessions
@@ -305,6 +306,10 @@ async fn target_subscribe_reattaches_unpersisted_empty_session_after_server_relo
         "reload handoff must not pollute sessions/ with empty files"
     );
     assert!(crate::session::has_reload_handoff(&session_id));
+    assert!(
+        has_saved_target(&session_id),
+        "Subscribe must restore this target"
+    );
 
     // Simulate the fresh daemon process after exec: sessions map is empty.
     let post_reload_sessions = Arc::new(crate::server::session_manager::SessionManager::new());
