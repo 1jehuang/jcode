@@ -74,6 +74,65 @@ async fn live_turn_recovers_weekly_oauth_before_any_metered_credential_lookup() 
 }
 
 #[tokio::test]
+async fn model_only_403_rotates_only_with_consent_and_leaves_sibling_models_ready() -> Result<()> {
+    for automatic in [false, true] {
+        let mut steps = vec![
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                PRIMARY_SECRET,
+                403,
+                r#"{"error":{"message":"Your account does not have access to this model"}}"#.into(),
+            ),
+        ];
+        if automatic {
+            steps.extend([
+                (
+                    "x-jcode-provider: openai#2\r\n",
+                    200,
+                    credential(ALTERNATE_SECRET),
+                ),
+                (ALTERNATE_SECRET, 200, responses_sse("alternate")),
+            ]);
+        }
+        steps.extend([
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                "sk-primary-regression-secret|model|gpt-future-sibling-2077",
+                200,
+                responses_sse("sibling"),
+            ),
+        ]);
+        let (provider, server) = openai_mock(steps).await;
+        provider.set_model("openai-oauth@a:gpt-future-native-2077")?;
+        provider.set_automatic_account_failover(automatic);
+        let first = provider.complete(&[], &[], "", None).await;
+        if automatic {
+            drop(first?);
+            assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
+        } else {
+            let err = first.err().expect("a pinned model may not rotate");
+            assert!(err.to_string().contains("403"), "{err}");
+        }
+        provider.set_model("openai-oauth@a:gpt-future-sibling-2077")?;
+        provider.set_automatic_account_failover(false);
+        drop(provider.complete(&[], &[], "", None).await?);
+        server.await?;
+        assert_eq!(provider.serving_account_key().as_deref(), Some("openai:a"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_automatic_source_rotates_but_manual_pin_does_not() {
     use futures::StreamExt;
     for automatic in [false, true] {

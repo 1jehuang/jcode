@@ -155,21 +155,26 @@ struct ByokTenantProvider {
     served_account: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// Only account-specific quota/auth failures can benefit from rotating the
-/// same provider. Context-size and transport errors cannot.
-fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+/// Keep retry eligibility separate from account-wide health. Transport,
+/// context size and non-replayable errors never trigger account rotation.
+fn byok_failover(error: &anyhow::Error) -> jcode_provider_core::FailoverDecision {
+    use jcode_provider_core::FailoverDecision;
     let detail = format!("{error:#}");
     if native_transport::is_transport_error(error)
         || crate::network_retry::hosted_turn_stop(&detail).is_some()
     {
-        return false;
+        return FailoverDecision::None;
     }
     if let Some(status) = jcode_provider_core::transport::native_http_status(&detail)
         && !matches!(status, 401 | 402 | 403 | 429)
     {
-        return false;
+        return FailoverDecision::None;
     }
-    jcode_provider_core::classify_failover_error_message(&detail).should_mark_provider_unavailable()
+    jcode_provider_core::classify_failover_error_message(&detail)
+}
+
+fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+    byok_failover(error).should_try_another_account()
 }
 
 fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
@@ -440,7 +445,13 @@ impl ByokTenantProvider {
                     return Err(byok_request::legacy_plan_offer(&route, request.messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    let state = self.record_failure(&route, &error).await?;
+                    let state = if byok_failover(&error).should_mark_provider_unavailable() {
+                        self.record_failure(&route, &error).await?
+                    } else {
+                        // A model-only denial lives in this request's attempted
+                        // set. A sibling model can still use the same login.
+                        self.routing_state.read().await?
+                    };
                     // A changed manifest may have enrolled new billing identities.
                     // Do not undo the revision pin by rebuilding its pool on error.
                     if resuming {

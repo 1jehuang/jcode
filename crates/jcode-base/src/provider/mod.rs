@@ -750,7 +750,7 @@ impl MultiProvider {
                             record_provider_unavailable_for_account(key, &summary);
                         }
                         if candidate == active
-                            && decision.should_mark_provider_unavailable()
+                            && decision.should_try_another_account()
                             && let Some(stream) = self
                                 .try_same_provider_account_failover(
                                     candidate, messages, tools, mode, &summary, &mut notes,

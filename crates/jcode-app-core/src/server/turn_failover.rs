@@ -13,9 +13,7 @@
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
 use crate::provider::RouteSelection;
-use jcode_provider_core::{
-    FailoverDecision, ResolvedCredential, route_pool_key, route_pool_key_for_provider,
-};
+use jcode_provider_core::{ResolvedCredential, route_pool_key, route_pool_key_for_provider};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
@@ -33,10 +31,7 @@ pub(super) fn error_wants_failover(error: &str) -> bool {
     if crate::provider::parse_failover_prompt_message(error).is_some() {
         return true;
     }
-    matches!(
-        jcode_provider_core::classify_failover_error_message(error),
-        FailoverDecision::RetryAndMarkUnavailable
-    )
+    jcode_provider_core::classify_failover_error_message(error).should_try_another_account()
 }
 
 /// One planned switch: how to apply it and how to describe it.
@@ -544,6 +539,10 @@ mod tests {
             "The usage limit has been reached (usage_limit_reached)"
         ));
         assert!(error_wants_failover("HTTP 429 Too Many Requests"));
+        assert!(error_wants_failover(
+            "403 Forbidden: Your account does not have access to this model"
+        ));
+        assert!(!error_wants_failover("413 context length exceeded"));
         assert!(!error_wants_failover(
             "OpenAI API error 403 Forbidden: Unable to verify model access right now. Please retry."
         ));

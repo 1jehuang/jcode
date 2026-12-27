@@ -266,7 +266,7 @@ impl ByokTenantProvider {
             .await;
         match &result {
             Ok(_) => self.record_success(route, request_started_at).await,
-            Err(error) if byok_error_should_rotate(error) => {
+            Err(error) if byok_failover(error).should_mark_provider_unavailable() => {
                 self.record_failure(route, error).await?;
             }
             Err(_) => {}
