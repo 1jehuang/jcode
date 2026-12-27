@@ -65,13 +65,17 @@ impl Relay {
             return None;
         };
         let Login { token, login, id } = envelope.github;
-        let suffix = token.strip_prefix("github_pat_")?;
+        // Existing phone Keychains can still hold a fine-grained PAT. Only a
+        // user access token, never a refresh or installation token, may relay Git.
+        let legacy = token.strip_prefix("github_pat_").is_some_and(|suffix| {
+            (20..=244).contains(&suffix.len())
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
         // GitHub, not the claimed identity, authorizes each fetch or push.
         // Login and numeric ID only supply the default commit attribution.
-        if !(20..=244).contains(&suffix.len())
-            || !suffix
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        if !(legacy || github_oauth::access_token(token))
             || !valid_login(login)
             || !(1..=i64::MAX as u64).contains(&id)
         {
