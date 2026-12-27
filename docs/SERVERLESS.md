@@ -760,6 +760,28 @@ or switch to a paid API key. A general service outage does not trigger a sync.
 If the login still cannot refresh, use `/login` or select another account with
 `/model` before continuing.
 
+### Subscription quota and account selection (`account_quota.v1`)
+
+The gateway and native client rank eligible accounts by configured priority,
+then known headroom. The last account to serve a request only breaks ties.
+A weekly window by itself is valid. A missing report or window is not proof
+of exhaustion or recovery. Manual selections stay pinned, and metered keys
+need explicit pool membership for automatic use.
+
+For each saved OpenAI login, the relay sends the original quota observation
+time on sign-in and again on live turns. A newer successful ordinary-usage
+probe or confirmed reset retires an older quota denial, not an independent
+credential or transport cooldown. Equal times favor the denial. Headroom
+expires after at most five minutes or the first window rollover. A dated
+denial retired while the probe was fresh cannot return just because the
+vault still has an old copy. Undated legacy limits require a fresh vault sync.
+
+The capability advertises per-turn processing, not vault storage. Upgrade
+the standalone AuthProxy too so sign-ins retain the observation through a
+restart. Older readers still enforce the v1 unavailable deadline. Existing
+relays drain on their original sockets. Start a new window with the updated
+client to send live observations. Never use a cache refresh as a quota reset.
+
 ### Signing in while a native turn is running (`vault.live_routes.v1`)
 
 An upload replaces the account snapshot for the whole tenant. After checking
