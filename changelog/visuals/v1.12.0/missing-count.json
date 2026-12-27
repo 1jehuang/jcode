@@ -6,8 +6,8 @@
   "alt_before": "The response shows zero input tokens and 130 output tokens.",
   "alt_after": "Input is unknown and the 130 reported output tokens are preserved.",
   "size": [
-    64,
-    34
+    80,
+    24
   ],
   "history": {
     "provider_name": "openai",
@@ -160,61 +160,13 @@
       "wait": "Cache stats"
     },
     {
-      "keys": "\u001b[5~"
+      "keys": "\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~"
     },
     {
-      "wait": "Cache stats"
+      "wait": "KV cache stats"
     },
     {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
+      "keys": "\u001b[6~\u001b[6~\u001b[6~\u001b[6~\u001b[6~\u001b[6~\u001b[6~\u001b[6~"
     }
   ],
   "ready": "Check the parser",
@@ -222,9 +174,8 @@
     "before": "streaming_input_tokens: 0\\s*│[^\\n]*\\n[^\\n]*streaming_output_tokens: 130",
     "after": "streaming_input_tokens: unknown\\s*│[^\\n]*\\n[^\\n]*streaming_output_tokens: 130"
   },
-  "crop": {
+  "focus": {
     "first": "streaming_input_tokens:",
     "last": "streaming_output_tokens:"
-  },
-  "highlight_side": "after"
+  }
 }

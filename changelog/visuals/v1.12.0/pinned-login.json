@@ -6,8 +6,8 @@
   "alt_before": "The notice identifies an unavailable login and starts an HTTP 429 error.",
   "alt_after": "The notice identifies the pinned login and offers /model auto-account or manual selection with /model.",
   "size": [
-    64,
-    34
+    80,
+    24
   ],
   "history": {
     "provider_name": "serverless",
@@ -15,11 +15,11 @@
     "messages": [
       {
         "role": "user",
-        "content": "Check the parser."
+        "content": "Review the schema migration."
       },
       {
         "role": "assistant",
-        "content": "I’ll check the parser first."
+        "content": "I’ll check the rollback steps."
       }
     ]
   },
@@ -51,26 +51,25 @@
       }
     },
     {
-      "keys": "Check the notes"
+      "keys": "Check the indexes"
     },
     {
-      "wait": "Check the notes"
+      "wait": "Check the indexes"
     },
     {
-      "keys": " later"
+      "keys": " too"
     },
     {
-      "wait": "Check the notes later"
+      "wait": "Check the indexes too"
     }
   ],
-  "ready": "Check the parser",
+  "ready": "Review the schema migration",
   "expect": {
     "before": "openai-oauth@primary unavailable: turn failed \\(429",
     "after": "The login pinned to this chat is out of quota[.] Use /model\\s+auto-account"
   },
-  "crop": {
+  "focus": {
     "first": "openai-oauth@primary unavailable:|✗ The login pinned",
     "last": "openai-oauth@primary unavailable:|choose one with /model"
-  },
-  "highlight_side": "after"
+  }
 }

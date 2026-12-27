@@ -6,8 +6,8 @@
   "alt_before": "The upload error starts with an HTTP 400 failure and spans three lines.",
   "alt_after": "The upload notice says the attachment is too large and suggests a smaller file.",
   "size": [
-    64,
-    34
+    68,
+    24
   ],
   "history": {
     "provider_name": "serverless",
@@ -15,11 +15,11 @@
     "messages": [
       {
         "role": "user",
-        "content": "Check the parser."
+        "content": "Review the attached build log."
       },
       {
         "role": "assistant",
-        "content": "I’ll check the parser first."
+        "content": "I’ll look for the first failure."
       }
     ]
   },
@@ -51,26 +51,25 @@
       }
     },
     {
-      "keys": "Check the notes"
+      "keys": "Try a smaller"
     },
     {
-      "wait": "Check the notes"
+      "wait": "Try a smaller"
     },
     {
-      "keys": " later"
+      "keys": " excerpt"
     },
     {
-      "wait": "Check the notes later"
+      "wait": "Try a smaller excerpt"
     }
   ],
-  "ready": "Check the parser",
+  "ready": "Review the attached build log",
   "expect": {
     "before": "turn failed \\(400 Bad Request\\)",
     "after": "✗ Attachment too large\\. Try a smaller file\\."
   },
-  "crop": {
+  "focus": {
     "first": "✗",
     "last": "file\\."
-  },
-  "highlight_side": "after"
+  }
 }

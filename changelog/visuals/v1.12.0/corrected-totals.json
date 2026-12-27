@@ -6,8 +6,8 @@
   "alt_before": "The original counts of 2,720 input and 159 output tokens are still shown.",
   "alt_after": "The totals reflect the corrected 2,600 input and 120 output tokens.",
   "size": [
-    64,
-    34
+    72,
+    24
   ],
   "history": {
     "provider_name": "openai",
@@ -127,61 +127,19 @@
       "wait": "Cache stats"
     },
     {
-      "keys": "\u001b[5~"
+      "keys": "\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~\u001b[5~"
     },
     {
-      "wait": "Cache stats"
+      "wait": "KV cache stats"
     },
     {
-      "keys": "\u001b[5~"
+      "keys": "\u001b[6~\u001b[6~\u001b[6~"
     },
     {
-      "wait": "Cache stats"
+      "wait": "Session token totals"
     },
     {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
-    },
-    {
-      "wait": "Cache stats"
-    },
-    {
-      "keys": "\u001b[5~"
+      "keys": "\u001b[<64;32;12M"
     }
   ],
   "ready": "Check the parser",
@@ -189,9 +147,8 @@
     "before": "total_input_tokens: 2.72k \\(2,720\\)[^\\n]*\\n[^\\n]*total_output_tokens: 159",
     "after": "total_input_tokens: 2.6k \\(2,600\\)[^\\n]*\\n[^\\n]*total_output_tokens: 120"
   },
-  "crop": {
+  "focus": {
     "first": "total_input_tokens:",
     "last": "total_output_tokens:"
-  },
-  "highlight_side": "after"
+  }
 }

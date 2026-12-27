@@ -6,8 +6,8 @@
   "alt_before": "The message repeats that the hosted turn and tool outcome are unknown.",
   "alt_after": "The message reads: No tool result. Check the original workspace before continuing.",
   "size": [
-    64,
-    34
+    80,
+    24
   ],
   "history": {
     "provider_name": "serverless",
@@ -15,11 +15,11 @@
     "messages": [
       {
         "role": "user",
-        "content": "Check the parser."
+        "content": "Run the database migration locally."
       },
       {
         "role": "assistant",
-        "content": "I’ll check the parser first."
+        "content": "I’ll check the migration plan first."
       }
     ]
   },
@@ -51,26 +51,25 @@
       }
     },
     {
-      "keys": "Check the notes"
+      "keys": "Verify the new"
     },
     {
-      "wait": "Check the notes"
+      "wait": "Verify the new"
     },
     {
-      "keys": " later"
+      "keys": " columns"
     },
     {
-      "wait": "Check the notes later"
+      "wait": "Verify the new columns"
     }
   ],
-  "ready": "Check the parser",
+  "ready": "Run the database migration locally",
   "expect": {
     "before": "hosted turn outcome unknown: tool outcome unknown",
     "after": "No tool result\\. Check the original workspace before\\s+continuing"
   },
-  "crop": {
+  "focus": {
     "first": "✗",
     "last": "continuing\\."
-  },
-  "highlight_side": "after"
+  }
 }

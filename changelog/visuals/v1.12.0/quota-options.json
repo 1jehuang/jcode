@@ -6,8 +6,8 @@
   "alt_before": "The restored error starts with HTTP 429 and reports an exhausted account.",
   "alt_after": "The notice points to /model, /account and automatic switching among approved logins.",
   "size": [
-    64,
-    34
+    68,
+    24
   ],
   "history": {
     "provider_name": "serverless",
@@ -15,7 +15,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "Check the parser."
+        "content": "Summarize the open issues."
       },
       {
         "role": "error",
@@ -23,14 +23,13 @@
       }
     ]
   },
-  "ready": "Check the parser",
+  "ready": "Summarize the open issues",
   "expect": {
     "before": "turn failed \\(429 Too Many Requests\\)",
     "after": "auto-account allows switching among approved accounts"
   },
-  "crop": {
+  "focus": {
     "first": "✗",
-    "last": "exhausted its usage quota|approved accounts"
-  },
-  "highlight_side": "after"
+    "last": "its usage quota|approved accounts"
+  }
 }
