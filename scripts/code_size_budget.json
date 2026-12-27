@@ -3,8 +3,8 @@
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": 1300,
     "crates/jcode-app-core/src/agent/turn_execution.rs": 1456,
-    "crates/jcode-app-core/src/agent/turn_loops.rs": 1315,
-    "crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs": 1990,
+    "crates/jcode-app-core/src/agent/turn_loops.rs": 1321,
+    "crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs": 1999,
     "crates/jcode-app-core/src/overnight.rs": 1271,
     "crates/jcode-app-core/src/server.rs": 2216,
     "crates/jcode-app-core/src/server/client_actions.rs": 1238,
