@@ -121,6 +121,9 @@ pub struct LiveTurnProgress {
     /// An optional display hint, independent of assistant output and replay safety.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent_video_preview: bool,
+    /// Independent display hint: a preview was omitted during this turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_preview_omitted: bool,
     /// Prompt tokens (including cache reads/writes) of the current model request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
@@ -206,6 +209,7 @@ impl LiveTurnProgress {
             execution_machine: self.execution_machine.clone(),
             execution_environments: self.execution_environments.clone(),
             silent_video_preview: self.silent_video_preview,
+            video_preview_omitted: self.video_preview_omitted,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             worker_live: self.worker_live.clone(),
@@ -457,13 +461,18 @@ pub fn live_execution_reporter() -> Option<impl Fn(Option<String>) + Send + Sync
     })
 }
 
-/// Relay only the known video notice, never arbitrary provider diagnostics.
-pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static> {
+/// Relay only known video notices, never arbitrary provider diagnostics.
+pub fn live_video_preview_reporter() -> Option<impl Fn(bool) + Send + Sync + 'static> {
     let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
-    Some(move || {
+    Some(move |omitted| {
         progress.update(|p| {
-            if !p.silent_video_preview {
-                p.silent_video_preview = true;
+            let flag = if omitted {
+                &mut p.video_preview_omitted
+            } else {
+                &mut p.silent_video_preview
+            };
+            if !*flag {
+                *flag = true;
                 p.seq += 1;
             }
         });
@@ -768,6 +777,7 @@ impl TurnCancellations {
             execution_machine: None,
             execution_environments: None,
             silent_video_preview: p.silent_video_preview,
+            video_preview_omitted: p.video_preview_omitted,
             text: p.text.clone(),
             events: p.events.clone(),
             truncated_tool_receipts: BTreeMap::new(),
@@ -1241,21 +1251,35 @@ mod tests {
         let p = Arc::new(LiveProgress::default());
         let old = serde_json::to_value(&*p.snapshot()).unwrap();
         assert!(old.get("silent_video_preview").is_none());
-        assert!(
-            !serde_json::from_value::<LiveTurnProgress>(old)
-                .unwrap()
-                .silent_video_preview
-        );
+        assert!(old.get("video_preview_omitted").is_none());
+        let legacy = serde_json::from_value::<LiveTurnProgress>(old).unwrap();
+        assert!(!legacy.silent_video_preview && !legacy.video_preview_omitted);
         with_live_progress(p.clone(), async {
             let report = live_video_preview_reporter().unwrap();
-            report();
-            report();
+            report(true);
+            report(true);
+            {
+                let snapshot = p.snapshot();
+                assert_eq!(snapshot.seq, 1);
+                assert!(snapshot.video_preview_omitted && !snapshot.silent_video_preview);
+                assert!(!snapshot.observed_work());
+                assert!(snapshot.text.is_empty() && snapshot.events.is_empty());
+            }
+            report(false);
+            report(false);
         })
         .await;
         let p = p.snapshot();
-        assert!(p.silent_video_preview && !p.observed_work());
-        assert_eq!(p.seq, 1);
-        assert!(p.text.is_empty() && p.events.is_empty());
+        for cursor in [None, Some((0, 0))] {
+            let (snapshot, suffix) = p.result_snapshot(cursor);
+            assert_eq!(suffix, cursor.is_some());
+            let wire = serde_json::to_value(snapshot).unwrap();
+            let display: LiveTurnProgress = serde_json::from_value(wire).unwrap();
+            assert!(display.silent_video_preview && display.video_preview_omitted);
+            assert_eq!(display.seq, 2);
+            assert!(!display.observed_work());
+            assert!(display.text.is_empty() && display.events.is_empty());
+        }
     }
 
     #[tokio::test]

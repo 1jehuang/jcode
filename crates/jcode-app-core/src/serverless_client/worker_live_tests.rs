@@ -227,7 +227,7 @@ async fn a_reconnected_native_device_updates_only_previously_visited_rows() -> R
 
 #[tokio::test]
 async fn video_preview_crosses_the_live_stream_before_any_model_output() -> Result<()> {
-    use crate::message::video::PREVIEW;
+    use crate::message::video::{PREVIEW, PREVIEW_OMITTED};
 
     #[derive(Clone, Default)]
     struct PreviewProvider(Arc<tokio::sync::Notify>);
@@ -254,7 +254,9 @@ async fn video_preview_crosses_the_live_stream_before_any_model_output() -> Resu
                 }
                 // Force a notice-only progress frame, not a piggyback on the answer.
                 release.notified().await;
-                yield StreamEvent::StatusDetail { detail: PREVIEW.into() };
+                for detail in [PREVIEW, PREVIEW_OMITTED, PREVIEW_OMITTED] {
+                    yield StreamEvent::StatusDetail { detail: detail.into() };
+                }
                 yield StreamEvent::TextDelta("purple, yellow, blue".into());
                 yield StreamEvent::MessageEnd { stop_reason: Some("end_turn".into()) };
             }))
@@ -279,6 +281,10 @@ async fn video_preview_crosses_the_live_stream_before_any_model_output() -> Resu
         let first = stream.next().await.context("missing preview notice")??;
         assert!(matches!(first, StreamEvent::StatusDetail { detail } if detail == PREVIEW));
         model.0.notify_one();
+        let omitted = stream.next().await.context("missing omission notice")??;
+        assert!(
+            matches!(omitted, StreamEvent::StatusDetail { detail } if detail == PREVIEW_OMITTED)
+        );
         let mut answer = String::new();
         while let Some(event) = stream.next().await {
             match event? {

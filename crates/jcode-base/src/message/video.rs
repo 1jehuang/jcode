@@ -68,6 +68,8 @@ pub fn valid_metadata(value: &Value) -> bool {
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// A display notice, not an assistant message. Also used to label model input.
 pub const PREVIEW: &str = "Codex video preview: sampled frames only, without audio";
+/// Keep omission independent: another clip in the same request may have worked.
+pub const PREVIEW_OMITTED: &str = "Jcode couldn't decode an optional video preview. Continuing without it. For visual review, share still frames or an H.264 MP4.";
 const OVERSIZE: &str = "Video exceeds 16 MiB. Trim or compress it before attaching.";
 
 /// The native Responses model family with client-executed video reads.

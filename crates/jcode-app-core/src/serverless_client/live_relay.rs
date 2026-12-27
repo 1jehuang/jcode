@@ -423,6 +423,7 @@ pub(super) struct LiveRelay {
     /// sends a coherent account/model pair whenever either field changes.
     identity_seq: Option<u64>,
     preview_shown: bool,
+    omission_shown: bool,
     workers: Option<crate::serverless_todos::WorkerSnapshot>,
     worker_live: std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>,
     /// Text forwarded from the legacy `text` field, before any event arrived.
@@ -454,6 +455,7 @@ impl LiveRelay {
                 // Reset offsets after all previous snapshots, but keep per-turn notices.
                 *self = Self {
                     preview_shown: self.preview_shown,
+                    omission_shown: self.omission_shown,
                     ..Self::default()
                 };
                 return Vec::new();
@@ -497,6 +499,12 @@ impl LiveRelay {
             self.preview_shown = true;
             out.push(StreamEvent::StatusDetail {
                 detail: crate::message::video::PREVIEW.to_owned(),
+            });
+        }
+        if p.video_preview_omitted && !self.omission_shown {
+            self.omission_shown = true;
+            out.push(StreamEvent::StatusDetail {
+                detail: crate::message::video::PREVIEW_OMITTED.to_owned(),
             });
         }
         if self.events_seen == 0 && p.events.is_empty() {
