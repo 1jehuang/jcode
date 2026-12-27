@@ -5,8 +5,9 @@ use tokio_stream::StreamExt;
 fn fake() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("agy");
-    let pending = dir.path().join("agy.pending");
-    std::fs::write(&pending, r##"#!/usr/bin/env python3
+    super::antigravity_tests::publish_test_executable(
+        &script,
+        r##"#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 def send(value): print(json.dumps(value), flush=True)
@@ -54,10 +55,8 @@ for line in sys.stdin:
     else:
         raise AssertionError(method)
     send({'jsonrpc':'2.0','id':req['id'],'result':result})
-"##).unwrap();
-    std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o700)).unwrap();
-    // Publish only the closed, fully written executable, never an in-place write.
-    std::fs::rename(pending, script).unwrap();
+"##,
+    );
     dir
 }
 
@@ -331,7 +330,10 @@ async fn changed_official_executable_cannot_attach_to_another_agents_session() {
     let dir = fake();
     turn(&provider(dir.path()), "first").await.unwrap();
     let other = dir.path().join("other-agy");
-    std::fs::copy(dir.path().join("agy"), &other).unwrap();
+    super::antigravity_tests::publish_test_executable(
+        &other,
+        &std::fs::read_to_string(dir.path().join("agy")).unwrap(),
+    );
     let mut next = provider(dir.path());
     next.test_command = Some(other);
     turn(&next, "new executable").await.unwrap();

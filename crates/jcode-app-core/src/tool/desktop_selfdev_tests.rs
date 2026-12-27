@@ -335,7 +335,21 @@ fn screenshot_forwards_only_fixture_flags() {
     params.screenshot_args = Some(vec!["--accounts".into(), "--release-status=newer".into()]);
     let spec = command_spec(root.path(), &params, "debug", None).unwrap();
     assert_eq!(&spec.args[2..], ["--accounts", "--release-status=newer"]);
-    for bad in ["rm", "--binary=/bin/sh", "--x;y", "-a"] {
+    params.screenshot_args = Some(vec!["--fixture=value=tail".into()]);
+    assert_eq!(screenshot_flags(&params).unwrap(), ["--fixture=value=tail"]);
+    params.screenshot_args = Some(Vec::new());
+    assert!(screenshot_flags(&params).unwrap().is_empty());
+    for bad in [
+        "rm",
+        "--binary=/bin/sh",
+        "--x;y",
+        "-a",
+        "",
+        "--",
+        "--=x",
+        "--binary",
+        "--é",
+    ] {
         params.screenshot_args = Some(vec![bad.into()]);
         assert!(
             command_spec(root.path(), &params, "debug", None).is_err(),
