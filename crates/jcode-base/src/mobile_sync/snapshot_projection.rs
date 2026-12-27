@@ -10,7 +10,7 @@ const MAX_SUFFIX_ROWS: usize = 2048;
 pub(super) fn prepare(
     path: &Path,
     id: &str,
-    revision: [u64; 4],
+    mut revision: [u64; 4],
     progress: &SessionProgress,
 ) -> Option<Prepared> {
     if progress.wire_version != WIRE_VERSION || !(1..=MAX_MESSAGES).contains(&progress.uploaded) {
@@ -18,7 +18,24 @@ pub(super) fn prepare(
     }
     let confirmed = progress.fingerprint?;
     let stamp = identity(path)?;
-    let bytes = journal_bytes(path, revision[3])?;
+    let prefix = journal_bytes(path, revision[3])?;
+    let read_journal = || {
+        let observed = session_revision(path);
+        if observed == revision {
+            return Some(prefix);
+        }
+        // A concurrent writer may have appended while we decoded the
+        // snapshot. Follow one complete extension, never a replacement.
+        if observed[..2] != revision[..2] || observed[3] <= revision[3] {
+            return None;
+        }
+        let bytes = journal_bytes(path, observed[3])?;
+        if !bytes.starts_with(&prefix) {
+            return None;
+        }
+        revision = observed;
+        Some(bytes)
+    };
     let mut ids = Vec::with_capacity(progress.uploaded);
     let mut wire = DefaultHasher::new();
     let mut tail = turn_notice::Tail::default();
@@ -28,7 +45,7 @@ pub(super) fn prepare(
     // newly uploaded rows. Never retain the whole conversation for it.
     let mut recent = VecDeque::<StoredMessage>::new();
     let mut budget = RECENT_BYTES;
-    let mut session = Session::visit_mobile_snapshot(path, &bytes, |row| {
+    let (mut session, bytes) = Session::visit_mobile_snapshot(path, read_journal, |row| {
         let seq = ids.len();
         // Image decay is a whole-transcript operation. Use the normal reader
         // for those rows, old backups, or a first upload / large replay.

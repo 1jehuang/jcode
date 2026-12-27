@@ -73,6 +73,20 @@ struct Finished {
 }
 
 impl Job {
+    // Only the streaming reader can follow an append during a cold scan.
+    // Never pair the new count and fingerprint with the old file revision,
+    // upgrade a metadata-only refresh to a transcript send, or race an ACK
+    // from another daemon that has already covered part of our suffix.
+    fn follow_append(&mut self, observed: [u64; 4], peer: Option<&SessionProgress>) -> bool {
+        if peer.is_some_and(|p| p.wire_version == WIRE_VERSION && p.revision == Some(observed)) {
+            self.metadata_only = true;
+        } else if self.metadata_only || peer != Some(&self.progress) {
+            return false;
+        }
+        self.revision = observed;
+        true
+    }
+
     async fn run(mut self, target: &Target<'_>) -> Finished {
         let mut timing = SyncTiming::new("upload");
         let mut sent = 0;
@@ -110,6 +124,22 @@ impl Job {
             Ok(None) => return Outcome::Skipped((!self.metadata_only).then_some(next)),
             Err(_) => return Outcome::LoadError,
         };
+        if let Some(cursor) = &prepared.cursor
+            && cursor.revision != self.revision
+        {
+            let state = load_state_snapshot();
+            if !state.enabled || state.generation != target.generation {
+                return Outcome::Disabled;
+            }
+            let peer = state.sessions.get(&self.id);
+            if !self.follow_append(cursor.revision, peer) {
+                // Reconcile against the new ACK, without consuming the
+                // sidecar change or publishing unconfirmed progress.
+                return Outcome::Skipped(None);
+            }
+            next.revision = Some(self.revision);
+            next.mtime_ms = self.revision[0].max(self.revision[2]) / 1_000_000;
+        }
         let journal::Prepared {
             session,
             mut messages,
@@ -230,6 +260,44 @@ impl Job {
             sidecars: todos.sidecars,
         }
     }
+}
+
+#[test]
+fn appending_during_a_cold_scan_never_races_a_peer_ack_or_upgrades_a_sidecar() {
+    let first = [1, 200, 0, 0];
+    let last = [1, 200, 3, 100];
+    let progress = SessionProgress {
+        wire_version: WIRE_VERSION,
+        revision: Some(first),
+        uploaded: 100,
+        ..Default::default()
+    };
+    let make = |metadata_only| Job {
+        id: "cold".into(),
+        path: PathBuf::new(),
+        revision: first,
+        progress: progress.clone(),
+        metadata_only,
+        cursor: None,
+        accepted: None,
+    };
+    let mut job = make(false);
+    assert!(job.follow_append(last, Some(&progress)));
+    assert_eq!(job.revision, last);
+    assert!(!job.metadata_only);
+    let mut refresh = make(true);
+    assert!(!refresh.follow_append(last, Some(&progress)));
+    assert!(refresh.metadata_only);
+    let mut peer = progress.clone();
+    peer.revision = Some([1, 200, 2, 50]);
+    let mut raced = make(false);
+    assert!(!raced.follow_append(last, Some(&peer)));
+    assert_eq!(raced.revision, first);
+    assert!(!raced.follow_append(last, None));
+    peer.revision = Some(last);
+    assert!(raced.follow_append(last, Some(&peer)));
+    assert!(raced.metadata_only);
+    assert_eq!(raced.revision, last);
 }
 
 // Do not consume or lose a notification for the in-flight session. Its later

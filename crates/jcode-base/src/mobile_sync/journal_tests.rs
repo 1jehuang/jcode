@@ -472,6 +472,49 @@ fn large_checkpoint_projection_matches_replay_and_resumes_on_another_append() {
 }
 
 #[test]
+fn cold_scan_can_follow_a_concurrent_append_without_loading_the_transcript() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress) = long_snapshot(5000, 3600);
+    // The scheduler observed the checkpoint before the writer appended. A
+    // cold scan of a long transcript can outlast several such writes.
+    let sampled = session_revision(&path);
+    assert_eq!(sampled[3], 0);
+    session.add_message(Role::User, vec![text("during the scan")]);
+    session.save().unwrap();
+    let latest = session_revision(&path);
+    assert!(latest[3] > 0);
+    let loads = SNAPSHOT_LOADS.get();
+    let result = prepare(&path, &session.id, sampled, &progress, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(SNAPSHOT_LOADS.get(), loads);
+    let cursor = result.cursor.as_ref().unwrap();
+    assert_eq!(cursor.revision, latest);
+    assert_eq!(result.messages, wire_messages(&session, progress.uploaded));
+    let next = checkpoint(&path, &result);
+    session.add_message(Role::Assistant, vec![text("after the scan")]);
+    session.save().unwrap();
+    let fast = prepare(
+        &path,
+        &session.id,
+        session_revision(&path),
+        &next,
+        result.cursor,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!fast.loaded_snapshot);
+    assert_eq!(fast.messages, wire_messages(&session, next.uploaded));
+    let journal = crate::session::session_journal_path_from_snapshot(&path);
+    let bytes = std::fs::read(&journal).unwrap();
+    std::fs::write(&journal, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(projection::prepare(&path, &session.id, sampled, &progress).is_none());
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
 fn large_checkpoint_projection_refuses_stale_data_before_recovery() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

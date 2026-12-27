@@ -59,9 +59,9 @@ impl super::Session {
     /// goes through load_from_path, including all repair and recovery paths.
     pub(crate) fn visit_mobile_snapshot(
         path: &Path,
-        journal: &[u8],
+        read_journal: impl FnOnce() -> Option<Vec<u8>>,
         mut visit: impl FnMut(StoredMessage) -> Option<()>,
-    ) -> Option<Self> {
+    ) -> Option<(Self, Vec<u8>)> {
         let file = std::fs::File::open(path).ok()?;
         if file.metadata().ok()?.len() < MIN_BYTES {
             return None;
@@ -76,6 +76,9 @@ impl super::Session {
         if header.is_debug || !header.messages.is_empty() {
             return None;
         }
+        // The snapshot may take seconds to decode. Select the complete,
+        // bounded journal only after that scan, just like load_snapshot.
+        let journal = read_journal()?;
         if !journal.is_empty() {
             for line in journal.strip_suffix(b"\n")?.split(|byte| *byte == b'\n') {
                 let entry: super::journal::SessionJournalEntry =
@@ -96,7 +99,7 @@ impl super::Session {
         header.title.as_ref()?;
         header.refresh_agent_model_overrides().ok()?;
         header.persist_state.transcript_stripped = true;
-        Some(header)
+        Some((header, journal))
     }
 }
 

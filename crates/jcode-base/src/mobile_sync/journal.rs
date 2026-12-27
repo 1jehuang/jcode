@@ -97,7 +97,7 @@ fn id_digest(id: &str) -> u64 {
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Cursor {
     identity: [u64; 4],
-    revision: [u64; 4],
+    pub(super) revision: [u64; 4],
     journal_digest: [u8; 32],
     created_at: DateTime<Utc>,
     meta: Box<Metadata>,
