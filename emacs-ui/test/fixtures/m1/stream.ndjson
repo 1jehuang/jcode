@@ -1,0 +1,8 @@
+{"v":1,"ev":"text_delta","session_id":"s1","text":"Hel","message_id":"m1"}
+{"v":1,"ev":"text_delta","session_id":"s1","text":"lo","message_id":"m1"}
+{"v":1,"ev":"text_done","session_id":"s1","message_id":"m1"}
+{"v":1,"ev":"reasoning_delta","session_id":"s1","text":"step by step"}
+{"v":1,"ev":"reasoning_done","session_id":"s1","duration_secs":0.5}
+{"v":1,"ev":"text_delta","session_id":"s1","text":"Answer","message_id":"m2"}
+{"v":1,"ev":"text_done","session_id":"s1","message_id":"m2"}
+{"v":1,"ev":"turn_done","session_id":"s1","success":true}

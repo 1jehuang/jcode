@@ -1,0 +1,549 @@
+;;; jcode-emacs-render.el --- transcript rendering primitives -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 jcode contributors
+
+;; This file is part of jcode-emacs.
+
+;;; Commentary:
+
+;; Rendering layer for the transcript buffer: user/assistant/system/error
+;; blocks, streaming text with text_replace rollback, folded reasoning
+;; blocks, tool rows, usage cards, and full history rebuilds.
+;;
+;; All buffer mutations happen inside `jcode-emacs--with-ui' so the
+;; transcript stays read-only while undo/cursor state remain clean.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'jcode-emacs-session)
+
+(defgroup jcode-emacs-faces nil
+  "Faces used by the jcode-emacs transcript."
+  :group 'jcode-emacs
+  :prefix "jcode-emacs-")
+
+(defface jcode-emacs-user-face
+  '((t :weight bold))
+  "Face for user message blocks.")
+
+(defface jcode-emacs-assistant-face
+  '((t :inherit default))
+  "Face for assistant message blocks.")
+
+(defface jcode-emacs-system-face
+  '((t :slant italic))
+  "Face for system status lines.")
+
+(defface jcode-emacs-error-face
+  '((t :weight bold :foreground "red"))
+  "Face for error status lines.")
+
+(defface jcode-emacs-reasoning-face
+  '((t :slant italic))
+  "Face for reasoning blocks.")
+
+(defface jcode-emacs-queued-face
+  '((t :slant italic))
+  "Face for a user message that is sent but not yet accepted.")
+
+(defface jcode-emacs-tool-face
+  '((t :family "monospace"))
+  "Face for tool rows.")
+
+(defvar jcode-emacs-render--block-counter 0
+  "Counter for generating anonymous assistant/reasoning block keys.")
+
+(defmacro jcode-emacs--with-ui (&rest body)
+  "Run BODY with transcript buffer edits silenced and read-only inhibited."
+  (declare (indent 0) (debug t))
+  `(let ((inhibit-read-only t))
+     (with-silent-modifications
+       (save-excursion
+         ,@body))))
+
+(cl-defstruct (jcode-emacs--block (:constructor jcode-emacs--block-create))
+  "Rendering record for one transcript block.
+START/END may be markers (streaming blocks) or buffer positions (history)."
+  key kind role start end text face active
+  fold-overlay body-start body-end message-id queued)
+
+;;; Small helpers
+
+(defun jcode-emacs-render--next-key (prefix)
+  "Return a fresh block key with PREFIX."
+  (format "%s-%d" prefix
+          (setq jcode-emacs-render--block-counter
+                (1+ jcode-emacs-render--block-counter))))
+
+(defun jcode-emacs-render-block-start (block)
+  "Return BLOCK's start position as an integer."
+  (let ((start (jcode-emacs--block-start block)))
+    (if (markerp start) (marker-position start) start)))
+
+(defun jcode-emacs-render-block-end (block)
+  "Return BLOCK's end position as an integer."
+  (let ((end (jcode-emacs--block-end block)))
+    (if (markerp end) (marker-position end) end)))
+
+(defun jcode-emacs-render-block-preview (block)
+  "Return a short one-line preview of BLOCK's text."
+  (let* ((text (or (jcode-emacs--block-text block) ""))
+         (line (car (split-string text "\n"))))
+    (if (> (length line) 60)
+        (concat (substring line 0 60) "…")
+      line)))
+
+(defun jcode-emacs-render-refresh-header (session)
+  "Request redisplay of SESSION's header line."
+  (let ((buf (jcode-emacs--session-buffer session)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (force-mode-line-update)))))
+
+;;; Low-level insertion
+
+(defun jcode-emacs-render--insert-block (session kind role rendered text face)
+  "Insert RENDERED as a new block in SESSION's buffer.
+TEXT is the stored message content, FACE is applied to RENDERED.  ROLE,
+when non-nil, adds the block to the session's message list for imenu.
+Returns the block record with markers at start and end of text."
+  (let ((buf (jcode-emacs--session-buffer session)))
+    (with-current-buffer buf
+      (let* ((start (point-max)))
+        (jcode-emacs--with-ui
+          (goto-char (point-max))
+          (insert rendered)
+          (let ((end (point)))
+            (when face
+              (add-text-properties start end (list 'face face)))
+            (insert "\n")
+            (let ((block (jcode-emacs--block-create
+                          :kind kind :role role :text text :face face
+                          :start (copy-marker start nil)
+                          :end (copy-marker end t)
+                          :active t)))
+              (when role
+                (push block (jcode-emacs--session-messages session)))
+              block)))))))
+
+(defun jcode-emacs-render--block-append (session block text)
+  "Append TEXT to BLOCK in SESSION's buffer."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let ((buf (jcode-emacs--session-buffer session))
+          (end (jcode-emacs--block-end block))
+          (face (jcode-emacs--block-face block)))
+      (with-current-buffer buf
+        (let ((pos (marker-position end)))
+          (jcode-emacs--with-ui
+            (goto-char pos)
+            (insert text)
+            (when face
+              (add-text-properties pos (+ pos (length text)) (list 'face face))))
+          (setf (jcode-emacs--block-text block)
+                (concat (or (jcode-emacs--block-text block) "") text)))))))
+
+(defun jcode-emacs-render--set-block-face (session block face)
+  "Replace the face of BLOCK's text region with FACE."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (start (jcode-emacs--block-start block))
+        (end (jcode-emacs--block-end block)))
+    (when (and (buffer-live-p buf) (markerp start) (markerp end))
+      (with-current-buffer buf
+        (let ((s (marker-position start))
+              (e (marker-position end)))
+          (jcode-emacs--with-ui
+            (remove-text-properties s e '(face nil))
+            (when face
+              (add-text-properties s e (list 'face face))))
+          (setf (jcode-emacs--block-face block) face))))))
+
+(defun jcode-emacs-render-retract-block (session key block)
+  "Delete BLOCK (and its trailing newline) from SESSION's buffer."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (start (jcode-emacs--block-start block))
+        (end (jcode-emacs--block-end block)))
+    (when (and (buffer-live-p buf)
+               (markerp start) (marker-position start)
+               (markerp end) (marker-position end))
+      (with-current-buffer buf
+        (let ((s (marker-position start))
+              (e (marker-position end)))
+          (jcode-emacs--with-ui
+            (when (and (< e (point-max)) (eq (char-after e) ?\n))
+              (setq e (1+ e)))
+            (delete-region s e)))))
+    (when (jcode-emacs--block-fold-overlay block)
+      (delete-overlay (jcode-emacs--block-fold-overlay block)))
+    (when (and key (jcode-emacs--session-blocks session))
+      (remhash key (jcode-emacs--session-blocks session)))
+    (setf (jcode-emacs--session-messages session)
+          (delq block (jcode-emacs--session-messages session)))
+    (when (and key (equal key (jcode-emacs--session-stream-key session)))
+      (setf (jcode-emacs--session-stream-key session) nil))
+    (when (and key (equal key (jcode-emacs--session-last-assistant-key session)))
+      (setf (jcode-emacs--session-last-assistant-key session) nil))
+    (when (and key (equal key (jcode-emacs--session-reasoning-key session)))
+      (setf (jcode-emacs--session-reasoning-key session) nil))))
+
+(defun jcode-emacs-render--replace-block-text (session block text)
+  "Replace BLOCK's text region with TEXT in SESSION's buffer."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (start (jcode-emacs--block-start block))
+        (end (jcode-emacs--block-end block))
+        (face (jcode-emacs--block-face block)))
+    (with-current-buffer buf
+      (let ((s (marker-position start))
+            (e (marker-position end)))
+        (jcode-emacs--with-ui
+          (delete-region s e)
+          (goto-char (marker-position end))
+          (insert text)
+          (when face
+            (add-text-properties s (+ s (length text)) (list 'face face))))
+        (setf (jcode-emacs--block-text block) text)))))
+
+;;; User messages and acknowledgements
+
+(defun jcode-emacs-render-user-message (session content &optional queued)
+  "Insert a user message CONTENT into SESSION's transcript.
+When QUEUED is non-nil the block uses `jcode-emacs-queued-face' and is
+tracked for FIFO settlement by `message_accepted'."
+  (let* ((face (if queued 'jcode-emacs-queued-face 'jcode-emacs-user-face))
+         (rendered (concat "› " content))
+         (block (jcode-emacs-render--insert-block
+                 session 'user 'user rendered content face)))
+    (setf (jcode-emacs--block-queued block) (and queued t))
+    (when queued
+      (setf (jcode-emacs--session-pending-user-bubbles session)
+            (append (jcode-emacs--session-pending-user-bubbles session)
+                    (list block))))
+    block))
+
+(defun jcode-emacs-render-peer-user-message (session content)
+  "Insert a peer client user message CONTENT into SESSION's transcript."
+  (jcode-emacs-render--insert-block
+   session 'user 'user
+   (concat "› [其他客户端输入] " content)
+   content 'jcode-emacs-user-face))
+
+(defun jcode-emacs-render-message-accepted (session)
+  "Settle the oldest queued user bubble on SESSION as accepted."
+  (let* ((pending (jcode-emacs--session-pending-user-bubbles session))
+         (block (car pending)))
+    (when block
+      (setf (jcode-emacs--session-pending-user-bubbles session) (cdr pending))
+      (jcode-emacs-render--set-block-face session block 'jcode-emacs-user-face)
+      (setf (jcode-emacs--block-queued block) nil)
+      block)))
+
+;;; Assistant streaming text
+
+(defun jcode-emacs-render-text-delta (session text &optional message-id)
+  "Append TEXT to the active assistant block for MESSAGE-ID on SESSION."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let* ((blocks (jcode-emacs--session-blocks session))
+           (key (if message-id
+                    (concat "assistant:" message-id)
+                  (or (jcode-emacs--session-stream-key session)
+                      (jcode-emacs-render--next-key "assistant:anon"))))
+           (block (gethash key blocks)))
+      (cond
+       ((and block (jcode-emacs--block-active block))
+        (jcode-emacs-render--block-append session block text))
+       (t
+        (let ((new (jcode-emacs-render--insert-block
+                    session 'assistant 'assistant text text
+                    'jcode-emacs-assistant-face)))
+          (setf (jcode-emacs--block-key new) key
+                (jcode-emacs--block-message-id new) message-id)
+          (puthash key new blocks)
+          (jcode-emacs-session-turn-add-key session key)
+          (setf (jcode-emacs--session-stream-key session) key
+                (jcode-emacs--session-last-assistant-key session) key)
+          new))))))
+
+(defun jcode-emacs-render-text-done (session &optional message-id)
+  "Mark the assistant block for MESSAGE-ID (or active stream) done."
+  (let* ((key (if message-id
+                  (concat "assistant:" message-id)
+                (jcode-emacs--session-stream-key session))))
+    (when key
+      (let ((block (and (jcode-emacs--session-blocks session)
+                        (gethash key (jcode-emacs--session-blocks session)))))
+        (when block
+          (setf (jcode-emacs--block-active block) nil)))
+      (when (equal key (jcode-emacs--session-stream-key session))
+        (setf (jcode-emacs--session-stream-key session) nil)))))
+
+(defun jcode-emacs-render-text-replace (session text &optional message-id)
+  "Replace rendered assistant text for MESSAGE-ID (or last message) on SESSION.
+An empty TEXT retracts the message; replacement works after `text_done'."
+  (let* ((clear (or (not (stringp text)) (string-empty-p text)))
+         (key (if message-id
+                  (concat "assistant:" message-id)
+                (or (jcode-emacs--session-last-assistant-key session)
+                    (jcode-emacs--session-stream-key session))))
+         (blocks (jcode-emacs--session-blocks session))
+         (block (and key (gethash key blocks))))
+    (cond
+     ((not block)
+      (when (and (not clear) key)
+        (let ((new (jcode-emacs-render--insert-block
+                    session 'assistant 'assistant text text
+                    'jcode-emacs-assistant-face)))
+          (setf (jcode-emacs--block-key new) key
+                (jcode-emacs--block-message-id new) message-id)
+          (puthash key new blocks)
+          (jcode-emacs-session-turn-add-key session key)
+          (setf (jcode-emacs--session-last-assistant-key session) key)
+          new)))
+     (clear
+      (jcode-emacs-render-retract-block session key block))
+     (t
+      (jcode-emacs-render--replace-block-text session block text)))))
+
+;;; Reasoning blocks
+
+(defun jcode-emacs-render-reasoning-delta (session text)
+  "Append reasoning TEXT to SESSION's active folded reasoning block."
+  (when (and (stringp text) (not (string-empty-p text)))
+    (let* ((key (jcode-emacs--session-reasoning-key session))
+           (blocks (jcode-emacs--session-blocks session))
+           (block (and key (gethash key blocks))))
+      (if (and block (jcode-emacs--block-active block))
+          (jcode-emacs-render--append-reasoning session block text)
+        (jcode-emacs-render--start-reasoning session text)))))
+
+(defun jcode-emacs-render--start-reasoning (session text)
+  "Create a new folded reasoning block containing TEXT on SESSION."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (key (jcode-emacs-render--next-key "reasoning"))
+        (blocks (jcode-emacs--session-blocks session)))
+    (with-current-buffer buf
+      (let* ((start (point-max))
+             (header "[Reasoning]"))
+        (jcode-emacs--with-ui
+          (goto-char (point-max))
+          (insert header)
+          (let ((header-end (point)))
+            (add-text-properties start header-end '(face jcode-emacs-reasoning-face))
+            (insert "\n")
+            (let ((body-start (point)))
+              (insert text)
+              (add-text-properties body-start (point) '(face jcode-emacs-reasoning-face))
+              (let* ((body-end (point))
+                     (body-start-marker (copy-marker body-start nil))
+                     (body-end-marker (copy-marker body-end t))
+                     (end-marker (copy-marker body-end t))
+                     (overlay (make-overlay body-start body-end)))
+                (overlay-put overlay 'invisible t)
+                (overlay-put overlay 'jcode-emacs-fold t)
+                (insert "\n")
+                (let ((block (jcode-emacs--block-create
+                              :key key :kind 'reasoning :text text
+                              :face 'jcode-emacs-reasoning-face
+                              :start (copy-marker start nil)
+                              :end end-marker
+                              :body-start body-start-marker
+                              :body-end body-end-marker
+                              :fold-overlay overlay
+                              :active t)))
+                  (puthash key block blocks)
+                  (jcode-emacs-session-turn-add-key session key)
+                  (setf (jcode-emacs--session-reasoning-key session) key)
+                  block)))))))))
+
+(defun jcode-emacs-render--append-reasoning (session block text)
+  "Append TEXT to reasoning BLOCK in SESSION's buffer."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (body-end (jcode-emacs--block-body-end block))
+        (body-start (jcode-emacs--block-body-start block))
+        (overlay (jcode-emacs--block-fold-overlay block)))
+    (with-current-buffer buf
+      (let ((pos (marker-position body-end)))
+        (jcode-emacs--with-ui
+          (goto-char pos)
+          (insert text)
+          (add-text-properties pos (+ pos (length text))
+                               '(face jcode-emacs-reasoning-face)))
+        (when overlay
+          (move-overlay overlay (marker-position body-start)
+                        (marker-position body-end)))
+        (setf (jcode-emacs--block-text block)
+              (concat (or (jcode-emacs--block-text block) "") text))))))
+
+(defun jcode-emacs-render-reasoning-done (session &optional _duration-secs)
+  "Mark SESSION's active reasoning block complete."
+  (let* ((key (jcode-emacs--session-reasoning-key session))
+         (block (and key (jcode-emacs--session-blocks session)
+                     (gethash key (jcode-emacs--session-blocks session)))))
+    (when block
+      (setf (jcode-emacs--block-active block) nil))
+    (setf (jcode-emacs--session-reasoning-key session) nil)))
+
+(defun jcode-emacs-render-fold-overlay-at-point ()
+  "Return the fold overlay at or near point, or nil."
+  (let* ((line-beg (line-beginning-position))
+         (line-end (line-end-position))
+         (region-end (min (point-max) (+ line-end 2))))
+    (or (cl-find-if (lambda (ov) (overlay-get ov 'jcode-emacs-fold))
+                    (overlays-in line-beg region-end))
+        (cl-find-if (lambda (ov) (overlay-get ov 'jcode-emacs-fold))
+                    (overlays-in (max (point-min) (1- line-beg)) region-end)))))
+
+(defun jcode-emacs-render-toggle-fold-at-point ()
+  "Toggle the fold overlay at point.  Returns the new invisible state."
+  (interactive)
+  (let ((overlay (jcode-emacs-render-fold-overlay-at-point)))
+    (if (not overlay)
+        (user-error "jcode-emacs: no foldable block at point")
+      (let ((new (not (overlay-get overlay 'invisible))))
+        (overlay-put overlay 'invisible new)
+        (message "%s" (if new "Folded" "Expanded"))
+        new))))
+
+;;; Status lines, tools, usage, history
+
+(defun jcode-emacs-render-insert-status (session text &optional kind)
+  "Insert a system or error status line TEXT into SESSION's transcript.
+KIND may be `error' (default is system)."
+  (let* ((is-error (eq kind 'error))
+         (face (if is-error 'jcode-emacs-error-face 'jcode-emacs-system-face))
+         (rendered (concat (if is-error "[error] " "[system] ") text))
+         (buf (jcode-emacs--session-buffer session)))
+    (with-current-buffer buf
+      (jcode-emacs--with-ui
+        (goto-char (point-max))
+        (let ((start (point)))
+          (insert rendered)
+          (add-text-properties start (point) (list 'face face)))
+        (insert "\n")))))
+
+(defun jcode-emacs-render--format-tool (tool content)
+  "Format a history tool row from TOOL metadata and CONTENT."
+  (let* ((name (or (and (hash-table-p tool) (gethash "name" tool)) "tool"))
+         (id (and (hash-table-p tool) (gethash "id" tool)))
+         (header (format "[tool %s%s]" name
+                         (if (and id (not (string-empty-p (format "%s" id))))
+                             (format " (%s)" id)
+                           ""))))
+    (if (and (stringp content) (not (string-empty-p content)))
+        (concat header "\n" content)
+      header)))
+
+(defun jcode-emacs-render--format-usage (stats)
+  "Format a `response_stats' snapshot STATS as a compact usage line."
+  (when (hash-table-p stats)
+    (let (parts)
+      (dolist (pair '(("input_tokens" . "input")
+                      ("output_tokens" . "output")
+                      ("prompt_tokens" . "prompt")
+                      ("cache_read_tokens" . "cache_read")
+                      ("cache_creation_tokens" . "cache_creation")))
+        (let ((value (gethash (car pair) stats)))
+          (when (numberp value)
+            (push (format "%s=%s" (cdr pair) value) parts))))
+      (let ((duration (gethash "duration_secs" stats)))
+        (when (numberp duration)
+          (push (format "duration=%.2fs" duration) parts)))
+      (when parts
+        (concat "[usage] " (mapconcat #'identity (nreverse parts) " "))))))
+
+(defun jcode-emacs-render-history (session messages)
+  "Rebuild SESSION's transcript from history MESSAGES.
+The transcript is cleared first, so repeated history frames are
+idempotent.  Tool rows and `response_stats' snapshots are rendered."
+  (let ((buf (jcode-emacs--session-buffer session)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (jcode-emacs--with-ui
+          (erase-buffer))))
+    (clrhash (jcode-emacs--session-blocks session))
+    (setf (jcode-emacs--session-messages session) nil
+          (jcode-emacs--session-pending-user-bubbles session) nil
+          (jcode-emacs--session-stream-key session) nil
+          (jcode-emacs--session-last-assistant-key session) nil
+          (jcode-emacs--session-reasoning-key session) nil
+          (jcode-emacs--session-turn session) (list :active nil :stopped nil :keys nil))
+    (let ((chunks nil)
+          (pos 1)
+          (mblocks nil))
+      (dolist (msg messages)
+        (let* ((role (or (gethash "role" msg) "system"))
+               (content (or (gethash "content" msg) ""))
+               (tool (gethash "tool" msg))
+               (stats (gethash "response_stats" msg)))
+          (pcase role
+            ("user"
+             (let ((rendered (concat "› " content)))
+               (push (propertize rendered 'face 'jcode-emacs-user-face) chunks)
+               (push (jcode-emacs--block-create
+                      :kind 'user :role 'user :text content
+                      :face 'jcode-emacs-user-face
+                      :start pos :end (+ pos (length rendered))
+                      :active nil)
+                     mblocks)
+               (push "\n" chunks)
+               (setq pos (+ pos (length rendered) 1))))
+            ("assistant"
+             (let ((rendered content))
+               (push (propertize rendered 'face 'jcode-emacs-assistant-face) chunks)
+               (push (jcode-emacs--block-create
+                      :kind 'assistant :role 'assistant :text content
+                      :face 'jcode-emacs-assistant-face
+                      :start pos :end (+ pos (length rendered))
+                      :active nil)
+                     mblocks)
+               (push "\n" chunks)
+               (setq pos (+ pos (length rendered) 1))))
+            ("tool"
+             (let ((rendered (jcode-emacs-render--format-tool tool content)))
+               (push (propertize rendered 'face 'jcode-emacs-tool-face) chunks)
+               (push "\n" chunks)
+               (setq pos (+ pos (length rendered) 1))))
+            ((or "system" "error")
+             (let* ((is-error (equal role "error"))
+                    (face (if is-error 'jcode-emacs-error-face
+                            'jcode-emacs-system-face))
+                    (rendered (concat (if is-error "[error] " "[system] ")
+                                      content)))
+               (push (propertize rendered 'face face) chunks)
+               (push "\n" chunks)
+               (setq pos (+ pos (length rendered) 1))))
+            (_
+             (let ((rendered (concat "[system] " content)))
+               (push (propertize rendered 'face 'jcode-emacs-system-face) chunks)
+               (push "\n" chunks)
+               (setq pos (+ pos (length rendered) 1)))))
+          (when stats
+            (let ((usage (jcode-emacs-render--format-usage stats)))
+              (when usage
+                (push (propertize usage 'face 'jcode-emacs-system-face) chunks)
+                (push "\n" chunks)
+                (setq pos (+ pos (length usage) 1)))))))
+      (setf (jcode-emacs--session-messages session) mblocks)
+      (with-current-buffer buf
+        (jcode-emacs--with-ui
+          (goto-char (point-min))
+          (insert (mapconcat #'identity (nreverse chunks) "")))))))
+
+(defun jcode-emacs-render-discard-turn-assistant (session)
+  "Remove assistant and reasoning blocks created during SESSION's turn."
+  (let* ((turn (jcode-emacs--session-turn session))
+         (keys (plist-get turn :keys))
+         (blocks (jcode-emacs--session-blocks session)))
+    (dolist (key keys)
+      (let ((block (and blocks (gethash key blocks))))
+        (when block
+          (jcode-emacs-render-retract-block session key block))))
+    (setf (jcode-emacs--session-turn session)
+          (plist-put (copy-sequence (or turn (list))) :keys nil))
+    (setf (jcode-emacs--session-stream-key session) nil
+          (jcode-emacs--session-last-assistant-key session) nil
+          (jcode-emacs--session-reasoning-key session) nil)))
+
+(provide 'jcode-emacs-render)
+
+;;; jcode-emacs-render.el ends here
