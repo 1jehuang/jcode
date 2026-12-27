@@ -309,6 +309,27 @@ async fn owner_recovers_after_network_loss_and_drops_idle_worker_on_revocation()
 }
 
 #[test]
+fn failed_manager_cleanup_is_reported_without_leaving_local_consent() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(&f.account, LOGIN)?;
+    let error = f
+        .install
+        .enable(&f.exe, "laptop".into(), None, |_| false)
+        .unwrap_err();
+    let report = format!("{error:#}");
+    assert!(report.contains("cleanup incomplete") && report.contains("Could not start"));
+    assert!(!f.install.dir.exists() && !f.install.unit.exists());
+    f.enable()?;
+    let error = f
+        .install
+        .disable(|args| args[0] != "daemon-reload")
+        .unwrap_err();
+    assert!(error.to_string().contains("Enrollment revoked"));
+    assert!(!f.install.dir.exists() && !f.install.unit.exists());
+    Ok(())
+}
+
+#[test]
 fn failed_activation_never_leaves_consent_or_clobbers_another_unit() -> Result<()> {
     let f = Fixture::new()?;
     fs::write(&f.account, LOGIN)?;

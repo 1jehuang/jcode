@@ -59,7 +59,7 @@ struct Enrollment {
 impl Enrollment {
     fn read(path: &Path) -> Result<Self> {
         let parent = path.parent().context(REVOKED)?;
-        let dir = fs::symlink_metadata(parent).ok().context(REVOKED)?;
+        let dir = fs::symlink_metadata(parent).map_err(|_| anyhow::anyhow!(REVOKED))?;
         ensure!(
             dir.is_dir()
                 && dir.uid() == jcode_sys::geteuid()
@@ -71,8 +71,7 @@ impl Enrollment {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
-            .ok()
-            .context(REVOKED)?;
+            .map_err(|_| anyhow::anyhow!(REVOKED))?;
         let meta = file.metadata()?;
         ensure!(
             meta.is_file()
@@ -83,8 +82,7 @@ impl Enrollment {
         );
         // Never load a .bak or include the contents in a parse error.
         serde_json::from_reader(BufReader::new(file.take(16 * 1024)))
-            .ok()
-            .context(REVOKED)
+            .map_err(|_| anyhow::anyhow!(REVOKED))
     }
 }
 
@@ -212,7 +210,10 @@ impl Installation {
             workdir: device.workdir.clone(),
         };
         eprintln!("{}", device.warning());
-        let units = self.unit.parent().unwrap();
+        let units = self
+            .unit
+            .parent()
+            .context("Missing systemd user unit directory")?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -250,18 +251,23 @@ impl Installation {
             );
             Ok(())
         })();
-        if result.is_err() {
-            // Don't leave a latent opt-in behind on a failed install.
-            let _ = fs::remove_file(self.pin());
+        if let Err(error) = result {
+            // Revoke first. A failed step must not skip later cleanup, and
+            // reporting an incomplete rollback must preserve the start error.
+            let mut clean = remove_if_present(&self.pin()).is_ok();
             if created_unit {
-                ctl(&["disable", "--now", SERVICE]);
-                let _ = fs::remove_file(&self.unit);
-                ctl(&["daemon-reload"]);
+                clean &= ctl(&["disable", "--now", SERVICE]);
+                clean &= remove_if_present(&self.unit).is_ok();
+                clean &= ctl(&["daemon-reload"]);
             }
-            let _ = fs::remove_file(self.binary());
-            let _ = fs::remove_dir(&self.dir);
+            clean &= remove_if_present(&self.binary()).is_ok();
+            clean &= fs::remove_dir(&self.dir).is_ok();
+            if !clean {
+                return Err(error.context(format!("Laptop service cleanup incomplete. {DISABLE}")));
+            }
+            return Err(error);
         }
-        result
+        Ok(())
     }
 
     fn disable(&self, mut ctl: impl FnMut(&[&str]) -> bool) -> Result<()> {
@@ -277,6 +283,7 @@ impl Installation {
             );
             remove_if_present(&self.pin())?;
         }
+        let mut reloaded = true;
         if self.unit.try_exists()? {
             ensure!(
                 self.managed_unit()?,
@@ -287,10 +294,17 @@ impl Installation {
                 "Enrollment revoked. Retry `jcode server laptop disable` when the systemd user manager is available."
             );
             fs::remove_file(&self.unit)?;
-            ctl(&["daemon-reload"]);
+            reloaded = ctl(&["daemon-reload"]);
         }
         remove_if_present(&self.binary())?;
-        let _ = fs::remove_dir(&self.dir);
+        if self.dir.try_exists()? {
+            fs::remove_dir(&self.dir)
+                .context("Enrollment revoked. Could not remove laptop service directory")?;
+        }
+        ensure!(
+            reloaded,
+            "Enrollment revoked. Could not reload systemd user services. Run systemctl --user daemon-reload."
+        );
         Ok(())
     }
 

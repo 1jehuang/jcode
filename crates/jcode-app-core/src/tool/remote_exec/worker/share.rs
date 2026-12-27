@@ -192,9 +192,21 @@ impl Device {
             if awake.resumed() {
                 return Ok(());
             }
-            match connection {
+            // Login verification may outlast a grant. Drop that socket before
+            // polling the worker even once and use the usual retry backoff.
+            let connection = match connection {
                 Ok(Ok((stream, expires))) => {
                     login.refresh()?;
+                    expires
+                        .duration_since(SystemTime::now())
+                        .map(|remaining| (stream, expires, remaining))
+                        .map_err(|_| http::Failure::Retry)
+                }
+                Ok(Err(failure)) => Err(failure),
+                Err(_) => Err(http::Failure::Retry),
+            };
+            match connection {
+                Ok((stream, expires, remaining)) if !remaining.is_zero() => {
                     previously_connected = true;
                     eprintln!(
                         "Connected. Select {} with the env tool in Cloud.",
@@ -203,9 +215,6 @@ impl Device {
                     let connected = Instant::now();
                     // Drop active work and obtain a fresh grant even if the gateway
                     // does not close the socket at the end of the lease.
-                    let remaining = expires
-                        .duration_since(SystemTime::now())
-                        .unwrap_or_default();
                     let serving = self.serve(
                         stream,
                         Lease::SignedIn {
@@ -226,8 +235,8 @@ impl Device {
                         backoff = Duration::from_secs(1);
                     }
                 }
-                Ok(Err(http::Failure::Stop(message))) => bail!("{message}"),
-                Ok(Err(http::Failure::Conflict))
+                Err(http::Failure::Stop(message)) => bail!("{message}"),
+                Err(http::Failure::Conflict)
                     if !previously_connected && self.scope != DeviceScope::Owner =>
                 {
                     bail!(
@@ -236,7 +245,7 @@ impl Device {
                 }
                 // A previous socket may still own the name briefly, even on
                 // the first attempt after a service restart or system resume.
-                Ok(Err(http::Failure::Conflict | http::Failure::Retry)) | Err(_) => {}
+                Err(http::Failure::Conflict | http::Failure::Retry) | Ok(_) => {}
             }
             eprintln!(
                 "Device disconnected. Reconnecting in {}s...",
