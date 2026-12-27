@@ -47,6 +47,16 @@ fault witnesses.
   Standard-library concatenation is trusted and exercised natively for all
   16,384 length pairs and an equal-label case. This is not a proof of the
   allocator or byte copies.
+* **Device grants.** Kani imports `gateway/mobile_device/scope.rs` and parses
+  `session_exec-a`, `*` and `@owner-v1`. Turn owner and tenant vary independently
+  over all valid 1..4-byte names plus `local`, both direct-mobile flags and six
+  session examples. Frame checks use that owner domain and the 12 literal keys
+  in `hosted_device_frames_are_scoped` (unwind 24 for both proofs). The runner
+  requires counterexamples when either owner check is weakened, `*` accepts
+  non-direct turns, or legacy grants accept an owner route. Native tests cover
+  every ASCII byte and all tenant/session length pairs 0..129 on fixed patterns.
+  Authentication, expiry, liveness, workspace binding, turn provenance and
+  actually checking before dispatch remain caller obligations.
 * **Workspace dispatch.** The production `remote_exec/policy.rs` selector is
   checked over all 24 combinations of scope, required-worker flag, worker mode
   and registration kind. Scoped or required sessions can select only a reverse
