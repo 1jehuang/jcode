@@ -1,0 +1,1 @@
+{"v":1,"ev":"history","session_id":"s1","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello there","response_stats":{"input_tokens":10,"output_tokens":3,"duration_secs":1.5}},{"role":"tool","content":"file contents","tool":{"id":"c1","name":"read","input":{"path":"x"}}},{"role":"system","content":"note"}]}

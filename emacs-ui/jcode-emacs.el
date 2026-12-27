@@ -70,6 +70,10 @@ Killing the buffer stops its bridge process.")
 
 (require 'jcode-emacs-protocol)
 (require 'jcode-emacs-transport)
+(require 'jcode-emacs-session)
+(require 'jcode-emacs-render)
+(require 'jcode-emacs-chat-mode)
+(require 'jcode-emacs-input)
 
 (defun jcode-emacs--check-platform ()
   "Signal a readable error on platforms without `jcode api-bridge --stdio'."
@@ -87,7 +91,7 @@ Killing the buffer stops its bridge process.")
     (pcase status
       ('connecting "jcode-emacs: connecting...")
       ('ready
-       (format "jcode-emacs: connected to %s (capabilities: %s); transcript UI not yet implemented"
+       (format "jcode-emacs: connected to %s (capabilities: %s)"
                (or (jcode-emacs--connection-server-version conn) "jcode")
                (if (jcode-emacs--connection-capabilities conn)
                    (mapconcat #'identity
@@ -132,6 +136,8 @@ Killing the buffer stops its bridge process.")
   (let ((conn (jcode-emacs--connection-create
                :transport jcode-emacs-transport
                :owner-buffer owner-buffer
+               :event-handler (lambda (_conn ev frame)
+                                (jcode-emacs-session-route-event ev frame))
                :status-callback #'jcode-emacs--display-status)))
     (setq jcode-emacs--connection conn)
     (jcode-emacs--watch-buffer owner-buffer conn)

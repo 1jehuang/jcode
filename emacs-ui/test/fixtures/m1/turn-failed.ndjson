@@ -1,0 +1,3 @@
+{"v":1,"ev":"text_delta","session_id":"s1","text":"partial answer","message_id":"m1"}
+{"v":1,"ev":"text_done","session_id":"s1","message_id":"m1"}
+{"v":1,"ev":"turn_done","session_id":"s1","success":false,"stop_reason":"error"}

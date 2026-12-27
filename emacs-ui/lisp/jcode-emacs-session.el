@@ -1,0 +1,356 @@
+;;; jcode-emacs-session.el --- session state, registry and turn FSM -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 jcode contributors
+
+;; This file is part of jcode-emacs.
+
+;;; Commentary:
+
+;; Session state layer for emacs-ui: the session struct, session
+;; registry, turn state machine, and the 50ms coalescing event queue.
+;; Process filters only enqueue events here; a timer drains the queue in
+;; bounded batches so input stays responsive (ADR-0003).
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'jcode-emacs-protocol)
+
+(defvar jcode-emacs-stream-flush-interval 0.05
+  "Seconds between coalesced event flushes.
+This variable is `defcustom'-ed in `jcode-emacs.el'.")
+
+(defvar jcode-emacs-session-flush-batch-limit 500
+  "Maximum number of queued events processed per flush batch.")
+
+(defvar jcode-emacs--session-counter 0
+  "Counter used to generate session ids when none is supplied.")
+
+(defvar jcode-emacs--sessions (make-hash-table :test 'equal)
+  "Registry mapping session id strings to `jcode-emacs--session' structs.")
+
+(cl-defstruct (jcode-emacs--session (:constructor jcode-emacs--session-create))
+  "State for one jcode conversation session."
+  id
+  buffer
+  input-buffer
+  connection
+  status
+  connection-phase
+  turn
+  (blocks (make-hash-table :test 'equal))
+  stream-key
+  last-assistant-key
+  reasoning-key
+  (messages nil)
+  (pending-user-bubbles nil)
+  (queue-head nil)
+  (queue-tail nil)
+  flush-timer
+  (input-ring nil)
+  model
+  provider
+  reasoning-effort
+  usage
+  context-cap
+  last-turn-usage
+  last-error)
+
+(declare-function jcode-emacs-chat-mode--open-buffer "jcode-emacs-chat-mode" (session))
+(declare-function jcode-emacs-input-open "jcode-emacs-input" (session))
+(declare-function jcode-emacs-render-text-delta "jcode-emacs-render"
+                  (session text &optional message-id))
+(declare-function jcode-emacs-render-text-done "jcode-emacs-render"
+                  (session &optional message-id))
+(declare-function jcode-emacs-render-text-replace "jcode-emacs-render"
+                  (session text &optional message-id))
+(declare-function jcode-emacs-render-reasoning-delta "jcode-emacs-render" (session text))
+(declare-function jcode-emacs-render-reasoning-done "jcode-emacs-render"
+                  (session &optional duration-secs))
+(declare-function jcode-emacs-render-history "jcode-emacs-render" (session messages))
+(declare-function jcode-emacs-render-user-message "jcode-emacs-render"
+                  (session content &optional queued))
+(declare-function jcode-emacs-render-peer-user-message "jcode-emacs-render"
+                  (session content))
+(declare-function jcode-emacs-render-message-accepted "jcode-emacs-render" (session))
+(declare-function jcode-emacs-render-insert-status "jcode-emacs-render"
+                  (session text &optional kind))
+(declare-function jcode-emacs-render-discard-turn-assistant "jcode-emacs-render" (session))
+(declare-function jcode-emacs-render-refresh-header "jcode-emacs-render" (session))
+
+;;; Registry and construction
+
+(defun jcode-emacs-session-get (id)
+  "Return the live session for ID, or nil."
+  (and (stringp id) (gethash id jcode-emacs--sessions)))
+
+(defun jcode-emacs-session-list ()
+  "Return all registered sessions."
+  (let (result)
+    (maphash (lambda (_id session) (push session result)) jcode-emacs--sessions)
+    (nreverse result)))
+
+(defun jcode-emacs-session-unregister (session)
+  "Remove SESSION from the registry."
+  (when (jcode-emacs--session-id session)
+    (remhash (jcode-emacs--session-id session) jcode-emacs--sessions)))
+
+(defun jcode-emacs-session-create (&optional id)
+  "Create (or return existing) session for ID.
+The session owns a read-only transcript buffer in `jcode-chat-mode' and
+an independent input buffer in `jcode-emacs-input-mode'."
+  (let* ((id (or id (format "session-%d"
+                            (setq jcode-emacs--session-counter
+                                  (1+ jcode-emacs--session-counter)))))
+         (existing (jcode-emacs-session-get id)))
+    (or existing
+        (let ((session (jcode-emacs--session-create
+                        :id id
+                        :status "idle"
+                        :turn (list :active nil :stopped nil :keys nil))))
+          (puthash id session jcode-emacs--sessions)
+          (jcode-emacs-chat-mode--open-buffer session)
+          (jcode-emacs-input-open session)
+          session))))
+
+;;; Event queue and coalescing
+
+(defun jcode-emacs-session-route-event (ev frame)
+  "Enqueue FRAME for the session named by its `session_id' field.
+Returns the target session, or nil when the frame does not name a
+registered session."
+  (when (and (hash-table-p frame) (stringp ev))
+    (let* ((sid (gethash "session_id" frame))
+           (session (jcode-emacs-session-get sid)))
+      (when session
+        (jcode-emacs-session-enqueue-event session ev frame)
+        session))))
+
+(defun jcode-emacs-session-enqueue-event (session ev frame)
+  "Append (EV . FRAME) to SESSION's pending queue and arm the flush timer.
+This function never touches buffers, so it is safe to call from a
+process filter."
+  (let ((item (list ev frame)))
+    (if (jcode-emacs--session-queue-tail session)
+        (progn
+          (setcdr (jcode-emacs--session-queue-tail session) (list item))
+          (setf (jcode-emacs--session-queue-tail session)
+                (cdr (jcode-emacs--session-queue-tail session))))
+      (setf (jcode-emacs--session-queue-head session) (list item)
+            (jcode-emacs--session-queue-tail session)
+            (jcode-emacs--session-queue-head session))))
+  (jcode-emacs-session--schedule-flush session))
+
+(defun jcode-emacs-session--pop-queue (session)
+  "Pop and return the oldest queued event on SESSION, or nil."
+  (let ((head (jcode-emacs--session-queue-head session)))
+    (when head
+      (setf (jcode-emacs--session-queue-head session) (cdr head))
+      (when (null (jcode-emacs--session-queue-head session))
+        (setf (jcode-emacs--session-queue-tail session) nil))
+      (car head))))
+
+(defun jcode-emacs-session--schedule-flush (session)
+  "Arm SESSION's coalescing timer when it is not already armed."
+  (unless (jcode-emacs--session-flush-timer session)
+    (setf (jcode-emacs--session-flush-timer session)
+          (run-with-timer (if (boundp 'jcode-emacs-stream-flush-interval)
+                              jcode-emacs-stream-flush-interval
+                            0.05)
+                          nil #'jcode-emacs-session--timer-flush session))))
+
+(defun jcode-emacs-session--timer-flush (session)
+  "Timer callback: drain one bounded batch and reschedule if needed."
+  (setf (jcode-emacs--session-flush-timer session) nil)
+  (when (jcode-emacs--session-queue-head session)
+    (jcode-emacs-session--flush-batch session jcode-emacs-session-flush-batch-limit)
+    (when (jcode-emacs--session-queue-head session)
+      (jcode-emacs-session--schedule-flush session))))
+
+(defun jcode-emacs-session--flush-batch (session limit)
+  "Process up to LIMIT queued events for SESSION.
+Consecutive `text_delta' frames with the same `message_id' are merged
+into a single append.  Returns the number of raw frames consumed."
+  (let ((count 0))
+    (while (and (< count limit)
+                (jcode-emacs--session-queue-head session))
+      (let* ((item (jcode-emacs-session--pop-queue session))
+             (ev (car item))
+             (frame (cadr item)))
+        (setq count (1+ count))
+        (if (equal ev "text_delta")
+            (let* ((msgid (gethash "message_id" frame))
+                   (text (or (gethash "text" frame) ""))
+                   (next-head (jcode-emacs--session-queue-head session)))
+              (while (and (< count limit) next-head
+                          (equal (car (car next-head)) "text_delta")
+                          (equal (gethash "message_id" (cadr (car next-head))) msgid))
+                (let ((next (jcode-emacs-session--pop-queue session)))
+                  (setq text (concat text (or (gethash "text" (cadr next)) "")))
+                  (setq count (1+ count))
+                  (setq next-head (jcode-emacs--session-queue-head session))))
+              (jcode-emacs-render-text-delta session text msgid))
+          (jcode-emacs-session--handle-event session ev frame))))
+    count))
+
+(defun jcode-emacs-session-flush (session)
+  "Synchronously drain all queued events for SESSION.
+Cancels the pending flush timer.  Useful for tests and batch replay."
+  (when (jcode-emacs--session-flush-timer session)
+    (cancel-timer (jcode-emacs--session-flush-timer session))
+    (setf (jcode-emacs--session-flush-timer session) nil))
+  (while (jcode-emacs--session-queue-head session)
+    (jcode-emacs-session--flush-batch session jcode-emacs-session-flush-batch-limit))
+  (jcode-emacs-render-refresh-header session))
+
+;;; Turn state machine helpers
+
+(defun jcode-emacs-session-turn-active-p (session)
+  "Return non-nil when SESSION has an active turn."
+  (plist-get (jcode-emacs--session-turn session) :active))
+
+(defun jcode-emacs-session--ensure-turn (session)
+  "Ensure SESSION has an active turn, starting one if needed."
+  (unless (jcode-emacs-session-turn-active-p session)
+    (setf (jcode-emacs--session-turn session)
+          (list :active t :stopped nil :reason nil :message nil :keys nil
+                :stop-line-inserted nil :started-at (float-time)))))
+
+(defun jcode-emacs-session-turn-add-key (session key)
+  "Record block KEY as belonging to SESSION's current turn."
+  (jcode-emacs-session--ensure-turn session)
+  (let* ((turn (jcode-emacs--session-turn session))
+         (keys (plist-get turn :keys)))
+    (unless (member key keys)
+      (setf (jcode-emacs--session-turn session)
+            (plist-put (copy-sequence turn) :keys (cons key keys))))))
+
+(defun jcode-emacs-session--handle-turn-stopped (session frame)
+  "Handle `turn_stopped' for SESSION."
+  (let ((reason (gethash "reason" frame))
+        (message (gethash "message" frame))
+        (turn (jcode-emacs--session-turn session)))
+    (setf (jcode-emacs--session-turn session)
+          (plist-put (plist-put (copy-sequence (or turn (list)))
+                                :stopped t)
+                     :reason reason))
+    (setf (jcode-emacs--session-turn session)
+          (plist-put (jcode-emacs--session-turn session) :message message))
+    (jcode-emacs-render-discard-turn-assistant session)
+    (jcode-emacs-render-insert-status
+     session
+     (format "turn stopped: %s" (or message (format "%s" reason)))
+     'error)
+    (setf (jcode-emacs--session-turn session)
+          (plist-put (jcode-emacs--session-turn session) :stop-line-inserted t))
+    (jcode-emacs-render-refresh-header session)))
+
+(defun jcode-emacs-session--handle-turn-done (session frame)
+  "Handle `turn_done' for SESSION, discarding failed-turn assistant text."
+  (let* ((success (gethash "success" frame))
+         (turn (jcode-emacs--session-turn session))
+         (stopped (plist-get turn :stopped))
+         (failed (or (eq success :false) stopped)))
+    (when failed
+      (jcode-emacs-render-discard-turn-assistant session)
+      (unless (plist-get turn :stop-line-inserted)
+        (jcode-emacs-render-insert-status
+         session
+         (format "turn failed: %s"
+                 (or (gethash "stop_reason" frame)
+                     (plist-get turn :message)
+                     (if (eq success :false) "success=false" "stopped")))
+         'error)))
+    (setf (jcode-emacs--session-turn session)
+          (list :active nil :stopped nil :reason nil :message nil
+                :success (not failed) :stop-line-inserted nil :keys nil))
+    (jcode-emacs-render-refresh-header session)))
+
+(defun jcode-emacs-session--handle-event (session ev frame)
+  "Dispatch one event EV with FRAME to SESSION."
+  (cond
+   ((equal ev "text_delta")
+    (jcode-emacs-render-text-delta session (gethash "text" frame)
+                                   (gethash "message_id" frame)))
+   ((equal ev "text_done")
+    (jcode-emacs-render-text-done session (gethash "message_id" frame)))
+   ((equal ev "text_replace")
+    (jcode-emacs-render-text-replace session (gethash "text" frame)
+                                     (gethash "message_id" frame)))
+   ((equal ev "reasoning_delta")
+    (jcode-emacs-render-reasoning-delta session (gethash "text" frame)))
+   ((equal ev "reasoning_done")
+    (jcode-emacs-render-reasoning-done session (gethash "duration_secs" frame)))
+   ((equal ev "history")
+    (jcode-emacs-render-history session (gethash "messages" frame)))
+   ((equal ev "session_status")
+    (setf (jcode-emacs--session-status session) (gethash "status" frame))
+    (jcode-emacs-render-refresh-header session))
+   ((equal ev "connection_phase")
+    (setf (jcode-emacs--session-connection-phase session) (gethash "phase" frame))
+    (jcode-emacs-render-refresh-header session))
+   ((equal ev "turn_stopped")
+    (jcode-emacs-session--handle-turn-stopped session frame))
+   ((equal ev "turn_done")
+    (jcode-emacs-session--handle-turn-done session frame))
+   ((equal ev "message_accepted")
+    (jcode-emacs-render-message-accepted session))
+   ((equal ev "peer_user_message")
+    (jcode-emacs-render-peer-user-message session (gethash "content" frame)))
+   ((equal ev "error")
+    (let ((message (gethash "message" frame)))
+      (setf (jcode-emacs--session-last-error session) message)
+      (jcode-emacs-render-insert-status session (format "error: %s" message) 'error)))
+   (t nil)))
+
+;;; Sending messages
+
+(defun jcode-emacs-session--connection-live-p (conn)
+  "Return non-nil when CONN can accept outgoing frames."
+  (and conn
+       (or (jcode-emacs--connection-send-function conn)
+           (and (jcode-emacs--connection-process conn)
+                (process-live-p (jcode-emacs--connection-process conn))))))
+
+(defun jcode-emacs-session-send-message (session content)
+  "Send CONTENT as a user message on SESSION.
+Inserts a queued local user bubble immediately and sends `send_message'.
+Signals an error when SESSION has no live connection."
+  (let ((conn (jcode-emacs--session-connection session)))
+    (unless (jcode-emacs-session--connection-live-p conn)
+      (error "jcode-emacs: no live connection for session %s"
+             (jcode-emacs--session-id session)))
+    (jcode-emacs-render-user-message session content t)
+    (jcode-emacs-protocol-request
+     conn "send_message"
+     (list (cons "session_id" (jcode-emacs--session-id session))
+           (cons "content" content))
+     (lambda (frame)
+       (when (and (hash-table-p frame)
+                  (equal (gethash "ev" frame) "error"))
+         (jcode-emacs-render-insert-status
+          session
+          (format "send error: %s" (gethash "message" frame))
+          'error)))
+     15)))
+
+;;; Header line
+
+(defun jcode-emacs-session-header-line (session)
+  "Return the header-line string for SESSION."
+  (if (null session)
+      ""
+    (let* ((status (or (jcode-emacs--session-status session) "idle"))
+           (phase (jcode-emacs--session-connection-phase session))
+           (turn (jcode-emacs--session-turn session))
+           (parts (list "jcode-emacs" status)))
+      (when phase
+        (setq parts (append parts (list phase))))
+      (when (plist-get turn :active)
+        (setq parts (append parts (list "turn active"))))
+      (mapconcat #'identity parts " · "))))
+
+(provide 'jcode-emacs-session)
+
+;;; jcode-emacs-session.el ends here

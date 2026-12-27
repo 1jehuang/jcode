@@ -1,0 +1,4 @@
+{"v":1,"ev":"text_delta","session_id":"s1","text":"oops","message_id":"m1"}
+{"v":1,"ev":"text_done","session_id":"s1","message_id":"m1"}
+{"v":1,"ev":"turn_stopped","session_id":"s1","reason":"cancelled","message":"stopped by user"}
+{"v":1,"ev":"turn_done","session_id":"s1","success":false,"stop_reason":"cancelled"}

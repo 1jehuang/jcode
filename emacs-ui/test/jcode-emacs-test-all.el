@@ -14,7 +14,10 @@
   (dolist (file '("jcode-emacs-test-helpers"
                   "jcode-emacs-test-protocol"
                   "jcode-emacs-test-transport"
-                  "jcode-emacs-test-entry"))
+                  "jcode-emacs-test-entry"
+                  "jcode-emacs-test-m1-helpers"
+                  "jcode-emacs-test-render"
+                  "jcode-emacs-test-input"))
     (load (expand-file-name file dir) nil 'nomessage)))
 
 (provide 'jcode-emacs-test-all)
