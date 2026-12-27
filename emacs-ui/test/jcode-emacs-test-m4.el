@@ -87,6 +87,23 @@ rejects `send_message' for a different session like the real bridge."
         (when (buffer-live-p input) (kill-buffer input)))
       (jcode-emacs-session-unregister session))))
 
+(defun jcode-emacs-test-m4--reply (ctx reply-to ev fields)
+  "Feed a JSON reply frame for REPLY-TO with EV and FIELDS into CTX."
+  (let ((frame (append (list (cons 'v 1)
+                             (cons 'reply_to reply-to)
+                             (cons 'ev ev))
+                       fields)))
+    (jcode-emacs-test--feed-text ctx (concat (json-encode frame) "\n"))))
+
+(defun jcode-emacs-test-m4--session-info (id title)
+  "Build a session info alist for ID/TITLE."
+  (list (cons 'session_id id)
+        (cons 'title title)
+        (cons 'working_dir "/tmp")
+        (cons 'status "idle")
+        (cons 'saved :json-false)
+        (cons 'archived :json-false)))
+
 (ert-deftest jcode-emacs-test-m4-socket-failure-falls-disconnected ()
   "A failed socket connect leaves `disconnected' with a readable reason."
   (let* ((dir (make-temp-file "/tmp/jc-sock-fail-" t))
@@ -418,36 +435,92 @@ rejects `send_message' for a different session like the real bridge."
       (jcode-emacs-test--cleanup ctx))))
 
 (ert-deftest jcode-emacs-test-m4-archive-on-kill-option ()
-  "archive-on-kill archives only client-created sessions when enabled."
+  "archive-on-kill archives only sessions created by create_session, not attached ones."
+  ;; 1) create_session flow marks created-by-client and archives on kill.
   (let ((jcode-emacs-archive-on-kill t))
-    (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-arch")))
+    (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-arch-base")))
       (unwind-protect
-          (let ((session (jcode-emacs-test--ctx-session ctx)))
-            (setf (jcode-emacs--session-created-by-client session) t)
-            (kill-buffer (jcode-emacs--session-buffer session))
-            (let ((frames (jcode-emacs-test--sent-frames-ctx ctx)))
-              (should (cl-find-if
-                       (lambda (f)
-                         (and (equal (gethash "req" f) "archive_session")
-                              (equal (gethash "session_id" f) "s-m4-arch")))
-                       frames))
-              (should (cl-find-if
-                       (lambda (f)
-                         (equal (gethash "req" f) "detach_session"))
-                       frames))))
-        (jcode-emacs-test--cleanup ctx))))
-  ;; Default nil never archives even a client-created session.
-  (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-noarch")))
-    (unwind-protect
-        (let ((session (jcode-emacs-test--ctx-session ctx)))
-          (setf (jcode-emacs--session-created-by-client session) t)
-          (let ((jcode-emacs-archive-on-kill nil))
-            (kill-buffer (jcode-emacs--session-buffer session))
-            (should-not (cl-find-if
+          (let ((conn (jcode-emacs-test--ctx-conn ctx)))
+            (jcode-emacs-sessions-create conn "/tmp")
+            (let* ((frames (jcode-emacs-test--sent-frames-ctx ctx))
+                   (req (car (last (cl-remove-if-not
+                                    (lambda (f)
+                                      (equal (gethash "req" f) "create_session"))
+                                    frames)))))
+              (should req)
+              (jcode-emacs-test-m4--reply
+               ctx (gethash "id" req) "attached"
+               (list (cons 'session (jcode-emacs-test-m4--session-info
+                                     "created-1" "Created")))))
+            (let ((created (jcode-emacs-session-get "created-1")))
+              (should created)
+              (should (jcode-emacs--session-created-by-client created))
+              (kill-buffer (jcode-emacs--session-buffer created))
+              (let ((after (jcode-emacs-test--sent-frames-ctx ctx)))
+                (should (cl-find-if
                          (lambda (f)
-                           (equal (gethash "req" f) "archive_session"))
-                         (jcode-emacs-test--sent-frames-ctx ctx)))))
-      (jcode-emacs-test--cleanup ctx))))
+                           (and (equal (gethash "req" f) "archive_session")
+                                (equal (gethash "session_id" f) "created-1")))
+                         after))
+                (should (cl-find-if
+                         (lambda (f)
+                           (and (equal (gethash "req" f) "detach_session")
+                                (equal (gethash "session_id" f) "created-1")))
+                         after)))))
+        (jcode-emacs-test--cleanup ctx))))
+  ;; 2) attach_session of an existing session leaves the flag nil and
+  ;; must NOT send archive_session on kill.
+  (let ((jcode-emacs-archive-on-kill t))
+    (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-attach-base")))
+      (unwind-protect
+          (let ((conn (jcode-emacs-test--ctx-conn ctx)))
+            (jcode-emacs-sessions-attach conn "existing-1")
+            (let* ((frames (jcode-emacs-test--sent-frames-ctx ctx))
+                   (req (car (last (cl-remove-if-not
+                                    (lambda (f)
+                                      (equal (gethash "req" f) "attach_session"))
+                                    frames)))))
+              (should req)
+              (jcode-emacs-test-m4--reply
+               ctx (gethash "id" req) "attached"
+               (list (cons 'session (jcode-emacs-test-m4--session-info
+                                     "existing-1" "Existing")))))
+            (let ((existing (jcode-emacs-session-get "existing-1")))
+              (should existing)
+              (should-not (jcode-emacs--session-created-by-client existing))
+              (kill-buffer (jcode-emacs--session-buffer existing))
+              (let ((after (jcode-emacs-test--sent-frames-ctx ctx)))
+                (should-not (cl-find-if
+                             (lambda (f)
+                               (and (equal (gethash "req" f) "archive_session")
+                                    (equal (gethash "session_id" f) "existing-1")))
+                             after)))))
+        (jcode-emacs-test--cleanup ctx))))
+  ;; 3) Default nil never archives even a create_session-created session.
+  (let ((jcode-emacs-archive-on-kill nil))
+    (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-noarch")))
+      (unwind-protect
+          (let ((conn (jcode-emacs-test--ctx-conn ctx)))
+            (jcode-emacs-sessions-create conn "/tmp")
+            (let* ((frames (jcode-emacs-test--sent-frames-ctx ctx))
+                   (req (car (last (cl-remove-if-not
+                                    (lambda (f)
+                                      (equal (gethash "req" f) "create_session"))
+                                    frames)))))
+              (should req)
+              (jcode-emacs-test-m4--reply
+               ctx (gethash "id" req) "attached"
+               (list (cons 'session (jcode-emacs-test-m4--session-info
+                                     "created-2" "Created2")))))
+            (let ((created (jcode-emacs-session-get "created-2")))
+              (should created)
+              (should (jcode-emacs--session-created-by-client created))
+              (kill-buffer (jcode-emacs--session-buffer created))
+              (should-not (cl-find-if
+                           (lambda (f)
+                             (equal (gethash "req" f) "archive_session"))
+                           (jcode-emacs-test--sent-frames-ctx ctx)))))
+        (jcode-emacs-test--cleanup ctx)))))
 
 (ert-deftest jcode-emacs-test-m4-prefix-does-not-steal-global-binding ()
   "require/install never overwrites a user's global C-c j binding."

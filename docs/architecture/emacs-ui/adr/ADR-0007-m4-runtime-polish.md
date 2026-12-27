@@ -15,7 +15,7 @@ M1–M3 交付后评审与测试留下了一组异常路径与一致性问题：
 
 ## Decision
 
-1. **per-session 连接**：每个 session 拥有独立连接；首个 attach 可复用未绑定的 bootstrap 连接，之后对已绑定连接执行 attach/create/fork 时会新建连接并完成 `hello` 后再发请求。`kill-buffer` 发送 `detach_session`、停止该 session 的连接/进程、取消 timer 并从注册表移除（不 archive）。
+1. **per-session 连接**：每个 session 拥有独立连接；首个 attach 可复用未绑定的 bootstrap 连接，之后对已绑定连接执行 attach/create/fork 时会新建连接并完成 `hello` 后再发请求。`kill-buffer` 发送 `detach_session`、停止该 session 的连接/进程、取消 timer 并从注册表移除；仅当 `jcode-emacs-archive-on-kill` 非 nil 且 session 的 `created-by-client` 为真时先发 `archive_session`。`created-by-client` 只在成功的 `create_session` 回复中置位；`attach_session` 已有 session 绝不置位（fork/attach 的既有会话不会被误归档）。
 2. **socket 模式**：`JCODE_API_SOCKET → JCODE_RUNTIME_DIR → XDG_RUNTIME_DIR → TMPDIR → temporary-file-directory`；socket 连接失败置 `disconnected` 并写可读 `last-error`；纯 socket 模式不解析 `jcode` 二进制，仅 `--stdio` 模式要求。
 3. **有限退避重连**：断连后按 `jcode-emacs-reconnect-initial-delay`（默认 0.1s）× `backoff-factor`（2.0），上限 `jcode-emacs-reconnect-max-delay`（5s），最多 `jcode-emacs-reconnect-max-attempts`（5）次；重连次数通过连接状态访问器与状态字符串暴露；`hello_ok` 成功后清零。
 4. **buffer 命名**：在 ADR-0004 的 `*jcode: <display-title>*` 基础上加入 session 短 id（前 8 字符）保证唯一性：`*jcode: <display-title> (<short-id>)*`；display title 仍由 `title` → `working_dir` → “未命名”计算，不读取不存在的 `SessionInfo.display_title`。

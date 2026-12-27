@@ -66,8 +66,11 @@ readable error instead of hanging in `connecting`.
   attempt count is shown in the connection status string.
 - `kill-buffer` on a transcript sends `detach_session`, stops the bridge
   process (or closes the socket), cancels flush/spinner/reconnect timers
-  and removes the session from the registry. It does **not** archive the
-  daemon session unless `jcode-emacs-archive-on-kill` is non-nil.
+  and removes the session from the registry. It archives the daemon
+  session only when `jcode-emacs-archive-on-kill` is non-nil **and** the
+  session was created by this client via a successful `create_session`
+  (`created-by-client` is never set by `attach_session`, so attaching an
+  existing session can never archive it on kill).
 
 ## Known gaps
 

@@ -480,7 +480,6 @@ request; opening after its buffer was killed recreates the buffer."
             (equal (gethash "ev" frame) "attached"))
        (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
          (when session
-           (setf (jcode-emacs--session-created-by-client session) t)
            (jcode-emacs-sessions-request-history session)
            (jcode-emacs-sessions-show session))))))
    15))
@@ -541,6 +540,9 @@ connection is created for SESSION-ID (ADR-0004)."
             (equal (gethash "ev" frame) "attached"))
        (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
          (when session
+           ;; Only a successful `create_session' reply marks this session
+           ;; as created by this client; attach/fork must not set this.
+           (setf (jcode-emacs--session-created-by-client session) t)
            (jcode-emacs-sessions-request-history session)
            (jcode-emacs-sessions-show session))))))
    15))
