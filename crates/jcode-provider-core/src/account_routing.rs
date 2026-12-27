@@ -3,6 +3,9 @@
 //! Membership is an explicit input. Sorting must never enroll a manual account
 //! or infer consent to use a metered API credential from its provider name.
 
+mod health;
+pub use health::{AccountAdmission, AccountBlock, AccountEvent, AccountHealth, AccountQuota};
+
 use serde::{Deserialize, Serialize};
 
 /// Account-qualified OAuth method, preserving the case-sensitive saved label.
@@ -62,18 +65,43 @@ pub struct VaultAccountRoute {
 }
 
 impl VaultAccountRoute {
-    pub fn quota_exhausted_at(&self, now_unix_ms: u64) -> bool {
-        self.known_exhausted
-            && self
+    pub fn quota_at(&self, now_unix_ms: u64) -> AccountQuota {
+        if self.known_exhausted {
+            if self
                 .quota_reset_unix_ms
-                .is_none_or(|until| until > now_unix_ms)
+                .is_some_and(|until| until <= now_unix_ms)
+            {
+                return AccountQuota::Unknown;
+            }
+            AccountQuota::Exhausted {
+                reset_unix_ms: self.quota_reset_unix_ms,
+            }
+        } else if self.known_available {
+            AccountQuota::Headroom
+        } else {
+            AccountQuota::Unknown
+        }
+    }
+
+    pub fn set_quota(&mut self, quota: AccountQuota) {
+        self.known_available = quota == AccountQuota::Headroom;
+        self.known_exhausted = matches!(quota, AccountQuota::Exhausted { .. });
+        self.quota_reset_unix_ms = match quota {
+            AccountQuota::Exhausted { reset_unix_ms } => reset_unix_ms,
+            _ => None,
+        };
+    }
+
+    pub fn quota_exhausted_at(&self, now_unix_ms: u64) -> bool {
+        matches!(self.quota_at(now_unix_ms), AccountQuota::Exhausted { .. })
     }
 
     pub fn available_at(&self, now_unix_ms: u64) -> bool {
-        !self.quota_exhausted_at(now_unix_ms)
-            && self
-                .unavailable_until_unix_ms
-                .is_none_or(|until| until <= now_unix_ms)
+        AccountHealth::default().admission(
+            self.quota_at(now_unix_ms),
+            self.unavailable_until_unix_ms,
+            now_unix_ms,
+        ) == AccountAdmission::Ready
     }
 
     /// Unknown usage remains eligible. Never change membership on reset.

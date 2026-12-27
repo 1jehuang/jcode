@@ -26,6 +26,7 @@ pub mod transport;
 pub mod ws_deflate;
 
 pub use account_routing::{
+    AccountAdmission, AccountBlock, AccountEvent, AccountHealth, AccountQuota,
     VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
     oauth_account_label, order_account_candidates, rotate_account_candidates,
 };
