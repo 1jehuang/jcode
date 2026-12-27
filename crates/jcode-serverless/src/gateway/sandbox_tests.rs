@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "github/delivery/http_tests.rs"]
+mod github_relay;
+
 const TURN: &str = "/v1/sessions/room/turn";
 const BODY: &str = r#"{"prompt":"hello","provider":"openai"}"#;
 const CAPS: &str = "X-Jcode-Capabilities: turns.v1, env.sandbox.v1, turns.stream.v1\r\n";
@@ -177,6 +180,7 @@ async fn health_requires_verifier_and_executor_but_not_mobile_models() {
         let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
         assert_eq!(health.contains(CAP_ENV_SANDBOX_V1), verify && execute);
         assert!(!health.contains(CAP_MOBILE_CLOUD_V1));
+        assert!(!health.contains(CAP_SANDBOX_GITHUB_RELAY_V1));
         if !verify || !execute {
             let reply = f
                 .post(TURN, "openai", &format!("{CAPS}{AUTH}{ID}"), BODY)

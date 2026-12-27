@@ -8,7 +8,11 @@ const REFS: &str = "owner/my-repo.git/info/refs?service=git-upload-pack";
 const GUEST: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 const OTHER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 
-fn workspace(tenant: &str, session: &str, expires: u64) -> (Arc<SecretString>, MobileWorkspace) {
+pub(super) fn workspace(
+    tenant: &str,
+    session: &str,
+    expires: u64,
+) -> (Arc<SecretString>, MobileWorkspace) {
     let dir = tempfile::tempdir().unwrap();
     let ctx = TenantContext::remote(
         TenantId::remote(tenant).unwrap(),
@@ -28,7 +32,7 @@ fn linked(credentials: Credentials) -> (Arc<SecretString>, Arc<Access>, GitHubGu
     (account, access, turn.github_guest(GUEST))
 }
 
-fn envelope() -> serde_json::Value {
+pub(super) fn envelope() -> serde_json::Value {
     json!({"request":{"content":"hello"},"github":{"token":TOKEN,"login":"dev-owner","id":456}})
 }
 
