@@ -168,6 +168,75 @@ mod tests {
     }
 
     #[test]
+    fn idle_checkpoint_keeps_released_provider_history_cold() {
+        let _env = crate::storage::lock_test_env();
+        let _home = TestHome::new();
+        let mut agent = agent();
+        paired_tool_history(&mut agent, "saved_call", "large result ".repeat(100_000));
+        let original = serde_json::to_value(agent.session.provider_messages()).unwrap();
+        assert!(agent.hibernate_idle_caches().unwrap().provider_cache_bytes > 1_000_000);
+
+        agent.checkpoint_idle_runtime_upgrade().unwrap();
+        let mut saved = Session::load(agent.session_id()).unwrap();
+        assert_eq!(
+            serde_json::to_value(saved.provider_messages()).unwrap(),
+            original
+        );
+        assert_eq!(
+            agent
+                .session
+                .memory_profile_snapshot()
+                .provider_cache_message_count,
+            0
+        );
+    }
+
+    #[test]
+    fn idle_poll_preserves_queued_events_and_clamps_a_shortened_history() {
+        let _env = crate::storage::lock_test_env();
+        let _home = TestHome::new();
+        let mut agent = agent();
+        agent.session.use_external_store();
+        for _ in 0..96 {
+            agent.add_message(Role::User, Message::user("history").content);
+        }
+        let compaction = agent.registry.compaction();
+        let mut manager = compaction.try_write().unwrap();
+        let dropped = manager
+            .hard_compact_with(agent.session.provider_messages())
+            .unwrap();
+        assert!(dropped > 1);
+        agent.session.release_provider_messages_cache();
+        assert!(agent.poll_compaction_completion_event().is_none());
+        assert_eq!(
+            agent
+                .session
+                .memory_profile_snapshot()
+                .provider_cache_message_count,
+            0
+        );
+        drop(manager);
+
+        let event = agent.poll_compaction_completion_event().unwrap();
+        assert_eq!(event.messages_dropped, Some(dropped));
+        assert_eq!(
+            agent.session.compaction.as_ref().unwrap().compacted_count,
+            dropped
+        );
+        assert!(agent.poll_compaction_completion_event().is_none());
+        assert_eq!(
+            agent
+                .session
+                .memory_profile_snapshot()
+                .provider_cache_message_count,
+            0
+        );
+        agent.session.truncate_messages(1);
+        assert!(agent.poll_compaction_completion_event().is_none());
+        assert_eq!(compaction.try_read().unwrap().compacted_count(), 1);
+    }
+
+    #[test]
     fn idle_hibernation_releases_cache_and_rebuilds_exact_history_and_indexes() {
         let _env = crate::storage::lock_test_env();
         let mut agent = agent();
