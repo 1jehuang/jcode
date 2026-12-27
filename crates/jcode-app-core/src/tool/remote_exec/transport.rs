@@ -10,9 +10,12 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
-// Retirement is best-effort, not a second I/O deadline. Bound both large
-// frames spanning many socket reads and many tiny replies in one buffer.
-const FINAL_READ_POLLS: usize = 4;
+// Retirement is best-effort, not a second I/O deadline. With 8 KiB reads a
+// full Tokio budget currently covers about 1 MiB. Allow enough cooperative
+// yields for a buffered 20 MiB image after base64 expansion and trailing
+// receipts. A real I/O Pending still stops the drain immediately.
+const FINAL_READ_POLLS: usize = 32;
+// Independently bound tiny replies sharing the same read buffer.
 const FINAL_READ_FRAMES: usize = 4096;
 pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 // A fresh upgrade or valid reply is sufficient for a burst of tools. Only
@@ -96,6 +99,9 @@ impl Frame {
 
 struct Slot {
     kind: Kind,
+    // Terminal delivery, cancellation and disconnect all retire the ticket
+    // here, even if a background task hasn't polled its queued receipt yet.
+    github: Option<jcode_serverless::gateway::GitHubCommand>,
     replies: mpsc::UnboundedSender<Frame>,
     closed: CancellationToken,
 }
@@ -135,7 +141,7 @@ pub(super) struct Request {
     pub(super) terminal_ms: Option<u64>,
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
-    client: Arc<Client>,
+    pub(super) client: Arc<Client>,
     pub(super) closed: CancellationToken,
     pub(super) activity: Option<jcode_serverless::gateway::ExecutionWork>,
     replies: mpsc::UnboundedReceiver<Frame>,
@@ -225,10 +231,13 @@ impl Client {
     ) -> Option<jcode_serverless::gateway::ExecutionWork> {
         use jcode_serverless::gateway::EnvironmentActivity;
         let target = self.activity_target()?;
-        let parent = session
-            .starts_with(SWARM_CHILD_PREFIX)
-            .then(|| swarm_target(session).ok())
-            .flatten();
+        // A binding can end after submission. Only attribute activity to
+        // the parent while the binding is still present.
+        let parent = if session.starts_with(SWARM_CHILD_PREFIX) {
+            bound_swarm_target(session)
+        } else {
+            None
+        };
         let scope = parent.as_ref().map_or(session, |p| p.parent.as_str());
         EnvironmentActivity::observe(scope, target, &self.alive, busy)
     }
@@ -281,7 +290,15 @@ impl Client {
     fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub(super) fn submit(self: &Arc<Self>, mut frame: Frame) -> Result<Request> {
+    pub(super) fn submit(self: &Arc<Self>, frame: Frame) -> Result<Request> {
+        self.submit_with_ticket(frame, None)
+    }
+
+    pub(super) fn submit_with_ticket(
+        self: &Arc<Self>,
+        mut frame: Frame,
+        github: Option<jcode_serverless::gateway::GitHubCommand>,
+    ) -> Result<Request> {
         let (id, kind) = frame.request().context("not a worker request")?;
         let bash = matches!(&frame, Frame::Call { name, .. } if name == "bash");
         // Negotiate only with the exact client accepting this Call. Never
@@ -304,6 +321,9 @@ impl Client {
                             ms <= BACKGROUND_COMMAND_TIMEOUT_MS,
                             "Bash not dispatched: this worker cannot return a final result for a background timeout of {ms} ms (legacy limit: {BACKGROUND_COMMAND_TIMEOUT_MS} ms). Update and reconnect the worker for longer jobs, or request at most {BACKGROUND_COMMAND_TIMEOUT_MS} ms for a shorter job."
                         );
+                    }
+                    if !supported {
+                        legacy_bash::silence_device_delivery(input)?;
                     }
                     worker_foreground(input);
                 }
@@ -332,6 +352,7 @@ impl Client {
             id,
             Slot {
                 kind,
+                github,
                 replies,
                 closed: closed.clone(),
             },
@@ -356,8 +377,14 @@ impl Client {
             }
             return Ok(());
         }
-        let slot = pending.active.get(&id).context("unknown worker reply ID")?;
+        let slot = pending
+            .active
+            .get_mut(&id)
+            .context("unknown worker reply ID")?;
         anyhow::ensure!(kind == slot.kind, "worker reply kind mismatch");
+        if terminal && self.guest.get().is_some() {
+            drop(slot.github.take());
+        }
         if let Frame::OutputChunk { data, .. } = frame {
             crate::logging::debug(&format!(
                 "Execution worker chunk call={id} bytes={}",
@@ -386,9 +413,10 @@ impl Client {
     /// No new submissions or native callbacks can use a failed return path.
     /// Keep the reply queues until the final nonblocking read has completed.
     fn stop_writing(&self) {
-        let pending = self.lock();
+        let mut pending = self.lock();
         self.alive.store(false, Ordering::Release);
-        for slot in pending.active.values() {
+        for slot in pending.active.values_mut() {
+            drop(slot.github.take());
             slot.closed.cancel();
         }
     }
@@ -434,10 +462,14 @@ impl Request {
             .map_err(|_| anyhow::anyhow!("inference worker disconnected"))
     }
     pub(super) async fn recv(&mut self, limit: Duration) -> Result<Frame> {
-        timeout(limit, self.replies.recv())
+        let mut frame = timeout(limit, self.replies.recv())
             .await
             .context("worker reply deadline expired")?
-            .context("execution worker disconnected")
+            .context("execution worker disconnected")?;
+        if self.client.guest.get().is_some() {
+            frame.redact_git_tickets();
+        }
+        Ok(frame)
     }
 }
 

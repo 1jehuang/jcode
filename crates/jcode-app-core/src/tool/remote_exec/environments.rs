@@ -40,14 +40,14 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
         .map(|(name, slot)| EnvStatus {
             name: sandbox::display_name(name).to_owned(),
             online: slot.online(),
-            active: entry.active.as_deref() == Some(name),
+            active: entry.active_slot() == Some(name.as_str()),
             working_dir: slot.config.working_dir.clone(),
             connected_secs_ago: slot
                 .connected_at
                 .map(|t| t.elapsed().map_or(0, |d| d.as_secs())),
         })
         .collect::<Vec<_>>();
-    if entry.active.as_deref() == Some(sandbox::SLOT) && !statuses.iter().any(|slot| slot.active) {
+    if entry.active_slot() == Some(sandbox::SLOT) && !statuses.iter().any(|slot| slot.active) {
         statuses.push(EnvStatus {
             name: sandbox::NAME.into(),
             online: false,
@@ -99,6 +99,7 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_owned(), slot.config.clone());
         entry.active = Some(name.to_string());
+        entry.shared = None;
         slot.client.clone()
     };
     if let Some(client) = client {

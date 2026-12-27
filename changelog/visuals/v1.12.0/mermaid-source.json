@@ -1,0 +1,34 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "Copyable Mermaid source",
+  "caption": "An incomplete diagram stays visible as copyable source instead of a parser error.",
+  "alt_before": "A Mermaid error panel reports an invalid flowchart edge.",
+  "alt_after": "A code block shows the original flowchart and its unfinished arrow.",
+  "size": [
+    64,
+    34
+  ],
+  "history": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Sketch the checks."
+      },
+      {
+        "role": "assistant",
+        "content": "```mermaid\nflowchart TD\n    Check -->\n```\n\nCheck the steps above."
+      }
+    ]
+  },
+  "ready": "Sketch the checks",
+  "expect": {
+    "before": "Parse error: invalid flowchart edge syntax: Check -->",
+    "after": "flowchart TD\\s+│\\s+Check -->"
+  },
+  "crop": {
+    "first": "┌─ mermaid",
+    "last": "└─"
+  },
+  "highlight_side": "after"
+}

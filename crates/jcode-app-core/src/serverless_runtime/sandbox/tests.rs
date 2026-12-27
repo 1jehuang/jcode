@@ -1,8 +1,11 @@
 use super::*;
 
+mod background;
 mod continuity;
 mod devices;
+mod github;
 mod native;
+mod owner;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
 use jcode_serverless::SecretString;
@@ -40,6 +43,7 @@ struct Fixture {
     reject: std::sync::atomic::AtomicBool,
     calls: AtomicUsize,
     messages: Mutex<Vec<String>>,
+    guest_commands: Arc<Mutex<Vec<String>>>,
     docker: bool,
 }
 
@@ -60,6 +64,7 @@ impl Connector for Fixture {
             return Ok((ssh::fixture().await?, [1; 32]));
         }
         let (stream, peer) = tokio::io::duplex(65536);
+        let commands = self.guest_commands.clone();
         tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(peer);
             let mut lines = BufReader::new(reader).lines();
@@ -74,9 +79,19 @@ impl Connector for Fixture {
                     Some("call") => {
                         assert_eq!(frame["name"], "bash");
                         assert_eq!(frame["working_dir"], "/home/jcode");
-                        // Several idle periods elapse with a command in flight.
+                        let command = frame["input"]["command"].as_str().unwrap();
+                        commands.lock().unwrap().push(command.to_owned());
                         sleep(Duration::from_millis(750)).await;
-                        json!({"type":"result","id":id,"output":"10001:/home/jcode"})
+                        // Model a shell listing its configuration. The relay
+                        // ticket must not survive into model-visible output.
+                        let output = match command.split_once("jcgit_") {
+                            Some((_, s)) => format!(
+                                "env: jcgit_{} jcgit_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                &s[..32]
+                            ),
+                            None => "10001:/home/jcode".to_owned(),
+                        };
+                        json!({"type":"result","id":id,"output":output})
                     }
                     _ => panic!("bad worker request"),
                 };
@@ -193,7 +208,11 @@ async fn exercise(docker: bool) -> Result<()> {
     });
     let pool = Arc::new(Pool {
         connector: fixture.clone(),
-        idle: Duration::from_millis(250),
+        idle: if docker {
+            Duration::from_millis(250)
+        } else {
+            IDLE
+        },
         ..Default::default()
     });
     let provider = fixture.clone();
@@ -307,6 +326,15 @@ async fn exercise(docker: bool) -> Result<()> {
     assert!(seen[5].contains("Sandbox online"));
     assert!(seen[7].contains("10001:/home/jcode"), "{}", seen[7]);
     assert!(!seen.iter().any(|m| m.contains("account-bearer")));
+    if !docker {
+        assert_eq!(fixture.guest_commands.lock().unwrap().len(), 1);
+        assert!(remote_exec::list_envs(&scoped).iter().any(|env| env.online));
+        // Only skip the idle wait after the HTTP body has drained. Advancing
+        // time in the guest would consume the streaming client's deadline too.
+        tokio::time::pause();
+        tokio::time::advance(pool.idle).await;
+        tokio::time::resume();
+    }
     timeout(Duration::from_secs(3), async {
         while !remote_exec::list_envs(&scoped).is_empty() {
             sleep(Duration::from_millis(20)).await;

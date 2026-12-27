@@ -56,7 +56,11 @@ use tokio_stream::wrappers::ReceiverStream;
 mod catalog_fetch;
 use catalog_fetch::fetch_models_from_api;
 
+mod endpoint_url;
+use endpoint_url::endpoint_url;
+
 mod openai_compatible_runtime;
+mod reasoning_support;
 
 mod request_headers;
 use request_headers::*;
@@ -78,7 +82,7 @@ const DEFAULT_MODEL: &str = jcode_provider_core::models::DEFAULT_OPENROUTER_MODE
 /// Which model should replace the placeholder default, if any. Pure so it can
 /// be tested without a network catalog.
 mod default_selection;
-use default_selection::select_promoted_default;
+use default_selection::{local_profile, placeholder_model, select_promoted_default};
 
 /// Soft refresh TTL for the model catalog.
 ///
@@ -864,83 +868,6 @@ impl OpenRouterProvider {
         true
     }
 
-    fn profile_supports_reasoning_effort(profile_id: Option<&str>) -> bool {
-        matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek"))
-    }
-
-    fn profile_supports_openai_reasoning_effort(profile_id: Option<&str>) -> bool {
-        matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("zai"))
-    }
-
-    /// DeepSeek-family models accept the DeepSeek-style top-level
-    /// `reasoning_effort` request field regardless of which OpenAI-compatible
-    /// gateway serves them (issue #352: profiles like opencode-go serve
-    /// DeepSeek V4 but were rejected by the profile-id-only check).
-    fn model_is_deepseek_family(model: &str) -> bool {
-        model.trim().to_ascii_lowercase().contains("deepseek")
-    }
-
-    /// Does this runtime accept the DeepSeek-style `reasoning_effort` field?
-    /// Priority: explicit named-profile config override, then the dedicated
-    /// deepseek profile, then the active model family for direct compat
-    /// endpoints (never for real OpenRouter, which uses unified reasoning).
-    pub(crate) fn supports_deepseek_reasoning_effort(&self) -> bool {
-        if self.model_reasoning_support() == Some(false) {
-            return false;
-        }
-        if let Some(explicit) = self.reasoning_effort_support {
-            return explicit;
-        }
-        if Self::profile_supports_reasoning_effort(self.profile_id.as_deref()) {
-            return true;
-        }
-        !self.disable_reasoning_heuristics
-            && !Self::profile_supports_unified_reasoning(
-                self.profile_id.as_deref(),
-                self.send_openrouter_headers,
-            )
-            && Self::model_is_deepseek_family(&self.model_snapshot())
-    }
-
-    /// GPT-family reasoning models (gpt-5.x, codex variants, o-series) accept
-    /// the standard OpenAI `reasoning_effort` request field on any
-    /// OpenAI-compatible gateway that proxies them (e.g. OpenCode Zen serving
-    /// `gpt-5.3-codex-spark`). Real OpenRouter uses unified reasoning instead.
-    fn model_is_openai_reasoning_family(model: &str) -> bool {
-        let model = model.trim().to_ascii_lowercase();
-        model.starts_with("gpt-5")
-            || model == "gpt-6.1-sol"
-            || model.contains("codex")
-            || model.starts_with("o1")
-            || model.starts_with("o3")
-            || model.starts_with("o4")
-            || model.starts_with("o5")
-    }
-
-    /// Does this runtime accept the OpenAI-style `reasoning_effort` field for
-    /// the active model? Only for direct compat endpoints serving GPT-family
-    /// reasoning models, and only when no explicit config override or
-    /// DeepSeek-style support already applies.
-    pub(crate) fn supports_openai_reasoning_effort(&self) -> bool {
-        if let Some(explicit) = self.model_reasoning_support() {
-            return explicit;
-        }
-        if self.reasoning_effort_support == Some(false) {
-            return false;
-        }
-        if self.builtin_azure
-            || Self::profile_supports_openai_reasoning_effort(self.profile_id.as_deref())
-        {
-            return true;
-        }
-        !self.disable_reasoning_heuristics
-            && !Self::profile_supports_unified_reasoning(
-                self.profile_id.as_deref(),
-                self.send_openrouter_headers,
-            )
-            && Self::model_is_openai_reasoning_family(&self.model_snapshot())
-    }
-
     fn model_snapshot(&self) -> String {
         self.model
             .try_read()
@@ -955,7 +882,8 @@ impl OpenRouterProvider {
         // A background fetch (or a sibling fork) can have updated the shared
         // cache since startup. Never wait on the network to start a turn.
         let mut model = self.model.write().await;
-        if self.catalog_default.take_first_turn(messages, resume)
+        let first_turn = self.catalog_default.take_first_turn(messages, resume);
+        if first_turn
             && let Ok(cache) = self.models_cache.try_read()
             && cache.fetched
             && let Some(best) = select_promoted_default(
@@ -965,6 +893,11 @@ impl OpenRouterProvider {
             )
         {
             *model = best;
+        }
+        if first_turn && model.is_empty() && local_profile(self.profile_id.as_deref()) {
+            // No dispatch will take place. A later refresh can still initialize
+            // this unused slot. Never reopen a resumed or in-progress session.
+            self.catalog_default.set_pending(true);
         }
         model.clone()
     }
@@ -1042,19 +975,6 @@ impl OpenRouterProvider {
 
     fn profile_rejects_image_input(profile_id: Option<&str>) -> bool {
         matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek") || id.eq_ignore_ascii_case("zai"))
-    }
-
-    fn profile_supports_unified_reasoning(
-        profile_id: Option<&str>,
-        send_openrouter_headers: bool,
-    ) -> bool {
-        // Real OpenRouter uses unified reasoning. The runtime may carry either
-        // no profile id or the "openrouter" doctor-profile id (assigned when
-        // the default api base matches the OpenRouter OpenAI-compat profile),
-        // so both must qualify (issue: effort rejected on plain OpenRouter).
-        (send_openrouter_headers
-            && profile_id.is_none_or(|id| id.eq_ignore_ascii_case("openrouter")))
-            || profile_id.is_some_and(|id| id.eq_ignore_ascii_case("conifer"))
     }
 
     fn normalize_reasoning_effort(raw: &str) -> Option<String> {
@@ -1665,8 +1585,14 @@ impl OpenRouterProvider {
                 }
             };
         let model = explicit_model
-            .or_else(|| profile.and_then(|p| p.default_model))
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+            .or_else(|| {
+                // A cache namespace alone is not evidence this endpoint owns
+                // the built-in profile's installed models.
+                profile
+                    .filter(|_| auto_select_model || !local_profile(profile_id.as_deref()))
+                    .and_then(|p| p.default_model)
+            })
+            .unwrap_or_else(|| placeholder_model(profile_id.as_deref()));
 
         // Parse provider routing from environment
         let provider_routing = if supports_provider_features {
@@ -2566,9 +2492,11 @@ impl OpenRouterProvider {
             && self.catalog_default.pending()
             && *current == previous
         {
-            jcode_base::logging::info(&format!(
-                "{profile} default model {previous} -> {best} (newest eligible model in catalog)"
-            ));
+            if !local_profile(self.profile_id.as_deref()) {
+                jcode_base::logging::info(&format!(
+                    "{profile} default model {previous} -> {best} (newest eligible model in catalog)"
+                ));
+            }
             *current = best;
         }
     }
@@ -2663,7 +2591,7 @@ impl OpenRouterProvider {
         }
 
         // Fetch from API
-        let url = format!("{}/models/{}/endpoints", self.api_base, model);
+        let url = endpoint_url(&self.api_base, &format!("models/{model}/endpoints"))?;
         let response = (self.auth)()?
             .apply(self.client.get(&url))
             .await?
@@ -2717,7 +2645,7 @@ impl OpenRouterProvider {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let url = format!("{}/models/{}/endpoints", self.api_base, model);
+        let url = endpoint_url(&self.api_base, &format!("models/{model}/endpoints"))?;
         let response = (self.auth)()?
             .apply(self.client.get(&url))
             .await?

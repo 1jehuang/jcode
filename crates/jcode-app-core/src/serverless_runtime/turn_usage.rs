@@ -248,16 +248,16 @@ fn api_estimate(provider: &str, a: &Attempt) -> Option<SessionApiCost> {
     let oauth = a
         .served_account
         .as_deref()
-        .and_then(|key| account_oauth_mode(provider, key).ok());
-    if oauth == Some(true) {
-        return None;
-    }
+        .map(|key| account_oauth_mode(provider, key));
     // An input-only snapshot can contribute a known prompt subtotal while
     // streaming. Never charge the byte-based output estimate in live_counts.
-    let nanos = if oauth == Some(false) && valid_served_model(model) && a.model == model {
-        price(provider, a, a.usage.output_tokens.unwrap_or(0)).and_then(usd_nanos)
-    } else {
-        None
+    let nanos = match oauth {
+        Some(Ok(true)) => return None,
+        Some(Ok(false)) if valid_served_model(model) && a.model == model => {
+            price(provider, a, a.usage.output_tokens.unwrap_or(0)).and_then(usd_nanos)
+        }
+        // An unrecognized account or mismatched model leaves the cost partial.
+        Some(Err(_)) | Some(Ok(false)) | None => None,
     };
     Some(SessionApiCost {
         nanos: nanos.unwrap_or(0),

@@ -146,9 +146,8 @@ jobs:
           fi
           gh release edit "${RELEASE_TAG}" --notes-file release_notes.md
 
-  # Exact-commit CI runs concurrently with the platform builds. Builds only
-  # stage assets on a hidden draft. Publication (the finalize job) requires
-  # this gate, so overlapping it saves the full CI wall time per release.
+  # Independently verify the exact-commit run alongside the draft builds.
+  # The finalize job requires this gate, even if the tag was already checked.
   ci-gate:
     name: Require exact-commit CI
     needs: create-release
@@ -167,9 +166,7 @@ jobs:
           TAG_SHA: ${{ needs.create-release.outputs.tag_sha }}
         run: |
           set -euo pipefail
-          # Maintainer policy: CI never blocks a stable release. Builds and the
-          # public download/installer verification still must succeed.
-          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 0 --ignore-quality --advisory
+          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 10800
 
   recovery-preflight:
     name: Recovery companion preflight (${{ matrix.target }})

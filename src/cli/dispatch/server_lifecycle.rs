@@ -1,6 +1,34 @@
 use super::*;
 use crate::serverless_client::daemon_pool;
 
+/// Check local-only options before any service or login access.
+#[cfg(target_os = "linux")]
+pub(super) async fn run_laptop(
+    args: &Args,
+    action: &crate::cli::args::LaptopCommand,
+) -> Result<()> {
+    use crate::cli::args::LaptopCommand;
+    use crate::tool::remote_exec::laptop;
+
+    anyhow::ensure!(
+        args.ssh.is_none()
+            && args.socket.is_none()
+            && args.cwd.is_none()
+            && args.remote_working_dir.is_none()
+            && !args.serverless
+            && args.serverless_host.is_none()
+            && args.serverless_url.is_none(),
+        "`jcode server laptop` is local only. Use `enable --workdir` for the starting directory."
+    );
+    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    match action {
+        LaptopCommand::Enable { name, workdir } => laptop::enable(name.clone(), workdir.clone()),
+        LaptopCommand::Disable => laptop::disable(),
+        LaptopCommand::Status => laptop::status(),
+        LaptopCommand::Run => Box::pin(laptop::run()).await,
+    }
+}
+
 /// A serverless API endpoint must never poll the local daemon spawner.
 #[cfg(unix)]
 pub(super) async fn prepare_api_daemon(
@@ -60,7 +88,10 @@ pub(super) async fn terminal_startup(
                     // task that owns startup has gone away.
                     _ = done.closed() => {}
                     outcome = await_serverless_startup(startup) => {
-                        let _ = done.send(outcome);
+                        if done.send(outcome).is_err() {
+                            // Cancellation can race the selected startup result.
+                            crate::logging::debug("Serverless bootstrap owner already exited");
+                        }
                     }
                 }
             });

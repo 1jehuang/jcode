@@ -130,21 +130,12 @@ async fn phone_actions_worker_daemon_sync() -> Result<()> {
         ScopedEnvVar::set(SERVERLESS_PROVIDER_ENV, "anthropic"),
         ScopedEnvVar::set(SERVERLESS_VAULT_KEYS_ENV, ""),
     ];
-    let f = saved_source_with(
+    let mut f = saved_source_with(
         root.path(),
         Arc::new(ServerlessGatewayProvider::from_env()?),
         None,
     )
     .await?;
-    f.host
-        .swarm
-        .members
-        .write()
-        .await
-        .get_mut(&f.session_id)
-        .unwrap()
-        .status = "running".into();
-    let busy = f.agent.lock().await;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
@@ -156,6 +147,59 @@ async fn phone_actions_worker_daemon_sync() -> Result<()> {
             .bearer_auth(&key)
     };
     assert_eq!(mobile_sync::sync_once(&client).await?.sessions_uploaded, 1);
+    {
+        let _view = f
+            .host
+            .sessions
+            .mobile_views
+            .attach(
+                "window-1",
+                &f.session_id,
+                "jcode-tui/mobile_session_close_v1",
+            )
+            .unwrap();
+        assert!(!poll().await?);
+        let row = get(format!("sessions/{}?metadata=1", f.session_id))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let queued = client
+            .post(format!("{base}/mobile/commands"))
+            .bearer_auth(&key)
+            .json(&json!({"kind":"local_close", "session_id":f.session_id,
+                "requested_at_ms":chrono::Utc::now().timestamp_millis(),
+                "close_token":row["session"]["context"]["close_token"]}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert!(poll().await?);
+        let cmd = queued["command"]["command_id"].as_str().unwrap();
+        let receipt = get(format!("commands/{cmd}?receipt=1"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(receipt["command"]["status"], "done", "{receipt}");
+        assert_eq!(receipt["command"]["result_session_id"], f.session_id);
+        assert!(matches!(f.events.try_recv().unwrap(),
+            ServerEvent::MobileSessionCloseRequested {session_id, ..} if session_id == f.session_id));
+        assert!(!poll().await?);
+        assert!(f.events.try_recv().is_err());
+    }
+    f.host
+        .swarm
+        .members
+        .write()
+        .await
+        .get_mut(&f.session_id)
+        .unwrap()
+        .status = "running".into();
+    let busy = f.agent.lock().await;
     assert!(!poll().await?);
     for (kind, dir) in [
         ("local_repo", root.path().join("repo")),

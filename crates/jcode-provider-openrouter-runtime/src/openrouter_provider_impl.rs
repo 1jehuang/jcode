@@ -57,6 +57,9 @@ impl Provider for OpenRouterProvider {
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let model = self.model_for_request(messages, resume_session_id).await;
+        if model.is_empty() && local_profile(self.profile_id.as_deref()) {
+            anyhow::bail!(jcode_provider_core::models::LOCAL_CHAT_MODEL_REQUIRED);
+        }
         // Direct callers can bypass MultiProvider. Check the exact model this
         // request will use before dispatching to Azure or a Responses adapter.
         if messages
@@ -361,7 +364,7 @@ impl Provider for OpenRouterProvider {
         self.model
             .try_read()
             .map(|m| m.clone())
-            .unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+            .unwrap_or_else(|_| placeholder_model(self.profile_id.as_deref()))
     }
 
     fn catalog_default_pending(&self) -> bool {

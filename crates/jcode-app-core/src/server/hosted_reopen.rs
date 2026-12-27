@@ -7,7 +7,7 @@ use crate::serverless_client::HOSTED_BUSY;
 use crate::serverless_client::continuity::{
     Check, Outcome, RECEIPT_BUDGET, Recovery, RecoverySlot, StoppedSubmission,
     UNKNOWN_TOOL_OUTCOME, UNVERIFIED, Warning,
-    notice::{CHECKING, IDLE, VERIFY, describe},
+    notice::{CHECKING, IDLE, VERIFY, describe, pending},
 };
 use anyhow::Context;
 
@@ -175,10 +175,14 @@ impl PendingCheck {
         let check =
             tokio::time::timeout_at(idle.deadline, recovery.confirm_pending(requested, stopped))
                 .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(UNVERIFIED)?
-                .ok_or(HOSTED_BUSY)?;
+                .unwrap_or(Err(pending::TIMEOUT))
+                .inspect_err(|reason| {
+                    // Only fixed notices, never the grant, URL, payload or HTTP error chain.
+                    crate::logging::warn(&format!(
+                        "Hosted follow-up refused before admission request_id={}: {reason}",
+                        request.id()
+                    ));
+                })?;
         Ok(Some(Box::new(Self(reader, check, idle))))
     }
 
@@ -198,7 +202,7 @@ impl PendingCheck {
         let recovery = reader.as_mut().context(UNVERIFIED)?;
         let outcome =
             super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
-                .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+                .map_err(|_| anyhow::anyhow!(pending::LOCAL))?;
         // Only a verified terminal check reaches here. Retire the poller
         // while still holding the agent, before claim_server_turn runs.
         reader.take();
@@ -233,11 +237,9 @@ pub(in crate::server) async fn acknowledge_hosted_turn(
         .await
         .map_err(|_| anyhow::anyhow!(DENIED))?;
     let recovery = reader.as_mut().context(DENIED)?;
-    let check = tokio::time::timeout_at(idle.deadline, recovery.check())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| anyhow::anyhow!(DENIED))?;
+    let Ok(Ok(check)) = tokio::time::timeout_at(idle.deadline, recovery.check()).await else {
+        anyhow::bail!(DENIED);
+    };
     let owner = idle
         .owner(sessions, session, agent)
         .await
@@ -291,6 +293,13 @@ pub(in crate::server) fn recovery_notice(
 }
 
 impl Reopen {
+    fn unverified() -> Self {
+        Self {
+            watch: None,
+            notice: Some(VERIFY),
+        }
+    }
+
     pub(super) async fn start(agent: &Arc<Mutex<Agent>>, interrupted: bool) -> Self {
         let (watch, mut reader) = {
             let Ok(mut owner) = agent.try_lock() else {
@@ -323,19 +332,18 @@ impl Reopen {
                         notice: interrupted.then_some(VERIFY),
                     };
                 }
-                Err(_) => {
-                    return Self {
-                        watch: None,
-                        notice: Some(VERIFY),
-                    };
-                }
+                Err(_) => return Self::unverified(),
             };
             let watch = Arc::new(RecoverySlot::new(Some(recovery)));
-            let reader = watch.clone().try_lock_owned().expect("new receipt reader");
+            let Ok(reader) = Arc::clone(&watch).try_lock_owned() else {
+                return Self::unverified();
+            };
             owner.hosted_watch = Arc::downgrade(&watch);
             (watch, reader)
         };
-        let recovery = reader.as_mut().expect("new receipt reader");
+        let Some(recovery) = reader.as_mut() else {
+            return Self::unverified();
+        };
         // Bound bootstrap latency. Slow reads get a second chance after History
         // without holding the agent, registry or connection lock across a GET.
         let checked = tokio::time::timeout(Duration::from_secs(2), recovery.check()).await;
@@ -349,12 +357,7 @@ impl Reopen {
                 };
                 super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
             }
-            Ok(Err(ref error)) if !Recovery::transient(error) => {
-                return Self {
-                    watch: None,
-                    notice: Some(VERIFY),
-                };
-            }
+            Ok(Err(ref error)) if !Recovery::transient(error) => return Self::unverified(),
             _ => {
                 return Self {
                     watch: Some(watch),
@@ -367,10 +370,7 @@ impl Reopen {
                 watch: outcome.active.then_some(watch),
                 notice: describe(&outcome),
             },
-            Err(_) => Self {
-                watch: None,
-                notice: Some(VERIFY),
-            },
+            Err(_) => Self::unverified(),
         }
     }
 
@@ -382,8 +382,13 @@ impl Reopen {
         swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
         sender: &mpsc::UnboundedSender<ServerEvent>,
     ) {
-        if let Some(text) = self.notice {
-            let _ = sender.send(notice(text, Some(format!("hosted-status/{session}"))));
+        if let Some(text) = self.notice
+            && sender
+                .send(notice(text, Some(format!("hosted-status/{session}"))))
+                .is_err()
+        {
+            // Other viewers may still need the shared watcher below.
+            crate::logging::debug("Client disconnected before hosted recovery notice");
         }
         let Some(watch) = self.watch else {
             return;

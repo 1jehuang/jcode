@@ -38,7 +38,7 @@ impl Row {
     }
 }
 
-fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
+fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
     let mut rows = Vec::new();
     let mut calls = HashMap::new();
     let mut compacted = false;
@@ -58,14 +58,16 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
         };
         // Skip unknown provider blocks individually. Never render a whole
         // native message or a tool-use block's private signature as text.
-        let blocks: Vec<ContentBlock> = blocks
-            .drain(..)
-            .filter_map(|block| serde_json::from_value(block).ok())
-            .collect();
-        let text = jcode_message_types::provider_native::visible_text_parts(&blocks).join("\n");
+        let mut known = Vec::new();
+        for block in blocks.drain(..) {
+            if let Ok(block) = serde_json::from_value::<ContentBlock>(block) {
+                known.push(block);
+            }
+        }
+        let text = jcode_message_types::provider_native::visible_text_parts(&known).join("\n");
         let mut media = Vec::new();
         let mut result = None;
-        for block in blocks {
+        for block in known {
             match block {
                 ContentBlock::OpenAICompaction { .. } => compacted = true,
                 ContentBlock::ToolUse {
@@ -80,11 +82,18 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
                 ContentBlock::ToolResult {
                     tool_use_id,
                     content,
-                    ..
+                    is_error,
                 } if user => {
                     result = Some(rows.len());
                     if let Some(tool) = calls.remove(&tool_use_id) {
-                        rows.push(Row::new("tool", content, Some(tool)));
+                        // Legacy clients only understand "tool". Keep it distinct
+                        // from an active preview, which never carries a result.
+                        let role = if tool_metrics && is_error == Some(true) {
+                            "tool_error"
+                        } else {
+                            "tool"
+                        };
+                        rows.push(Row::new(role, content, Some(tool)));
                     }
                 }
                 ContentBlock::Image { media_type, data }
@@ -138,14 +147,17 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
     (rows, compacted)
 }
 
-fn display_rows(saved: StoredTranscript) -> Vec<Row> {
+fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
     let native = saved
         .context
         .map(|c| c.history)
         .filter(|h| !h.is_empty())
         .or(saved.relay_history.filter(|h| !h.is_empty()));
     let legacy = native.is_none();
-    let (tail, compacted) = native.map(native_rows).unwrap_or_default();
+    let (tail, compacted) = native.map_or_else(
+        || (Vec::new(), false),
+        |history| native_rows(history, tool_metrics),
+    );
     // Compaction replaces the prefix with a private model summary. Recover
     // preceding display pairs only where the retained tail has a clear start.
     let prefix = if legacy || (compacted && tail.is_empty()) {
@@ -215,7 +227,23 @@ pub(in crate::gateway) fn event(
     saved: StoredTranscript,
     limit: usize,
 ) -> ApiEvent {
-    let mut rows = display_rows(saved);
+    event_with_live(session_id, saved, limit, Vec::new(), false)
+}
+
+/// Live display rows are not provider history. Include them in the same
+/// bounded window as stored messages, without synthesizing tool receipts.
+pub(in crate::gateway) fn event_with_live(
+    session_id: String,
+    saved: StoredTranscript,
+    limit: usize,
+    live: Vec<HistoryMessage>,
+    tool_metrics: bool,
+) -> ApiEvent {
+    let mut rows = display_rows(saved, tool_metrics);
+    rows.extend(live.into_iter().map(|message| Row {
+        message,
+        media: Vec::new(),
+    }));
     // Apply the window before assigning zero-based prompt ordinals and tool
     // boundaries so a peek cannot attach a photo to a different message.
     window(&mut rows, limit, HISTORY_BYTES);

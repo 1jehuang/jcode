@@ -371,10 +371,12 @@ fn missing_receipt_notice(ctx: &ToolContext, task: &background::TaskStatusFile) 
     (ctx.execution_mode == super::ToolExecutionMode::AgentTurn
         && task.session_id == ctx.session_id
         && task.outcome_unknown())
-        .then(|| format!(
-            "Task: {}\nStatus: unknown (no receipt). The command may have completed. Check the workspace and logs. Do not rerun it automatically.\n",
-            task.task_id
-        ))
+        .then(|| {
+            let reason = task.error.as_deref().filter(|_| task.tool_name == "bash")
+                .and_then(super::remote_exec::receipt_hint)
+                .unwrap_or("The command may have completed.");
+            format!("Task: {}\nStatus: unknown (no receipt). {reason} Check the workspace and logs on the original device. Do not rerun it automatically.\n", task.task_id)
+        })
 }
 
 /// Waiting for completion gates further execution on the original receipt.
@@ -670,11 +672,16 @@ impl BgTool {
                     .await?
                     .remove(0);
                 let grace = Duration::from_millis(params.graceful_timeout_ms.unwrap_or(400));
-                match manager.cancel_with_grace(&task_id, grace).await? {
-                    true => Ok(ToolOutput::new(format!("Task {} cancelled.", task_id))
+                match manager.cancel_outcome_with_grace(&task_id, grace).await? {
+                    background::CancelOutcome::StoppedWaiting => Ok(ToolOutput::new(format!(
+                        "Stopped waiting for task {task_id}. Its outcome is unknown. The command may still be running on the device. Check the workspace and logs. Do not rerun it."
+                    ))
+                    .with_title(format!("bg cancel {task_id}: outcome unknown"))
+                    .with_metadata(json!({"task_id": task_id, "cancelled": false, "outcome_unknown": true}))),
+                    background::CancelOutcome::Cancelled => Ok(ToolOutput::new(format!("Task {} cancelled.", task_id))
                         .with_title(format!("bg cancel {}", task_id))
                         .with_metadata(json!({"task_id": task_id, "cancelled": true, "graceful_timeout_ms": grace.as_millis()}))),
-                    false => Err(anyhow::anyhow!(
+                    background::CancelOutcome::NotRunning => Err(anyhow::anyhow!(
                         "Task {} not found or already completed.",
                         task_id
                     )),

@@ -314,11 +314,16 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     .unwrap();
     let mut f = Fixture::with_proxy(signer, format!("http://{}", proxy.addr()), |handlers| {
         handlers.mobile_models = Some(|_| vec![]);
+        handlers.mobile_oauth = Some(|_, manifest, provider| {
+            assert_eq!(provider, "openai", "must use the selection, not the grant");
+            let selected = manifest.routes.iter().find(|r| r.slot == provider).unwrap();
+            account_oauth_mode(provider, &selected.account_key).map(Some)
+        });
     })
     .await;
     // An old provider is still stored. Its presence doesn't make it the
     // preferred account, even though the phone uses it to discover the vault.
-    let upload = json!({
+    let mut upload = json!({
         "account_token":"account-canary", "provider":"anthropic",
         "credentials":{"anthropic":"old-test-login", "openai":"preferred-test-login"},
         "routing":{"version":1,"failover_enabled":true,"routes":[
@@ -346,13 +351,51 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     assert_eq!(created["execution_environments"], json!([]));
     assert!(!create.contains("preferred") && !create.contains("old-test-login"));
     let id = created["event"]["session"]["session_id"].as_str().unwrap();
-    for req in ["get_runtime_info", "attach_session"] {
+    for (req, model_key) in [
+        ("get_runtime_info", Some("model")),
+        ("list_models", Some("current")),
+        ("attach_session", None),
+    ] {
         let body = json!({"req":req, "session_id":id}).to_string();
-        assert_eq!(
-            decode(&f.post(cloud, "anthropic", "", &body).await)["provider"],
-            "openai"
-        );
+        let reply = decode(&f.post(cloud, "anthropic", "", &body).await);
+        assert_eq!(reply["provider"], "openai");
+        if req == "get_runtime_info" {
+            assert_eq!(reply["event"]["auth_method"], "oauth");
+            assert!(reply.get("auth_method").is_none());
+            assert!(reply.get("served_model").is_none());
+            assert!(reply.get("session_api_cost").is_none());
+            let wire = reply.to_string();
+            assert!(!wire.contains("preferred") && !wire.contains("account_key"));
+        }
+        if let Some(key) = model_key {
+            assert_eq!(
+                reply["event"][key],
+                jcode_provider_core::DEFAULT_OPENAI_MODEL
+            );
+        }
     }
+    // Changing the vault before sending must change the preview on the next
+    // full read, without becoming a pin or a billable inference.
+    upload["routing"]["routes"][1]["account_key"] = "openai-api".into();
+    upload["routing"]["routes"][1]["auto_switch"] = false.into();
+    upload["credentials"]["openai"] = "private-key-canary".into();
+    let exchange = http_call(
+        f.gateway.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &upload.to_string(),
+    )
+    .await;
+    assert!(exchange.starts_with("HTTP/1.1 200"));
+    let full = json!({"req":"get_runtime_info", "session_id":id});
+    let reply = decode(&f.post(cloud, "anthropic", "", &full.to_string()).await);
+    assert_eq!(reply["event"]["auth_method"], "api_key");
+    assert!(reply.get("auth_method").is_none() && reply.get("session_api_cost").is_none());
+    let info = json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]});
+    let passive = decode(&f.post(cloud, "anthropic", "", &info.to_string()).await);
+    assert_eq!(passive["event"]["model"], reply["event"]["model"]);
+    assert!(passive["event"].get("auth_method").is_none());
     assert!(f.executed.try_recv().is_err());
     let body = json!({"req":"send_message","session_id":id,"content":"hello"}).to_string();
     let headers = format!("{ID}{AUTH}X-Jcode-Stream-Turn: 1\r\n");
@@ -368,7 +411,9 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     );
     let (_, req) = f.executed.try_recv().unwrap();
     assert_eq!(req.provider, "openai");
-    assert!(req.context.unwrap().route.is_none());
+    let context = req.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
     assert!(f.executed.try_recv().is_err());
 }
 

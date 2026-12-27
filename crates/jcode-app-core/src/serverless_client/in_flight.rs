@@ -82,7 +82,10 @@ impl HostedTurnKey {
             Err(TryLockError::WouldBlock) => true,
             Err(_) => false,
             Ok(()) => {
-                let _ = file.unlock();
+                if file.unlock().is_err() {
+                    // Closing the probe still releases its shared lock.
+                    crate::logging::warn("Could not explicitly unlock hosted turn probe");
+                }
                 false
             }
         }

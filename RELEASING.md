@@ -1,6 +1,6 @@
 # Releasing jcode
 
-For stable releases, **exact-commit CI is advisory**. `.github/workflows/release.yml` owns publication. A tag, a draft, or public core assets alone are not proof of a complete release. `/remote-release` verifies every platform after the workflow finishes.
+Stable releases **require successful exact-commit CI** before tagging and publication. `.github/workflows/release.yml` owns publication. A tag, a draft, or public core assets alone are not proof of a complete release. `/remote-release` verifies every platform after the workflow finishes.
 
 ## Linux self-dev prereleases
 
@@ -94,7 +94,7 @@ actionlint -shellcheck= .github/workflows/preview.yml .github/workflows/release.
    git push origin master && python3 scripts/remote_release.py publish v0.98.1 --sha "$sha"
    ```
 
-3. `publish` reuses the latest exact-SHA `ci.yml` run on `master` or `main`, even a failed one. If no run exists, it requests one dispatch. The driver stops if `master` does not point to the pinned SHA before or after dispatch. The driver and `quick-release.sh --remote` then check CI **without waiting**. Missing, pending or failed results produce warnings rather than blocking tagging. The source, version and tag identity checks still apply. Fetch and push URLs must match, with only one push destination.
+3. `publish` reuses the latest exact-SHA `ci.yml` run on `master` or `main`, even a failed one. If no run exists, it requests one dispatch. The driver stops if `master` does not point to the pinned SHA before or after dispatch. The driver waits up to three hours for indexing and pending jobs. It stops before calling `quick-release.sh --remote` on failure, incomplete final evidence or timeout. The helper rechecks the latest attempt immediately before tagging. The source, version and tag identity checks still apply. Fetch and push URLs must match, with only one push destination.
 
 4. The driver follows the matching `release.yml` tag workflow for up to four hours and checks the successful attempt, packaging and signing evidence, installer smoke test, public downloads, checksums, provenance and remote tag. An explicit unsigned Windows override must be disclosed, not reported as signed.
 
@@ -116,7 +116,7 @@ Linux and macOS run the native provider matrix and end-to-end tests. Linux also 
 
 Standalone Windows checks, cloud acceptance, session proofs, release-recovery validation, model-routing proofs and FreeBSD smoke tests are separate manual workflows. Dispatching `ci.yml` does not run them.
 
-The checker verifies run identity, paginated job results and attempt consistency. `release.yml` independently checks this evidence alongside the draft builds. For unpatched stable releases, this is also an advisory check with no wait. It does not replace the release builds, signing policy or artifact verification.
+The checker verifies run identity, paginated job results and attempt consistency. `release.yml` independently checks this evidence alongside the draft builds. The finalizer requires that check to pass for unpatched stable releases. It does not replace the release builds, signing policy or artifact verification.
 
 ### Why the exact commit matters
 
@@ -144,7 +144,7 @@ scripts/quick-release.sh --dry-run v0.98.1
 
 Fast modes require the recorded binary hash to be unchanged and the preparation commit to be the release commit's parent. The release commit may modify only `Cargo.toml`, `Cargo.lock`, and `changelog/`. Push that metadata commit before running the packaging mode. The staged Linux selfdev binary targets the build host's runtime baseline until `release.yml` replaces it.
 
-All local preparation/build modes require a clean working tree. Remote mode tags only committed HEAD and warns that working-tree changes are excluded. Non-dry-run release modes require authenticated `gh` and Python 3.11 or newer, including remote mode. The repository used for the preflight is resolved from `origin`, not an unrelated `GH_REPO` default. Local staging refuses to overwrite an already-public release.
+All modes require a clean working tree. Remote mode requires HEAD to match the pinned commit and rechecks the checkout after CI. Non-dry-run release modes require authenticated `gh` and Python 3.11 or newer, including remote mode. The repository used for the preflight is resolved from `origin`, not an unrelated `GH_REPO` default. Local staging refuses to overwrite an already-public release.
 
 The fast paths no longer make single-platform releases public immediately. They leave publication to the complete-platform workflow, just like the default path. Build durations depend on cache warmth and runner availability.
 
@@ -160,7 +160,7 @@ Stable tag push
     |      Verify frozen dependency resolution (Cargo.lock)
     |      Create/update hidden draft and release notes
     |
-    +--> ci-gate: independently check exact-SHA CI (advisory, no wait)
+    +--> ci-gate: independently require green exact-SHA CI
     |
     +--> build-linux-macos (parallel platform matrix)
     |      Linux x86_64 and aarch64
@@ -225,7 +225,7 @@ At v0.98.1 publication, the repository had `WINDOWS_SIGNING_REQUIRED=false` and 
 
 ### Existing-tag recovery
 
-Normal retries check advisory CI on the existing tag's exact SHA, not on a newer `master` commit. Reviewed source recovery is a separate, explicitly constrained workflow-dispatch path with provenance, not a bypass available in `quick-release.sh`. Do not retag an existing version or broaden recovery permissions as part of a routine release.
+Normal retries require green CI on the existing tag's exact SHA, not on a newer `master` commit. Reviewed source recovery is a separate, explicitly constrained workflow-dispatch path with provenance, not a bypass available in `quick-release.sh`. Do not retag an existing version or broaden recovery permissions as part of a routine release.
 
 For a **workflow-only defect** with an unpublished draft, commit and review the workflow fix on `master`, then dispatch the corrected workflow against the unchanged tag with `recovery=none`:
 
@@ -261,4 +261,4 @@ python3 tests/test_release_ci.py
 python3 tests/test_verify_public_release.py
 ```
 
-The quick-release tests exercise the real remote and standard-mode script with disposable Git repositories and bare remotes plus a simulated GitHub API. Standard-mode binary builders and signing are stubbed, while advisory CI checks, tagging, packaging, and draft-only staging run through the real script. They cover successful exact-SHA tagging, non-green/missing/wrong-SHA evidence, existing/conflicting tags, API/remote failures, and concurrent HEAD/tag changes without writing to GitHub. Helper unit tests cover latest-run/attempt selection, mandatory jobs, and bounded waiting.
+The quick-release tests exercise the real remote and standard-mode script with disposable Git repositories and bare remotes plus a simulated GitHub API. Standard-mode binary builders and signing are stubbed, while strict CI checks, tagging, packaging, and draft-only staging run through the real script. They cover successful exact-SHA tagging, non-green/missing/wrong-SHA evidence, existing/conflicting tags, API/remote failures, and concurrent HEAD/tag changes without writing to GitHub. Helper unit tests cover latest-run/attempt selection, mandatory jobs, and bounded waiting.
