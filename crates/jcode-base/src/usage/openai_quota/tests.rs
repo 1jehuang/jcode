@@ -292,7 +292,7 @@ fn mixed_receipts_require_a_current_unambiguous_row() {
         return;
     }
     let path = path().unwrap();
-    let receipts = path.with_file_name("openai_headroom_v1.json");
+    let receipts = path.with_file_name(RECEIPTS_FILE);
     let key = "label:test";
     let now = chrono::Utc::now().timestamp_micros();
     let proof = Observation {
@@ -358,6 +358,64 @@ fn mixed_receipts_require_a_current_unambiguous_row() {
     // when an older process subsequently rewrites the wall to null.
     write(&path, legacy);
     assert_eq!(positive(), None);
+    assert_eq!(load()[key].deadline(), Some(ms(WEEK)));
+    write(&path, Observation::cleared());
+    assert_eq!(load()[key].routing_observation(), None);
+    write(&path, legacy);
+    assert_eq!(load()[key].routing_observation(), None);
+}
+
+#[test]
+fn concurrent_old_and_new_writers_preserve_distinct_account_receipts() {
+    if !isolated("concurrent_old_and_new_writers_preserve_distinct_account_receipts") {
+        return;
+    }
+    let path = path().unwrap();
+    let proof = Observation::redeemed();
+    let barrier = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for key in ["label:a", "label:b"] {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                persist(key.into(), proof, None);
+            });
+        }
+        barrier.wait();
+        for _ in 0..4 {
+            let _guard = disk_cache::map_lock(&path).unwrap();
+            let mut legacy = read(&path);
+            for entry in legacy.values_mut() {
+                entry.headroom_until_unix_ms = None;
+            }
+            legacy.insert(
+                "label:legacy".into(),
+                Observation {
+                    observed_unix_us: chrono::Utc::now().timestamp_micros(),
+                    ..Default::default()
+                },
+            );
+            crate::storage::write_json_secret(&path, &legacy).unwrap();
+        }
+    });
+    let entries = load();
+    for key in ["label:a", "label:b"] {
+        assert_eq!(
+            entries[key].routing_observation(),
+            proof.routing_observation()
+        );
+    }
+    assert_eq!(entries["label:legacy"].routing_observation(), None);
+    let receipts = path.with_file_name(RECEIPTS_FILE);
+    assert_eq!(read(&receipts).len(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(receipts).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
 
 #[test]
