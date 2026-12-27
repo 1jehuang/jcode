@@ -1,15 +1,15 @@
-//! Explicit, foreground-only Cloud device sharing. The gateway verifies the
+//! Explicit Cloud device sharing. The gateway verifies the
 //! account and grant. Independently constrain every request to the user's CLI
 //! selection here, before any of the broader reverse-worker RPCs can run.
 use super::{Frame, ROUTED, WorkerLifecycle, serve_worker};
 use crate::serverless_client::{DEFAULT_SERVERLESS_URL, SERVERLESS_URL_ENV};
 use crate::subscription_catalog as catalog;
 use anyhow::{Context, Result, bail, ensure};
-use jcode_serverless::gateway::{valid_device_name, valid_mobile_id};
+use jcode_serverless::gateway::{DeviceScope, valid_device_name, valid_mobile_id};
 use jcode_serverless::{SecretString, TenantId};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep, timeout};
 
 #[path = "share_http.rs"]
@@ -23,8 +23,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 struct Device {
     name: String,
     workdir: String,
-    // Only an explicit --all-chats can construct a wildcard.
-    scope: String,
+    scope: DeviceScope,
 }
 
 fn hostname() -> Option<String> {
@@ -53,10 +52,14 @@ impl Device {
         all_chats: bool,
     ) -> Result<Self> {
         let scope = match (session, all_chats) {
-            (Some(id), false) if valid_mobile_id(&id) => id,
-            (None, true) => "*".to_owned(),
+            (Some(id), false) if valid_mobile_id(&id) => DeviceScope::Chat(id),
+            (None, true) => DeviceScope::AllMobile,
             _ => bail!("Specify either --session <session_exec-...> or --all-chats"),
         };
+        Self::scoped(name, workdir, scope)
+    }
+
+    fn scoped(name: Option<String>, workdir: Option<PathBuf>, scope: DeviceScope) -> Result<Self> {
         let name = name
             .or_else(hostname)
             .filter(|n| valid_device_name(n))
@@ -78,25 +81,32 @@ impl Device {
     }
 
     fn warning(&self) -> String {
-        let scope = if self.scope == "*" {
-            "ALL current and future Cloud chats on your signed-in account"
+        let scope = match &self.scope {
+            DeviceScope::Chat(id) => id.as_str(),
+            DeviceScope::AllMobile => {
+                "ALL current and future Cloud chats on your signed-in account"
+            }
+            DeviceScope::Owner => "ALL current and future Cloud sessions on your signed-in account",
+        };
+        let stop = if self.scope == DeviceScope::Owner {
+            "Starts with your Linux user session. Run `jcode server laptop disable` to stop sharing."
         } else {
-            &self.scope
+            "Press Ctrl-C to stop sharing."
         };
         format!(
             "WARNING: Sharing {} with {scope} gives full local shell access as your user.\n\
-             Starting directory: {:?}. This is NOT a sandbox. Press Ctrl-C to stop sharing.",
+             Starting directory: {:?}. This is NOT a sandbox. {stop}",
             self.name, self.workdir
         )
     }
 
-    async fn serve<S>(&self, stream: S, tenant: &str) -> Result<()>
+    async fn serve<S>(&self, stream: S, lease: Lease<'_>) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let access = Access {
             device: self,
-            tenant,
+            lease,
         };
         let (reader, writer) = tokio::io::split(stream);
         serve_worker(
@@ -112,7 +122,7 @@ impl Device {
     async fn run<S>(
         &self,
         login: &Login,
-        mut connect: impl AsyncFnMut(SecretString) -> Result<S, http::Failure>,
+        mut connect: impl AsyncFnMut(SecretString) -> Result<(S, SystemTime), http::Failure>,
     ) -> Result<()>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -123,7 +133,7 @@ impl Device {
             // Do not reuse a grant, even after a short or unsuccessful upgrade.
             let connection = timeout(Duration::from_secs(30), connect(login.refresh()?)).await;
             match connection {
-                Ok(Ok(stream)) => {
+                Ok(Ok((stream, expires))) => {
                     login.refresh()?;
                     previously_connected = true;
                     eprintln!(
@@ -131,7 +141,14 @@ impl Device {
                         self.name
                     );
                     let connected = Instant::now();
-                    if let Err(error) = self.serve(stream, &login.tenant).await
+                    // Drop active work and obtain a fresh grant even if the gateway
+                    // does not close the socket at the end of the lease.
+                    let remaining = expires
+                        .duration_since(SystemTime::now())
+                        .unwrap_or_default();
+                    let serving = self.serve(stream, Lease::SignedIn { login, expires });
+                    if let Ok(Err(error)) = timeout(remaining, serving).await
+                        && SystemTime::now() < expires
                         && !error.is::<std::io::Error>()
                         && !error.is::<tokio::time::error::Elapsed>()
                     {
@@ -232,9 +249,35 @@ impl Login {
     }
 }
 
+enum Lease<'a> {
+    SignedIn {
+        login: &'a Login,
+        expires: SystemTime,
+    },
+    #[cfg(test)]
+    Fixture(&'a str),
+}
+
+impl Lease<'_> {
+    fn owner(&self) -> Result<&str> {
+        match self {
+            Self::SignedIn { login, expires } => {
+                // Never authorize a call from the identity in the frame or wait
+                // for the polling interval to notice revocation. Check wall time
+                // too, since the async timer may not advance during suspend.
+                login.refresh()?;
+                ensure!(SystemTime::now() < *expires, "Device grant expired");
+                Ok(&login.tenant)
+            }
+            #[cfg(test)]
+            Self::Fixture(tenant) => Ok(tenant),
+        }
+    }
+}
+
 pub(super) struct Access<'a> {
     device: &'a Device,
-    tenant: &'a str,
+    lease: Lease<'a>,
 }
 
 impl Access<'_> {
@@ -251,13 +294,10 @@ impl Access<'_> {
             } => {
                 ROUTED.contains(&name.as_str())
                     && dir.to_str() == Some(self.device.workdir.as_str())
-                    && session_id
-                        .strip_prefix(self.tenant)
-                        .and_then(|s| s.strip_prefix("::mobile::"))
-                        .is_some_and(|id| {
-                            valid_mobile_id(id)
-                                && (self.device.scope == "*" || self.device.scope == id)
-                        })
+                    && self
+                        .device
+                        .scope
+                        .permits_frame(self.lease.owner()?, session_id)
             }
             _ => false,
         };
@@ -266,8 +306,7 @@ impl Access<'_> {
     }
 }
 
-/// `jcode server share` is the only entrypoint. No ambient grant, provider,
-/// configured worker or ordinary serverless session can opt a device in.
+/// Foreground sharing never grants access outside the selected mobile chats.
 pub async fn share_mobile_device(
     name: Option<String>,
     workdir: Option<PathBuf>,
@@ -300,13 +339,12 @@ pub(crate) async fn serve_test_share(
     cwd: &str,
 ) -> Result<()> {
     TenantId::remote(tenant)?;
-    let device = Device::new(
+    let device = Device::scoped(
         Some("test-device".into()),
         Some(cwd.into()),
-        (scope != "*").then(|| scope.to_owned()),
-        scope == "*",
+        DeviceScope::parse(scope).context("invalid test scope")?,
     )?;
-    device.serve(stream, tenant).await
+    device.serve(stream, Lease::Fixture(tenant)).await
 }
 
 #[cfg(test)]
