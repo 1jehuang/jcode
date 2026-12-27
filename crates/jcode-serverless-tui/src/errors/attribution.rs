@@ -67,12 +67,25 @@ impl Attribution {
             };
             return unknown(Self::Jcode, labels);
         }
-        if let Some((_, turn)) = cause.split_once("hosted turn outcome unknown:") {
+        if let Some((context, turn)) = cause.split_once("hosted turn outcome unknown:") {
+            let turn = turn.trim_start();
+            // Keep the stop even when nested, but only identify the new model
+            // failures from the gateway's own leading diagnostic, not a quote.
+            let diagnosis = |text: &str| context.is_empty() && turn.starts_with(text);
             let labels: &[&str] = if turn
-                .trim_start()
                 .starts_with("the device running the model stopped responding")
             {
                 &["device silent", "no reply", "device", "dev", "dv"]
+            } else if diagnosis(
+                "the connection to the device running the model closed before a final reply arrived.",
+            ) {
+                &["model link", "link", "LK"]
+            } else if diagnosis(
+                "the device running the model did not reply in time (reply deadline expired).",
+            ) {
+                &["model timeout", "timeout", "time", "TO"]
+            } else if diagnosis("the model worker reported an error after the request was sent.") {
+                &["post-dispatch", "sent", "TX"]
             } else {
                 &["turn result", "turn", "op"]
             };
@@ -138,10 +151,49 @@ impl Attribution {
         let preview = match (labels, committed) {
             (Some(labels), true) => Some(Preview::Committed(labels)),
             (None, true) => Some(Preview::Known(&["no replay", "no redo", "×"])),
-            (_, false) => None,
+            (_, false) => status.and_then(|code| plain_preview(code, cause)),
         };
         (fault, status.zip(preview))
     }
+}
+
+// These messages identify a condition, not whose fault it is. Match the whole
+// gateway diagnosis so an arbitrary upstream status cannot become a hint.
+fn plain_preview(status: &str, cause: &str) -> Option<Preview> {
+    let labels: &[&str] = match (status, cause) {
+        (
+            "409",
+            "the selected serverless account is cooling down. check /account for limits and reset times, or choose another login with /model.",
+        ) => &[
+            "account cooldown · /account",
+            "account cooldown",
+            "cooldown",
+            "cool",
+            "cd",
+        ],
+        (
+            "400",
+            "the model provider rejected the request (http 404). check that the model accepts the supplied input and parameters.",
+        ) => &[
+            "provider 404 · check model/input",
+            "provider 404",
+            "prov 404",
+            "P404",
+            "404",
+        ],
+        (
+            "400",
+            "the model provider rejected the request (http 400). check that the model accepts the supplied input and parameters.",
+        ) => &[
+            "provider 400 · check model/input",
+            "provider 400",
+            "prov 400",
+            "P400",
+            "400",
+        ],
+        _ => return None,
+    };
+    Some(Preview::Known(labels))
 }
 
 // Older workers include endpoint, model and raw response in one flattened

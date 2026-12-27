@@ -360,6 +360,90 @@ fn earlier_error_with_a_later_reply_remains_open_and_retains_the_replay_warning(
 }
 
 #[test]
+fn activity_distinguishes_model_loss_and_request_hints_without_assigning_blame() {
+    let unknown = "502: hosted turn outcome unknown:";
+    let review = "The request may have run. Check the conversation and workspace before continuing. Do not repeat the request automatically.";
+    let mut snap = demo_snapshot();
+    for (message, narrow, compact, full) in [
+        (
+            format!("{unknown} The connection to the device running the model closed before a final reply arrived. Reconnect that device. {review}"),
+            "LK?", "link?", "model link · unknown/no replay",
+        ),
+        (
+            format!("{unknown} The device running the model did not reply in time (reply deadline expired). Reconnect that device. {review}"),
+            "TO?", "timeout?", "model timeout · unknown/no replay",
+        ),
+        (
+            format!("{unknown} The model worker reported an error after the request was sent. {review}"),
+            "TX?", "sent?", "post-dispatch · unknown/no replay",
+        ),
+        (
+            "409: The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.".into(),
+            "cool", "cooldown", "account cooldown · /account",
+        ),
+        (
+            "400: The model provider rejected the request (HTTP 404). Check that the model accepts the supplied input and parameters.".into(),
+            "P404", "prov 404", "provider 404 · check model/input",
+        ),
+        (
+            "400: The model provider rejected the request (HTTP 400). Check that the model accepts the supplied input and parameters.".into(),
+            "P400", "prov 400", "provider 400 · check model/input",
+        ),
+    ] {
+        let e = snap.session_usage[0].last_error.as_mut().unwrap();
+        e.message = message.clone();
+        e.at_unix_s = 100;
+        assert_eq!(badge(e), ("Open · Unclear", WARN), "{message}");
+        for (width, label) in [(56, narrow), (100, compact), (360, full)] {
+            let rows = session_lines(&snap, width, 5, 0, true, 225);
+            let row = rows[1].to_string();
+            let preview = row.rsplit_once(&message[..4]).unwrap().1.trim();
+            assert_eq!(preview, label, "{row}");
+            if width == 360 {
+                assert!(rows.last().unwrap().to_string().contains(&message));
+            }
+        }
+        assert!(report(&snap, true).contains(&message));
+    }
+}
+
+#[test]
+fn plain_previews_require_the_exact_diagnosis_and_never_replace_a_stop() {
+    let rejected = "The model provider rejected the request (HTTP 404). Check that the model accepts the supplied input and parameters.";
+    let cooldown = "The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.";
+    let dispatched = "The model worker reported an error after the request was sent.";
+    for message in [
+        format!("409: {rejected}"),
+        format!("400: {cooldown}"),
+        format!("400: quoting {rejected}"),
+        format!("409: {cooldown} private detail"),
+        format!("502: {dispatched}"),
+    ] {
+        assert!(Attribution::classify(&message).1.is_none(), "{message}");
+    }
+    let mut e = SessionErrorSnapshot {
+        at_unix_s: 100,
+        resolution: Some(fixed()),
+        ..Default::default()
+    };
+    for (code, cause) in [("400", rejected), ("409", cooldown)] {
+        e.message = format!("{code}: hosted turn not replayable: {cause}");
+        assert_eq!(cell(&e, 225, 46), format!("Resolved 2m {code}: no replay"));
+        e.message = format!("{code}: hosted turn outcome unknown: {cause}");
+        assert_eq!(
+            cell(&e, 225, 46),
+            format!("Resolved 2m {code}: turn result? no replay")
+        );
+    }
+    e.message = format!("502: quoting hosted turn outcome unknown: {dispatched}");
+    assert!(cell(&e, 225, 16).ends_with("turn?"));
+    e.message = format!(
+        "502: turn execution or persistence failed: hosted turn outcome unknown: {dispatched}"
+    );
+    assert_eq!(cell(&e, 225, 16), "✓2m 502: sent?");
+}
+
+#[test]
 fn preview_never_turns_uncertain_work_into_a_provider_rejection() {
     let mut error = SessionErrorSnapshot {
         at_unix_s: 100,
