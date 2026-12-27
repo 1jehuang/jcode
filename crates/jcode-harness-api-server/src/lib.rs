@@ -124,7 +124,12 @@ async fn daemon_user_connections(socket: &std::path::Path) -> DaemonUserConnecti
             serde_json::from_value::<std::collections::BTreeMap<String, String>>(
                 reply["user_connected_session_dirs"].clone(),
             )
-            .unwrap_or_default()
+            .unwrap_or_else(|_| {
+                // Independent of the authenticated ID list. A bad optional
+                // directory must not make every connected session disappear.
+                eprintln!("Harness presence probe ignored malformed session directories");
+                std::collections::BTreeMap::new()
+            })
             .into_iter()
             .filter(|(id, dir)| session_ids.contains(id) && !dir.trim().is_empty())
             .collect()

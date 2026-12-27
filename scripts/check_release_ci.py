@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Verify the exact-commit main-branch release validation run.
 
-The platform matrix runs on demand. Strict verification requires successful
-build and test jobs. Stable publication uses --advisory to report missing or
-failed evidence without blocking its separate artifact checks.
+The platform matrix runs on demand. Stable tagging and publication require
+successful build and test jobs as well as separate artifact checks.
 
 Requires gh on PATH and an inherited GH_TOKEN with Actions read permission.
 Exit 0: verified or advisory, 1: rejected/API error, 2: expired or invalid input.
@@ -258,24 +257,18 @@ def check_once(repository, sha, api, preview=False, *, quality=False, observe=la
         job_reason = preview_job_status(job, name, advisory) if preview else status_reason(job, name)
         if job_reason:
             pending.append(job_reason)
-    if not preview:
-        # A red Format or SDK job already rules out success, even when the
-        # workflow still says queued because macOS has not started. Do not
-        # waste the remaining platform build time before reporting the failure.
-        for job in jobs:
-            if (job.get("name") not in MANDATORY_JOBS
-                    and job.get("conclusion") not in (None, "success", "skipped", "neutral")):
-                raise Rejected(f"CI run {run['id']}: {job.get('name')} concluded {job.get('conclusion')}")
     if preview:
         if run.get("conclusion") == "failure" and not any(
                 job.get("conclusion") == "failure" for job in jobs):
             raise Rejected("Failed CI run has no failed-job evidence")
-        # Do not hide unrelated workflow failures behind an advisory quality job.
-        for job in jobs:
-            if job.get("name") not in MANDATORY_JOBS:
-                job_reason = preview_job_status(job, job.get("name", "unnamed job"), advisory)
-                if job_reason:
-                    pending.append(job_reason)
+    # An overall success cannot authorize a skipped job. Include any newly
+    # added platform or quality jobs even before the mandatory list is updated.
+    for job in jobs:
+        if job.get("name") not in MANDATORY_JOBS:
+            label = f"CI run {run['id']}: {job.get('name', 'unnamed job')}"
+            job_reason = preview_job_status(job, label, advisory) if preview else status_reason(job, label)
+            if job_reason:
+                pending.append(job_reason)
     if reason or pending:
         return "; ".join(([reason] if reason else []) + pending)
     # A concurrent rerun must not allow stale attempt success to authorize.
@@ -353,9 +346,9 @@ def main(argv=None):
     parser.add_argument("--preview", action="store_true",
                         help="Allow explicitly named maintenance failures for previews only")
     parser.add_argument("--ignore-quality", action="store_true",
-                        help="Stable releases: ignore lint and maintenance ratchet failures")
+                        help="Historical diagnostics only: ignore lint and maintenance ratchet failures")
     parser.add_argument("--advisory", action="store_true",
-                        help="Report CI problems but never block (stable release policy)")
+                        help="Diagnostic only: report CI problems without authorizing a release")
     args = parser.parse_args(argv)
     if bool(args.sha) == bool(args.tag_sha):
         parser.error("provide exactly one positional SHA or --sha")

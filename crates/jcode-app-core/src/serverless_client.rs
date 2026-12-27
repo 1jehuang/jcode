@@ -20,7 +20,7 @@ use std::time::Duration;
 mod cancellation;
 pub mod client_view;
 pub(crate) mod continuity;
-pub use continuity::notice::known_reopen_status;
+pub use continuity::notice::{known_reopen_status, pending_check_notice};
 pub use continuity::{
     UNKNOWN_TOOL_OUTCOME, UNVERIFIED, pending_turn_id, unknown_turn_code, unknown_turn_warning,
     verified_history_refresh,
@@ -41,6 +41,8 @@ mod routing_capability;
 mod routing_catalog;
 mod routing_consent;
 mod routing_manifest;
+mod turn_events;
+use turn_events::read_turn_events;
 mod usage_notice;
 
 pub const DEFAULT_SERVERLESS_URL: &str = "https://runtime.jcode.sh";
@@ -294,6 +296,7 @@ mod grant_cache_tests;
 mod exec_worker;
 mod handoff;
 mod preflight;
+mod prewarm;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
 pub(crate) use inference::bound_inference_provider;
@@ -403,6 +406,14 @@ impl ServerlessGatewayProvider {
 
 #[async_trait::async_trait]
 impl crate::provider::Provider for ServerlessGatewayProvider {
+    async fn prewarm(&self, _: &[crate::message::ToolDefinition], _: &str) {
+        self.execution.warmup.subscribe(
+            &self.gateway_url,
+            self.grant_lifecycle.as_ref(),
+            &self.lock_selection().provider,
+        );
+    }
+
     fn supports_video_input(&self) -> bool {
         if let Some(local) = &self.inference {
             return local.supports_video_input();
@@ -575,6 +586,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     {
                         context.allow_account_failover = false;
                     }
+                    if selection.provider == "openai" && !mobile_relay::read_only() {
+                        context.account_quota =
+                            routing_manifest::turn_quota(&Self::vault_provider_keys());
+                    }
                     context.route = selection.route.take();
                 }
                 context.reasoning_effort = selection.reasoning_effort.take();
@@ -665,6 +680,13 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             // interrupt back in the cancellable queue. The TUI holds the rest.
             match outcome {
                 Ok(result) => {
+                    if execution.generation() == generation {
+                        execution.warmup.replenish(
+                            &gateway_url,
+                            grant_lifecycle.as_ref(),
+                            &selection.provider,
+                        );
+                    }
                     live_relay::finish(&tx, result, &selection.provider, &streamed, binding).await;
                 }
                 Err(error) => {
@@ -797,12 +819,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             local.set_onboarding_route(selection)?;
             self.lock_serving().reset();
         } else {
-            self.set_route_selection(selection)?;
-            self.lock_selection().enable_model_fallback_for(
-                &selection.model,
-                Some(&selection.api_method),
-                true,
-            );
+            let mut current = self.lock_selection();
+            *current = current.select_onboarding(selection, &self.gateway_url)?;
+            self.lock_serving().reset();
         }
         Ok(())
     }
@@ -861,7 +880,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return local.set_automatic_model_fallback_for(model, method);
         }
         self.lock_selection()
-            .enable_model_fallback_for(model, method, false);
+            .enable_model_fallback_for(model, method);
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {
@@ -1424,184 +1443,6 @@ async fn send_turn_detailed(
         context,
     };
     handoff::submit(gateway_url, session_id, grant, request, native).await
-}
-
-/// Read a streaming turn response: forward live progress, then return the
-/// terminal event's status and body, identical to a non-streaming reply.
-async fn read_turn_events(
-    body: impl futures::io::AsyncRead + Unpin,
-    progress: Option<&ProgressSender>,
-    observed: &mut bool,
-    offset: &mut ProgressOffset,
-    sync_vault: impl std::future::Future<Output = ()>,
-    can_lookup: bool,
-) -> Result<(reqwest::StatusCode, String)> {
-    use futures::io::{AsyncBufReadExt, BufReader};
-
-    #[derive(serde::Deserialize)]
-    #[serde(tag = "type", rename_all = "snake_case")]
-    enum Event {
-        Progress {
-            text: Option<String>,
-            served_account: Option<String>,
-            served_model: Option<String>,
-            execution_machine: Option<String>,
-            #[serde(
-                default,
-                deserialize_with = "jcode_provider_core::deserialize_execution_environments"
-            )]
-            execution_environments: Option<Vec<ExecutionEnvironment>>,
-            #[serde(
-                default,
-                deserialize_with = "jcode_provider_core::deserialize_session_api_cost"
-            )]
-            session_api_cost: Option<SessionApiCost>,
-            #[serde(default)]
-            seq: u64,
-            #[serde(default)]
-            vault_sync_requested: bool,
-            #[serde(default)]
-            silent_video_preview: bool,
-            #[serde(default)]
-            committed: bool,
-            #[serde(default)]
-            events: Vec<serde_json::Value>,
-            worker_live:
-                Option<std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>>,
-            input_tokens: Option<u64>,
-            output_tokens: Option<u64>,
-        },
-        End {
-            status: String,
-            body: String,
-        },
-        #[serde(other)]
-        Unknown,
-    }
-
-    // One data line per gateway frame. Wait for a complete blank-line
-    // delimiter (LF or CRLF) before trusting an end event or handoff token.
-    let mut reader = BufReader::new(body);
-    let mut buffer = String::new();
-    let mut pending = None;
-    let mut sync_vault = Some(sync_vault);
-    loop {
-        buffer.clear();
-        // The gateway sends a heartbeat every 15s even during long tools.
-        // A lost route can leave TCP open without delivering EOF or an error.
-        let read = reader.read_line(&mut buffer);
-        if can_lookup {
-            tokio::time::timeout(Duration::from_secs(60), read)
-                .await
-                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
-        } else {
-            read.await
-        }
-        .context("hosted turn outcome unknown: turn stream interrupted")?;
-        // A close-delimited response can end mid-JSON without an I/O error.
-        // Never parse a partial last line as an event or a terminal delimiter.
-        let Some(line) = buffer.strip_suffix('\n') else {
-            break;
-        };
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if let Some(data) = line.strip_prefix("data:") {
-            anyhow::ensure!(
-                pending.is_none(),
-                "hosted turn outcome unknown: ambiguous turn event"
-            );
-            pending = Some(
-                serde_json::from_str::<Event>(data)
-                    .context("hosted turn outcome unknown: malformed turn event")?,
-            );
-        }
-        if !line.is_empty() {
-            continue;
-        }
-        match pending.take() {
-            Some(Event::Progress {
-                text,
-                served_account,
-                served_model,
-                execution_machine,
-                execution_environments,
-                session_api_cost,
-                seq,
-                vault_sync_requested,
-                silent_video_preview,
-                committed,
-                events,
-                worker_live,
-                input_tokens,
-                output_tokens,
-            }) => {
-                // Keep counters for the work/replay fence, never settlement.
-                // A sparse delta may already describe the next request.
-                let mut frame = jcode_serverless::gateway::LiveTurnProgress {
-                    served_account,
-                    served_model,
-                    execution_machine,
-                    execution_environments,
-                    session_api_cost,
-                    seq,
-                    committed,
-                    silent_video_preview,
-                    input_tokens,
-                    output_tokens,
-                    ..Default::default()
-                };
-                let workers_changed = worker_live.is_some();
-                if let Some(workers) = worker_live {
-                    frame.worker_live = workers;
-                }
-                if let Some(text) = text {
-                    frame.text = text;
-                }
-                // A new or malformed display event may represent work the
-                // client cannot render. It is not permission to resubmit.
-                for item in events {
-                    match serde_json::from_value(item) {
-                        Ok(event) => frame.events.push(event),
-                        Err(_) => {
-                            offset.skip_event();
-                            *observed = true;
-                        }
-                    }
-                }
-                *observed = *observed || frame.observed_work();
-                // Count only fully delimited frames, even for a caller that
-                // consumes the stream without a display subscriber.
-                let delta = offset.delta(frame, workers_changed);
-                if let Some(progress) = progress {
-                    let _ = progress.send(delta).await;
-                }
-                // Only the live, fully delimited SSE frame can request sync.
-                // Receipts, polled progress, end events and tool text cannot.
-                if vault_sync_requested
-                    && *observed
-                    && let Some(sync) = sync_vault.take()
-                {
-                    sync.await;
-                }
-            }
-            Some(Event::End { status, body }) => {
-                let code = status
-                    .split_once(' ')
-                    .map_or(status.as_str(), |(code, _)| code);
-                let code = reqwest::StatusCode::from_bytes(code.as_bytes())
-                    .context("hosted turn outcome unknown: malformed turn status")?;
-                anyhow::ensure!(
-                    (status == code.as_str() || status == code.to_string())
-                        && !body.trim().is_empty(),
-                    "hosted turn outcome unknown: malformed terminal event"
-                );
-                return Ok((code, body));
-            }
-            Some(Event::Unknown) => *observed = true,
-            None => {}
-        }
-    }
-    Err(io::Error::from(io::ErrorKind::UnexpectedEof))
-        .context("hosted turn outcome unknown: turn stream ended without a result")
 }
 
 /// Interpret a finished turn's HTTP status and body.

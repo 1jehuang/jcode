@@ -1,7 +1,10 @@
-//! A device explicitly shared with mobile Cloud is *not* a native session
-//! worker. Neither the session worker upgrade nor a tenant grant on its own
+//! An explicitly shared computer is *not* a native session worker. Neither
+//! the session worker upgrade nor a tenant grant on its own
 //! may publish a device. No worker-supplied string ever selects a tenant.
 use super::*;
+
+mod scope;
+pub use scope::DeviceScope;
 
 #[cfg(test)]
 mod tests;
@@ -16,9 +19,7 @@ pub fn valid_device_name(name: &str) -> bool {
 }
 
 pub fn valid_mobile_id(id: &str) -> bool {
-    id.strip_prefix("session_exec-")
-        .is_some_and(|suffix| !suffix.is_empty())
-        && valid_session_id(id)
+    scope::valid_mobile_id(id)
 }
 
 pub type MobileDeviceHandler = Arc<
@@ -31,7 +32,7 @@ pub type MobileDeviceHandler = Arc<
 /// Not serializable, and never contains either credential.
 pub struct MobileDevice {
     owner: TenantId,
-    chat: Option<String>,
+    scope: DeviceScope,
     name: String,
     directory: PathBuf,
     expires: Instant,
@@ -45,6 +46,9 @@ impl MobileDevice {
     pub fn name(&self) -> &str {
         &self.name
     }
+    pub fn is_owner_device(&self) -> bool {
+        matches!(self.scope, DeviceScope::Owner)
+    }
     pub fn directory(&self) -> &std::path::Path {
         &self.directory
     }
@@ -57,7 +61,10 @@ impl MobileDevice {
 
     /// Report only presence, with exactly the scope verified at the upgrade.
     pub fn presence(&self, alive: &Arc<AtomicBool>) -> impl Drop + use<> {
-        let chat = self.chat.as_deref().unwrap_or("*");
+        let chat = match &self.scope {
+            DeviceScope::Chat(id) => id.as_str(),
+            DeviceScope::AllMobile | DeviceScope::Owner => "*",
+        };
         EnvironmentActivity::connected(
             &self.owner.session_key(&format!("mobile::{chat}")),
             ExecutionTarget::Device(self.name.clone()),
@@ -66,12 +73,41 @@ impl MobileDevice {
     }
 
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
-        self.owner == *workspace.tenant()
-            && workspace
-                .mobile_id()
-                .is_some_and(|id| self.chat.as_deref().is_none_or(|bound| bound == id))
-            && workspace.is_live()
+        workspace.device_authorized()
             && !self.remaining().is_zero()
+            && self.scope.permits_turn(
+                self.owner.as_key(),
+                workspace.tenant().as_key(),
+                workspace.session_id(),
+                workspace.mobile_id().is_some(),
+            )
+    }
+
+    /// Derive this from the verified turn, never an env argument, device
+    /// announcement or tool input. A native RPC copied to an owner socket
+    /// without going through this admission is not a valid owner frame.
+    pub fn frame_session(&self, workspace: &MobileWorkspace) -> Option<String> {
+        if !self.permits(workspace) {
+            return None;
+        }
+        let id = workspace.session_id();
+        let suffix = if workspace.is_mobile() {
+            format!("mobile::{id}")
+        } else {
+            id.to_owned()
+        };
+        let scoped = self.owner.session_key(&suffix);
+        if scoped != workspace.session() {
+            return None;
+        }
+        let frame = if self.is_owner_device() {
+            self.owner.session_key(&format!("owner::{suffix}"))
+        } else {
+            scoped
+        };
+        self.scope
+            .permits_frame(self.owner.as_key(), &frame)
+            .then_some(frame)
     }
 
     /// The runtime reserves the name and enforces its account cap before 101.
@@ -103,7 +139,7 @@ pub(super) struct Headers {
     grant_seen: bool,
     upgrade: bool,
     connection: bool,
-    share: Option<String>,
+    share: Option<DeviceScope>,
     name: Option<String>,
     directory: Option<PathBuf>,
 }
@@ -122,7 +158,7 @@ impl Headers {
                     && !std::mem::replace(&mut self.connection, true)
             }
             MOBILE_SHARE_HEADER => {
-                (val == "*" || valid_mobile_id(val)) && self.share.replace(val.to_owned()).is_none()
+                DeviceScope::parse(val).is_some_and(|scope| self.share.replace(scope).is_none())
             }
             ENV_NAME_HEADER => {
                 valid_device_name(val) && self.name.replace(val.to_owned()).is_none()
@@ -212,7 +248,7 @@ impl Headers {
         }
         let device = MobileDevice {
             owner: tenant,
-            chat: (scope != "*").then_some(scope),
+            scope,
             name,
             directory,
             draining,

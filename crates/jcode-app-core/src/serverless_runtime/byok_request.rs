@@ -77,11 +77,24 @@ impl ByokTenantProvider {
         if !response.status().is_success() {
             anyhow::bail!("auth proxy routing unavailable ({})", response.status());
         }
-        response
+        let mut snapshot: RoutingSnapshot = response
             .json()
             .await
-            .map(Some)
-            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))?;
+        // Rebind the same dated evidence to stable identities on *every*
+        // revision. No client hint can add a slot or change pool membership.
+        if let Some(manifest) = &mut snapshot.routing
+            && manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+            && let Some(quota) = self.turn_quota.get()
+        {
+            let now = routing::now_unix_ms();
+            for route in &mut manifest.routes {
+                if let Some(&sample) = quota.get(&route.account_key) {
+                    route.apply_turn_quota(sample, now);
+                }
+            }
+        }
+        Ok(Some(snapshot))
     }
 
     #[cfg(test)]
@@ -233,14 +246,7 @@ impl ByokTenantProvider {
     ) -> Result<crate::provider::EventStream> {
         let request_started_at = routing::now_unix_ms();
         let health = self.routing_state.read().await?;
-        anyhow::ensure!(
-            !route.quota_exhausted_at(request_started_at),
-            VaultRouteError::Exhausted
-        );
-        anyhow::ensure!(
-            health.healthy(route, request_started_at),
-            VaultRouteError::CoolingDown
-        );
+        health.require_healthy(route, request_started_at)?;
         let secret = self.fetch_route(route, None, revision).await?;
         if let Some(oauth) = exact.as_ref().and_then(|pin| pin.oauth) {
             let actual_oauth = secret.oauth;
@@ -260,10 +266,8 @@ impl ByokTenantProvider {
             .await;
         match &result {
             Ok(_) => self.record_success(route, request_started_at).await,
-            Err(error) if byok_error_should_rotate(error) => {
-                let observed_at = routing::now_unix_ms();
-                let until = byok_failure_deadline(error, observed_at);
-                self.record_failure(route, until, observed_at).await?;
+            Err(error) if byok_failover(error).should_mark_provider_unavailable() => {
+                self.record_failure(route, error).await?;
             }
             Err(_) => {}
         }

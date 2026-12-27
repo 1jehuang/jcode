@@ -48,7 +48,11 @@ impl ReceiptImages {
         }
         let mut size = bytes + queue.iter().map(|e| e.bytes).sum::<usize>();
         while size > MAX_BYTES || queue.len() >= MAX_PENDING {
-            size -= queue.pop_front().expect("new entry fits by itself").bytes;
+            let Some(oldest) = queue.pop_front() else {
+                // Never admit an over-budget entry if accounting is inconsistent.
+                return;
+            };
+            size -= oldest.bytes;
         }
         queue.push_back(Pending {
             id,

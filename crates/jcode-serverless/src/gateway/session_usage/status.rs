@@ -69,7 +69,11 @@ fn stamp(meta: &fs::Metadata) -> Option<Stamp> {
     };
     #[cfg(not(unix))]
     let inode = 0;
-    Some((meta.modified().ok()?, meta.len(), inode))
+    // Without a modification time we cannot reuse this cached entry.
+    let Ok(modified) = meta.modified() else {
+        return None;
+    };
+    Some((modified, meta.len(), inode))
 }
 
 fn record_file(name: &str) -> bool {
@@ -88,14 +92,17 @@ struct Changes {
 impl Changes {
     // Subscribe before reading the directory, including the startup scan.
     fn start(dir: &Path) -> Self {
-        let generation = dir
-            .symlink_metadata()
-            .ok()
-            .filter(|m| m.is_dir())
-            .and_then(|m| stamp(&m));
+        let generation = match dir.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => stamp(&meta),
+            _ => None,
+        };
         Self {
             #[cfg(target_os = "linux")]
-            watch: generation.and_then(|_| linux::watch(dir)),
+            // Exhausting a kernel watch limit still permits portable scans.
+            watch: match generation.map(|_| linux::watch(dir)) {
+                Some(Ok(fd)) => Some(fd),
+                _ => None,
+            },
             generation,
             rows: BTreeMap::new(),
         }
@@ -125,7 +132,7 @@ impl Changes {
             *self = next;
             return;
         }
-        let Some(entries) = next.generation.and_then(|_| fs::read_dir(dir).ok()) else {
+        let Some(Ok(entries)) = next.generation.map(|_| fs::read_dir(dir)) else {
             *self = Self::default();
             return;
         };
@@ -159,12 +166,12 @@ mod linux {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags as W};
     use std::{mem::MaybeUninit, os::fd::OwnedFd};
 
-    pub(super) fn watch(dir: &Path) -> Option<OwnedFd> {
-        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).ok()?;
+    pub(super) fn watch(dir: &Path) -> rustix::io::Result<OwnedFd> {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
         let writes = W::MOVE | W::CLOSE_WRITE | W::CREATE | W::DELETE | W::ATTRIB;
         let flags = writes | W::ONLYDIR | W::DONT_FOLLOW | W::MOVE_SELF | W::DELETE_SELF;
-        inotify::add_watch(&fd, dir, flags).ok()?;
-        Some(fd)
+        inotify::add_watch(&fd, dir, flags)?;
+        Ok(fd)
     }
 
     pub(super) fn changed(fd: &OwnedFd) -> Option<BTreeSet<String>> {

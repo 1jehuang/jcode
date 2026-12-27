@@ -128,6 +128,20 @@ pub enum Purpose<'a> {
     Session {
         phone: &'a [u8],
     },
+    /// Never a browser command or real wallet authorization. This purpose
+    /// accepts only the built-in, immutable synthetic order.
+    Sandbox {
+        phone: &'a [u8],
+    },
+    Identity {
+        phone: &'a [u8],
+        seq: u32,
+        host: &'a str,
+    },
+    AssignIdentity {
+        phone: &'a [u8],
+        seq: u32,
+    },
     AssignCard {
         phone: &'a [u8],
         seq: u32,
@@ -143,6 +157,9 @@ impl Purpose<'_> {
         match self {
             Self::Pair { .. } => b'P',
             Self::Session { .. } => b'S',
+            Self::Sandbox { .. } => b'Z',
+            Self::Identity { .. } => b'D',
+            Self::AssignIdentity { .. } => b'A',
             Self::Card { .. } => b'C',
             Self::AssignCard { .. } => b'B',
         }
@@ -150,9 +167,14 @@ impl Purpose<'_> {
     fn challenge(&self) -> Result<Vec<u8>> {
         let mut msg = vec![self.kind()];
         msg.extend(random::<32>()?);
+        if matches!(self, Self::Sandbox { .. }) {
+            msg.extend_from_slice(crate::sandbox::OFFER.as_bytes());
+        }
         let target = match self {
-            Self::Card { seq, host, .. } => Some((seq, *host)),
-            Self::AssignCard { seq, .. } => Some((seq, wire::ADDONS)),
+            Self::Card { seq, host, .. } | Self::Identity { seq, host, .. } => Some((seq, *host)),
+            Self::AssignCard { seq, .. } | Self::AssignIdentity { seq, .. } => {
+                Some((seq, wire::ADDONS))
+            }
             _ => None,
         };
         if let Some((seq, site)) = target {
@@ -178,9 +200,12 @@ impl Purpose<'_> {
                 ensure!(bool::from(ticket.ct_eq(&enrollment[..32])), "wrong ticket");
                 (&enrollment[32..], &enrollment[..], sig)
             }
-            Self::Session { phone } | Self::Card { phone, .. } | Self::AssignCard { phone, .. } => {
-                (*phone, &[][..], body)
-            }
+            Self::Session { phone }
+            | Self::Sandbox { phone }
+            | Self::Identity { phone, .. }
+            | Self::AssignIdentity { phone, .. }
+            | Self::Card { phone, .. }
+            | Self::AssignCard { phone, .. } => (*phone, &[][..], body),
         };
         ensure!(phone.len() == 65 && phone[0] == 4, "invalid phone key");
         let signed = Zeroizing::new([DOMAIN, challenge, extra].concat());
@@ -197,7 +222,7 @@ mod tests {
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING as ALG, EcdsaKeyPair, KeyPair};
 
     #[test]
-    fn fresh_device_proof_and_site_specific_card_consent() -> Result<()> {
+    fn fresh_device_proof_and_purpose_specific_consent() -> Result<()> {
         let rng = SystemRandom::new();
         let signer = EcdsaKeyPair::generate(&ALG).unwrap();
         let phone = signer.public_key().as_ref();
@@ -223,34 +248,59 @@ mod tests {
         let s = session.challenge()?;
         let authentication = proof(&s, &[]);
         assert_eq!(session.verify(&s, &authentication)?, phone);
+        let order = Purpose::Sandbox { phone };
+        let z = order.challenge()?;
+        assert_eq!(z[0], b'Z');
+        assert_eq!(&z[33..], crate::sandbox::OFFER.as_bytes());
+        let consent = proof(&z, &[]);
+        assert_eq!(order.verify(&z, &consent)?, phone);
+        assert!(order.verify(&z, &authentication).is_err());
+        assert!(order.verify(&order.challenge()?, &consent).is_err());
+        let mut changed = z.clone();
+        changed[34] ^= 1;
+        assert!(order.verify(&z, &proof(&changed, &[])).is_err());
         assert!(
             session
                 .verify(&session.challenge()?, &authentication)
                 .is_err()
         );
-        let card = Purpose::Card {
-            phone,
-            seq: 42,
-            host: "pay.example",
-        };
-        let mut c = card.challenge()?;
-        assert_eq!(&c[33..], b"\0\0\0*pay.example");
-        let signature = proof(&c, &[]);
-        let binding = Purpose::AssignCard { phone, seq: 42 };
-        let b = binding.challenge()?;
-        assert_eq!(&b[33..], b"\0\0\0*about:addons");
-        let assignment = proof(&b, &[]);
-        assert_eq!(binding.verify(&b, &assignment)?, phone);
-        assert!(binding.verify(&b, &signature).is_err());
-        assert!(card.verify(&c, &assignment).is_err());
-        assert!(card.verify(&c, &authentication).is_err());
-        assert_eq!(card.verify(&c, &signature)?, phone);
-        for i in [0, 5, 36, 37] {
-            c[i] ^= 1;
-            assert!(card.verify(&c, &signature).is_err());
-            c[i] ^= 1;
+        let host = "pay.example";
+        let seq = 42;
+        for (purpose, kind, target) in [
+            (Purpose::Card { phone, seq, host }, b'C', host),
+            (Purpose::Identity { phone, seq, host }, b'D', host),
+            (Purpose::AssignCard { phone, seq }, b'B', wire::ADDONS),
+            (Purpose::AssignIdentity { phone, seq }, b'A', wire::ADDONS),
+        ] {
+            let mut c = purpose.challenge()?;
+            assert_eq!(c[0], kind);
+            assert_eq!(&c[33..37], &seq.to_be_bytes());
+            assert_eq!(&c[37..], target.as_bytes());
+            let signature = proof(&c, &[]);
+            assert_eq!(purpose.verify(&c, &signature)?, phone);
+            assert!(purpose.verify(&c, &authentication).is_err());
+            assert!(purpose.verify(&purpose.challenge()?, &signature).is_err());
+            assert!(order.verify(&z, &signature).is_err());
+            assert!(purpose.verify(&c, &consent).is_err());
+            for other in *b"CDBAZ" {
+                if other == kind {
+                    continue;
+                }
+                // Even a correctly relabeled proof with identical nonce, frame
+                // and destination must not authorize a different operation.
+                let mut wrong = c.clone();
+                wrong[0] = other;
+                let mut reply = proof(&wrong, &[]);
+                assert!(purpose.verify(&c, &reply).is_err());
+                reply[0] = kind;
+                assert!(purpose.verify(&c, &reply).is_err());
+            }
+            for i in [0, 5, 36, 37] {
+                c[i] ^= 1;
+                assert!(purpose.verify(&c, &signature).is_err());
+                c[i] ^= 1;
+            }
         }
-        assert!(card.verify(&card.challenge()?, &signature).is_err());
         Ok(())
     }
 }

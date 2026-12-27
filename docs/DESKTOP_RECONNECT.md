@@ -12,6 +12,13 @@ check its receipt in place. Jcode sends the new message only if the gateway
 confirms that exact attempt failed, the local transcript still matches and
 no newer reply needs review. This does not undo earlier tool effects.
 
+If the connection stalls, Jcode retries the **status check**, not either
+message. The checks share a 15-second deadline. **Not sent** refers to the
+new message only. If the check times out, restore your connection, then use
+**Ctrl+S** in the empty composer to review the held message. You can stay in
+this chat. Press **Enter** only when you want to submit the draft: Jcode
+checks any still-pending turn first.
+
 An active turn, a missing result or a newer reply keeps your input on hold.
 Reopen the original chat to check for replies. A confirmed unknown tool
 outcome requires [manual review](#acknowledging-a-tool-with-an-unknown-outcome).
@@ -34,6 +41,9 @@ original window open while it checks for a reply.
 | What you see | What to do |
 | --- | --- |
 | Still running | Wait. The desktop checks the original turn, not a second submission. |
+| The gateway saved a reply | Reopen the original chat to read the reply before submitting the held message. |
+| Could not authenticate the check | Sign in with the original Jcode account and reopen the chat. |
+| The gateway’s record did not match | Reopen the original chat to sync its history. Do not repeat the earlier request. |
 | Restored replies | Read the recovered answer and any newer phone messages in the same chat. Review your draft before sending anything new. |
 | Session revision changed | The gateway refused the stale submission. Reopen to sync first. Jcode keeps the local input and does not resend it. |
 | Failed | Check the workspace for any partial effects before deciding what to do next. Failure does not mean that no tools ran. |

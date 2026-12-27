@@ -2374,14 +2374,7 @@ pub async fn run_single_message_command(
         return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
-    // This agent runs in-process. There is no daemon left to deliver Stop
-    // after Ctrl+C tears down the one-shot client's Tokio runtime.
-    let hosted = (provider.name() == "serverless").then(|| {
-        (
-            agent.session_id().to_owned(),
-            agent.graceful_shutdown_signal(),
-        )
-    });
+    let hosted = run_interrupt::hosted_context(&agent, provider.name());
     let run =
         run_single_message_with_agent(&mut agent, provider, prompt.into(), emit_json, emit_ndjson);
     let Some((session, shutdown)) = hosted else {

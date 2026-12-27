@@ -423,7 +423,7 @@ impl TurnTelemetry {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeliveryMode {
     Background,
     Blocking(Duration),
@@ -1997,6 +1997,19 @@ fn begin_session_with_mode(
 }
 
 pub fn record_turn() {
+    // Short `jcode run` invocations can exit before the background worker starts.
+    record_turn_with_first_prompt_mode(DeliveryMode::Blocking(BLOCKING_FIRST_PROMPT_TIMEOUT));
+}
+
+/// Update turn state synchronously, but never delay a streaming relay request
+/// waiting for the first prompt's telemetry upload.
+pub fn record_relay_turn() {
+    if is_enabled() {
+        record_turn_with_first_prompt_mode(DeliveryMode::Background);
+    }
+}
+
+fn record_turn_with_first_prompt_mode(first_prompt_mode: DeliveryMode) {
     let id = get_or_create_id();
     let mut prompt_event = None;
     let mut first_prompt = false;
@@ -2047,10 +2060,7 @@ pub fn record_turn() {
     }
     if let Some(payload) = prompt_event {
         let mode = if first_prompt {
-            // Short `jcode run` invocations can exit before the background
-            // worker starts. Bound the first prompt's delivery so every active
-            // installation has an immediate durable activity anchor.
-            DeliveryMode::Blocking(BLOCKING_FIRST_PROMPT_TIMEOUT)
+            first_prompt_mode
         } else {
             DeliveryMode::Background
         };

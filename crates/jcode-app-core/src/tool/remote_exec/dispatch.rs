@@ -25,7 +25,7 @@ fn with_native_client<T>(
     let workers = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     entry
         .and_then(|entry| {
-            let name = entry.active.as_deref()?;
+            let name = entry.active_slot()?;
             let slot = entry.envs.get(name)?;
             if name == sandbox::SLOT {
                 entry.sandbox_turn.upgrade()?;
@@ -42,6 +42,35 @@ pub(super) fn native_client(session: &str) -> Result<(Arc<Client>, Option<PathBu
     with_native_client(session, None, |client, slot, _| {
         Some((client.clone(), slot.config.working_dir.clone()))
     })
+}
+
+/// A legacy receipt belongs to the original native socket, not its name or
+/// a replacement at the same path. Check selection and enqueue atomically.
+pub(super) fn submit_receipt_read(
+    session: &str,
+    original: &Arc<Client>,
+    path: &str,
+    limit: usize,
+) -> Result<transport::Request> {
+    with_native_client(session, None, |selected, _, entry| {
+        if !Arc::ptr_eq(selected, original)
+            || entry.active.as_deref() == Some(sandbox::SLOT)
+            || selected.guest.get().is_some()
+        {
+            return None;
+        }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        Some(selected.submit(Frame::Call {
+            id,
+            name: "read".into(),
+            input: serde_json::json!({"file_path":path, "limit":limit}),
+            session_id: session.into(),
+            message_id: "bash-receipt".into(),
+            tool_call_id: format!("bash-receipt-{id}"),
+            working_dir: None,
+            bash_terminal_v1: None,
+        }))
+    })?
 }
 
 pub(super) async fn submit_native(

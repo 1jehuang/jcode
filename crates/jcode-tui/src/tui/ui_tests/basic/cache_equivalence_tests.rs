@@ -183,6 +183,48 @@ fn test_prefix_reuse_append_matches_full_build() {
 }
 
 #[test]
+fn long_incremental_body_bounds_spare_capacity_and_preserves_the_shared_prefix() {
+    use super::super::prepare::{prepare_body, prepare_body_incremental};
+
+    fn check<T>(rows: &Vec<T>) {
+        assert!(rows.len() >= 1024);
+        assert!(
+            rows.capacity() - rows.len() <= rows.len() / 8,
+            "{} rows retained {} slots",
+            rows.len(),
+            rows.capacity()
+        );
+    }
+
+    let mut state = TestState {
+        display_messages: (0..1024)
+            .map(|i| DisplayMessage::system(format!("status {i}")))
+            .collect(),
+        messages_version: 1,
+        ..Default::default()
+    };
+    let width = 48;
+    let original = Arc::new(prepare_body(&state, width, false));
+    let mut body = Arc::clone(&original);
+    for count in [1, 1, 512] {
+        let start = state.display_messages.len();
+        state.display_messages.extend((0..count).map(|i| {
+            DisplayMessage::system(format!("追加 {}: {}", start + i, "wrap ".repeat(15)))
+        }));
+        state.messages_version += 1;
+        body = prepare_body_incremental(&state, width, body, start);
+        assert_prepared_equivalent(&body, &prepare_body(&state, width, false), "long append");
+        check(&body.wrapped_lines);
+        check(&body.wrapped_line_map);
+        check(&body.wrapped_copy_offsets);
+        check(&body.raw_plain_lines);
+        check(&body.message_boundaries);
+    }
+    assert_eq!(original.message_boundaries.len(), 1024);
+    assert!(body.raw_plain_lines.starts_with(&original.raw_plain_lines));
+}
+
+#[test]
 fn oversized_assistant_selection_survives_append_at_both_scrollbar_widths() {
     use super::super::prepare::{prepare_body, prepare_body_incremental};
     use crate::tui::ui::{copy_selection_text, record_copy_viewport_frame_snapshot_for_test};

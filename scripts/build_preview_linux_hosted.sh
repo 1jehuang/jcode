@@ -60,6 +60,9 @@ export CARGO_BUILD_RUSTC_WRAPPER=''
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_INCREMENTAL=0
 export JUSTRUST_REMOTE_REQUIRED=1 JUSTRUST_TOOLCHAIN_REQUIRED=1
 export JUSTRUST_TOOLCHAIN=$toolchain
+# The two Linux runners can sync the same checkout path into one hosted
+# tenant concurrently. Never let a second sync replace the first build's tree.
+export JUSTRUST_HOSTED_MIRROR_ISOLATION=1
 # An empty encoded global flag also overrides target flags in Cargo.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTUP_TOOLCHAIN
 if [[ $target == aarch64-unknown-linux-gnu ]]; then

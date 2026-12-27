@@ -279,6 +279,24 @@ pub(super) async fn set_global_agent_model(
     }
 }
 
+fn send_setting_result(
+    id: u64,
+    result: anyhow::Result<()>,
+    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) {
+    let event = match result {
+        Ok(()) => ServerEvent::Done { id },
+        Err(error) => ServerEvent::Error {
+            id,
+            message: crate::util::format_error_chain(&error),
+            retry_after_secs: None,
+        },
+    };
+    if client_event_tx.send(event).is_err() {
+        crate::logging::debug("Client disconnected before receiving the setting result");
+    }
+}
+
 pub(super) async fn handle_set_subagent_model(
     id: u64,
     model: Option<String>,
@@ -286,18 +304,8 @@ pub(super) async fn handle_set_subagent_model(
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     let mut agent_guard = agent.lock().await;
-    match agent_guard.set_subagent_model(model) {
-        Ok(()) => {
-            let _ = client_event_tx.send(ServerEvent::Done { id });
-        }
-        Err(error) => {
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: crate::util::format_error_chain(&error),
-                retry_after_secs: None,
-            });
-        }
-    }
+    let result = agent_guard.set_subagent_model(model);
+    send_setting_result(id, result, client_event_tx);
 }
 
 pub(super) fn handle_run_subagent(
@@ -484,33 +492,13 @@ pub(super) async fn handle_set_feature(
         }
         FeatureToggle::Autoreview => {
             let mut agent_guard = agent.lock().await;
-            match agent_guard.set_autoreview_enabled(enabled) {
-                Ok(()) => {
-                    let _ = client_event_tx.send(ServerEvent::Done { id });
-                }
-                Err(error) => {
-                    let _ = client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: crate::util::format_error_chain(&error),
-                        retry_after_secs: None,
-                    });
-                }
-            }
+            let result = agent_guard.set_autoreview_enabled(enabled);
+            send_setting_result(id, result, client_event_tx);
         }
         FeatureToggle::Autojudge => {
             let mut agent_guard = agent.lock().await;
-            match agent_guard.set_autojudge_enabled(enabled) {
-                Ok(()) => {
-                    let _ = client_event_tx.send(ServerEvent::Done { id });
-                }
-                Err(error) => {
-                    let _ = client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: crate::util::format_error_chain(&error),
-                        retry_after_secs: None,
-                    });
-                }
-            }
+            let result = agent_guard.set_autojudge_enabled(enabled);
+            send_setting_result(id, result, client_event_tx);
         }
         FeatureToggle::Swarm => {
             if *swarm_enabled == enabled {

@@ -1437,6 +1437,44 @@ impl BridgeState {
     /// Translate one legacy server event (raw JSON) into API frames.
     pub fn legacy_event_to_api(&mut self, event: &Value) -> Vec<ServerFrame> {
         match event["type"].as_str().unwrap_or("") {
+            // This is attachment control, never part of a turn stream. Do
+            // not forward during a switch or infer the target from focus.
+            "mobile_session_close_requested" => {
+                let Some(name) = &self.client_name else {
+                    return vec![];
+                };
+                let (Some(session_id), Some(expires_at_ms)) = (
+                    event["session_id"].as_str(),
+                    event["expires_at_ms"].as_u64(),
+                ) else {
+                    return vec![];
+                };
+                if !name
+                    .split('/')
+                    .skip(1)
+                    .any(|part| part == "mobile_session_close_v1")
+                    || name.split('/').any(|part| part == "global-events")
+                    || session_id.is_empty()
+                    || self.session_id.as_deref() != Some(session_id)
+                    || self.pending_attach_id.is_some()
+                    || self.pending_fork_id.is_some()
+                    || self
+                        .pending_simple
+                        .iter()
+                        .any(|(_, _, kind)| *kind == SimpleKind::Detach)
+                    || self.observed_turn_active
+                    || self.pending_message_id.is_some()
+                    || self.pending_no_reply_message_id.is_some()
+                    || !self.pending_soft_interrupt_ids.is_empty()
+                    || !(1..=15_000).contains(&expires_at_ms.saturating_sub(Self::now_ms()))
+                {
+                    return vec![];
+                }
+                vec![ServerFrame::event(ApiEvent::MobileSessionCloseRequested {
+                    session_id: session_id.to_owned(),
+                    expires_at_ms,
+                })]
+            }
             "turn_state" => {
                 let same_turn = self.turn_fence.accepts(event);
                 if self.turn_fence.state(event) {
