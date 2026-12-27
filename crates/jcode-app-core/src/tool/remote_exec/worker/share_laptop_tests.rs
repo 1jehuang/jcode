@@ -1,12 +1,15 @@
 //! No system manager, network, installed binary or real credential is involved.
-use super::super::{Access, Frame, LOGIN_INTERVAL, Lease, SERVERLESS_URL_ENV, catalog};
+use super::super::{
+    Access, Awake, Frame, LOGIN_INTERVAL, Lease, SERVERLESS_URL_ENV, catalog, http,
+};
 use super::*;
 use crate::auth::test_sandbox::AuthTestSandbox;
 use jcode_env::EnvVarGuard as Env;
 use serde_json::json;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::time::{Duration, SystemTime};
-use tokio::time::timeout;
+use tokio::io::AsyncReadExt;
+use tokio::time::{Instant, timeout};
 
 const LOGIN: &str = "JCODE_ACCOUNT_ID=owner-a\nJCODE_API_KEY=fake-test-only\n";
 
@@ -161,19 +164,27 @@ async fn owner_and_key_persist_across_restart_and_are_rechecked_before_each_call
         "type":"call", "id":1, "name":"read", "input":{}, "message_id":"m", "tool_call_id":"t",
         "session_id":"owner-a::owner::native", "working_dir":device.workdir,
     }))?;
-    let allow = |expires| {
+    let check = |expires, awake| {
         Access {
             device: &device,
             lease: Lease::SignedIn {
                 login: &login,
                 expires,
+                awake,
             },
         }
         .admit(&request)
     };
+    let allow = |expires| check(expires, Awake::default());
     let expires = SystemTime::now() + Duration::from_secs(60);
     allow(expires)?;
     assert!(allow(SystemTime::UNIX_EPOCH).is_err());
+    let resumed = Awake(Some((
+        Instant::now(),
+        SystemTime::now() - Duration::from_secs(30),
+    )));
+    assert!(check(expires, resumed).is_err());
+    timeout(LOGIN_INTERVAL * 2, login.monitor(resumed)).await??;
     for changed in [
         LOGIN.replace("owner-a", "owner-b"),
         LOGIN.replace("fake-test-only", "rotated"),
@@ -182,14 +193,27 @@ async fn owner_and_key_persist_across_restart_and_are_rechecked_before_each_call
         fs::write(&f.account, changed)?;
         assert!(f.install.authorize().is_err());
         assert!(allow(expires).is_err());
-        assert!(timeout(LOGIN_INTERVAL * 2, login.monitor()).await?.is_err());
+        assert!(
+            timeout(LOGIN_INTERVAL * 2, login.monitor(Awake::default()))
+                .await?
+                .is_err()
+        );
     }
     fs::write(&f.account, LOGIN)?;
     allow(expires)?;
     assert!(f.install.disable(|_| false).is_err(), "manager offline");
+    assert!(
+        f.install
+            .status(|_| panic!("revoked"))?
+            .contains("finish service cleanup")
+    );
     assert!(allow(expires).is_err());
     assert!(f.install.authorize().is_err());
-    assert!(timeout(LOGIN_INTERVAL * 2, login.monitor()).await?.is_err());
+    assert!(
+        timeout(LOGIN_INTERVAL * 2, login.monitor(Awake::default()))
+            .await?
+            .is_err()
+    );
     f.install.disable(|_| true)?;
     f.enable()?;
     f.install.authorize()?;
@@ -197,6 +221,90 @@ async fn owner_and_key_persist_across_restart_and_are_rechecked_before_each_call
         allow(expires).is_err(),
         "re-enable must not revive the old lease"
     );
+    Ok(())
+}
+
+#[test]
+fn offline_status_distinguishes_local_service_from_cloud_connectivity() -> Result<()> {
+    let f = Fixture::new()?;
+    assert!(
+        f.install
+            .status(|_| panic!("disabled"))?
+            .contains("disabled")
+    );
+    fs::write(&f.account, LOGIN)?;
+    f.enable()?;
+    let active = f.install.status(|_| true)?;
+    assert!(
+        active.contains("enabled and running") && active.contains("Cloud connection not checked")
+    );
+    assert!(!active.contains("owner-a") && !active.contains("fake-test-only"));
+    assert!(f.install.status(|_| false)?.contains("inactive"));
+    assert!(
+        f.install
+            .status(|args| args[0] == "is-active")?
+            .contains("not enabled at login")
+    );
+    fs::set_permissions(&f.install.dir, fs::Permissions::from_mode(0o755))?;
+    assert!(f.install.authorize().is_err());
+    fs::set_permissions(&f.install.dir, fs::Permissions::from_mode(0o700))?;
+    let saved = f.install.dir.join("owner.bak");
+    fs::rename(f.install.pin(), &saved)?;
+    symlink(&saved, f.install.pin())?;
+    assert!(
+        f.install
+            .status(|_| panic!("invalid"))?
+            .contains("no longer valid")
+    );
+    assert!(f.install.authorize().is_err());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn owner_recovers_after_network_loss_and_drops_idle_worker_on_revocation() -> Result<()> {
+    let f = Fixture::new()?;
+    fs::write(&f.account, LOGIN)?;
+    f.enable()?;
+    let (device, login) = f.install.authorize()?;
+    let (first, first_stream) = tokio::io::duplex(256);
+    let (second, second_stream) = tokio::io::duplex(256);
+    let mut streams = [first_stream, second_stream].into_iter();
+    let (ready, connected) = tokio::sync::oneshot::channel();
+    let mut signal = Some(ready);
+    let mut attempts = 0;
+    let worker = device.run(&login, async |_| {
+        attempts += 1;
+        match attempts {
+            1 => Err(http::Failure::Conflict), // the pre-suspend socket still owns this name
+            2 => Err(http::Failure::Retry),
+            3 => Ok((
+                streams.next().unwrap(),
+                SystemTime::now() + Duration::from_secs(5),
+            )),
+            4 => {
+                signal.take().unwrap().send(()).unwrap();
+                Ok((
+                    streams.next().unwrap(),
+                    SystemTime::now() + Duration::from_secs(60),
+                ))
+            }
+            _ => panic!("retried after revocation"),
+        }
+    });
+    let revoke = async {
+        connected.await.unwrap();
+        tokio::task::yield_now().await;
+        fs::remove_file(f.install.pin()).unwrap();
+    };
+    let (result, ()) = timeout(Duration::from_secs(25), async {
+        tokio::join!(worker, revoke)
+    })
+    .await?;
+    assert_eq!(result.unwrap_err().to_string(), REVOKED);
+    assert_eq!(attempts, 4);
+    for mut peer in [first, second] {
+        assert_eq!(timeout(LOGIN_INTERVAL, peer.read(&mut [0u8])).await??, 0);
+    }
     Ok(())
 }
 

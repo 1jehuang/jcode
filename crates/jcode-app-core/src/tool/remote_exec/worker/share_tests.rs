@@ -373,7 +373,7 @@ async fn reconnects_with_bounded_backoff_but_never_follows_a_login_change() -> R
     let _token = Env::set(catalog::JCODE_API_KEY_ENV, "fake-only");
     login.refresh()?;
     std::fs::remove_file(&path)?;
-    let error = timeout(LOGIN_INTERVAL * 2, login.monitor())
+    let error = timeout(LOGIN_INTERVAL * 2, login.monitor(Awake::default()))
         .await?
         .unwrap_err();
     assert_eq!(error.to_string(), SIGN_IN_CHANGED);

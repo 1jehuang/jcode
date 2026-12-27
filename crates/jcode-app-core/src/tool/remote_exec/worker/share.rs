@@ -23,6 +23,22 @@ const SIGN_IN_CHANGED: &str = "Sharing stopped: your Jcode login changed or was 
 const LOGIN_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
+// Linux's monotonic clock pauses during suspend. After waking, don't wait for
+// TCP keepalive or the old monotonic grant timer, and don't process buffered
+// calls from the pre-suspend connection. A forward clock correction is also
+// safe to treat as a reason to reconnect, never as a reason to replay work.
+#[derive(Clone, Copy, Default)]
+struct Awake(Option<(Instant, SystemTime)>);
+
+impl Awake {
+    fn resumed(self) -> bool {
+        self.0.is_some_and(|(monotonic, wall)| {
+            wall.elapsed()
+                .is_ok_and(|elapsed| elapsed > monotonic.elapsed() + Duration::from_secs(5))
+        })
+    }
+}
+
 struct Device {
     name: String,
     workdir: String,
@@ -130,11 +146,37 @@ impl Device {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
+        loop {
+            let awake = Awake(
+                (self.scope == DeviceScope::Owner).then(|| (Instant::now(), SystemTime::now())),
+            );
+            // A normal return drops the old connection on resume. A revoked
+            // login or enrollment is instead an error and stops the service.
+            tokio::select! {
+                biased;
+                result = login.monitor(awake) => result?,
+                result = self.connections(login, awake, &mut connect) => result?,
+            }
+        }
+    }
+
+    async fn connections<S>(
+        &self,
+        login: &Login,
+        awake: Awake,
+        connect: &mut impl AsyncFnMut(SecretString) -> Result<(S, SystemTime), http::Failure>,
+    ) -> Result<()>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let mut previously_connected = false;
         let mut backoff = Duration::from_secs(1);
         loop {
             // Do not reuse a grant, even after a short or unsuccessful upgrade.
             let connection = timeout(Duration::from_secs(30), connect(login.refresh()?)).await;
+            if awake.resumed() {
+                return Ok(());
+            }
             match connection {
                 Ok(Ok((stream, expires))) => {
                     login.refresh()?;
@@ -149,9 +191,17 @@ impl Device {
                     let remaining = expires
                         .duration_since(SystemTime::now())
                         .unwrap_or_default();
-                    let serving = self.serve(stream, Lease::SignedIn { login, expires });
+                    let serving = self.serve(
+                        stream,
+                        Lease::SignedIn {
+                            login,
+                            expires,
+                            awake,
+                        },
+                    );
                     if let Ok(Err(error)) = timeout(remaining, serving).await
                         && SystemTime::now() < expires
+                        && !awake.resumed()
                         && !error.is::<std::io::Error>()
                         && !error.is::<tokio::time::error::Elapsed>()
                     {
@@ -162,12 +212,15 @@ impl Device {
                     }
                 }
                 Ok(Err(http::Failure::Stop(message))) => bail!("{message}"),
-                Ok(Err(http::Failure::Conflict)) if !previously_connected => {
+                Ok(Err(http::Failure::Conflict))
+                    if !previously_connected && self.scope != DeviceScope::Owner =>
+                {
                     bail!(
                         "Device slot unavailable. Stop the other share or choose a different --name."
                     );
                 }
-                // A previous socket may still own the name briefly after a drop.
+                // A previous socket may still own the name briefly, even on
+                // the first attempt after a service restart or system resume.
                 Ok(Err(http::Failure::Conflict | http::Failure::Retry)) | Err(_) => {}
             }
             eprintln!(
@@ -256,10 +309,13 @@ impl Login {
         Ok(token)
     }
 
-    async fn monitor(&self) -> Result<()> {
+    async fn monitor(&self, awake: Awake) -> Result<()> {
         loop {
             sleep(LOGIN_INTERVAL).await;
             self.refresh()?;
+            if awake.resumed() {
+                return Ok(());
+            }
         }
     }
 }
@@ -268,6 +324,7 @@ enum Lease<'a> {
     SignedIn {
         login: &'a Login,
         expires: SystemTime,
+        awake: Awake,
     },
     #[cfg(test)]
     Fixture(&'a str),
@@ -276,12 +333,19 @@ enum Lease<'a> {
 impl Lease<'_> {
     fn owner(&self) -> Result<&str> {
         match self {
-            Self::SignedIn { login, expires } => {
+            Self::SignedIn {
+                login,
+                expires,
+                awake,
+            } => {
                 // Never authorize a call from the identity in the frame or wait
                 // for the polling interval to notice revocation. Check wall time
                 // too, since the async timer may not advance during suspend.
                 login.refresh()?;
-                ensure!(SystemTime::now() < *expires, "Device grant expired");
+                ensure!(
+                    !awake.resumed() && SystemTime::now() < *expires,
+                    "Device grant expired"
+                );
                 Ok(&login.tenant)
             }
             #[cfg(test)]
@@ -350,7 +414,6 @@ async fn share(device: Device, login: Login) -> Result<()> {
             eprintln!("Sharing stopped.");
             Ok(())
         }
-        result = login.monitor() => result,
         result = device.run(&login, |token| http::connect(&client, &device, &login, token)) => result,
     }
 }

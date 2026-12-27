@@ -58,6 +58,15 @@ struct Enrollment {
 
 impl Enrollment {
     fn read(path: &Path) -> Result<Self> {
+        let parent = path.parent().context(REVOKED)?;
+        let dir = fs::symlink_metadata(parent).ok().context(REVOKED)?;
+        ensure!(
+            dir.is_dir()
+                && dir.uid() == jcode_sys::geteuid()
+                && dir.mode() & 0o077 == 0
+                && parent.canonicalize().is_ok_and(|actual| actual == parent),
+            "{REVOKED}"
+        );
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -133,6 +142,18 @@ impl Installation {
 
     fn binary(&self) -> PathBuf {
         self.dir.join("jcode")
+    }
+
+    fn managed_unit(&self) -> Result<bool> {
+        if !self.unit.try_exists()? {
+            return Ok(false);
+        }
+        let meta = fs::symlink_metadata(&self.unit)?;
+        Ok(meta.is_file()
+            && meta.uid() == jcode_sys::geteuid()
+            && meta.len() == UNIT.len() as u64
+            && self.unit.canonicalize()? == self.unit
+            && fs::read(&self.unit)? == UNIT.as_bytes())
     }
 
     fn validate_binary(&self, exe: &Path) -> Result<()> {
@@ -258,7 +279,7 @@ impl Installation {
         }
         if self.unit.try_exists()? {
             ensure!(
-                self.unit.canonicalize()? == self.unit && fs::read(&self.unit)? == UNIT.as_bytes(),
+                self.managed_unit()?,
                 "Enrollment revoked. Refusing to remove an unrelated or modified user unit."
             );
             ensure!(
@@ -272,6 +293,38 @@ impl Installation {
         let _ = fs::remove_dir(&self.dir);
         Ok(())
     }
+
+    fn status(&self, mut ctl: impl FnMut(&[&str]) -> bool) -> Result<String> {
+        if !self.pin().try_exists()? {
+            if self.managed_unit()? {
+                return Ok("Laptop access revoked. Run `jcode server laptop disable` to finish service cleanup.".into());
+            }
+            return Ok("Laptop sharing disabled.".into());
+        }
+        let Ok((device, _)) = self.authorize() else {
+            return Ok(format!(
+                "Laptop enrollment, directory or saved login no longer valid. {DISABLE}"
+            ));
+        };
+        if !self.managed_unit()? || !self.binary().is_file() {
+            return Ok(format!(
+                "Laptop enrollment present but user service incomplete. {DISABLE}"
+            ));
+        }
+        // No network or stale connected marker. A running process may still
+        // be waiting for Wi-Fi or retrying a dropped upgrade.
+        let state = if !ctl(&["is-active", SERVICE]) {
+            "inactive or unavailable"
+        } else if !ctl(&["is-enabled", SERVICE]) {
+            "running but not enabled at login"
+        } else {
+            "enabled and running"
+        };
+        Ok(format!(
+            "Laptop {} enrolled. User service {state}. Cloud connection not checked. {DISABLE}",
+            device.name
+        ))
+    }
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {
@@ -283,7 +336,9 @@ fn remove_if_present(path: &Path) -> Result<()> {
 
 pub fn enable(name: String, workdir: Option<PathBuf>) -> Result<()> {
     Installation::local()?.enable(&std::env::current_exe()?, name, workdir, systemctl)?;
-    println!("Laptop service enabled. {DISABLE}");
+    println!(
+        "Laptop service enabled. To revoke access: `~/.jcode/builds/laptop/jcode server laptop disable`."
+    );
     Ok(())
 }
 
@@ -294,22 +349,7 @@ pub fn disable() -> Result<()> {
 }
 
 pub fn status() -> Result<()> {
-    let installation = Installation::local()?;
-    if !installation.pin().try_exists()? {
-        println!("Laptop sharing disabled.");
-    } else if let Ok((device, _)) = installation.authorize() {
-        let state = if systemctl(&["is-active", SERVICE]) {
-            "running"
-        } else {
-            "inactive or unavailable"
-        };
-        println!(
-            "Laptop {} enrolled. User service {state}. {DISABLE}",
-            device.name
-        );
-    } else {
-        println!("Laptop enrollment or saved login no longer valid. {DISABLE}");
-    }
+    println!("{}", Installation::local()?.status(systemctl)?);
     Ok(())
 }
 
