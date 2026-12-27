@@ -97,7 +97,7 @@ pub enum AccountAdmission {
     CoolingDown,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccountBlock<T> {
     pub observed: T,
     pub until: T,
@@ -114,7 +114,7 @@ pub enum AccountEvent<T> {
 
 /// Independent blockers can overlap. A single maximum deadline cannot
 /// describe which part of it a newer successful quota probe may retire.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccountHealth<T> {
     pub quota: Option<AccountBlock<T>>,
     pub cooldown: Option<AccountBlock<T>>,
@@ -201,6 +201,12 @@ impl<T: Copy + Ord> AccountHealth<T> {
         self.quota
             .map(|b| b.until)
             .max(self.cooldown.map(|b| b.until))
+    }
+
+    pub fn latest_failure(&self) -> Option<T> {
+        self.quota
+            .map(|b| b.observed)
+            .max(self.cooldown.map(|b| b.observed))
     }
 }
 

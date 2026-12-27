@@ -1,6 +1,67 @@
 use super::*;
 
 #[tokio::test]
+async fn live_turn_recovers_weekly_oauth_before_any_metered_credential_lookup() -> Result<()> {
+    use jcode_provider_core::{QuotaObservation, VaultRoutingManifest};
+    use jcode_serverless::gateway::TurnContext;
+    let now = routing::now_unix_ms();
+    let root = tempfile::tempdir()?;
+    let store =
+        jcode_serverless::TenantStore::for_tenant(root.path(), TenantId::remote("turn-quota")?)?;
+    let mut manifest: VaultRoutingManifest = serde_json::from_value(serde_json::json!({
+        "version":1, "failover_enabled":true, "routes":[
+            {"provider":"openai", "slot":"openai", "account_key":"openai-api", "priority":2, "auto_switch":true},
+            {"provider":"openai", "slot":"openai#2", "account_key":"openai:personal", "priority":1, "auto_switch":true},
+            {"provider":"openai", "slot":"openai#3", "account_key":"openai:work", "priority":0, "auto_switch":true}
+        ]
+    }))?;
+    let denial = QuotaObservation::Exhausted {
+        observed_unix_ms: now - 120_000,
+        reset_unix_ms: now + 3_600_000,
+    };
+    manifest.routes[1].set_quota_observation(denial);
+    let snapshot = serde_json::json!({"routing_revision":1, "routing":manifest}).to_string();
+    let (mut provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, snapshot),
+        (
+            "x-jcode-provider: openai#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (ALTERNATE_SECRET, 200, responses_sse("personal")),
+    ])
+    .await;
+    provider.routing_state = Arc::new(routing::Health::Shared(store.clone()));
+    provider
+        .routing_state
+        .update(|state| {
+            state.mark_success(&manifest.routes[0], now - 120_000);
+            state.mark_exhausted(&manifest.routes[1], now + 86_400_000, now - 90_000);
+        })
+        .await?;
+    let turn: TurnContext = serde_json::from_value(serde_json::json!({
+        "allow_account_failover":true, "account_quota":{
+            "openai:personal":QuotaObservation::Headroom { observed_unix_ms: now-1_000, valid_until_unix_ms: now+60_000 },
+            "openai:work":denial,
+            "openai:unregistered":QuotaObservation::Headroom { observed_unix_ms: now-2_000, valid_until_unix_ms: now+60_000 }
+        }
+    }))?;
+    provider.set_model("openai-oauth@personal:gpt-future-native-2077")?;
+    provider.set_automatic_account_failover(turn.allow_account_failover);
+    provider.set_turn_quota(&turn.account_quota);
+    drop(provider.fork().complete(&[], &[], "", None).await?);
+    server.await?;
+    assert_eq!(
+        provider.serving_account_key().as_deref(),
+        Some("openai:personal")
+    );
+    manifest.routes[1].set_quota(jcode_provider_core::AccountQuota::Unknown);
+    let restarted = routing::Health::Shared(store).read().await?;
+    assert!(restarted.ready(&manifest.routes[1], now));
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_automatic_source_rotates_but_manual_pin_does_not() {
     use futures::StreamExt;
     for automatic in [false, true] {

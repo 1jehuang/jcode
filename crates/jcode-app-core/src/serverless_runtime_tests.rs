@@ -307,6 +307,7 @@ async fn native_mock(
             native_endpoint: Some(format!("{endpoint}/v1/{path}")),
             fallbacks: Default::default(),
             routing_state: Arc::new(routing::Health::Memory(Default::default())),
+            turn_quota: Default::default(),
             vault_sync: Default::default(),
             vault_routes: Default::default(),
             exact_route: std::sync::Mutex::new(None),

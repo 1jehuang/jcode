@@ -140,6 +140,10 @@ struct ByokTenantProvider {
     /// Never shared with other turns or the durable per-tenant health cache.
     fallbacks: native_transport::TurnFallbacks,
     routing_state: Arc<routing::Health>,
+    /// Scoped to this request and its forks, never a replacement vault policy.
+    turn_quota: std::sync::OnceLock<
+        std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
+    >,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
     vault_routes: jcode_serverless::gateway::LiveVaultRoutes,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
@@ -304,7 +308,10 @@ impl ByokTenantProvider {
         } else {
             None
         };
-        let health = self.routing_state.read().await?;
+        let health = self
+            .routing_state
+            .reconcile(manifest, &self.provider_name)
+            .await?;
         let automatic_candidates = automatic_source.as_ref().and_then(|source| {
             manifest.and_then(|manifest| {
                 health
@@ -644,6 +651,15 @@ impl Provider for ByokTenantProvider {
         Ok(())
     }
 
+    fn set_turn_quota(
+        &self,
+        quota: &std::collections::BTreeMap<String, jcode_provider_core::QuotaObservation>,
+    ) {
+        if self.provider_name == "openai" && !quota.is_empty() && quota.len() <= 256 {
+            self.turn_quota.get_or_init(|| quota.clone());
+        }
+    }
+
     fn set_route_selection(&self, selection: &jcode_provider_core::RouteSelection) -> Result<()> {
         let route = exact_route::ExactRoute::parse(
             &self.provider_name,
@@ -735,6 +751,7 @@ impl Provider for ByokTenantProvider {
             native_endpoint: self.native_endpoint.clone(),
             fallbacks: Default::default(),
             routing_state: Arc::clone(&self.routing_state),
+            turn_quota: self.turn_quota.clone(),
             vault_sync: self.vault_sync.clone(),
             vault_routes: self.vault_routes.clone(),
             served_account: Arc::clone(&self.served_account),
@@ -776,6 +793,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             native_endpoint: None,
             fallbacks: Default::default(),
             routing_state: Arc::new(routing::Health::Shared(ctx.store().clone())),
+            turn_quota: Default::default(),
             vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
             vault_routes: ctx.vault_routes().clone(),
             exact_route: std::sync::Mutex::new(None),
@@ -929,6 +947,12 @@ async fn start_gateway_with(
                 } else {
                     provider.set_model(&route.model)?;
                 }
+            }
+            if req.provider == "openai"
+                && mobile.is_none()
+                && let Some(context) = &req.context
+            {
+                provider.set_turn_quota(&context.account_quota);
             }
             provider.set_automatic_account_failover(
                 req.context

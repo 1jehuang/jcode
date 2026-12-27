@@ -1,7 +1,8 @@
 //! Account-identity state shared by this tenant's provider instances. Vault slot
 //! positions may change on every sync and are never persisted as identities.
 use jcode_provider_core::{
-    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
+    AccountAdmission, AccountBlock, AccountEvent, AccountHealth, QuotaObservation,
+    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest,
     rotate_account_candidates,
 };
 use jcode_serverless::TenantStore;
@@ -37,6 +38,26 @@ impl Health {
         }
     }
 
+    /// The common case stays read-only. If recovery matters, repeat the
+    /// comparison against the latest disk state under the tenant write lock.
+    pub(super) async fn reconcile(
+        &self,
+        manifest: Option<&VaultRoutingManifest>,
+        provider: &str,
+    ) -> anyhow::Result<RoutingState> {
+        let mut snapshot = self.read().await?;
+        let Some(manifest) = manifest else {
+            return Ok(snapshot);
+        };
+        if !snapshot.recover(manifest, provider, now_unix_ms()) {
+            return Ok(snapshot);
+        }
+        self.update(|current| {
+            current.recover(manifest, provider, now_unix_ms());
+        })
+        .await
+    }
+
     pub(super) async fn update(
         &self,
         apply: impl FnOnce(&mut RoutingState),
@@ -66,11 +87,7 @@ impl Health {
 
 #[derive(Clone, Default)]
 pub(super) struct RoutingState {
-    /// Deadline plus failure observation time. A request that started before
-    /// that observation cannot clear it when its older success arrives late.
-    unavailable_until: BTreeMap<(String, String), (u64, u64)>,
-    /// A concurrent, longer transport cooldown must not extend a quota denial.
-    quota_resets: BTreeMap<(String, String), u64>,
+    accounts: BTreeMap<(String, String), AccountHealth<u64>>,
     sticky: BTreeMap<String, String>,
 }
 
@@ -79,13 +96,57 @@ struct HealthSnapshot {
     version: u32,
     unavailable: Vec<(String, String, u64, u64)>,
     /// Older generations still enforce the full deadline in `unavailable`.
-    /// An absent reason is a cooldown, not evidence of an exhausted plan.
+    /// Older reason-less rows are decoded by the bounded v1 migration below.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quota_resets: Vec<(String, String, u64)>,
+    /// Lossless evidence for new writers. A draining v1 writer may drop
+    /// this field, so always preserve and cross-check the v1 projection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blockers: Vec<(String, String, AccountHealth<u64>)>,
     sticky: BTreeMap<String, String>,
 }
 
 const HEALTH_PATH: &str = "routing/account-health-v1.json";
+
+/// Pre-reason v1 writers used at most five minutes for an account cooldown
+/// (including capped Retry-After). Only an ordinary, structured plan denial
+/// could write a longer deadline for a named OpenAI subscription. Preserve the
+/// entire possible cooldown even when v1 combined both failures in one tuple.
+/// Other untyped records, including implausible deadlines, stay cooldowns.
+fn legacy_health(
+    account: &(String, String),
+    until: u64,
+    observed: u64,
+    reset: Option<u64>,
+) -> AccountHealth<u64> {
+    const MAX_V1_COOLDOWN_MS: u64 = 300_000;
+    let aggregate = AccountBlock { observed, until };
+    let possible_cooldown = observed.saturating_add(MAX_V1_COOLDOWN_MS);
+    let plan_only_deadline = account.0 == "openai"
+        && account
+            .1
+            .strip_prefix("openai:")
+            .is_some_and(|label| !label.is_empty() && label != "default")
+        && until > possible_cooldown
+        && until - observed <= QuotaObservation::MAX_RESET_MS;
+    let reset = reset.or_else(|| plan_only_deadline.then_some(until));
+    let quota = reset.map(|until| AccountBlock { observed, until });
+    let cooldown = if reset != Some(until) {
+        Some(aggregate)
+    } else if plan_only_deadline {
+        Some(AccountBlock {
+            observed,
+            until: possible_cooldown,
+        })
+    } else {
+        None
+    };
+    AccountHealth { quota, cooldown }
+}
+
+fn identity(route: &VaultAccountRoute) -> (String, String) {
+    (route.provider.clone(), route.account_key.clone())
+}
 
 /// Mobile can select a provider and a model, not an account. Preview the
 /// same first attempt as complete_on_snapshot, including tenant cooldowns
@@ -95,8 +156,10 @@ pub(super) fn mobile_oauth(
     manifest: &VaultRoutingManifest,
     provider: &str,
 ) -> anyhow::Result<Option<bool>> {
-    let health = RoutingState::load(store)?;
-    let selected = match health.candidates(manifest, provider, now_unix_ms()) {
+    let mut health = RoutingState::load(store)?;
+    let now = now_unix_ms();
+    health.recover(manifest, provider, now);
+    let selected = match health.candidates(manifest, provider, now) {
         Some(pool) => pool.into_iter().next(),
         None => manifest
             .routes
@@ -121,27 +184,44 @@ impl RoutingState {
                 anyhow::ensure!(
                     snapshot.unavailable.len() <= 4096
                         && snapshot.quota_resets.len() <= snapshot.unavailable.len()
+                        && snapshot.blockers.len() <= snapshot.unavailable.len()
                         && snapshot.sticky.len() <= 64,
                     "tenant routing health snapshot too large"
                 );
                 let now = now_unix_ms();
-                state.unavailable_until = snapshot
-                    .unavailable
+                let mut resets: BTreeMap<_, _> = snapshot
+                    .quota_resets
                     .into_iter()
-                    .filter(|(_, _, until, _)| *until > now)
-                    .map(|(provider, key, until, observed)| ((provider, key), (until, observed)))
+                    .map(|(p, k, v)| ((p, k), v))
                     .collect();
-                for (provider, key, reset) in snapshot.quota_resets {
-                    let account = (provider, key);
-                    // A reason never adds or extends an eligibility deadline.
-                    if reset > now
-                        && state
-                            .unavailable_until
-                            .get(&account)
-                            .is_some_and(|(until, _)| reset <= *until)
-                    {
-                        state.quota_resets.insert(account, reset);
+                let mut blockers: BTreeMap<_, _> = snapshot
+                    .blockers
+                    .into_iter()
+                    .map(|(p, k, v)| ((p, k), v))
+                    .collect();
+                for (provider, key, until, observed) in snapshot.unavailable {
+                    if until <= now {
+                        continue;
                     }
+                    let account = (provider, key);
+                    let reset = resets.remove(&account).filter(|reset| *reset <= until);
+                    let mut health = blockers
+                        .remove(&account)
+                        .filter(|health| {
+                            health.until() == Some(until)
+                                && health.latest_failure() == Some(observed)
+                                && health.quota.map(|b| b.until) == reset
+                                && [health.cooldown, health.quota]
+                                    .into_iter()
+                                    .flatten()
+                                    .all(|b| b.observed < b.until)
+                        })
+                        .unwrap_or_else(|| legacy_health(&account, until, observed, reset));
+                    health.transition(AccountEvent::Expire { now });
+                    anyhow::ensure!(
+                        state.accounts.insert(account, health).is_none(),
+                        "duplicate tenant health identity"
+                    );
                 }
                 state.sticky = snapshot.sticky;
             }
@@ -156,24 +236,30 @@ impl RoutingState {
 
     fn save(&self, store: &TenantStore) -> anyhow::Result<()> {
         let now = now_unix_ms();
-        let snapshot = HealthSnapshot {
+        let mut snapshot = HealthSnapshot {
             version: 1,
-            unavailable: self
-                .unavailable_until
-                .iter()
-                .filter(|(_, (until, _))| *until > now)
-                .map(|((provider, key), (until, observed))| {
-                    (provider.clone(), key.clone(), *until, *observed)
-                })
-                .collect(),
-            quota_resets: self
-                .quota_resets
-                .iter()
-                .filter(|(_, reset)| **reset > now)
-                .map(|((provider, key), reset)| (provider.clone(), key.clone(), *reset))
-                .collect(),
+            unavailable: Vec::new(),
+            quota_resets: Vec::new(),
+            blockers: Vec::new(),
             sticky: self.sticky.clone(),
         };
+        for ((provider, key), &state) in &self.accounts {
+            let mut state = state;
+            state.transition(AccountEvent::Expire { now });
+            if let (Some(until), Some(observed)) = (state.until(), state.latest_failure()) {
+                snapshot
+                    .unavailable
+                    .push((provider.clone(), key.clone(), until, observed));
+                if let Some(quota) = state.quota {
+                    snapshot
+                        .quota_resets
+                        .push((provider.clone(), key.clone(), quota.until));
+                }
+                snapshot
+                    .blockers
+                    .push((provider.clone(), key.clone(), state));
+            }
+        }
         anyhow::ensure!(
             snapshot.unavailable.len() <= 4096
                 && snapshot.quota_resets.len() <= snapshot.unavailable.len()
@@ -184,45 +270,78 @@ impl RoutingState {
         store.replace_scoped(HEALTH_PATH, &bytes)
     }
 
-    pub fn mark_unavailable(&mut self, route: &VaultAccountRoute, until: u64, observed_at: u64) {
-        let deadline = self
-            .unavailable_until
-            .entry((route.provider.clone(), route.account_key.clone()))
-            .or_default();
-        deadline.0 = deadline.0.max(until);
-        deadline.1 = deadline.1.max(observed_at);
+    fn recover(&mut self, manifest: &VaultRoutingManifest, provider: &str, now: u64) -> bool {
+        if provider != "openai"
+            || manifest.version != VAULT_ROUTING_MANIFEST_VERSION
+            || self.accounts.is_empty()
+        {
+            return false;
+        }
+        let mut changed = false;
+        for route in &manifest.routes {
+            let Some(probe_started) = route.recovery_at(now) else {
+                continue;
+            };
+            if manifest
+                .routes
+                .iter()
+                .filter(|other| {
+                    other.provider == provider && other.account_key == route.account_key
+                })
+                .count()
+                != 1
+            {
+                continue;
+            }
+            let key = identity(route);
+            if let Some(state) = self.accounts.get_mut(&key)
+                && state.transition(AccountEvent::QuotaRecovered { probe_started })
+            {
+                changed = true;
+                if state.until().is_none() {
+                    self.accounts.remove(&key);
+                }
+            }
+        }
+        changed
     }
 
-    pub fn mark_exhausted(&mut self, route: &VaultAccountRoute, reset: u64, observed_at: u64) {
-        self.mark_unavailable(route, reset, observed_at);
-        let deadline = self
-            .quota_resets
-            .entry((route.provider.clone(), route.account_key.clone()))
-            .or_default();
-        *deadline = (*deadline).max(reset);
+    pub fn mark_unavailable(&mut self, route: &VaultAccountRoute, until: u64, observed: u64) {
+        self.accounts
+            .entry(identity(route))
+            .or_default()
+            .transition(AccountEvent::Cooldown(AccountBlock { observed, until }));
+    }
+
+    pub fn mark_exhausted(&mut self, route: &VaultAccountRoute, until: u64, observed: u64) {
+        self.accounts
+            .entry(identity(route))
+            .or_default()
+            .transition(AccountEvent::QuotaDenied(AccountBlock { observed, until }));
+    }
+
+    fn admission(&self, route: &VaultAccountRoute, now: u64) -> AccountAdmission {
+        self.accounts
+            .get(&identity(route))
+            .copied()
+            .unwrap_or_default()
+            .admission(route.quota_at(now), route.unavailable_until_unix_ms, now)
     }
 
     pub fn quota_exhausted(&self, route: &VaultAccountRoute, now: u64) -> bool {
-        route.quota_exhausted_at(now)
-            || self
-                .quota_resets
-                .get(&(route.provider.clone(), route.account_key.clone()))
-                .is_some_and(|reset| *reset > now)
+        self.admission(route, now) == AccountAdmission::Exhausted
     }
 
-    pub fn mark_success(&mut self, route: &VaultAccountRoute, request_started_at: u64) {
-        let key = (route.provider.clone(), route.account_key.clone());
-        if self
-            .unavailable_until
-            .get(&key)
-            .is_some_and(|(_, failed_at)| *failed_at >= request_started_at)
+    pub fn mark_success(&mut self, route: &VaultAccountRoute, request_started: u64) {
+        let key = identity(route);
+        if let Some(state) = self.accounts.get_mut(&key)
+            && !state.transition(AccountEvent::Accepted { request_started })
         {
             return;
         }
         self.sticky
             .insert(route.provider.clone(), route.account_key.clone());
-        self.unavailable_until.remove(&key);
-        self.quota_resets.remove(&key);
+        self.accounts.remove(&key);
     }
 
     pub fn ready(&self, route: &VaultAccountRoute, now: u64) -> bool {
@@ -230,11 +349,7 @@ impl RoutingState {
     }
 
     pub fn healthy(&self, route: &VaultAccountRoute, now: u64) -> bool {
-        route.available_at(now)
-            && self
-                .unavailable_until
-                .get(&(route.provider.clone(), route.account_key.clone()))
-                .is_none_or(|(until, _)| *until <= now)
+        self.admission(route, now) == AccountAdmission::Ready
     }
 
     /// None means no consent to route, so callers use the primary slot only.
@@ -287,9 +402,7 @@ impl RoutingState {
             .iter()
             .filter(|route| route.provider == provider && self.ready(route, now))
             .collect();
-        let rank = |route: &&VaultAccountRoute| {
-            account_routing_rank(route.priority, route.known_available)
-        };
+        let rank = |route: &&VaultAccountRoute| route.rank_at(now);
         jcode_provider_core::order_account_candidates(&mut routes, rank);
         // A healthy sticky identity stays first only within its rank. User
         // priority and fresh known health still outrank session affinity.
@@ -306,13 +419,10 @@ impl RoutingState {
     }
 
     pub fn rotate_after(&self, routes: &mut Vec<&VaultAccountRoute>, current: &str) {
-        jcode_provider_core::order_account_candidates(routes, |route| {
-            account_routing_rank(route.priority, route.known_available)
-        });
+        let now = now_unix_ms();
+        jcode_provider_core::order_account_candidates(routes, |route| route.rank_at(now));
         let position = routes.iter().position(|route| route.account_key == current);
-        rotate_account_candidates(routes, position, |route| {
-            account_routing_rank(route.priority, route.known_available)
-        });
+        rotate_account_candidates(routes, position, |route| route.rank_at(now));
     }
 }
 
@@ -329,6 +439,141 @@ pub(super) fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn personal_manifest(now: u64) -> VaultRoutingManifest {
+        let mut m = manifest();
+        for (i, route) in m.routes.iter_mut().enumerate() {
+            route.provider = "openai".into();
+            route.slot = ["openai#2", "openai#3", "openai"][i].into();
+            route.account_key = ["openai:personal", "openai:work", "openai-api"][i].into();
+            route.priority = if i == 2 { 2 } else { 1 };
+        }
+        m.routes[0].set_quota_observation(QuotaObservation::Headroom {
+            observed_unix_ms: now - 1_000,
+            valid_until_unix_ms: now + 60_000,
+        });
+        m.routes[1].known_exhausted = true;
+        m
+    }
+
+    #[tokio::test]
+    async fn weekly_only_recovery_beats_sticky_metered_key_and_survives_restart()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = TenantStore::for_tenant(
+            root.path(),
+            jcode_serverless::TenantId::remote("weekly-only")?,
+        )?;
+        let now = now_unix_ms();
+        let mut manifest = personal_manifest(now);
+        // Pre-reason gateway writer: six days into a weekly plan denial.
+        let old = serde_json::json!({"version":1, "unavailable":[
+            ["openai", "openai:personal", now+36_000_000, now-6*86_400_000],
+            ["openai", "openai:work", now+120_000, now-10_000]
+        ], "sticky":{"openai":"openai-api"}});
+        store.write_scoped(HEALTH_PATH, &serde_json::to_vec(&old)?)?;
+        let health = Health::Shared(store.clone());
+        let initial = health.read().await?;
+        assert_eq!(
+            keys(initial.candidates(&manifest, "openai", now).unwrap()),
+            ["openai-api"]
+        );
+        assert_eq!(mobile_oauth(&store, &manifest, "openai")?, Some(true));
+        let fresh = health.reconcile(Some(&manifest), "openai").await?;
+        assert_eq!(
+            keys(fresh.candidates(&manifest, "openai", now).unwrap()),
+            ["openai:personal", "openai-api"]
+        );
+        assert_eq!(
+            fresh.sticky["openai"], "openai-api",
+            "a probe is not a serving receipt"
+        );
+        manifest.routes[0].set_quota(jcode_provider_core::AccountQuota::Unknown);
+        manifest.routes[1].known_exhausted = false;
+        let restarted = Health::Shared(store.clone()).read().await?;
+        assert!(restarted.ready(&manifest.routes[0], now));
+        assert!(!restarted.ready(&manifest.routes[1], now));
+        assert!(restarted.ready(&manifest.routes[1], now + 120_000));
+        let saved: serde_json::Value = serde_json::from_slice(&store.read_scoped(HEALTH_PATH)?)?;
+        assert_eq!(
+            saved["unavailable"],
+            serde_json::json!([old["unavailable"][1]])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn later_probe_only_clears_older_quota_not_overlapping_or_newer_failures()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store =
+            TenantStore::for_tenant(root.path(), jcode_serverless::TenantId::remote("dated")?)?;
+        let now = now_unix_ms();
+        let manifest = personal_manifest(now);
+        let route = &manifest.routes[0];
+        let state = Health::Shared(store.clone());
+        let reset = now + 86_400_000;
+        let cooldown = now + 120_000;
+        state
+            .update(|s| {
+                s.mark_exhausted(route, reset, now - 3_000);
+                s.mark_unavailable(route, cooldown, now - 500);
+            })
+            .await?;
+        let saved: serde_json::Value = serde_json::from_slice(&store.read_scoped(HEALTH_PATH)?)?;
+        assert_eq!(saved["unavailable"][0][2], reset);
+        assert_eq!(saved["unavailable"][0][3], now - 500);
+        assert_eq!(saved["quota_resets"][0][2], reset);
+        let other = Health::Shared(store.clone());
+        let live = other.reconcile(Some(&manifest), "openai").await?;
+        assert_eq!(live.admission(route, now), AccountAdmission::CoolingDown);
+        assert!(state.read().await?.ready(route, cooldown));
+        for failure in [now - 1_000, now - 200] {
+            other
+                .update(|s| s.mark_exhausted(route, reset, failure))
+                .await?;
+            let live = state.reconcile(Some(&manifest), "openai").await?;
+            assert_eq!(live.admission(route, cooldown), AccountAdmission::Exhausted);
+        }
+        // A long, explicitly typed non-quota cooldown is never migrated by duration.
+        other
+            .update(|s| {
+                s.mark_success(route, now);
+                s.mark_unavailable(route, reset, now - 2_000);
+            })
+            .await?;
+        let fresh = state.reconcile(Some(&manifest), "openai").await?;
+        assert_eq!(
+            fresh.admission(route, cooldown),
+            AccountAdmission::CoolingDown
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_future_ambiguous_and_non_subscription_recovery_are_inert() {
+        let now = 1_000_000;
+        let mut m = personal_manifest(now);
+        let mut state = RoutingState::default();
+        state.mark_exhausted(&m.routes[0], now + 600_000, now - 400_000);
+        for observed_unix_ms in [0, now - 300_000, now + 1] {
+            m.routes[0].set_quota_observation(QuotaObservation::Headroom {
+                observed_unix_ms,
+                valid_until_unix_ms: now + 100,
+            });
+            assert!(!state.recover(&m, "openai", now));
+        }
+        m.routes[0].quota_observation = None;
+        assert!(!state.recover(&m, "openai", now));
+        let mut m = personal_manifest(now);
+        assert!(!state.recover(&m, "anthropic", now));
+        m.routes.push(m.routes[0].clone());
+        assert!(!state.recover(&m, "openai", now));
+        m.routes.pop();
+        m.version += 1;
+        assert!(!state.recover(&m, "openai", now));
+        assert!(!state.healthy(&m.routes[0], now));
+    }
+
     #[test]
     fn source_consent_is_bound_to_selected_stable_identity() {
         let state = RoutingState::default();

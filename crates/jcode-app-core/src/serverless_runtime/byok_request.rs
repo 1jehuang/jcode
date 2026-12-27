@@ -77,11 +77,24 @@ impl ByokTenantProvider {
         if !response.status().is_success() {
             anyhow::bail!("auth proxy routing unavailable ({})", response.status());
         }
-        response
+        let mut snapshot: RoutingSnapshot = response
             .json()
             .await
-            .map(Some)
-            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy routing response"))?;
+        // Rebind the same dated evidence to stable identities on *every*
+        // revision. No client hint can add a slot or change pool membership.
+        if let Some(manifest) = &mut snapshot.routing
+            && manifest.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+            && let Some(quota) = self.turn_quota.get()
+        {
+            let now = routing::now_unix_ms();
+            for route in &mut manifest.routes {
+                if let Some(&sample) = quota.get(&route.account_key) {
+                    route.apply_turn_quota(sample, now);
+                }
+            }
+        }
+        Ok(Some(snapshot))
     }
 
     #[cfg(test)]
