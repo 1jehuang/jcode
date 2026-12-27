@@ -1,0 +1,171 @@
+;;; jcode-emacs.el --- Emacs UI client for jcode -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 jcode contributors
+
+;; Author: jcode contributors
+;; Version: 0.1.0
+;; Package-Requires: ((emacs "27.1"))
+;; Keywords: tools, convenience
+;; URL: https://github.com/orlfly/jcode
+
+;; This file is part of jcode-emacs.
+
+;;; Commentary:
+
+;; Emacs front end for jcode, speaking the stable harness API v1 over
+;; `jcode api-bridge --stdio' (NDJSON).  This milestone (M0) provides the
+;; plugin skeleton, handshake, framing, and request correlation.  The
+;; full transcript UI lands in later milestones; `jcode-emacs' currently
+;; connects, performs `hello', and reports the server version and
+;; negotiated capabilities.
+
+;;; Code:
+
+(defgroup jcode-emacs nil
+  "Emacs UI client for jcode."
+  :group 'external
+  :prefix "jcode-emacs-")
+
+(defcustom jcode-emacs-jcode-command "jcode"
+  "Path to (or executable name of) the jcode binary.
+The binary is invoked as `jcode api-bridge --stdio'.  An absolute path
+bypasses `executable-find'."
+  :type 'string
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-transport 'stdio
+  "Transport used to reach the jcode harness API.
+`stdio' spawns `jcode api-bridge --stdio' (recommended).  `socket'
+connects to an existing Unix API socket instead."
+  :type '(choice (const :tag "stdio subprocess" stdio)
+                 (const :tag "Unix API socket" socket))
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-stream-flush-interval 0.05
+  "Seconds between coalesced UI flushes of streaming events.
+Used by the streaming renderer; the protocol layer only queues frames."
+  :type 'number
+  :group 'jcode-emacs)
+
+(defconst jcode-emacs-version "0.1.0"
+  "Version of the jcode-emacs package.")
+
+(defconst jcode-emacs--client-name
+  (format "jcode-emacs/%s" jcode-emacs-version)
+  "Client identity sent in the harness API `hello' request.")
+
+(defvar jcode-emacs--last-status nil
+  "Most recent human-readable connection status message.")
+
+(defvar-local jcode-emacs--buffer-connection nil
+  "Connection associated with this buffer, if any.
+Killing the buffer stops its bridge process.")
+
+;; Make the bundled lisp/ modules loadable directly from a checkout.
+(let ((dir (file-name-directory (or load-file-name buffer-file-name))))
+  (when dir
+    (let ((lisp-dir (expand-file-name "lisp" dir)))
+      (when (file-directory-p lisp-dir)
+        (add-to-list 'load-path lisp-dir)))))
+
+(require 'jcode-emacs-protocol)
+(require 'jcode-emacs-transport)
+
+(defun jcode-emacs--check-platform ()
+  "Signal a readable error on platforms without `jcode api-bridge --stdio'."
+  (when (eq system-type 'windows-nt)
+    (user-error
+     "jcode-emacs does not support Windows (jcode api-bridge --stdio is Unix-only)")))
+
+(defun jcode-emacs--resolve-executable ()
+  "Return the resolved jcode executable path, or nil."
+  (jcode-emacs-transport--resolve-executable jcode-emacs-jcode-command))
+
+(defun jcode-emacs--status-string (conn)
+  "Return a human-readable status string for CONN."
+  (let ((status (jcode-emacs--connection-status conn)))
+    (pcase status
+      ('connecting "jcode-emacs: connecting...")
+      ('ready
+       (format "jcode-emacs: connected to %s (capabilities: %s); transcript UI not yet implemented"
+               (or (jcode-emacs--connection-server-version conn) "jcode")
+               (if (jcode-emacs--connection-capabilities conn)
+                   (mapconcat #'identity
+                              (jcode-emacs--connection-capabilities conn)
+                              ", ")
+                 "(none)")))
+      ('disconnected "jcode-emacs: disconnected")
+      ('error
+       (format "jcode-emacs: error: %s"
+               (or (jcode-emacs--connection-last-error conn) "unknown error")))
+      (_ "jcode-emacs: idle"))))
+
+(defun jcode-emacs--display-status (conn)
+  "Display CONN's status in the message area and record it."
+  (let ((msg (jcode-emacs--status-string conn)))
+    (setq jcode-emacs--last-status msg)
+    (message "%s" msg)))
+
+(defun jcode-emacs--kill-buffer-cleanup ()
+  "Stop this buffer's bridge process when the buffer is killed."
+  (let ((conn jcode-emacs--buffer-connection))
+    (when (and conn (eq conn jcode-emacs--connection))
+      (ignore-errors (jcode-emacs-transport-stop conn))
+      (setq jcode-emacs--connection nil))))
+
+(defun jcode-emacs--watch-buffer (buffer conn)
+  "Associate CONN with BUFFER and clean up when BUFFER is killed."
+  (with-current-buffer buffer
+    (setq jcode-emacs--buffer-connection conn)
+    (add-hook 'kill-buffer-hook #'jcode-emacs--kill-buffer-cleanup nil t)))
+
+(defun jcode-emacs--kill-emacs-cleanup ()
+  "Stop any active bridge process when Emacs exits."
+  (when jcode-emacs--connection
+    (ignore-errors (jcode-emacs-transport-stop jcode-emacs--connection))
+    (setq jcode-emacs--connection nil)))
+
+(add-hook 'kill-emacs-hook #'jcode-emacs--kill-emacs-cleanup)
+
+(defun jcode-emacs--connect (owner-buffer)
+  "Create and start a connection owned by OWNER-BUFFER."
+  (let ((conn (jcode-emacs--connection-create
+               :transport jcode-emacs-transport
+               :owner-buffer owner-buffer
+               :status-callback #'jcode-emacs--display-status)))
+    (setq jcode-emacs--connection conn)
+    (jcode-emacs--watch-buffer owner-buffer conn)
+    (jcode-emacs-transport-start conn)
+    (jcode-emacs-protocol-hello conn)
+    conn))
+
+;;;###autoload
+(defun jcode-emacs ()
+  "Connect to jcode through the harness API v1.
+Starts `jcode api-bridge --stdio', performs the `hello' handshake, and
+reports the server version and capabilities in the message area.  The
+full transcript UI is implemented in later milestones."
+  (interactive)
+  (jcode-emacs--check-platform)
+  (let ((existing jcode-emacs--connection))
+    (if (and existing
+             (memq (jcode-emacs--connection-status existing) '(connecting ready))
+             (or (not (jcode-emacs--connection-process existing))
+                 (process-live-p (jcode-emacs--connection-process existing))))
+        (progn
+          (jcode-emacs--display-status existing)
+          existing)
+      (unless (jcode-emacs--resolve-executable)
+        (user-error
+         "jcode executable not found: %s (customize `jcode-emacs-jcode-command')"
+         jcode-emacs-jcode-command))
+      (condition-case err
+          (jcode-emacs--connect (current-buffer))
+        (user-error
+         (signal (car err) (cdr err)))
+        (error
+         (user-error "jcode-emacs: %s" (error-message-string err)))))))
+
+(provide 'jcode-emacs)
+
+;;; jcode-emacs.el ends here

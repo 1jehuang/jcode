@@ -1,0 +1,22 @@
+;;; jcode-emacs-test-all.el --- load all ERT test files -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; Loaded by `make test' after ert.  Loads every test file from this
+;; directory so `ert-run-tests-batch-and-exit' runs the whole suite.
+
+;;; Code:
+
+(require 'ert)
+
+(let ((dir (file-name-directory (or load-file-name buffer-file-name))))
+  (add-to-list 'load-path dir)
+  (dolist (file '("jcode-emacs-test-helpers"
+                  "jcode-emacs-test-protocol"
+                  "jcode-emacs-test-transport"
+                  "jcode-emacs-test-entry"))
+    (load (expand-file-name file dir) nil 'nomessage)))
+
+(provide 'jcode-emacs-test-all)
+
+;;; jcode-emacs-test-all.el ends here
