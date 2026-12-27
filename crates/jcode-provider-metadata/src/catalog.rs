@@ -126,17 +126,6 @@ pub const ORCAROUTER_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile 
 // `provider-doctor` / `provider-test-coverage`. These ids alias `anthropic-api` / `openai-api`:
 // auth activation uses the native runtime while live HTTP probes hit these hosts (Anthropic uses
 // `x-api-key` + `anthropic-version` in the probe layer). `default_model` is None for live catalog.
-pub const MARTLLM_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
-    id: "martllm",
-    display_name: "MartLLM",
-    api_base: "https://api.martllm.com/v1",
-    api_key_env: "MARTLLM_API_KEY",
-    env_file: "martllm.env",
-    setup_url: "https://martllm.com/dashboard/keys",
-    default_model: Some("deepseek/deepseek-v4.1-flash"),
-    requires_api_key: true,
-};
-
 pub const ANTHROPIC_OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     id: "anthropic-api",
     display_name: "Anthropic API",
@@ -513,6 +502,17 @@ pub const OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfi
     env_file: "openai-compatible.env",
     setup_url: "https://github.com/1jehuang/jcode#openai-compatible-providers",
     default_model: None,
+    requires_api_key: true,
+};
+
+pub const MARTLLM_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
+    id: "martllm",
+    display_name: "MartLLM",
+    api_base: "https://api.martllm.com/v1",
+    api_key_env: "MARTLLM_API_KEY",
+    env_file: "martllm.env",
+    setup_url: "https://martllm.com/dashboard/keys",
+    default_model: Some("deepseek/deepseek-v4.1-flash"),
     requires_api_key: true,
 };
 
