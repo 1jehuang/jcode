@@ -101,39 +101,85 @@ pub(crate) fn test_jcode_home_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Platform-aware runtime directory path for sockets and ephemeral state,
+/// without creating or modifying the filesystem.
+///
+/// Precedence (never reads `$TMPDIR` on Unix):
+/// 1. `$JCODE_RUNTIME_DIR` (if set and non-empty)
+/// 2. `$XDG_RUNTIME_DIR` (if set and non-empty)
+/// 3. macOS: `confstr(_CS_DARWIN_USER_TEMP_DIR)/jcode` (falling back to
+///    `/tmp/jcode-<euid>` if `confstr` fails)
+/// 4. Other Unix: `/tmp/jcode-<euid>`
+/// 5. Windows: `%TEMP%\jcode-<user>`
+pub fn resolve_runtime_dir() -> PathBuf {
+    resolve_runtime_dir_inner().0
+}
+
 /// Platform-aware runtime directory for sockets and ephemeral state.
 ///
-/// - Linux: `$XDG_RUNTIME_DIR` (typically `/run/user/<uid>`)
-/// - macOS: `$TMPDIR` (per-user, e.g. `/var/folders/xx/.../T/`)
-/// - Fallback: `std::env::temp_dir()`
-///
-/// Can be overridden with `$JCODE_RUNTIME_DIR`.
+/// Uses the same precedence as [`resolve_runtime_dir`]. When using the
+/// platform-default directory (neither `$JCODE_RUNTIME_DIR` nor
+/// `$XDG_RUNTIME_DIR` is set), ensures the directory exists as an
+/// owner-checked `0700` directory on Unix (or owner-only ACL on Windows).
 pub fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
-        return PathBuf::from(dir);
+    let (dir, managed_default) = resolve_runtime_dir_inner();
+    if managed_default {
+        let _ = ensure_private_runtime_dir(&dir);
     }
-    if let Ok(dir) = jcode_env::var("XDG_RUNTIME_DIR") {
-        return PathBuf::from(dir);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(dir) = jcode_env::var("TMPDIR") {
-            return PathBuf::from(dir);
-        }
-    }
-
-    let dir = fallback_runtime_dir();
-    ensure_private_runtime_dir(&dir);
     dir
 }
 
-fn fallback_runtime_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("jcode-{}", runtime_user_discriminator()))
+/// Resolve and prepare the runtime directory, enforcing owner-only (`0700`)
+/// directory invariants and failing closed on symlinks, non-directories, or
+/// foreign ownership.
+pub fn prepare_runtime_dir() -> std::io::Result<PathBuf> {
+    let dir = resolve_runtime_dir();
+    ensure_private_runtime_dir(&dir)?;
+    Ok(dir)
+}
+
+fn resolve_runtime_dir_inner() -> (PathBuf, bool) {
+    if let Some(dir) = non_empty_env_path("JCODE_RUNTIME_DIR") {
+        return (dir, false);
+    }
+    if let Some(dir) = non_empty_env_path("XDG_RUNTIME_DIR") {
+        return (dir, false);
+    }
+    (default_platform_runtime_dir(), true)
+}
+
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    jcode_env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn default_platform_runtime_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(base) = jcode_sys::darwin_user_temp_dir() {
+            return base.join("jcode");
+        }
+        unix_fallback_runtime_dir()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        unix_fallback_runtime_dir()
+    }
+    #[cfg(not(unix))]
+    {
+        windows_fallback_runtime_dir()
+    }
 }
 
 #[cfg(unix)]
-fn runtime_user_discriminator() -> String {
-    jcode_sys::geteuid().to_string()
+fn unix_fallback_runtime_dir() -> PathBuf {
+    PathBuf::from(format!("/tmp/jcode-{}", jcode_sys::geteuid()))
+}
+
+#[cfg(not(unix))]
+fn windows_fallback_runtime_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("jcode-{}", runtime_user_discriminator()))
 }
 
 #[cfg(not(unix))]
@@ -153,12 +199,156 @@ fn runtime_user_discriminator() -> String {
     }
 }
 
-fn ensure_private_runtime_dir(path: &Path) {
-    let _ = std::fs::create_dir_all(path);
+/// Ensure `path` exists as a real, owner-only (`0700` on Unix) directory.
+///
+/// Fails closed if `path` is a symlink, is not a directory, or (on Unix) is
+/// owned by a different user. When `path` is an existing directory owned by
+/// the current effective user with permissive modes, tightens it to `0700`
+/// via the opened directory descriptor to avoid symlink/TOCTOU races.
+pub fn ensure_private_runtime_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let _ = jcode_core::fs::set_directory_permissions_owner_only(path);
+        ensure_private_runtime_dir_unix_for_uid(path, jcode_sys::geteuid())
     }
+    #[cfg(not(unix))]
+    {
+        ensure_private_runtime_dir_non_unix(path)
+    }
+}
+
+#[cfg(unix)]
+fn trim_trailing_slashes_unix(path: &Path) -> &Path {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = path.as_os_str().as_bytes();
+    let mut end = raw.len();
+    while end > 1 && raw[end - 1] == b'/' {
+        end -= 1;
+    }
+    Path::new(std::ffi::OsStr::from_bytes(&raw[..end]))
+}
+
+#[cfg(unix)]
+pub(crate) fn ensure_private_runtime_dir_unix_for_uid(
+    path: &Path,
+    expected_uid: u32,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    if path.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "runtime directory path must not be empty",
+        ));
+    }
+
+    let trimmed = trim_trailing_slashes_unix(path);
+    match std::fs::symlink_metadata(trimmed) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "runtime directory must not be a symlink: {}",
+                        trimmed.display()
+                    ),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "runtime directory path is not a directory: {}",
+                        trimmed.display()
+                    ),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            match builder.create(trimmed) {
+                Ok(()) => {}
+                Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(create_err) => return Err(create_err),
+            }
+        }
+        Err(err) => return Err(err),
+    }
+
+    let dir_fd = jcode_sys::open_dir_nofollow(trimmed)?;
+    let meta = dir_fd.metadata()?;
+    if !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "runtime directory path is not a directory: {}",
+                trimmed.display()
+            ),
+        ));
+    }
+    if meta.uid() != expected_uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "runtime directory {} is owned by uid {}, expected {}",
+                trimmed.display(),
+                meta.uid(),
+                expected_uid
+            ),
+        ));
+    }
+    if (meta.mode() & 0o777) != 0o700 {
+        jcode_sys::fchmod(&dir_fd, 0o700)?;
+        let verified = dir_fd.metadata()?;
+        if (verified.mode() & 0o777) != 0o700 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "failed to tighten runtime directory permissions to 0700 on {}",
+                    trimmed.display()
+                ),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_runtime_dir_non_unix(path: &Path) -> std::io::Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "runtime directory path must not be empty",
+        ));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "runtime directory must not be a symlink: {}",
+                        path.display()
+                    ),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "runtime directory path is not a directory: {}",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(path)?;
+        }
+        Err(err) => return Err(err),
+    }
+    jcode_core::fs::set_directory_permissions_owner_only(path)
 }
 
 pub fn jcode_dir() -> Result<PathBuf> {
@@ -204,8 +394,8 @@ pub fn logs_dir() -> Result<PathBuf> {
 /// When `JCODE_RUNTIME_DIR` is set (tests and sandboxed temp servers), it
 /// takes precedence so isolated runs never touch the real jcode home.
 pub fn durable_state_dir() -> PathBuf {
-    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
-        return PathBuf::from(dir).join("durable-state");
+    if let Some(dir) = non_empty_env_path("JCODE_RUNTIME_DIR") {
+        return dir.join("durable-state");
     }
     match jcode_dir() {
         Ok(dir) => dir.join("state"),
@@ -652,6 +842,9 @@ fn write_atomic_inner(
 
 #[cfg(test)]
 mod atomic_write_tests;
+
+#[cfg(test)]
+mod runtime_dir_tests;
 
 pub enum StorageRecoveryEvent<'a> {
     CorruptPrimary {

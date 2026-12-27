@@ -41,6 +41,37 @@ pub fn open(path: &CStr, flags: i32, mode: u32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+/// Open an existing directory without following a final symlink
+/// (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`).
+///
+/// Strips trailing `/` bytes (except for `"/"` itself) so POSIX path
+/// resolution cannot follow a symlink named with a trailing slash.
+pub fn open_dir_nofollow(path: &std::path::Path) -> io::Result<File> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory path must not be empty",
+        ));
+    }
+    let mut end = bytes.len();
+    while end > 1 && bytes[end - 1] == b'/' {
+        end -= 1;
+    }
+    let c_path = std::ffi::CString::new(&bytes[..end]).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory path contains interior NUL byte",
+        )
+    })?;
+    open(
+        &c_path,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0,
+    )
+}
+
 /// `openat(2)` relative to `dir`, returning an owned file.
 pub fn openat(dir: impl AsFd, name: &CStr, flags: i32, mode: u32) -> io::Result<File> {
     // SAFETY: `dir` is a live descriptor and `name` is NUL-terminated.
@@ -240,6 +271,26 @@ mod tests {
         unlinkat(&d, c"sub", libc::AT_REMOVEDIR).unwrap();
         assert!(openat(&d, c"a", libc::O_RDONLY, 0).is_err());
         assert!(statvfs_available_bytes(&path).unwrap() > 0);
+    }
+
+    #[test]
+    fn open_dir_nofollow_rejects_symlinks_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        assert!(open_dir_nofollow(&real).is_ok());
+
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(open_dir_nofollow(&file).is_err());
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_dir_nofollow(&link).is_err());
+
+        // Trailing slash must not bypass O_NOFOLLOW.
+        let link_with_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+        assert!(open_dir_nofollow(&link_with_slash).is_err());
     }
 
     #[test]

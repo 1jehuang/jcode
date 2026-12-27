@@ -280,13 +280,26 @@ impl Drop for DaemonLockGuard {
     }
 }
 
+/// Ensure the parent directory for a daemon socket or lock exists.
+/// When it is the resolved runtime directory, enforce `0700` owner-checked
+/// directory invariants fail-closed.
+pub(super) fn ensure_socket_parent_dir(path: &std::path::Path) -> Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    if parent == crate::storage::resolve_runtime_dir() {
+        crate::storage::ensure_private_runtime_dir(parent)?;
+    } else {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub(super) fn try_acquire_daemon_lock(path: &std::path::Path) -> Result<Option<DaemonLockGuard>> {
     use std::fs::OpenOptions;
 
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    ensure_socket_parent_dir(path)?;
 
     let file = OpenOptions::new()
         .create(true)

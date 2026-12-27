@@ -218,16 +218,38 @@ impl Drop for InstanceLock {
     }
 }
 
+/// Prepare the parent directory for a bridge socket or lock file.
+/// When the path sits inside the resolved runtime directory, enforce `0700`
+/// owner-checked directory invariants fail-closed.
+fn ensure_socket_parent_dir(path: &std::path::Path, label: &str) -> Result<()> {
+    ensure_socket_parent_dir_with_runtime(path, &jcode_harness_api::resolve_runtime_dir(), label)
+}
+
+fn ensure_socket_parent_dir_with_runtime(
+    path: &std::path::Path,
+    runtime_dir: &std::path::Path,
+    label: &str,
+) -> Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    if parent == runtime_dir {
+        jcode_harness_api::ensure_private_runtime_dir(parent)
+            .with_context(|| format!("prepare {label} runtime directory {}", parent.display()))?;
+    } else {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create {label} directory {}", parent.display()))?;
+    }
+    Ok(())
+}
+
 /// Take the exclusive bridge lock beside the API socket, or report that a live
 /// bridge already holds it. `flock` is released by the kernel when the holder
 /// dies, so a crashed bridge never wedges the next one out.
 #[cfg(unix)]
 pub(crate) fn single_instance_lock(api_socket: &std::path::Path) -> Result<Option<InstanceLock>> {
     let path = api_socket.with_extension("lock");
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create bridge lock directory {}", parent.display()))?;
-    }
+    ensure_socket_parent_dir(&path, "bridge lock")?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -269,10 +291,7 @@ pub async fn run_bridge(api_socket: PathBuf, legacy_socket: PathBuf) -> Result<(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("remove stale API socket"),
     }
-    if let Some(parent) = api_socket.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create API socket directory {}", parent.display()))?;
-    }
+    ensure_socket_parent_dir(&api_socket, "API socket")?;
     // `mut` only on Windows: the named-pipe listener republishes a pipe
     // instance on every accept, so accepting takes `&mut self`. Unix's
     // UnixListener::accept takes `&self`, and an unconditional `mut` there is
@@ -987,6 +1006,24 @@ mod single_instance_tests {
         drop(first);
         assert!(super::single_instance_lock(&socket).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_dir_parent_fails_closed_on_symlink() {
+        let base =
+            std::env::temp_dir().join(format!("jcode-bridge-symlink-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let socket = link.join("jcode-api.sock");
+        assert!(
+            super::ensure_socket_parent_dir_with_runtime(&socket, &link, "API socket").is_err(),
+            "bridge must refuse a symlinked runtime directory"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
