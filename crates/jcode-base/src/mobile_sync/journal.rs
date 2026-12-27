@@ -71,8 +71,16 @@ fn identity(_: &Path) -> Option<[u64; 4]> {
 }
 
 fn journal_bytes(path: &Path, len: u64) -> Option<Vec<u8>> {
+    let (bytes, grew) = journal_prefix(path, len)?;
+    (!grew).then_some(bytes)
+}
+
+// A queued job may already be behind the writer at open time. Keep only
+// the sampled, line-aligned prefix. Never replay it as a complete journal
+// if another byte was observed.
+fn journal_prefix(path: &Path, len: u64) -> Option<(Vec<u8>, bool)> {
     if len == 0 {
-        return Some(Vec::new());
+        return Some((Vec::new(), false));
     }
     if len > MAX_JOURNAL_BYTES {
         return None;
@@ -88,7 +96,30 @@ fn journal_bytes(path: &Path, len: u64) -> Option<Vec<u8>> {
         crate::logging::debug("Mobile journal read failed, falling back to the session loader");
         return None;
     }
-    (bytes.ends_with(b"\n") && file.read(&mut [0]).ok()? == 0).then_some(bytes)
+    bytes.strip_suffix(b"\n")?;
+    Some((bytes, file.read(&mut [0]).ok()? != 0))
+}
+
+// Follow at most one complete extension, never a replacement. The caller
+// still validates identity and revision after decoding and before publish.
+fn follow_journal(
+    path: &Path,
+    revision: &mut [u64; 4],
+    (prefix, grew): (Vec<u8>, bool),
+) -> Option<Vec<u8>> {
+    let observed = session_revision(path);
+    if observed == *revision && !grew {
+        return Some(prefix);
+    }
+    if observed[..2] != revision[..2] || observed[3] <= revision[3] {
+        return None;
+    }
+    let bytes = journal_bytes(path, observed[3])?;
+    if !bytes.starts_with(&prefix) {
+        return None;
+    }
+    *revision = observed;
+    Some(bytes)
 }
 
 // Older peers can sample the byte offset before loading a long snapshot,
@@ -221,7 +252,7 @@ impl Cursor {
         mut self,
         path: &Path,
         id: &str,
-        revision: [u64; 4],
+        mut revision: [u64; 4],
         progress: &SessionProgress,
     ) -> Option<Prepared> {
         let ack = progress.revision?;
@@ -235,7 +266,10 @@ impl Cursor {
         {
             return None;
         }
-        let bytes = journal_bytes(path, revision[3])?;
+        let bytes = match journal_prefix(path, revision[3])? {
+            (bytes, false) => bytes,
+            prefix => follow_journal(path, &mut revision, prefix)?,
+        };
         let (prefix, tail) = bytes.split_at(self.revision[3] as usize);
         if Sha256::digest(prefix)[..] != self.journal_digest {
             return None;

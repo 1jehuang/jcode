@@ -73,7 +73,7 @@ struct Finished {
 }
 
 impl Job {
-    // Only the streaming reader can follow an append during a cold scan.
+    // A queued cursor or streaming reader can follow a verified append.
     // Never pair the new count and fingerprint with the old file revision,
     // upgrade a metadata-only refresh to a transcript send, or race an ACK
     // from another daemon that has already covered part of our suffix.

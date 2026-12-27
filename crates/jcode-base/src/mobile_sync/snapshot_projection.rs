@@ -18,24 +18,8 @@ pub(super) fn prepare(
     }
     let confirmed = progress.fingerprint?;
     let stamp = identity(path)?;
-    let prefix = journal_bytes(path, revision[3])?;
-    let read_journal = || {
-        let observed = session_revision(path);
-        if observed == revision {
-            return Some(prefix);
-        }
-        // A concurrent writer may have appended while we decoded the
-        // snapshot. Follow one complete extension, never a replacement.
-        if observed[..2] != revision[..2] || observed[3] <= revision[3] {
-            return None;
-        }
-        let bytes = journal_bytes(path, observed[3])?;
-        if !bytes.starts_with(&prefix) {
-            return None;
-        }
-        revision = observed;
-        Some(bytes)
-    };
+    let prefix = journal_prefix(path, revision[3])?;
+    let read_journal = || follow_journal(path, &mut revision, prefix);
     let mut ids = Vec::with_capacity(progress.uploaded);
     let mut wire = DefaultHasher::new();
     let mut tail = turn_notice::Tail::default();
