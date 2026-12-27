@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
+use super::PreviewUnavailable;
 use process::Input;
 
 const MAX_FRAMES: usize = 128;
@@ -20,17 +21,17 @@ const MAX_SECONDS: f64 = 120.0;
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u32 = 4096 * 2304;
 const INVALID: &str = "Invalid video read parameters.";
-const UNREADABLE: &str = "Could not decode the video. Try an MP4 with H.264 video.";
+const UNREADABLE: PreviewUnavailable = PreviewUnavailable::Decode;
 const TOO_LARGE: &str =
     "Video read too large. Request a shorter interval, fewer frames, or smaller dimensions.";
-const TIMEOUT: &str = "Video decoding timed out. Try a shorter interval.";
+const TIMEOUT: PreviewUnavailable = PreviewUnavailable::Timeout;
 
 // Bound aggregate decoder memory and CPU across concurrent requests. Each
 // permit covers at most one child at a time.
 static DECODERS: Semaphore = Semaphore::const_new(4);
 
 pub(super) fn dependency_error(err: &anyhow::Error) -> bool {
-    err.is::<process::Unavailable>()
+    err.downcast_ref::<PreviewUnavailable>() == Some(&PreviewUnavailable::Dependency)
 }
 
 // This is a local-client decoder, not an OS sandbox for a multi-tenant host.
@@ -87,7 +88,7 @@ impl Size {
             (1..=MAX_SIDE).contains(&self.width)
                 && (1..=MAX_SIDE).contains(&self.height)
                 && self.width * self.height <= MAX_PIXELS,
-            "Unsupported video frame dimensions."
+            PreviewUnavailable::Dimensions
         );
         Ok(self)
     }
@@ -220,7 +221,7 @@ impl Source {
                 .filter(|s| s["codec_type"] == kind && s["disposition"]["attached_pic"] != 1)
                 .min_by_key(|s| s["disposition"]["default"] != 1)
         };
-        let video = track("video").context("The file has no video track.")?;
+        let video = track("video").context(PreviewUnavailable::NoTrack)?;
         // Containers without a duration can still report it on the stream.
         let duration = |v: &Value| -> Result<f64> {
             let d = v
@@ -250,7 +251,7 @@ impl Source {
             .as_array()
             .and_then(|a| a.iter().find_map(|v| v["rotation"].as_i64()))
             .unwrap_or(0);
-        ensure!(rotation % 90 == 0, "Unsupported video display rotation.");
+        ensure!(rotation % 90 == 0, PreviewUnavailable::Rotation);
         if rotation % 180 != 0 {
             std::mem::swap(&mut size.width, &mut size.height);
         }
