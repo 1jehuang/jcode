@@ -38,6 +38,7 @@ impl Drop for EnvVarGuard {
 
 fn set_socket_test_env(socket_path: &Path, runtime_dir: &Path) -> EnvVarGuard {
     let guard = EnvVarGuard::capture(&["JCODE_SOCKET", "JCODE_RUNTIME_DIR"]);
+    storage::ensure_private_runtime_dir(runtime_dir).expect("private runtime dir");
     crate::server::set_socket_path(socket_path.to_str().expect("utf8 socket path"));
     crate::env::set_var("JCODE_RUNTIME_DIR", runtime_dir);
     guard

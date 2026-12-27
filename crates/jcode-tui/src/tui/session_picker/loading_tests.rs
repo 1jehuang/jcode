@@ -202,7 +202,7 @@ fn recently_closed_session_is_sent_before_cache_and_not_rolled_back() {
     let _account = EnvVarGuard::set_str("JCODE_API_KEY", "");
     let temp = tempfile::tempdir().unwrap();
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
-    let _runtime = EnvVarGuard::set_path("JCODE_RUNTIME_DIR", temp.path());
+    let _runtime = EnvVarGuard::set_path("JCODE_RUNTIME_DIR", &temp.path().join("runtime"));
     let _limit = EnvVarGuard::set_str("JCODE_SESSION_PICKER_MAX_SESSIONS", "50");
     let dir = temp.path().join("sessions");
     std::fs::create_dir_all(&dir).unwrap();

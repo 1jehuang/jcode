@@ -187,7 +187,7 @@ test("ensurePrivateRuntimeDir creates 0700, tightens permissive owned dir, and f
 });
 
 test(
-  "ensureExplicitRuntimeDir creates missing 0700, refuses group/world-writable without chmod, and does not mutate owned 0755",
+  "ensureExplicitRuntimeDir creates missing 0700, refuses permissive existing dirs (0775/0755) without chmod, and accepts 0700",
   { skip: process.platform === "win32" },
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "jcode-sdk-explicit-rt-"));
@@ -199,7 +199,10 @@ test(
       const writable = path.join(root, "writable");
       fs.mkdirSync(writable, { mode: 0o775 });
       fs.chmodSync(writable, 0o775);
-      assert.throws(() => ensureExplicitRuntimeDir(writable), /insecure permissions 0775/);
+      assert.throws(
+        () => ensureExplicitRuntimeDir(writable),
+        /insecure permissions 0775.*chmod 700/,
+      );
       assert.equal(
         fs.lstatSync(writable).mode & 0o777,
         0o775,
@@ -209,12 +212,21 @@ test(
       const owned0755 = path.join(root, "owned-0755");
       fs.mkdirSync(owned0755, { mode: 0o755 });
       fs.chmodSync(owned0755, 0o755);
-      ensureExplicitRuntimeDir(owned0755);
+      assert.throws(
+        () => ensureExplicitRuntimeDir(owned0755),
+        /insecure permissions 0755.*chmod 700/,
+      );
       assert.equal(
         fs.lstatSync(owned0755).mode & 0o777,
         0o755,
-        "owned 0755 explicit dir must not be silently chmodded",
+        "owned 0755 explicit dir must be rejected without silently chmodding",
       );
+
+      const owned0700 = path.join(root, "owned-0700");
+      fs.mkdirSync(owned0700, { mode: 0o700 });
+      fs.chmodSync(owned0700, 0o700);
+      ensureExplicitRuntimeDir(owned0700);
+      assert.equal(fs.lstatSync(owned0700).mode & 0o777, 0o700);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -284,7 +296,7 @@ test(
         /owned by uid/,
       );
 
-      // unixSocketTransport fails closed with HarnessError before dialing an unsafe runtime dir.
+      // unixSocketTransport and validateRuntimeSocketPath fail closed on explicit 0755 and 0775 JCODE_RUNTIME_DIR.
       const writableRt = path.join(root, "writable-rt");
       fs.mkdirSync(writableRt, { mode: 0o775 });
       fs.chmodSync(writableRt, 0o775);
@@ -297,6 +309,24 @@ test(
             err instanceof HarnessError &&
             err.code === "connect_failed" &&
             /unsafe runtime directory/.test(err.message),
+        );
+
+        process.env.JCODE_RUNTIME_DIR = outside;
+        assert.throws(
+          () => validateRuntimeSocketPath(path.join(outside, "jcode-api.sock")),
+          /insecure permissions 0755.*chmod 700/,
+        );
+        await assert.rejects(
+          () => unixSocketTransport(path.join(outside, "jcode-api.sock")),
+          (err: unknown) =>
+            err instanceof HarnessError &&
+            err.code === "connect_failed" &&
+            /unsafe runtime directory/.test(err.message),
+        );
+        assert.equal(
+          fs.lstatSync(outside).mode & 0o777,
+          0o755,
+          "client validation must not mutate explicit 0755 runtime dir mode",
         );
       } finally {
         if (savedRt === undefined) delete process.env.JCODE_RUNTIME_DIR;

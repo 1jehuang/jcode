@@ -13,15 +13,29 @@ pub(super) fn maybe_write_context_json(
         return Ok(None);
     };
 
-    let mut path = storage::runtime_dir();
+    let mut path = storage::prepare_runtime_dir()?;
     path.push(format!(
         "jcode-agentgrep-context-{}-{}.json",
         ctx.session_id, ctx.tool_call_id
     ));
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let bytes = serde_json::to_vec(&context)?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(&bytes)?;
     }
-    std::fs::write(&path, serde_json::to_vec(&context)?)?;
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, bytes)?;
+    }
     Ok(Some(path))
 }
 

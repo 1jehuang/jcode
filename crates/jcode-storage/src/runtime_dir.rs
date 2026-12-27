@@ -157,7 +157,7 @@ pub fn ensure_private_runtime_dir(path: &Path) -> io::Result<()> {
 ///
 /// If `path` does not exist yet, creates it with mode `0700`. If `path`
 /// already exists, refuses symlinks, non-directories, foreign ownership,
-/// missing owner `rwx`, or group/world-writable permissions (`mode & 0o022 != 0`)
+/// missing owner `rwx`, or any group/other permissions (`mode & 0o077 != 0`)
 /// WITHOUT silently `chmod`ing the user-chosen directory.
 pub fn ensure_explicit_runtime_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -274,32 +274,22 @@ fn ensure_runtime_subdir_under(
 /// If `socket_path` sits inside [`resolve_runtime_dir`] (directly or in a
 /// subdirectory), verifies that the runtime directory and every existing
 /// intermediate subdirectory down to `socket_path.parent()` are real
-/// directories owned by the current effective user, rejecting group/other
-/// permissions (`mode & 0o077 != 0`) on the managed default runtime directory
-/// and subdirectories and rejecting group/world-writable permissions
-/// (`mode & 0o022 != 0`) on explicit `JCODE_RUNTIME_DIR`/`XDG_RUNTIME_DIR`.
+/// directories owned by the current effective user with no group/other
+/// permissions (`mode & 0o077 == 0`), for both the managed default runtime
+/// directory and explicit `JCODE_RUNTIME_DIR`/`XDG_RUNTIME_DIR`.
 ///
 /// If the runtime directory or subdirectory does not exist yet (`NotFound`),
 /// returns `Ok(())` without creating directories so normal `connect` reports
 /// `NotFound`. Custom socket paths outside the runtime directory are allowed.
 pub fn validate_runtime_socket_path(socket_path: &Path) -> io::Result<()> {
-    let (runtime_root, managed_default) = resolve_runtime_dir_inner();
-    validate_runtime_socket_path_for_root_with_mode(socket_path, &runtime_root, managed_default)
+    let runtime_root = resolve_runtime_dir();
+    validate_runtime_socket_path_for_root(socket_path, &runtime_root)
 }
 
-/// Same as [`validate_runtime_socket_path`] with an explicit runtime root
-/// (defaults to strict `0700` managed-default verification).
+/// Same as [`validate_runtime_socket_path`] with an explicit runtime root.
 pub fn validate_runtime_socket_path_for_root(
     socket_path: &Path,
     runtime_root: &Path,
-) -> io::Result<()> {
-    validate_runtime_socket_path_for_root_with_mode(socket_path, runtime_root, true)
-}
-
-fn validate_runtime_socket_path_for_root_with_mode(
-    socket_path: &Path,
-    runtime_root: &Path,
-    #[cfg_attr(not(unix), allow(unused_variables))] managed_default: bool,
 ) -> io::Result<()> {
     let Some(parent) = socket_path
         .parent()
@@ -313,12 +303,7 @@ fn validate_runtime_socket_path_for_root_with_mode(
 
     #[cfg(unix)]
     {
-        validate_existing_runtime_tree_unix_for_uid(
-            runtime_root,
-            &relative,
-            jcode_sys::geteuid(),
-            managed_default,
-        )
+        validate_existing_runtime_tree_unix_for_uid(runtime_root, &relative, jcode_sys::geteuid())
     }
     #[cfg(not(unix))]
     {
@@ -501,17 +486,16 @@ fn verify_and_harden_dir_fd(
                 }
             }
             ExistingModePolicy::RejectPermissive => {
-                if (mode & 0o022) != 0 || (mode & 0o700) != 0o700 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!(
-                            "explicit runtime directory {} has insecure permissions {:04o}; \
-                             set mode 0700 (chmod 0700) or unset JCODE_RUNTIME_DIR/XDG_RUNTIME_DIR",
-                            display_path.display(),
-                            mode
-                        ),
-                    ));
-                }
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "explicit runtime directory {} has insecure permissions {:04o}; \
+                         set mode 0700 (chmod 700 {}) or unset JCODE_RUNTIME_DIR/XDG_RUNTIME_DIR",
+                        display_path.display(),
+                        mode,
+                        display_path.display()
+                    ),
+                ));
             }
         }
     }
@@ -631,7 +615,6 @@ pub(crate) fn validate_existing_runtime_tree_unix_for_uid(
     runtime_root: &Path,
     relative: &Path,
     expected_uid: u32,
-    managed_default: bool,
 ) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
 
@@ -649,7 +632,7 @@ pub(crate) fn validate_existing_runtime_tree_unix_for_uid(
         Err(err) => return Err(err),
     };
 
-    let check_fd = |fd: &std::fs::File, display: &Path, disallow_mask: u32| -> io::Result<()> {
+    let check_fd = |fd: &std::fs::File, display: &Path| -> io::Result<()> {
         let meta = fd.metadata()?;
         if !meta.is_dir() {
             return Err(io::Error::new(
@@ -672,21 +655,22 @@ pub(crate) fn validate_existing_runtime_tree_unix_for_uid(
             ));
         }
         let mode = meta.mode() & 0o777;
-        if (mode & disallow_mask) != 0 {
+        if (mode & 0o077) != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "refusing to connect inside runtime directory {} with insecure permissions {:04o}",
+                    "refusing to connect inside runtime directory {} with insecure permissions {:04o}; \
+                     set mode 0700 (chmod 700 {}) or unset JCODE_RUNTIME_DIR/XDG_RUNTIME_DIR",
                     display.display(),
-                    mode
+                    mode,
+                    display.display()
                 ),
             ));
         }
         Ok(())
     };
 
-    let root_disallow_mask = if managed_default { 0o077 } else { 0o022 };
-    check_fd(&current_fd, trimmed_root, root_disallow_mask)?;
+    check_fd(&current_fd, trimmed_root)?;
 
     let mut current_path = trimmed_root.to_path_buf();
     for component in relative.components() {
@@ -700,7 +684,7 @@ pub(crate) fn validate_existing_runtime_tree_unix_for_uid(
                         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
                         Err(err) => return Err(err),
                     };
-                check_fd(&next_fd, &current_path, 0o077)?;
+                check_fd(&next_fd, &current_path)?;
                 current_fd = next_fd;
             }
             _ => {

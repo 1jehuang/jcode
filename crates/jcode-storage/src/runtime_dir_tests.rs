@@ -251,23 +251,57 @@ fn prepare_runtime_dir_creates_missing_explicit_0700_and_refuses_permissive_with
         );
     }
 
-    // Existing non-group/world-writable owned explicit dir (0755, e.g. tempfile::tempdir())
-    // is accepted WITHOUT silently chmodding it to 0700.
+    // Existing group/other-accessible explicit dir (0755) is refused WITHOUT
+    // silently chmodding it to 0700 (XDG Base Directory Spec requires 0700).
     let owned_0755 = temp.path().join("owned-0755");
     std::fs::create_dir(&owned_0755).expect("create 0755 dir");
     std::fs::set_permissions(&owned_0755, std::fs::Permissions::from_mode(0o755))
         .expect("set 0755");
     {
         let _rt = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &owned_0755);
-        prepare_runtime_dir().expect("owned 0755 explicit dir is accepted without chmod");
+        let err = prepare_runtime_dir()
+            .expect_err("0755 explicit JCODE_RUNTIME_DIR must fail closed without chmod");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("0755"));
+        assert!(err.to_string().contains("chmod 700"));
         assert_eq!(
             std::fs::symlink_metadata(&owned_0755)
-                .expect("metadata after accept")
+                .expect("metadata after 0755 refusal")
                 .permissions()
                 .mode()
                 & 0o777,
             0o755,
             "explicit runtime dir must not be silently fchmodded"
+        );
+    }
+    {
+        let _rt = jcode_env::EnvVarGuard::remove("JCODE_RUNTIME_DIR");
+        let _xdg = jcode_env::EnvVarGuard::set("XDG_RUNTIME_DIR", &owned_0755);
+        let err = prepare_runtime_dir()
+            .expect_err("0755 explicit XDG_RUNTIME_DIR must fail closed without chmod");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("0755"));
+        assert_eq!(
+            std::fs::symlink_metadata(&owned_0755)
+                .expect("metadata after XDG 0755 refusal")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "XDG_RUNTIME_DIR must not be silently fchmodded"
+        );
+    }
+
+    // Existing owned 0700 explicit dir is accepted unchanged.
+    let owned_0700 = temp.path().join("owned-0700");
+    std::fs::create_dir(&owned_0700).expect("create 0700 dir");
+    std::fs::set_permissions(&owned_0700, std::fs::Permissions::from_mode(0o700))
+        .expect("set 0700");
+    {
+        let _rt = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &owned_0700);
+        assert_eq!(
+            prepare_runtime_dir().expect("owned 0700 explicit dir is accepted"),
+            owned_0700
         );
     }
 
@@ -378,13 +412,33 @@ fn validate_runtime_socket_path_rejects_unsafe_root_subdir_and_foreign_uid() {
         validate_runtime_socket_path_for_root(&link_sub.join("named.sock"), &good_root).is_err()
     );
 
+    // Explicit JCODE_RUNTIME_DIR with mode 0755 is also rejected on client
+    // connect without mutating permissions.
+    {
+        let _lock = test_jcode_home_lock();
+        let _rt = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &perm_root);
+        let err = validate_runtime_socket_path(&perm_root.join("jcode.sock"))
+            .expect_err("explicit 0755 JCODE_RUNTIME_DIR must fail closed on connect");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("0755"));
+        assert!(err.to_string().contains("chmod 700"));
+        assert_eq!(
+            std::fs::symlink_metadata(&perm_root)
+                .expect("perm_root metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "client validation must not mutate explicit runtime dir mode"
+        );
+    }
+
     // Foreign UID ownership on runtime root is rejected.
     let foreign_uid = jcode_sys::geteuid().wrapping_add(1);
     let err = runtime_dir::validate_existing_runtime_tree_unix_for_uid(
         &good_root,
         Path::new(""),
         foreign_uid,
-        true,
     )
     .expect_err("foreign uid runtime root must fail closed on connect");
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);

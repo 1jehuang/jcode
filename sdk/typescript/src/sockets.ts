@@ -244,12 +244,9 @@ function ensureSingleDirUnix(
     const mode = verified.mode & 0o777;
     if (mode !== 0o700) {
       if (!createdNow && !allowChmodExisting) {
-        if ((mode & 0o022) !== 0 || (mode & 0o700) !== 0o700) {
-          throw new Error(
-            `explicit runtime directory ${trimmed} has insecure permissions ${mode.toString(8).padStart(4, "0")}; set mode 0700 (chmod 0700) or unset JCODE_RUNTIME_DIR/XDG_RUNTIME_DIR`,
-          );
-        }
-        return;
+        throw new Error(
+          `explicit runtime directory ${trimmed} has insecure permissions ${mode.toString(8).padStart(4, "0")}; set mode 0700 (chmod 700 ${trimmed}) or unset JCODE_RUNTIME_DIR/XDG_RUNTIME_DIR`,
+        );
       }
       fs.fchmodSync(fd, 0o700);
       const tightened = fs.fstatSync(fd);
@@ -405,20 +402,14 @@ export function validateRuntimeSocketPath(
   }
 
   const expectedUid = resolveExpectedUid(options.expectedUid);
-  const managedDefault =
-    options.runtimeRoot === undefined
-      ? !(env.JCODE_RUNTIME_DIR || env.XDG_RUNTIME_DIR)
-      : true;
   let current = trimTrailingSlashes(root);
-  const dirsToCheck: Array<{ candidate: string; disallowMask: number }> = [
-    { candidate: current, disallowMask: managedDefault ? 0o077 : 0o022 },
-  ];
+  const dirsToCheck = [current];
   for (const segment of segments) {
     current = path.posix.join(current, segment);
-    dirsToCheck.push({ candidate: current, disallowMask: 0o077 });
+    dirsToCheck.push(current);
   }
 
-  for (const { candidate, disallowMask } of dirsToCheck) {
+  for (const candidate of dirsToCheck) {
     let fd: number;
     try {
       fd = openDirNofollow(candidate);
@@ -437,9 +428,9 @@ export function validateRuntimeSocketPath(
         );
       }
       const mode = stats.mode & 0o777;
-      if ((mode & disallowMask) !== 0) {
+      if ((mode & 0o077) !== 0) {
         throw new Error(
-          `refusing to connect inside runtime directory ${candidate} with insecure permissions ${mode.toString(8).padStart(4, "0")}`,
+          `refusing to connect inside runtime directory ${candidate} with insecure permissions ${mode.toString(8).padStart(4, "0")}; set mode 0700 (chmod 700 ${candidate}) or unset JCODE_RUNTIME_DIR/XDG_RUNTIME_DIR`,
         );
       }
     } finally {
