@@ -48,6 +48,86 @@ fn seed(mebibytes: usize) -> (Session, PathBuf, SessionProgress, Cursor) {
 }
 
 #[test]
+fn large_acknowledged_history_reads_only_the_appended_journal() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let mut session = Session::create_with_id("large-sync".into(), None, Some("fixture".into()));
+    session.is_debug = false;
+    session.add_message(Role::User, vec![text("initial")]);
+    let mut hidden = session.messages[0].clone();
+    hidden.content = vec![text("<system-reminder>hidden")].into();
+    for i in 0..65_536 {
+        hidden.id = format!("hidden-{i}");
+        session.messages.push(hidden.clone());
+    }
+    session.save().unwrap();
+    let path = crate::session::session_path(&session.id).unwrap();
+    let load = |ack: &SessionProgress, cursor| {
+        prepare(&path, "large-sync", session_revision(&path), ack, cursor)
+            .unwrap()
+            .unwrap()
+    };
+    let initial = load(&SessionProgress::default(), None);
+    let progress = checkpoint(&path, &initial);
+    assert_eq!(progress.uploaded, 65_537);
+    let loads = SNAPSHOT_LOADS.get();
+    session.add_message(Role::Assistant, vec![text("new reply")]);
+    session.save().unwrap();
+    let next = load(&progress, initial.cursor);
+    assert_eq!(next.messages, wire_messages(&session, progress.uploaded));
+    assert_eq!(
+        next.fingerprint,
+        wire_fingerprint(&wire_messages(&session, 0), 65_538)
+    );
+    assert_eq!(SNAPSHOT_LOADS.get(), loads, "reread the entire checkpoint");
+    assert_eq!(next.session.messages.len(), 1);
+    let cursor = next.cursor.unwrap();
+    assert!(
+        cursor.ids.capacity() < 66_000,
+        "one append doubled the ID vector"
+    );
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
+fn cursor_cache_charges_capacity_and_limits_metadata() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress, base) = seed(1);
+    let mut cache = Cache::default();
+    for i in 0..=MAX_CURSORS {
+        cache.remember(&i.to_string(), Some(base.clone()));
+    }
+    assert_eq!(cache.0.len(), MAX_CURSORS);
+    assert!(cache.take("0").is_none());
+    for id in ["first", "second", "third"] {
+        let mut cursor = base.clone();
+        cursor.ids.reserve_exact(MAX_MESSAGES - cursor.ids.len());
+        cache.remember(id, Some(cursor));
+    }
+    assert_eq!(cache.0.len(), 2);
+    assert!(cache.take("first").is_none());
+    assert!(cache.take("second").is_some());
+    // Even with valid peer evidence the last slot is a hard limit.
+    let mut cursor = cache.take("third").unwrap();
+    cursor.ids = (0..MAX_MESSAGES as u64).collect();
+    let progress = SessionProgress {
+        uploaded: MAX_MESSAGES,
+        ..progress
+    };
+    session.add_message(Role::Assistant, vec![text("too many")]);
+    session.save().unwrap();
+    assert!(
+        cursor
+            .advance(&path, &session.id, session_revision(&path), &progress)
+            .is_none()
+    );
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
 fn peer_and_pending_replay_only_notices_never_reload_or_rehash_the_snapshot() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
