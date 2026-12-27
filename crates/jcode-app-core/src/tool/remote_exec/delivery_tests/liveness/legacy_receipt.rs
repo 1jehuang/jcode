@@ -167,6 +167,77 @@ async fn verified_device_result_preserves_text_but_never_invents_an_exit() -> Re
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn accepts_only_a_buffered_checkpoint_after_a_verified_completion() -> Result<()> {
+    let registry = registry().await;
+    let session = "tenant::legacy-buffered";
+    let (client, mut peer) = attach(session).await;
+    for case in [
+        "progress",
+        "checkpoint",
+        "new",
+        "stale",
+        "different",
+        "duplicate",
+        "conflict",
+        "no-proof",
+        "wrong-exit",
+    ] {
+        let mut row = status(session);
+        let timestamp = row["started_at"].clone();
+        let pending = json!({"kind":"determinate", "percent":35, "message":"private update",
+            "updated_at":timestamp,"source":"parsed_output"});
+        row["progress"] = pending.clone();
+        let mut late = json!({"kind":"progress","status":"running", "message":"private update",
+            "progress":pending, "timestamp":timestamp});
+        let mut terminal = row["event_history"][0].clone();
+        match case {
+            "checkpoint" => late["kind"] = "checkpoint".into(),
+            "new" => {
+                let future = json!("2099-01-01T00:00:00Z");
+                late["progress"]["updated_at"] = future.clone();
+                row["progress"]["updated_at"] = future;
+            }
+            "stale" => late["timestamp"] = "2000-01-01T00:00:00Z".into(),
+            "different" => row["progress"]["percent"] = 90.into(),
+            "wrong-exit" => terminal["exit_code"] = 1.into(),
+            "conflict" => late["kind"] = "failed".into(),
+            _ => {}
+        }
+        row["event_history"] = match case {
+            "duplicate" => json!([terminal, late, late]),
+            "no-proof" => json!([late]),
+            _ => json!([terminal, late]),
+        };
+        let accept = matches!(case, "progress" | "checkpoint");
+        let snapshot = serde_json::to_string_pretty(&row)?;
+        let (out, ()) = tokio::join!(registry.execute("bash", input(), context(session)), async {
+            promote(&mut peer, promotion()).await;
+            file(&mut peer, session, STATUS, &snapshot).await;
+            if accept {
+                file(&mut peer, session, OUTPUT, PROOF).await;
+                file(&mut peer, session, STATUS, &snapshot).await;
+            }
+        });
+        if accept {
+            let result = out?;
+            assert_eq!(result.output, PROOF);
+            assert!(result.metadata.is_none());
+        } else {
+            unknown(out);
+        }
+        assert_eq!(client.pending_count(), 0);
+        assert!(
+            timeout(Duration::from_millis(1), transport::read_frame(&mut peer))
+                .await
+                .is_err(),
+            "{case}"
+        );
+    }
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn confirmed_running_hands_off_only_a_gateway_id_and_keeps_the_same_observation() -> Result<()>
 {
@@ -204,6 +275,83 @@ async fn confirmed_running_hands_off_only_a_gateway_id_and_keeps_the_same_observ
         PROOF
     );
     assert_eq!(client.pending_count(), 0);
+    bash::clean(task);
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn rotated_worker_during_observation_keeps_a_private_no_replay_hint() -> Result<()> {
+    let registry = registry().await;
+    registry
+        .register("bg".into(), Arc::new(tool::bg::BgTool::new()))
+        .await;
+    let session = "tenant::legacy-rotation";
+    let (client, mut peer) = attach(session).await;
+    let mut cmd = input();
+    cmd["run_in_background"] = true.into();
+    let result = registry.execute("bash", cmd, context(session)).await?;
+    let meta = result.metadata.unwrap();
+    let task = meta["task_id"].as_str().unwrap();
+    let mut promotion = promotion();
+    let status_path =
+        format!(r"C:\Users\test user\AppData\Local\Temp\jcode-bg-tasks\{TASK}.status.json");
+    promotion["status_file"] = json!(status_path);
+    promotion["output_file"] = json!(status_path.replace(".status.json", ".output"));
+    promote(&mut peer, promotion).await;
+    let Frame::Call {
+        id, name, input, ..
+    } = read(&mut peer).await
+    else {
+        panic!()
+    };
+    assert_eq!(name, "read");
+    assert_eq!(input["file_path"], status_path);
+    let (new, mut other) = attach(session).await;
+    send(
+        &mut peer,
+        reply(id, format!("    1\t{}\n", status(session))),
+    )
+    .await;
+    let saved = crate::background::global()
+        .wait(task, LIMIT, false)
+        .await
+        .unwrap()
+        .task;
+    assert!(saved.outcome_unknown() && !saved.wake);
+    let raw = saved.error.as_deref().unwrap();
+    let hint = receipt_hint(raw).unwrap();
+    assert!(hint.contains("original worker"));
+    assert!(receipt_hint(&format!("{raw} secret")).is_none());
+    for action in ["status", "output", "tail", "wait"] {
+        let result = registry
+            .execute(
+                "bg",
+                json!({"action":action,"intent":"inspect","task_id":task}),
+                context(session),
+            )
+            .await;
+        let notice = if action == "wait" {
+            let error = result.unwrap_err();
+            assert!(error.is::<UnknownToolOutcome>());
+            error.to_string()
+        } else {
+            result?.output
+        };
+        assert!(
+            notice.contains(hint) && notice.contains("Do not rerun"),
+            "{notice}"
+        );
+        for secret in [TASK, "test user", "private device", "status.json"] {
+            assert!(!notice.contains(secret), "{notice}");
+        }
+    }
+    assert_eq!((client.pending_count(), new.pending_count()), (0, 0));
+    assert!(
+        timeout(Duration::from_millis(30), transport::read_frame(&mut other))
+            .await
+            .is_err()
+    );
     bash::clean(task);
     unregister_session_worker(session).await;
     Ok(())
@@ -409,6 +557,13 @@ async fn interrupted_or_revoked_observation_never_follows_a_replacement() {
                 send(&mut peer, reply(id, body.into())).await;
             }
         });
+        let error = out.as_ref().unwrap_err().to_string();
+        let expected = match case {
+            "timeout" => "receipt read",
+            "denied" | "replaced" => "original worker",
+            _ => "missing, clipped or incomplete",
+        };
+        assert!(error.contains(expected), "{case}: {error}");
         unknown(out);
         assert_eq!(client.pending_count(), 0);
         assert!(

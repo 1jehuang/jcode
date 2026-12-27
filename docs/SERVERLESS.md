@@ -1159,10 +1159,26 @@ cycle of the affected job, not the first few minutes after a switch.
   script or inference to test whether it ran. Verify original receipts first.
 * `unknown_tool_worker_promotion` means the **device** moved a command into
   its background manager. The gateway received a handoff, not an exit. Check
-  that original device for the result. Neither a longer gateway reply deadline
-  nor polling a new gateway task can recover a device-only job. For future
-  long commands request `run_in_background: true` at dispatch so the gateway
-  owns the waiter. A device timeout can still prevent a final receipt.
+  that original device for the result. A legacy worker can return a device
+  handoff at 600,000 ms. When policy allows, the gateway checks the original
+  socket for consistent status and complete output. A successful background
+  wrapper is **not** evidence of exit zero. If the socket changes or the
+  output is clipped, a later wait can report `unknown_tool_no_receipt`.
+  Inspect the original work. Do not start it again to get a receipt.
+* For future long commands, update and reconnect the execution worker first.
+  Look for `bash.terminal.v1` on the **worker**, not just gateway health.
+  On supported Windows builds the worker starts the shell suspended, enrolls
+  it in a private Job Object and then resumes it. A confirmed hard timeout
+  requires an empty job. A normal exit preserves independent detached work.
+  A gateway update alone cannot enable this on an older worker.
+* `lost_inference` includes a model connection lost before the final
+  reply and a model reply deadline. A generic post-dispatch error remains
+  `unknown_turn`. Neither category permits automatic replay.
+* For `model_plan`, refresh the signed-in model list with
+  `/refresh-model-list` and select a supported model with `/model`.
+  For `account_cooldown` check `/account`. For `login_renewal_unavailable`
+  check the selected login with `/login`. Unavailable renewal is not proof
+  that the provider rejected the credentials.
 * `organization_policy` is an explicit Claude OAuth denial. Repeating token
   renewal is not a fix. Use an authorized login or contact the administrator.
 * A worker disconnect near a proxy cancellation is a correlation. To attribute

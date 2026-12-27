@@ -654,6 +654,7 @@ pub(crate) use policy::scoped as reserved_worker_scope;
 mod dispatch;
 mod legacy_bash;
 use dispatch::{Target, session_worker_config};
+pub(super) use legacy_bash::receipt_hint;
 
 /// Whether this tool call should leave the runtime for `session_id`.
 pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
@@ -959,13 +960,13 @@ async fn receive_watched(
         if error.is_none()
             && request.terminal_ms.is_none()
             && let Some(watch) = watch
-            && let Some(result) = watch.finish(&request, session_id, &receipt).await
         {
-            return Ok(result);
+            return watch
+                .finish(&request, session_id, &receipt)
+                .await
+                .map_err(|missing| missing.unknown().into());
         }
-        return Err(UnknownToolOutcome::new(
-            "Bash continued on the execution device after its timeout. No final receipt reached this runtime. Check the original device and do not rerun the command.",
-        ).into());
+        return Err(legacy_bash::Missing::Promotion.unknown().into());
     }
     // Older Alt+B acknowledgements have no metadata or title, unlike Bash
     // output (always titled). Never interpret arbitrary command stdout as

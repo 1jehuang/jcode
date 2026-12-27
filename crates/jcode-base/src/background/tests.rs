@@ -287,6 +287,38 @@ async fn adopted_bash_settles_from_receipt_not_stdout_or_worker_handoff() -> Res
         assert_eq!(event.exit_code, code);
         assert!(event.notify && event.wake == !uncertain && saved.wake == event.wake);
         assert_eq!(manager.output(&info.task_id).await.as_deref(), Some(stdout));
+
+        // The released worker attaches buffered progress after adoption.
+        // Reproduce a fast completion winning that race, for every result.
+        let progress = BackgroundTaskProgress {
+            kind: BackgroundTaskProgressKind::Determinate,
+            percent: Some(99.0),
+            message: Some("late".into()),
+            current: None,
+            total: None,
+            unit: None,
+            eta_seconds: None,
+            updated_at: saved.started_at.clone(),
+            source: BackgroundTaskProgressSource::ParsedOutput,
+        };
+        let evidence = tokio::fs::read(&info.status_file).await?;
+        for result in [
+            manager
+                .update_progress(&info.task_id, progress.clone())
+                .await?,
+            manager.update_checkpoint(&info.task_id, progress).await?,
+        ] {
+            let result = result.unwrap();
+            assert_eq!(result.status, status);
+            assert_eq!(result.event_history, saved.event_history);
+            assert_eq!(result.progress, saved.progress);
+        }
+        assert_eq!(tokio::fs::read(&info.status_file).await?, evidence);
+        while let Ok(event) = events.try_recv() {
+            if let BusEvent::BackgroundTaskProgress(progress) = event {
+                assert_ne!(progress.task_id, info.task_id);
+            }
+        }
     }
     Ok(())
 }

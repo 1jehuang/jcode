@@ -4812,6 +4812,7 @@ name = "jcode-sys"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustversion",
  "tempfile",
  "windows-sys 0.59.0",
 ]

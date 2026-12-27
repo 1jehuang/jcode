@@ -167,10 +167,10 @@ impl Columns {
             (4, estimate), // API estimate
             (6, 9),        // prompt
             (5, 10),       // model and provider
-            (1, 10),       // email
-            (2, 15),       // runtime/client
+            (1, 8),        // compact email
+            (2, 17),       // runtime/client, e.g. 1.11.393/1.11.553
             (7, 4),        // plan
-            (1, 25),       // full email and age
+            (1, 23),       // email and age
             (7, 10),       // plan title
             (8, 5),        // OS
             (5, 17),       // full route headings
@@ -179,6 +179,7 @@ impl Columns {
             (0, 16),       // detailed status
             (10, 16),      // hours
             (14, 20),      // more error context before secondary diagnostics
+            (2, 25),       // room for prerelease tags on both versions
             (6, 18),       // longer prompt
             (11, 12),      // subscription
             (17, 4),       // main
@@ -202,6 +203,11 @@ impl Columns {
             let route = (spare / 3).min(44 - cells[5]);
             cells[5] += route;
             spare -= route;
+        }
+        // Restore the two email cells used for versions when there's room.
+        if cells[1] != 0 && spare >= 2 {
+            cells[1] += 2;
+            spare -= 2;
         }
         if cells[6] == 0 {
             cells[14] += spare;
