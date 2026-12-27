@@ -501,6 +501,62 @@ fn spawn_lock_creates_missing_runtime_directory() {
     assert!(path.parent().unwrap().is_dir());
 }
 
+#[cfg(unix)]
+#[test]
+fn spawn_lock_fails_closed_on_symlink_runtime_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().expect("tempdir");
+    let real = root.path().join("real-runtime");
+    std::fs::create_dir(&real).expect("create real dir");
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755))
+        .expect("set permissive mode");
+    let link = root.path().join("symlink-runtime");
+    std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+
+    {
+        let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &link);
+        let lock_path = link.join("jcode.sock.spawning");
+        assert!(
+            try_acquire_spawn_lock(&lock_path).is_err(),
+            "spawn lock must fail closed when runtime dir is a symlink"
+        );
+        assert!(
+            !real.join("jcode.sock.spawning").exists(),
+            "spawn lock must not write through a symlinked runtime dir"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&real)
+                .expect("real metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "symlink target permissions must not be mutated"
+        );
+    }
+
+    // Real owned runtime dir with permissive mode is tightened to 0700.
+    {
+        let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &real);
+        let lock_path = real.join("jcode.sock.spawning");
+        let guard = try_acquire_spawn_lock(&lock_path)
+            .expect("owned runtime dir should succeed")
+            .expect("first lock should succeed");
+        assert_eq!(
+            std::fs::symlink_metadata(&real)
+                .expect("real metadata after lock")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700,
+            "owned runtime dir must be tightened to 0700"
+        );
+        drop(guard);
+    }
+}
+
 #[test]
 fn provider_profile_transport_follows_profile_type() {
     // Issue #1560: --provider-profile forced OpenAI-compatible for every profile.

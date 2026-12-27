@@ -221,12 +221,21 @@ pub(super) fn try_acquire_spawn_lock(path: &std::path::Path) -> Result<Option<Sp
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "Failed to create JCode runtime directory {}",
-                parent.display()
-            )
-        })?;
+        if parent == crate::storage::resolve_runtime_dir() {
+            crate::storage::ensure_private_runtime_dir(parent).with_context(|| {
+                format!(
+                    "Failed to prepare JCode runtime directory {}",
+                    parent.display()
+                )
+            })?;
+        } else {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "Failed to create JCode runtime directory {}",
+                    parent.display()
+                )
+            })?;
+        }
     }
     let file = OpenOptions::new()
         .create(true)

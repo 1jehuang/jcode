@@ -14,6 +14,7 @@ pub fn darwin_user_temp_dir() -> io::Result<PathBuf> {
     let mut needed = confstr_len(libc::_CS_DARWIN_USER_TEMP_DIR)?;
     for _ in 0..2 {
         let mut buf = vec![0u8; needed];
+        clear_errno();
         // SAFETY: `buf` is writable for `buf.len()` bytes; `confstr` writes at
         // most `buf.len()` bytes and NUL-terminates when `buf.len() > 0`.
         let written = unsafe {
@@ -52,7 +53,16 @@ pub fn darwin_user_temp_dir() -> io::Result<PathBuf> {
     ))
 }
 
+fn clear_errno() {
+    // SAFETY: `libc::__error()` returns a valid non-null pointer to the
+    // calling thread's thread-local `errno` slot on macOS.
+    let errno_ptr = unsafe { libc::__error() };
+    // SAFETY: `errno_ptr` points to this thread's exclusive `errno` `c_int`.
+    unsafe { *errno_ptr = 0 };
+}
+
 fn confstr_len(name: libc::c_int) -> io::Result<usize> {
+    clear_errno();
     // SAFETY: Passing NULL with length 0 queries the required buffer size
     // without writing to any caller memory.
     let len = unsafe { libc::confstr(name, std::ptr::null_mut(), 0) };

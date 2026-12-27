@@ -342,13 +342,16 @@ fn ensure_private_runtime_dir_non_unix(path: &Path) -> std::io::Result<()> {
                     ),
                 ));
             }
+            #[cfg(windows)]
+            schedule_windows_path_hardening(path, true);
+            Ok(())
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(path)?;
+            jcode_core::fs::set_directory_permissions_owner_only(path)
         }
-        Err(err) => return Err(err),
+        Err(err) => Err(err),
     }
-    jcode_core::fs::set_directory_permissions_owner_only(path)
 }
 
 pub fn jcode_dir() -> Result<PathBuf> {

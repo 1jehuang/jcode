@@ -184,38 +184,53 @@ export function ensurePrivateRuntimeDir(
     fs.mkdirSync(trimmed, { recursive: true, mode: 0o700 });
   }
 
-  const verified = fs.lstatSync(trimmed);
-  if (verified.isSymbolicLink()) {
-    throw new Error(`runtime directory must not be a symlink: ${trimmed}`);
-  }
-  if (!verified.isDirectory()) {
-    throw new Error(`runtime directory path is not a directory: ${trimmed}`);
-  }
-
-  const expectedUid =
-    options.expectedUid ??
-    (typeof process.geteuid === "function"
-      ? process.geteuid()
-      : typeof process.getuid === "function"
-        ? process.getuid()
-        : undefined);
-  if (expectedUid !== undefined && verified.uid !== expectedUid) {
-    throw new Error(
-      `runtime directory ${trimmed} is owned by uid ${verified.uid}, expected ${expectedUid}`,
-    );
-  }
-
-  if ((verified.mode & 0o777) !== 0o700) {
-    fs.chmodSync(trimmed, 0o700);
-    const tightened = fs.lstatSync(trimmed);
-    if (
-      tightened.isSymbolicLink() ||
-      !tightened.isDirectory() ||
-      (expectedUid !== undefined && tightened.uid !== expectedUid) ||
-      (tightened.mode & 0o777) !== 0o700
-    ) {
-      throw new Error(`failed to tighten runtime directory permissions to 0700 on ${trimmed}`);
+  const openFlags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
+  let fd: number;
+  try {
+    fd = fs.openSync(trimmed, openFlags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") {
+      throw new Error(`runtime directory must not be a symlink: ${trimmed}`);
     }
+    if (code === "ENOTDIR") {
+      throw new Error(`runtime directory path is not a directory: ${trimmed}`);
+    }
+    throw error;
+  }
+
+  try {
+    const verified = fs.fstatSync(fd);
+    if (!verified.isDirectory()) {
+      throw new Error(`runtime directory path is not a directory: ${trimmed}`);
+    }
+
+    const expectedUid =
+      options.expectedUid ??
+      (typeof process.geteuid === "function"
+        ? process.geteuid()
+        : typeof process.getuid === "function"
+          ? process.getuid()
+          : undefined);
+    if (expectedUid !== undefined && verified.uid !== expectedUid) {
+      throw new Error(
+        `runtime directory ${trimmed} is owned by uid ${verified.uid}, expected ${expectedUid}`,
+      );
+    }
+
+    if ((verified.mode & 0o777) !== 0o700) {
+      fs.fchmodSync(fd, 0o700);
+      const tightened = fs.fstatSync(fd);
+      if (
+        !tightened.isDirectory() ||
+        (expectedUid !== undefined && tightened.uid !== expectedUid) ||
+        (tightened.mode & 0o777) !== 0o700
+      ) {
+        throw new Error(`failed to tighten runtime directory permissions to 0700 on ${trimmed}`);
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
   }
 
   return dir;
