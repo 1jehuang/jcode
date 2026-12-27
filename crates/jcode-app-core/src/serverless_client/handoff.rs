@@ -62,6 +62,9 @@ impl FinishedTurn {
 pub(super) enum TurnOutcome {
     Finished(FinishedTurn),
     Handoff(String),
+    // Only the original HTTP response can produce this, never JSON, SSE,
+    // a result lookup, a provider error or a failed continuation.
+    UploadRefused,
 }
 
 impl TurnOutcome {
@@ -168,8 +171,7 @@ pub(super) async fn submit(
         );
         input.validate(session_id, gateway_url, grant)?;
     }
-    // Only initial setup is repeatable. Neither /turn nor a handoff /resume
-    // can be reached from the reconnect loop.
+    // The preflight reconnect loop itself never issues a turn POST.
     let prepared;
     let (grant, progress_mode, mut initial) = if let Some(native) = native {
         prepared = native
@@ -221,6 +223,7 @@ pub(super) async fn submit(
         supersede_stale: recorded.as_ref().and_then(|(_, previous)| *previous),
     };
     let mut resume: Option<String> = None;
+    let mut upload_retry = None;
     let mut tokens = std::collections::HashSet::new();
     loop {
         let result = turn.attempt(resume.as_deref(), initial.take()).await;
@@ -232,6 +235,17 @@ pub(super) async fn submit(
             result?
         };
         match outcome {
+            TurnOutcome::UploadRefused => {
+                // Nothing was admitted. Keep the reservation, Stop hook, ID and
+                // immutable request. Never retry a second refusal or a handoff.
+                anyhow::ensure!(resume.is_none(), continuity::UNVERIFIED);
+                anyhow::ensure!(
+                    upload_retry.is_none(),
+                    crate::network_retry::SERVERLESS_UPLOAD_EXHAUSTED
+                );
+                upload_retry = Some(turn.prepare_upload_retry().await?);
+                initial = upload_retry.as_ref();
+            }
             TurnOutcome::Finished(result) => {
                 if let Some(input) = local
                     && let Some((guard, _)) = recorded
@@ -360,7 +374,10 @@ fn body_refusal_headers(
         let mut values = headers.get_all(name).iter();
         values.next().is_some_and(|v| v == value) && values.next().is_none()
     };
-    gateway == DEFAULT_SERVERLESS_URL
+    let canonical = gateway == DEFAULT_SERVERLESS_URL;
+    #[cfg(test)]
+    let canonical = canonical || tests::upload::is_fixture(gateway);
+    canonical
         && kind == PostKind::Initial
         && status == StatusCode::REQUEST_TIMEOUT
         && exact(CONTENT_TYPE, "text/plain")
@@ -528,6 +545,50 @@ fn only_explicit_pre_work_refusals_can_retire_the_pending_identity() {
 }
 
 impl Submission<'_> {
+    async fn prepare_upload_retry(&self) -> Result<preflight::Prepared> {
+        use crate::message::ConnectionPhase;
+        use crate::network_retry::{NetworkChanges, SERVERLESS_UPLOAD_EXHAUSTED};
+        let native = self.native.context(continuity::UNVERIFIED)?;
+        let input = native.local_input.context(continuity::UNVERIFIED)?;
+        // A separately dispatched interleave has its own delivery contract.
+        anyhow::ensure!(
+            native.interleaves.is_none_or(|fwd| fwd
+                .sent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()),
+            continuity::UNVERIFIED
+        );
+        let reconnect = async {
+            native
+                .progress
+                .send(Progress::Connection(
+                    ConnectionPhase::Connecting,
+                    "Upload timed out before work started. Reconnecting for one retry…",
+                ))
+                .await?;
+            NetworkChanges::new().wait(Duration::from_secs(2)).await;
+            self.check_cancelled()?;
+            input.validate(self.session_id, self.gateway_url, self.grant)?;
+            let ready = native
+                .prepare(self.gateway_url, self.session_id, self.grant, &self.request)
+                .await?;
+            anyhow::ensure!(
+                ready.continuity
+                    && ready.grant == self.grant
+                    && !ready.device_offline
+                    && ready.progress == self.progress_mode,
+                SERVERLESS_UPLOAD_EXHAUSTED
+            );
+            Ok(ready)
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancel.stopped() => anyhow::bail!(jcode_provider_core::recovery::CANCELLED),
+            result = reconnect => result,
+        }
+    }
+
     fn check_cancelled(&self) -> Result<()> {
         anyhow::ensure!(
             !self.cancel.cancelled()
@@ -630,6 +691,8 @@ impl Submission<'_> {
         );
         let _pending_body;
         if let Some(input) = initial.and_then(|native| native.local_input) {
+            // Worker attachment can outlive a session or cursor change.
+            input.validate(self.session_id, self.gateway_url, self.grant)?;
             (post, _pending_body) = input.submit(post, self.turn_id, &self.request)?;
         } else {
             post = post.json(&self.request);
@@ -789,13 +852,10 @@ impl Submission<'_> {
             if confirmed_body_refusal(body_refusal, observed, body)
                 && let Some(input) = local
             {
+                // Even a concurrent Stop must not leave a proven refusal pending.
+                anyhow::ensure!(input.rejected(self.turn_id, false), continuity::UNVERIFIED);
                 self.check_cancelled()?;
-                // rejected rechecks the scoped, exact pending cursor before restoring it.
-                input.rejected(self.turn_id, false);
-                anyhow::bail!(
-                    "{} 408 Request Timeout: body read timeout. Your message did not fully reach the gateway, likely because the network connection dropped. It was not resent, so send it again once you are back online.",
-                    jcode_provider_core::recovery::HOSTED_NO_REPLAY
-                );
+                return Ok(TurnOutcome::UploadRefused);
             }
             (status, body.to_owned())
         };

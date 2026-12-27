@@ -17,6 +17,8 @@ mod preflight_tests;
 mod receipt_tests;
 #[path = "result_lookup_tests.rs"]
 mod result_lookup_tests;
+#[path = "upload_tests.rs"]
+pub(super) mod upload;
 
 #[tokio::test]
 async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_post() {
