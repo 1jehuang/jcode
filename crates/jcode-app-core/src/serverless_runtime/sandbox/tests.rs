@@ -37,10 +37,6 @@ async fn account_identity_outlives_cancelled_start_but_never_crosses_tenants() -
     Ok(())
 }
 
-// Allow real HTTP and agent work between selections. Only advance the
-// fixture clock once a command is pending or the turn has finished.
-const REUSE_IDLE: Duration = Duration::from_secs(3);
-
 #[derive(Default)]
 struct Fixture {
     opens: AtomicUsize,
@@ -49,7 +45,6 @@ struct Fixture {
     messages: Mutex<Vec<String>>,
     guest_commands: Arc<Mutex<Vec<String>>>,
     docker: bool,
-    advance_idle: bool,
 }
 
 #[async_trait]
@@ -70,7 +65,6 @@ impl Connector for Fixture {
         }
         let (stream, peer) = tokio::io::duplex(65536);
         let commands = self.guest_commands.clone();
-        let advance_idle = self.advance_idle;
         tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(peer);
             let mut lines = BufReader::new(reader).lines();
@@ -87,17 +81,7 @@ impl Connector for Fixture {
                         assert_eq!(frame["working_dir"], "/home/jcode");
                         let command = frame["input"]["command"].as_str().unwrap();
                         commands.lock().unwrap().push(command.to_owned());
-                        if advance_idle {
-                            // Cross three retirement checks with a real outstanding call.
-                            tokio::time::pause();
-                            for _ in 0..3 {
-                                tokio::time::advance(REUSE_IDLE).await;
-                                tokio::task::yield_now().await;
-                            }
-                            tokio::time::resume();
-                        } else {
-                            sleep(Duration::from_millis(750)).await;
-                        }
+                        sleep(Duration::from_millis(750)).await;
                         // Model a shell listing its configuration. The relay
                         // ticket must not survive into model-visible output.
                         let output = match command.split_once("jcgit_") {
@@ -220,7 +204,6 @@ async fn exercise(docker: bool) -> Result<()> {
     let grant = signer.issue(&tenant, "anthropic", 60);
     let fixture = Arc::new(Fixture {
         docker,
-        advance_idle: !docker,
         ..Default::default()
     });
     let pool = Arc::new(Pool {
@@ -228,7 +211,7 @@ async fn exercise(docker: bool) -> Result<()> {
         idle: if docker {
             Duration::from_millis(250)
         } else {
-            REUSE_IDLE
+            IDLE
         },
         ..Default::default()
     });
@@ -344,9 +327,12 @@ async fn exercise(docker: bool) -> Result<()> {
     assert!(seen[7].contains("10001:/home/jcode"), "{}", seen[7]);
     assert!(!seen.iter().any(|m| m.contains("account-bearer")));
     if !docker {
+        assert_eq!(fixture.guest_commands.lock().unwrap().len(), 1);
         assert!(remote_exec::list_envs(&scoped).iter().any(|env| env.online));
+        // Only skip the idle wait after the HTTP body has drained. Advancing
+        // time in the guest would consume the streaming client's deadline too.
         tokio::time::pause();
-        tokio::time::advance(REUSE_IDLE).await;
+        tokio::time::advance(pool.idle).await;
         tokio::time::resume();
     }
     timeout(Duration::from_secs(3), async {

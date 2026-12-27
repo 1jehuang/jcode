@@ -222,6 +222,8 @@ impl App {
                 let error = message.content.as_str();
                 if let Some(notice) = hosted_input::busy_notice(error) {
                     message.content = notice.into();
+                } else if crate::network_retry::serverless_upload_exhausted(error) {
+                    message.content = crate::network_retry::SERVERLESS_UPLOAD_EXHAUSTED.into();
                 } else if crate::network_retry::committed_hosted_quota_error(error) {
                     message.content = Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
                 } else if error.starts_with("turn failed (429 Too Many Requests): ")

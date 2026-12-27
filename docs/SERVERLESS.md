@@ -676,7 +676,25 @@ for the same session and workspace. Stop interrupts the wait. A rejected
 login or incompatible gateway does not trigger this reconnect loop.
 
 If the wait expires, the TUI restores the unsent draft and attachments without
-offering a model switch. This loop never retries a turn POST. After submission,
+offering a model switch. This loop never issues a turn POST.
+
+### Uploading a conversation on a slow connection
+
+The gateway gives every request 15 seconds plus the upload time at 64 KiB/s.
+For session turn and resume POSTs with a valid signed grant, each complete
+16 KiB block can extend the deadline to 15 seconds from that block. This never
+shortens the original deadline. Total time is capped at 15 seconds plus the
+upload time at 8 KiB/s, or 527 seconds, whichever is less. The gateway still
+checks the grant after reading the body and before dispatch.
+
+If the official gateway explicitly refuses an incomplete initial upload, a
+native desktop client can try once more with the same turn ID and request.
+This requires the exact, complete HTTP 408 `body read timeout` response, no
+observed work, and a matching local submission record. The client rechecks
+the connection, capabilities, workspace and grant. Stop interrupts the wait.
+A second refusal returns the unsent draft and attachments without overwriting
+newer edits. Neither an arbitrary 408, a response inside a stream, a lost
+connection nor a failed handoff permits this retry. For an uncertain outcome,
 the separate turn-result and handoff protocols below apply.
 
 ### Live turn notifications
