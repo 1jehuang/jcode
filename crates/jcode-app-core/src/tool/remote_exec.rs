@@ -1257,6 +1257,8 @@ mod worker;
 mod worker_callbacks;
 #[cfg(unix)]
 pub(super) use worker::RequestGroup;
+#[cfg(target_os = "linux")]
+pub use worker::laptop;
 #[cfg(test)]
 pub(crate) use worker::serve_test_share;
 #[cfg(test)]
