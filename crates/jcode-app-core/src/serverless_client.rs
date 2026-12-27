@@ -815,12 +815,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             local.set_onboarding_route(selection)?;
             self.lock_serving().reset();
         } else {
-            self.set_route_selection(selection)?;
-            self.lock_selection().enable_model_fallback_for(
-                &selection.model,
-                Some(&selection.api_method),
-                true,
-            );
+            let mut current = self.lock_selection();
+            *current = current.select_onboarding(selection, &self.gateway_url)?;
+            self.lock_serving().reset();
         }
         Ok(())
     }
@@ -879,7 +876,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return local.set_automatic_model_fallback_for(model, method);
         }
         self.lock_selection()
-            .enable_model_fallback_for(model, method, false);
+            .enable_model_fallback_for(model, method);
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {
