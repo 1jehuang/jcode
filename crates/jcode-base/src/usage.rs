@@ -40,6 +40,7 @@ pub use anthropic_reset::{
     invalidate_anthropic_usage_reset_state, prepare_anthropic_limit_reset,
 };
 use api_keys::enqueue_api_key_usage_tasks;
+pub(crate) use cache::forget_openai_login;
 pub(crate) use cache::request_account_exhausted;
 #[cfg(test)]
 pub(crate) use cache::store_openai_usage;

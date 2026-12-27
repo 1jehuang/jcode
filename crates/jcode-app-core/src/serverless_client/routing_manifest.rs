@@ -205,6 +205,54 @@ mod tests {
     }
 
     #[test]
+    fn mixed_client_evidence_keeps_the_probe_time_across_bootstrap_and_turns() {
+        let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let path = sandbox.root().join("openai_quota.json");
+        let receipts = sandbox.root().join("openai_quota_receipts_v1.json");
+        let keys = ["openai:mixed-weekly".to_string(), "openai-api".to_string()];
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let proof = QuotaObservation::Headroom {
+            observed_unix_ms: now - 45_000,
+            valid_until_unix_ms: now + 60_000,
+        };
+        let stored = serde_json::json!({"label:mixed-weekly": {
+            "observed_unix_us": (now - 45_000) * 1000, "reset_unix_ms": null,
+            "headroom_until_unix_ms": now + 60_000
+        }});
+        crate::storage::write_json_secret(&receipts, &stored).unwrap();
+        let rewrite = |observed: u64, reset: Option<u64>| {
+            let row = serde_json::json!({"label:mixed-weekly": {
+                "observed_unix_us": observed * 1000, "reset_unix_ms": reset
+            }});
+            crate::storage::write_json_secret(&path, &row).unwrap();
+        };
+        rewrite(now - 30_000, None);
+        let credentials = HashMap::from([
+            ("openai".into(), "subscription-fixture".into()),
+            ("openai#2".into(), "metered-fixture".into()),
+        ]);
+        let manifest = collect(
+            &credentials,
+            &keys,
+            &["openai#2".into()].into_iter().collect(),
+        );
+        assert_eq!(manifest.routes[0].quota_observation, Some(proof));
+        rewrite(now - 10_000, None);
+        assert_eq!(
+            turn_quota(&keys),
+            BTreeMap::from([(keys[0].clone(), proof)])
+        );
+        rewrite(now - 5_000, Some(now + 120_000));
+        let wall = QuotaObservation::Exhausted {
+            observed_unix_ms: now - 5_000,
+            reset_unix_ms: now + 120_000,
+        };
+        assert_eq!(turn_quota(&keys)[&keys[0]], wall);
+        rewrite(now, None);
+        assert_eq!(turn_quota(&keys).get(&keys[0]), Some(&wall));
+    }
+
+    #[test]
     fn first_hop_bootstrap_uses_a_dated_quota_before_a_local_provider_exists() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let now = chrono::Utc::now();

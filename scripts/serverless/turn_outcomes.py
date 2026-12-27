@@ -32,6 +32,9 @@ OPENROUTER_COST = {
     ('openrouter rejected the output reservation. lower jcode_openrouter_max_tokens, '
      'check your provider credits, or choose a lower-cost model with /model.'): 'openrouter_output_reservation',
 }
+MODEL_ID_OR_ACCESS = ('the model does not exist or this login cannot use it. run /refresh-model-list '
+                      'and choose an available model with /model.')
+ACCOUNT_QUOTA = 'selected serverless account has exhausted its usage quota'
 OPENAI_EOF = 'openai https stream ended before message completion marker'
 COMMITTED_EOF = {
     'hosted turn not replayable: ' + OPENAI_EOF,
@@ -93,6 +96,10 @@ def outcome(status, error, provider=None):
         return OPENROUTER_COST[detail]
     if provider == 'openai' and status[:3] == '502' and detail in COMMITTED_EOF:
         return 'committed_openai_https_eof'
+    if provider == 'worker' and status[:3] == '400' and detail == MODEL_ID_OR_ACCESS:
+        return 'model_id_or_access'
+    if provider in ('openai', 'anthropic') and status[:3] == '429' and detail == ACCOUNT_QUOTA:
+        return 'account_quota_exhausted'
     account = ACCOUNT_MESSAGES.get((status[:3], detail))
     if account:
         return account

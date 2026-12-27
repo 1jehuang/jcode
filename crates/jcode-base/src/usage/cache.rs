@@ -698,6 +698,13 @@ pub(super) fn invalidate_openai_usage_after_reset(access_token: &str, account_la
     invalidate_openai_report(access_token, account_label, Some(Observation::cleared()));
 }
 
+/// A removed or replaced login can leave its label to a different person.
+/// Invalidate in-flight probes as well as cached reports and leave a neutral
+/// watermark for other processes. This is not a redemption or a cooldown reset.
+pub(crate) fn forget_openai_login(label: &str) {
+    invalidate_openai_report("", Some(label), Some(Observation::cleared()));
+}
+
 /// Forcing a probe is not evidence that a subscription has recovered.
 pub(super) fn invalidate_openai_report(
     access_token: &str,
