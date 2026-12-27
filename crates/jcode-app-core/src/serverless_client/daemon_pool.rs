@@ -240,12 +240,11 @@ fn pool_path_for_relay(
 }
 
 fn socket_in(dir: PathBuf, filename: &str) -> Result<PathBuf> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        builder.mode(0o700);
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
         // Leave room for the sibling -debug.sock on Darwin as well as Linux.
         // Keep the original runtime directory in the key even on this path.
         let safe = |dir: &Path| {
@@ -253,9 +252,9 @@ fn socket_in(dir: PathBuf, filename: &str) -> Result<PathBuf> {
                 m.is_dir() && m.uid() == jcode_sys::geteuid() && m.mode() & 0o022 == 0
             })
         };
+        // `dir` is the runtime dir: only ensure_runtime_dir creates and checks it.
         if dir.join(filename).as_os_str().as_encoded_bytes().len() + "-debug".len() >= 104
-            || builder.create(&dir).is_err()
-            || !safe(&dir)
+            || crate::storage::ensure_runtime_dir().is_err()
         {
             let dir = PathBuf::from(format!("/tmp/jcode-sl-{}", jcode_sys::geteuid()));
             builder.create(&dir)?;
@@ -264,7 +263,7 @@ fn socket_in(dir: PathBuf, filename: &str) -> Result<PathBuf> {
         }
     }
     #[cfg(not(unix))]
-    builder.create(&dir)?;
+    crate::storage::ensure_runtime_dir()?;
     Ok(dir.join(filename))
 }
 
