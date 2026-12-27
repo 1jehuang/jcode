@@ -13,10 +13,11 @@ impl Connector for Guest {
         &self,
         _: &MobileWorkspace,
         _: Arc<PrivateKey>,
-    ) -> Result<(Box<dyn Stream>, [u8; 32])> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32], std::net::Ipv4Addr)> {
         Ok((
             Box::new(self.0.lock().unwrap().take().context("second guest")?),
             [1; 32],
+            std::net::Ipv4Addr::new(192, 0, 2, 1),
         ))
     }
 }

@@ -27,7 +27,7 @@ mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
 mod github;
 mod github_oauth;
-pub use github::GitHubCommand;
+pub use github::{GitHubCommand, GitHubGuest};
 pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
@@ -37,6 +37,7 @@ mod metrics;
 mod mobile;
 mod mobile_device;
 mod mobile_http;
+mod workspace_access;
 pub use mobile_device::{
     DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
     MobileDeviceHandler, valid_device_name, valid_mobile_id,
