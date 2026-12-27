@@ -1,5 +1,53 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn laptop_sharing_requires_explicit_local_enablement() {
+    on_cli_parser_stack(|| {
+        let parse = |args: &[&str]| {
+            Args::try_parse_from(
+                ["jcode", "server", "laptop"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .ok()
+            .and_then(|args| match args.command {
+                Some(Command::Server {
+                    action: ServerCommand::Laptop { action },
+                }) => Some(action),
+                _ => None,
+            })
+        };
+        assert!(
+            matches!(parse(&["enable"]), Some(LaptopCommand::Enable { name, workdir: None }) if name == "laptop")
+        );
+        assert!(
+            matches!(parse(&["enable", "--name", "work", "--workdir", "./repo"]),
+            Some(LaptopCommand::Enable { name, workdir: Some(dir) }) if name == "work" && dir == std::path::Path::new("./repo"))
+        );
+        assert!(matches!(parse(&["disable"]), Some(LaptopCommand::Disable)));
+        assert!(matches!(parse(&["status"]), Some(LaptopCommand::Status)));
+        assert!(matches!(parse(&["run"]), Some(LaptopCommand::Run)));
+        for invalid in [
+            &[][..],
+            &["--name", "laptop"],
+            &["enable", "--name", "Sandbox"],
+            &["enable", "--session", "session_exec-test"],
+            &["enable", "--all-chats"],
+            &["enable", "--grant", "fake"],
+            &["run", "--name", "other"],
+            &["run", "--workdir", "."],
+            &["run", "--connect", "localhost"],
+            &["run", "--tenant", "other"],
+        ] {
+            assert!(parse(invalid).is_none(), "accepted {invalid:?}");
+        }
+        assert!(
+            Args::try_parse_from(["jcode", "server", "share", "--session", "@owner-v1"]).is_err()
+        );
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn native_server_stdio_preserves_socket_override() {

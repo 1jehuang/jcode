@@ -51,28 +51,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     #[cfg(target_os = "linux")]
     if let Some(Command::Server {
         action: ServerCommand::Laptop { action },
-    }) = args.command
+    }) = &args.command
     {
-        use super::args::LaptopCommand;
-        use crate::tool::remote_exec::laptop;
-
-        anyhow::ensure!(
-            args.ssh.is_none()
-                && args.socket.is_none()
-                && args.cwd.is_none()
-                && args.remote_working_dir.is_none()
-                && !args.serverless
-                && args.serverless_host.is_none()
-                && args.serverless_url.is_none(),
-            "`jcode server laptop` is local only. Use `enable --workdir` for the starting directory."
-        );
-        crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
-        return match action {
-            LaptopCommand::Enable { name, workdir } => laptop::enable(name, workdir),
-            LaptopCommand::Disable => laptop::disable(),
-            LaptopCommand::Status => laptop::status(),
-            LaptopCommand::Run => Box::pin(laptop::run()).await,
-        };
+        return server_lifecycle::run_laptop(&args, action).await;
     }
     #[cfg(unix)]
     if let Some(Command::ApiBridge {
