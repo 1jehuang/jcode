@@ -153,6 +153,13 @@
           (let ((text (jcode-emacs-test-tools--text ctx)))
             (should (string-match-p "running" text))
             (should (string-match-p "[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]" text)))
+          ;; The spinner timer runs while a card is active.
+          (let ((session (jcode-emacs-test--ctx-session ctx)))
+            (should (jcode-emacs--session-tool-spinner-timer session))
+            ;; The tick advances the spinner frame and rewrites the header.
+            (jcode-emacs-tools--spinner-tick session)
+            (should (string-match-p "[⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋]"
+                                    (jcode-emacs-test-tools--text ctx))))
           (jcode-emacs-test-tools--feed
            ctx "tool_output_delta" '((call_id . "c1") (delta . "ok")))
           (jcode-emacs-test-tools--flush ctx)
@@ -163,6 +170,8 @@
           (let ((text (jcode-emacs-test-tools--text ctx)))
             (should (string-match-p "✓ done" text))
             (should-not (string-match-p "running" text)))
+          (should-not (jcode-emacs--session-tool-spinner-timer
+                       (jcode-emacs-test--ctx-session ctx)))
           ;; Error status renders an error marker and message.
           (jcode-emacs-test-tools--feed
            ctx "tool_start" '((call_id . "c2") (name . "bash")))
@@ -239,7 +248,17 @@
           (should (eq (jcode-emacs-test-tools--face-at ctx "--- a/f")
                       'diff-file-header))
           (should (eq (jcode-emacs-test-tools--face-at ctx "+++ b/f")
-                      'diff-file-header)))
+                      'diff-file-header))
+          ;; In a fresh `emacs -Q' session, jcode-emacs-tools requires
+          ;; diff-mode so every face used below is really defined.
+          (dolist (face '(diff-file-header diff-hunk-header
+                                          diff-added diff-removed))
+            (should (facep face)))
+          (let ((face (jcode-emacs-test-tools--face-at ctx "+new")))
+            (should (eq face 'diff-added))
+            ;; Resolving an attribute signals "Invalid face" when undefined.
+            (should (face-attribute face :foreground))
+            (should (face-attribute face :background))))
       (jcode-emacs-test--cleanup ctx))))
 
 (ert-deftest jcode-emacs-test-tools-cancel-ends-turn-and-restores-input ()
@@ -341,11 +360,30 @@
            '((status . "running") (pending_soft_interrupts . 1)))
           (jcode-emacs-test-tools--flush ctx)
           (should (= (jcode-emacs--session-pending-soft-interrupts session) 1))
-          ;; Cancelling the second id retracts its preview and clears count.
-          (jcode-emacs-test-tools--feed
-           ctx "soft_interrupts_cancelled"
-           (list (cons 'cancelled (vector id2)) (cons 'not_queued (vector))))
-          (jcode-emacs-test-tools--flush ctx)
+          ;; Cancelling the second id sends a real request and its
+          ;; soft_interrupts_cancelled reply (reply_to, no session_id)
+          ;; retracts the preview and clears the count.
+          (let ((targets (jcode-emacs-session-cancel-soft-interrupts
+                          session (list id2))))
+            (should (equal targets (list id2))))
+          (let* ((frames (jcode-emacs-test--sent-frames-ctx ctx))
+                 (req (cl-find-if
+                       (lambda (f)
+                         (equal (gethash "req" f) "cancel_soft_interrupts"))
+                       frames)))
+            (should req)
+            (should (equal (gethash "session_id" req) "s-soft"))
+            (should (equal (append (gethash "client_ids" req) nil)
+                           (list id2)))
+            (let ((reply (make-hash-table :test 'equal)))
+              (puthash "v" 1 reply)
+              (puthash "reply_to" (gethash "id" req) reply)
+              (puthash "ev" "soft_interrupts_cancelled" reply)
+              (puthash "cancelled" (vector id2) reply)
+              (puthash "not_queued" [] reply)
+              (should (eq (jcode-emacs-protocol-dispatch
+                           (jcode-emacs-test--ctx-conn ctx) reply)
+                          'reply))))
           (should-not (jcode-emacs--session-soft-interrupts session))
           (should (= (jcode-emacs--session-pending-soft-interrupts session) 0))
           (should-not (string-match-p "steer 2"
@@ -354,6 +392,30 @@
                                   (jcode-emacs-test-tools--text ctx)))
           (should (string-match-p "\\[ready\\]"
                                   (jcode-emacs-input-status-line session)))
+          (should-not (string-match-p "pending"
+                                      (jcode-emacs-input-status-line session))))
+      (jcode-emacs-test--cleanup ctx))))
+
+(ert-deftest jcode-emacs-test-tools-turn-done-pending-soft-interrupts ()
+  "turn_done.pending_soft_interrupts updates the pending count and mode-line."
+  (let ((ctx (jcode-emacs-test--new-session-ctx "s-soft-done")))
+    (unwind-protect
+        (let ((session (jcode-emacs-test--ctx-session ctx)))
+          (jcode-emacs-session-soft-interrupt session "steer 1")
+          (jcode-emacs-session-soft-interrupt session "steer 2")
+          (jcode-emacs-test-tools--feed
+           ctx "turn_done"
+           '((success . t) (pending_soft_interrupts . 1)))
+          (jcode-emacs-test-tools--flush ctx)
+          (should (= (jcode-emacs--session-pending-soft-interrupts session) 1))
+          (should (string-match-p "\\[pending 1\\]"
+                                  (jcode-emacs-input-status-line session)))
+          ;; Zero clears the pending indicator even without session_status.
+          (jcode-emacs-test-tools--feed
+           ctx "turn_done"
+           '((success . t) (pending_soft_interrupts . 0)))
+          (jcode-emacs-test-tools--flush ctx)
+          (should (= (jcode-emacs--session-pending-soft-interrupts session) 0))
           (should-not (string-match-p "pending"
                                       (jcode-emacs-input-status-line session))))
       (jcode-emacs-test--cleanup ctx))))

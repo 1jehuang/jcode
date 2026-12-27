@@ -95,6 +95,8 @@
     (when (jcode-emacs--session-flush-timer session)
       (cancel-timer (jcode-emacs--session-flush-timer session))
       (setf (jcode-emacs--session-flush-timer session) nil))
+    (when (fboundp 'jcode-emacs-tools-stop-spinner)
+      (jcode-emacs-tools-stop-spinner session))
     (jcode-emacs-session-unregister session)
     (dolist (buffer (list buf input))
       (when (buffer-live-p buffer)

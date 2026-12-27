@@ -302,6 +302,9 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
                      (plist-get turn :message)
                      (if (eq success :false) "success=false" "stopped")))
          'error)))
+    (let ((pending (gethash "pending_soft_interrupts" frame)))
+      (when (numberp pending)
+        (setf (jcode-emacs--session-pending-soft-interrupts session) pending)))
     (setf (jcode-emacs--session-turn session)
           (list :active nil :stopped nil :reason nil :message nil
                 :success (not failed) :stop-line-inserted nil :keys nil))

@@ -15,6 +15,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'diff-mode)
 (require 'jcode-emacs-session)
 (require 'jcode-emacs-render)
 
@@ -142,6 +143,32 @@ without a preceding `tool_start')."
           (setf (jcode-emacs--session-tool-last-call-id session) call-id)
           new))))
 
+(defun jcode-emacs-tools--running-card-p (session)
+  "Return non-nil when SESSION has at least one running tool card."
+  (let (found)
+    (maphash (lambda (_call-id card)
+               (when (and (jcode-emacs--tool-card-p card)
+                          (eq (jcode-emacs--tool-card-status card) 'running))
+                 (setq found t)))
+             (jcode-emacs--session-tools session))
+    found))
+
+(defun jcode-emacs-tools--spinner-tick (session)
+  "Advance spinner frames for SESSION's running cards; stop when none."
+  (if (jcode-emacs-tools--running-card-p session)
+      (maphash (lambda (_call-id card)
+                 (when (eq (jcode-emacs--tool-card-status card) 'running)
+                   (jcode-emacs-tools--bump-spinner session card)))
+               (jcode-emacs--session-tools session))
+    (jcode-emacs-tools-stop-spinner session)))
+
+(defun jcode-emacs-tools--ensure-spinner-timer (session)
+  "Start SESSION's spinner timer when a running card needs animation."
+  (when (and (jcode-emacs-tools--running-card-p session)
+             (not (jcode-emacs--session-tool-spinner-timer session)))
+    (setf (jcode-emacs--session-tool-spinner-timer session)
+          (run-with-timer 0.15 0.15 #'jcode-emacs-tools--spinner-tick session))))
+
 (defun jcode-emacs-tools--update-header (session card)
   "Rewrite CARD's header line in SESSION's buffer."
   (let ((buf (jcode-emacs--session-buffer session))
@@ -166,6 +193,10 @@ without a preceding `tool_start')."
         (jcode-emacs--tool-card-error card) error
         (jcode-emacs--tool-card-spinner-index card)
         (1+ (or (jcode-emacs--tool-card-spinner-index card) 0)))
+  (if (eq status 'running)
+      (jcode-emacs-tools--ensure-spinner-timer session)
+    (unless (jcode-emacs-tools--running-card-p session)
+      (jcode-emacs-tools-stop-spinner session)))
   (jcode-emacs-tools--update-header session card))
 
 (defun jcode-emacs-tools--bump-spinner (session card)
@@ -255,6 +286,9 @@ without a preceding `tool_start')."
 
 (defun jcode-emacs-tools--fallback-call-id (session call-id)
   "Resolve CALL-ID, falling back to the most recently started tool."
+  ;; Defensive fallback for malformed frames: the bridge always supplies
+  ;; `call_id' (translate.rs uses `event["id"]'), so this is only reached
+  ;; when a frame is incomplete.
   (if (or (null call-id) (string-empty-p (format "%s" call-id)))
       (jcode-emacs--session-tool-last-call-id session)
     call-id))
@@ -459,6 +493,45 @@ Settles local pending previews whose `client_id' appears in the frame."
             (max 0 (- (or (jcode-emacs--session-pending-soft-interrupts session) 0)
                       settled)))
       (jcode-emacs-input-refresh-mode-line session))))
+
+(defun jcode-emacs-session-cancel-soft-interrupts (session &optional client-ids)
+  "Send a `cancel_soft_interrupts' request for SESSION.
+When CLIENT-IDS is non-nil, cancel only those queued soft interrupts;
+otherwise clear the whole queue.  Returns the list of targeted ids.
+Replies (`soft_interrupts_cancelled' or `ok') arrive as request
+replies and retract the corresponding local previews."
+  (let ((conn (jcode-emacs--session-connection session)))
+    (unless (jcode-emacs-session--connection-live-p conn)
+      (error "jcode-emacs: no live connection for session %s"
+             (jcode-emacs--session-id session)))
+    (let* ((ids (or client-ids
+                    (mapcar (lambda (entry) (plist-get entry :client-id))
+                            (jcode-emacs--session-soft-interrupts session))))
+           (params (list (cons "session_id" (jcode-emacs--session-id session)))))
+      (when client-ids
+        (setq params (append params
+                             (list (cons "client_ids" (vconcat client-ids))))))
+      (jcode-emacs-protocol-request
+       conn "cancel_soft_interrupts" params
+       (lambda (frame)
+         (when (hash-table-p frame)
+           (let ((ev (gethash "ev" frame)))
+             (cond
+              ((equal ev "soft_interrupts_cancelled")
+               (jcode-emacs-tools-handle-soft-interrupts-cancelled session frame))
+              ((and (equal ev "ok") (null client-ids) ids)
+               (let ((reply (make-hash-table :test 'equal)))
+                 (puthash "cancelled" (vconcat ids) reply)
+                 (puthash "not_queued" [] reply)
+                 (jcode-emacs-tools-handle-soft-interrupts-cancelled session reply)))
+              ((equal ev "error")
+               (jcode-emacs-render-insert-status
+                session
+                (format "cancel_soft_interrupts error: %s"
+                        (gethash "message" frame))
+                'error))))))
+       10)
+      ids)))
 
 (defun jcode-emacs-tools-handle-soft-interrupts-cancelled (session frame)
   "Handle `soft_interrupts_cancelled' for SESSION.
