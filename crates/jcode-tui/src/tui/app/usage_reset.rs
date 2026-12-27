@@ -164,6 +164,10 @@ impl<P> Default for ResetState<P> {
 }
 
 impl<P> ResetState<P> {
+    pub(super) fn has_pending_confirmation(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.receiver.is_some() || self.quota_refresh.is_some()
     }

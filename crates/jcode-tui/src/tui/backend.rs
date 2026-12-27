@@ -41,6 +41,15 @@ fn subscribe_history_base(base: Option<HistoryBase>, ssh_remote: bool) -> Option
     }
 }
 
+// The SSH adapter uses a local socket too. A TUI launched inside an SSH
+// login shell is also someone else's terminal, even with a local daemon.
+fn local_terminal() -> bool {
+    !super::is_ssh_remote()
+        && ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
+            .into_iter()
+            .all(|key| jcode_env::var_os(key).is_none())
+}
+
 /// Events emitted by backends during message processing
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
@@ -163,6 +172,7 @@ pub struct RemoteConnection {
     outbound_pending: Arc<std::sync::atomic::AtomicUsize>,
     _dummy_peer: Option<Stream>,
     session_id: Option<String>,
+    local_terminal: bool,
     cloud_authority: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     screen_feed: Option<screen::ScreenFeed>,
     pub(crate) jarvis_tools_configured: bool,
@@ -282,6 +292,26 @@ mod auth;
 mod cloud;
 
 impl RemoteConnection {
+    // Never upgrade a remote connection if the environment later changes.
+    fn mobile_close_client_name(&self) -> Option<&'static str> {
+        (self.local_terminal && local_terminal()).then_some("jcode-tui/mobile_session_close_v1")
+    }
+
+    pub(super) fn mobile_close_ready(&self, session_id: &str, client_instance_id: &str) -> bool {
+        self.mobile_close_client_name().is_some()
+            && self.client_instance_id.as_deref() == Some(client_instance_id)
+            && self.session_id() == Some(session_id)
+            // ResumeSession clears this before the old session ID changes.
+            && self.has_loaded_history()
+            // A buffered frame may contain a transcript or a new attachment.
+            && self.bootstrap_events.is_empty()
+            && !self.has_buffered_inbound_frame()
+            && self.outbound_pending.load(std::sync::atomic::Ordering::Acquire) == 0
+            && self.pending_runtime_commands.is_empty()
+            && self.local_tools_request.is_none()
+            && self.cloud_callbacks.iter().all(|task| task.is_finished())
+    }
+
     /// Connect to the server
     pub async fn connect() -> Result<Self> {
         Self::connect_with_session(None, None, false, None, false, None).await
@@ -376,6 +406,7 @@ impl RemoteConnection {
             outbound_pending: Default::default(),
             _dummy_peer: None,
             session_id: None,
+            local_terminal: local_terminal(),
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
@@ -449,7 +480,7 @@ impl RemoteConnection {
             } else {
                 crate::terminal_launch::snapshot_client_terminal_env()
             },
-            client_name: None,
+            client_name: conn.mobile_close_client_name().map(str::to_owned),
         })
         .await?;
         let subscribe_ms = subscribe_start.elapsed().as_millis();
@@ -946,7 +977,7 @@ impl RemoteConnection {
             client_instance_id: self.client_instance_id.clone(),
             client_has_local_history: false,
             allow_session_takeover: false,
-            client_name: None,
+            client_name: self.mobile_close_client_name().map(str::to_owned),
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -1301,6 +1332,7 @@ impl RemoteConnection {
             outbound_pending: Default::default(),
             _dummy_peer: Some(b),
             session_id: None,
+            local_terminal: local_terminal(),
             cloud_authority: None,
             screen_feed: None,
             jarvis_tools_configured: false,
