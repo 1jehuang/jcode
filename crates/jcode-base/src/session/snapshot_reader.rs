@@ -50,6 +50,56 @@ pub(super) fn load_with<T: DeserializeOwned>(
     }
 }
 
+impl super::Session {
+    /// Speculative mobile projection, never a restore or a save. Visit records
+    /// singly without installing weak daemon hints. The visitor must keep its
+    /// work private until the entire file and journal have been validated.
+    /// Caller rejects duplicate IDs and any rows requiring image decay, and
+    /// compares the same wire fingerprint as a full read. Unsupported input
+    /// goes through load_from_path, including all repair and recovery paths.
+    pub(crate) fn visit_mobile_snapshot(
+        path: &Path,
+        journal: &[u8],
+        mut visit: impl FnMut(StoredMessage) -> Option<()>,
+    ) -> Option<Self> {
+        let file = std::fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() < MIN_BYTES {
+            return None;
+        }
+        let mut header: Self = read(file, 1024 * 1024, |batch| {
+            for raw in batch {
+                visit(serde_json::from_str(raw.get())?).context("requires full snapshot")?;
+            }
+            Ok(())
+        })
+        .ok()?;
+        if header.is_debug || !header.messages.is_empty() {
+            return None;
+        }
+        if !journal.is_empty() {
+            for line in journal.strip_suffix(b"\n")?.split(|byte| *byte == b'\n') {
+                let entry: super::journal::SessionJournalEntry =
+                    serde_json::from_slice(line).ok()?;
+                // Leave stale checkpoints and torn or glued entries to the
+                // normal loader. Replay compatibility fields exactly as there.
+                if entry.meta.updated_at <= header.updated_at || entry.meta.is_debug {
+                    return None;
+                }
+                header.apply_journal_meta(entry.meta);
+                header.replay_events.extend(entry.append_replay_events);
+                for row in entry.append_messages {
+                    visit(row)?;
+                }
+            }
+        }
+        // A missing title needs a search for the first visible user prompt.
+        header.title.as_ref()?;
+        header.refresh_agent_model_overrides().ok()?;
+        header.persist_state.transcript_stripped = true;
+        Some(header)
+    }
+}
+
 pub(super) fn metadata<T: DeserializeOwned>(mut file: std::fs::File) -> anyhow::Result<T> {
     let len = file.metadata()?.len();
     if len >= MIN_BYTES {
