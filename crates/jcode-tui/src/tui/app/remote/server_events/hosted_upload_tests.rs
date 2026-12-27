@@ -50,7 +50,10 @@ fn serverless_upload_exhaustion_restores_the_draft_without_replaying_or_offering
                     identity,
                     event: Box::new(unknown_error(id, receipt)), // includes Retry-After: 0
                 };
-                handle_server_event(&mut app, terminal, &mut remote);
+                assert!(
+                    handle_server_event(&mut app, terminal, &mut remote),
+                    "a settled upload must repaint without another keypress"
+                );
                 let notices = &app.display_messages()[before..];
                 assert_eq!(notices.len(), if edited { 2 } else { 1 });
                 assert_eq!(notices[0].role, "error");
