@@ -138,6 +138,14 @@ impl Observation {
         let Some(&previous) = previous else {
             return self;
         };
+        // Like AccountHealth, a recovery must be strictly newer. Handle
+        // both a full usage response and a partial HTTP denial on a tie.
+        if self.observed_unix_us == previous.observed_unix_us
+            && self.reset_unix_ms.is_some()
+            && previous.reset_unix_ms.is_none()
+        {
+            return self;
+        }
         // A new observation from the usage endpoint replaces the entire
         // previous result. In contrast, an HTTP denial proves only one wall.
         let Some(read) = self.last_read_unix_us else {
@@ -197,8 +205,52 @@ fn read(path: &Path) -> HashMap<String, Observation> {
     entries
 }
 
-pub(super) fn load() -> HashMap<String, Observation> {
-    path().map_or_else(HashMap::new, |path| read(&path))
+const HEADROOM_FILE: &str = "openai_headroom_v1.json";
+type Entries = HashMap<String, Observation>;
+
+// Older pollers rewrite the entire map, dropping unknown fields even on
+// untouched accounts. Their null reset can neither establish nor re-date
+// headroom. Preserve only the original positive receipts. An explicit wall,
+// missing account or malformed map must retire a receipt, not just hide it
+// until the next old writer. Both files use the original map's writer lock.
+fn read_receipts(path: &Path, entries: &Entries) -> Entries {
+    let mut receipts = read(&path.with_file_name(HEADROOM_FILE));
+    let before = receipts.len();
+    receipts.retain(|key, receipt| {
+        receipt.recovery_unix_ms().is_some()
+            && entries.get(key).is_some_and(|row| {
+                row == receipt
+                    || (row.reset_unix_ms.is_none()
+                        && row.last_read_unix_us.is_none()
+                        && row.headroom_until_unix_ms.is_none()
+                        && receipt.observed_unix_us <= row.observed_unix_us)
+            })
+    });
+    if receipts.len() != before {
+        save_receipts(path, &receipts);
+    }
+    receipts
+}
+
+fn save_receipts(path: &Path, receipts: &Entries) {
+    if crate::storage::write_json_secret(&path.with_file_name(HEADROOM_FILE), receipts).is_err() {
+        crate::logging::debug("Could not preserve mixed-version OpenAI quota receipts");
+    }
+}
+
+pub(super) fn load() -> Entries {
+    let Some(path) = path() else {
+        return Entries::new();
+    };
+    if !path.with_file_name(HEADROOM_FILE).exists() {
+        return read(&path);
+    }
+    let Ok(_lock) = disk_cache::map_lock(&path) else {
+        return read(&path);
+    };
+    let mut entries = read(&path);
+    entries.extend(read_receipts(&path, &entries));
+    entries
 }
 
 pub(super) fn persist(
@@ -220,22 +272,24 @@ pub(super) fn persist(
         return observation;
     }
     let mut entries = read(&path);
-    let previous = entries.get(&key);
-    // A daemon invalidating caches after another process redeemed a reset
-    // must not replace the actual recovery time with its notification time.
-    if observation.reset_unix_ms.is_none()
-        && observation.headroom_until_unix_ms.is_none()
-        && let Some(previous) = previous
-        && previous.recovery_unix_ms().is_some()
-    {
-        return *previous;
-    }
+    let mut receipts = read_receipts(&path, &entries);
+    // Compare against the proof, not the time of a later neutral rewrite.
+    // Don't move the v1 timestamp backwards for unrelated accounts.
+    let previous = receipts.get(&key).or_else(|| entries.get(&key));
     let merged = observation.merge(previous);
     if previous != Some(&merged) {
-        entries.insert(key, merged);
+        let positive = merged.recovery_unix_ms().is_some();
+        if !positive && receipts.remove(&key).is_some() {
+            // Revoke before publishing a clearing row, including on a crash.
+            save_receipts(&path, &receipts);
+        }
+        entries.insert(key.clone(), merged);
         if crate::storage::write_json_secret(&path, &entries).is_err() {
             // Keep the merged evidence in memory even when it cannot be shared.
             crate::logging::debug("Could not persist shared OpenAI quota observations");
+        } else if positive {
+            receipts.insert(key, merged);
+            save_receipts(&path, &receipts);
         }
     }
     merged
