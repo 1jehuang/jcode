@@ -59,6 +59,24 @@ rejects redirects, and caps each request at 32 MiB and each streamed response
 at 1 GiB. This is not a general GitHub API proxy. Mobile disconnect applies to
 future messages.
 
+A ticket alone is insufficient. At issuance the authenticated tenant and scoped
+session must match the original sandbox connection. Before accepting a pack and
+again before adding GitHub authorization, the relay checks the same registered
+command, live turn, original grant deadline and dedicated guest address. Ending
+a command prevents new authorization, not completion of an operation already
+sent. Connecting an owner laptop never forwards the phone's Git configuration.
+Tools on the laptop run as its local user and can use that user's credentials.
+
+**Deployment contract:** use a dedicated public IPv4 per account's active guest.
+The public address verified at SSH admission must also be its egress address
+for the entire lease. The TLS proxy on the gateway host must **replace** client
+`X-Forwarded-For` with a single observed IPv4 and connect via `127.0.0.1` or
+`::1`. Keep this listener private to a trusted host. Do not run behind shared
+NAT, a shared outbound proxy or an ingress that trusts user forwarding headers.
+Missing, ambiguous and unequal source addresses fail closed. Do not silently
+fall back to ticket-only access. The [verification ledger](../verification/hosted/README.md#owner-laptops-and-github)
+records the proof boundaries and repeatable release checks.
+
 The ticket table is local to one gateway generation. Avoid a cutover during
 active Git transfers. If the route changes mid-command, check the remote ref
 before retrying. Never replay a push on a lost receipt.

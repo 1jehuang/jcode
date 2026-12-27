@@ -55,8 +55,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/solver"
           "$RUNNER_TEMP/solver/bin/pip" install z3-solver==4.13.4.0
           "$RUNNER_TEMP/solver/bin/python" verification/hosted/induction.py
+          "$RUNNER_TEMP/solver/bin/python" verification/hosted/workspace.py
       - name: Check tenant contexts, proxy, gateway and shared versus solo turns
-        run: cargo test --locked -p jcode-serverless --lib
+        run: cargo test --locked -p jcode-serverless --lib -- --test-threads=1
 
   tlc:
     name: TLC lifecycle and negative controls
