@@ -14,8 +14,9 @@ mod tests;
 pub(super) const PREFIX: &str = "/v1/mobile/github/";
 pub(super) const TOKEN: &str = "/v1/mobile/github/token";
 const CONFIG: &str = "/v1/mobile/github/config";
-const CALLBACK: &str = "/v1/mobile/github/callback?";
+const CALLBACK: &str = "/v1/mobile/github/callback";
 const REDIRECT: &str = "https://runtime.jcode.sh/v1/mobile/github/callback";
+const ISSUER: &str = "https://github.com/login/oauth";
 const SIGN_IN: &str = "https://github.com/login/oauth/access_token";
 const BAD: &str = "400 Bad Request";
 const UNAVAILABLE: &str = "503 Service Unavailable";
@@ -266,6 +267,7 @@ fn mobile_redirect(query: &str) -> Option<String> {
         return None;
     }
     let (mut state, mut code, mut denied) = (None, None, false);
+    let mut saw_issuer = false;
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=')?;
         match key {
@@ -273,6 +275,14 @@ fn mobile_redirect(query: &str) -> Option<String> {
                 state = Some(value)
             }
             "code" if code.is_none() && valid_code(value) => code = Some(value),
+            // GitHub can include its RFC 9207 issuer on success or denial.
+            // Decode only this metadata, never the opaque state or code.
+            "iss" if !saw_issuer => {
+                if !percent_encoding::percent_decode_str(value).eq(ISSUER.bytes()) {
+                    return None;
+                }
+                saw_issuer = true;
+            }
             "error" if !denied && value == "access_denied" => denied = true,
             "error_description" | "error_uri" => (),
             _ => return None,
@@ -297,17 +307,23 @@ pub(super) fn record_header(length: &mut Option<usize>, key: &str, val: &str) ->
     }
 }
 
-async fn respond(
-    stream: &mut TcpStream,
-    status: &str,
-    body: &[u8],
-    location: Option<&str>,
-) -> Result<()> {
-    let location = location
-        .map(|v| format!("Location: {v}\r\n"))
-        .unwrap_or_default();
+enum Reply<'a> {
+    Json(&'a [u8]),
+    Redirect(&'a str),
+    Retry,
+}
+
+async fn respond(stream: &mut TcpStream, status: &str, reply: Reply<'_>) -> Result<()> {
+    let (headers, body): (String, &[u8]) = match reply {
+        Reply::Json(bytes) => ("Content-Type: application/json".into(), bytes),
+        Reply::Redirect(location) => (format!("Location: {location}"), b""),
+        Reply::Retry => (
+            "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'".into(),
+            include_bytes!("github_oauth/retry.html"),
+        ),
+    };
     let head = format!(
-        "HTTP/1.1 {status}\r\n{location}Cache-Control: no-store\r\nPragma: no-cache\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{headers}\r\nCache-Control: no-store\r\nPragma: no-cache\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
@@ -317,7 +333,7 @@ async fn respond(
 }
 
 pub(super) async fn bad_request(stream: &mut TcpStream) -> Result<()> {
-    respond(stream, BAD, b"{}", None).await
+    respond(stream, BAD, Reply::Json(b"{}")).await
 }
 
 pub(super) async fn serve(
@@ -330,38 +346,48 @@ pub(super) async fn serve(
     broker: Option<Arc<Broker>>,
 ) -> Result<()> {
     let body = Zeroizing::new(body);
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let browser_return = method == "GET" && route == CALLBACK;
     let (Some(broker), Some(verify)) = (broker, verifier) else {
-        return respond(stream, UNAVAILABLE, b"{}", None).await;
+        let reply = if browser_return {
+            Reply::Retry
+        } else {
+            Reply::Json(b"{}")
+        };
+        return respond(stream, UNAVAILABLE, reply).await;
     };
-    if method == "GET" && body.is_empty() {
-        if path == CONFIG {
-            let json = serde_json::to_vec(&serde_json::json!({"client_id":broker.client_id}))?;
-            return respond(stream, "200 OK", &json, None).await;
+    if browser_return {
+        if body.is_empty()
+            && let Some(location) = mobile_redirect(query)
+        {
+            return respond(stream, "302 Found", Reply::Redirect(&location)).await;
         }
-        if let Some(location) = path.strip_prefix(CALLBACK).and_then(mobile_redirect) {
-            return respond(stream, "302 Found", b"", Some(&location)).await;
-        }
+        return respond(stream, BAD, Reply::Retry).await;
+    }
+    if method == "GET" && body.is_empty() && path == CONFIG {
+        let json = serde_json::to_vec(&serde_json::json!({"client_id":broker.client_id}))?;
+        return respond(stream, "200 OK", Reply::Json(&json)).await;
     }
     if method != "POST" || path != TOKEN {
         return bad_request(stream).await;
     }
     let Some(account) = account else {
-        return respond(stream, UNAUTHORIZED, b"{}", None).await;
+        return respond(stream, UNAUTHORIZED, Reply::Json(b"{}")).await;
     };
     let Some(request) = Request::parse(&body, &broker.client_id) else {
         return bad_request(stream).await;
     };
     let Ok(_slot) = broker.slots.try_acquire() else {
-        return respond(stream, UNAVAILABLE, b"{}", None).await;
+        return respond(stream, UNAVAILABLE, Reply::Json(b"{}")).await;
     };
     if !matches!(
         verify(account.expose().to_owned()).await,
         Ok(TenantId::Remote(_))
     ) {
-        return respond(stream, UNAUTHORIZED, b"{}", None).await;
+        return respond(stream, UNAUTHORIZED, Reply::Json(b"{}")).await;
     }
     match broker.exchange(request).await {
-        Ok(grant) => respond(stream, "200 OK", &grant, None).await,
-        Err(status) => respond(stream, status, b"{}", None).await,
+        Ok(grant) => respond(stream, "200 OK", Reply::Json(&grant)).await,
+        Err(status) => respond(stream, status, Reply::Json(b"{}")).await,
     }
 }

@@ -79,9 +79,12 @@ An absent or invalid file disables the broker, not normal chats or legacy Git.
 - `GET /v1/mobile/github/config` publishes only the client ID. The phone
   generates state and S256 PKCE materials locally and requests `offline_access`
   in addition to the fixed repository permissions.
-- The HTTPS callback redirects only a bounded state and code or denial to
-  `jcode://github/callback`. Do not enable URL query logging or response caching
-  on this route. The phone matches its pending state, account and visit.
+- The HTTPS callback checks GitHub's optional `iss` against
+  `https://github.com/login/oauth` after one percent decode. It redirects only
+  a bounded state and code or denial to `jcode://github/callback`. Duplicate or
+  mismatched issuers fail with a static retry page, never a deep link. Do not
+  enable URL query logging or response caching on this route. The phone matches
+  its pending state, account and visit.
 - `POST /v1/mobile/github/token` requires the production account bearer.
   The only requests are the client ID with a code and verifier or the client
   ID with a refresh token. The broker sends these to GitHub over HTTPS with

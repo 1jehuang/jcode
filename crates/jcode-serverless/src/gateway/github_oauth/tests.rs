@@ -13,6 +13,7 @@ const PRIVATE: &str = "synthetic_client_fixture_do_not_echo";
 const ACCOUNT: &str = "Authorization: Bearer account-fixture\r\n";
 const ACCESS: &str = "gho_example_access_fixture_only";
 const REFRESH: &str = "ghr_example_refresh_fixture_only";
+const GITHUB_ISS: &str = "https%3A%2F%2Fgithub.com%2Flogin%2Foauth";
 
 fn grant() -> Value {
     json!({"token_type":"bearer", "access_token":ACCESS, "scope":"repo,workflow", "refresh_token":REFRESH,
@@ -32,6 +33,20 @@ fn callback_only_forwards_the_two_unambiguous_opaque_fields() {
         bounce("code=fixture_1"),
         Some(format!("{route}&code=fixture_1"))
     );
+    for issuer in [
+        GITHUB_ISS,
+        "https://github.com/login/oauth",
+        "https%3a%2f%2fgithub.com%2flogin%2foauth",
+    ] {
+        assert_eq!(
+            bounce(&format!("iss={issuer}&code=fixture_1")),
+            Some(format!("{route}&code=fixture_1"))
+        );
+        assert_eq!(
+            bounce(&format!("error=access_denied&iss={issuer}")),
+            Some(format!("{route}&error=access_denied"))
+        );
+    }
     assert_eq!(
         bounce("error=access_denied&error_description=x%20y&error_uri=https://other.invalid"),
         Some(format!("{route}&error=access_denied"))
@@ -42,6 +57,13 @@ fn callback_only_forwards_the_two_unambiguous_opaque_fields() {
         "code=abcdefgh&code=ijklmnop",
         "code=abcdefgh&state=alt",
         "code=abcdefgh&next=https://bad.invalid",
+        "code=abcdefgh&iss=",
+        "code=abcdefgh&iss=https://other.invalid/login/oauth",
+        "code=abcdefgh&iss=https://github.com/login/oauth/",
+        "code=abcdefgh&iss=https://github.com/login/oauth%26code%3Dother",
+        "code=abcdefgh&iss=https%253A%252F%252Fgithub.com%252Flogin%252Foauth",
+        "code=abcdefgh&iss=https://github.com/login/oauth&iss=https://github.com/login/oauth",
+        "error=access_denied&iss=https://other.invalid",
         "code=abcdefgh&error=access_denied",
         "access_token=abcdefgh",
         "error=unknown",
@@ -195,14 +217,57 @@ async fn submit(addr: SocketAddr, path: &str, auth: &str, data: Option<Value>) -
 }
 
 #[tokio::test]
+async fn browser_callback_consumes_github_issuer_and_never_echoes_a_failed_return() {
+    let temp = tempfile::tempdir().unwrap();
+    let on = listen(temp.path(), Some(([127, 0, 0, 1], 0).into())).await;
+    let off = listen(temp.path(), None).await;
+    let state = "a".repeat(43);
+    let path = format!("/v1/mobile/github/callback?code=fixture_1&state={state}&iss={GITHUB_ISS}");
+    let reply = submit(on, &path, "", None).await;
+    assert!(reply.starts_with("HTTP/1.1 302"));
+    let locations: Vec<_> = reply
+        .lines()
+        .filter_map(|line| line.strip_prefix("Location: "))
+        .collect();
+    assert_eq!(
+        locations,
+        [format!(
+            "jcode://github/callback?state={state}&code=fixture_1"
+        )]
+    );
+    assert!(!reply.contains(GITHUB_ISS));
+    assert!(reply.ends_with("\r\n\r\n"));
+    for (addr, target, status) in [
+        (on, path.replace(GITHUB_ISS, "other.invalid"), 400),
+        (on, "/v1/mobile/github/callback".into(), 400),
+        (off, path, 503),
+    ] {
+        let reply = submit(addr, &target, "", None).await;
+        assert!(reply.starts_with(&format!("HTTP/1.1 {status}")));
+        assert!(reply.contains("Content-Type: text/html"));
+        assert!(reply.contains("Cache-Control: no-store"));
+        assert!(reply.contains("Referrer-Policy: no-referrer"));
+        assert!(reply.contains("Connect GitHub"));
+        for private in [
+            "Location:",
+            "other.invalid",
+            "fixture_1",
+            GITHUB_ISS,
+            &state,
+        ] {
+            assert!(!reply.contains(private));
+        }
+    }
+}
+
+#[tokio::test]
 async fn gateway_returns_only_public_config_and_requires_a_verified_account_for_exchange() {
     let temp = tempfile::tempdir().unwrap();
     let off = listen(temp.path(), None).await;
-    assert!(
-        submit(off, CONFIG, "", None)
-            .await
-            .starts_with("HTTP/1.1 503")
-    );
+    let unavailable = submit(off, CONFIG, "", None).await;
+    assert!(unavailable.starts_with("HTTP/1.1 503"));
+    assert!(unavailable.contains("Content-Type: application/json"));
+    assert!(unavailable.ends_with("\r\n\r\n{}"));
     let github = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listen(temp.path(), Some(github.local_addr().unwrap())).await;
     let config = submit(addr, CONFIG, "", None).await;
@@ -211,7 +276,7 @@ async fn gateway_returns_only_public_config_and_requires_a_verified_account_for_
         config.split_once("\r\n\r\n").unwrap().1,
         json!({"client_id":ID}).to_string()
     );
-    let callback = format!("{CALLBACK}code=abcdefgh&state={}", "x".repeat(43));
+    let callback = format!("{CALLBACK}?code=abcdefgh&state={}", "x".repeat(43));
     let reply = submit(addr, &callback, "", None).await;
     assert!(
         reply.starts_with("HTTP/1.1 302")
