@@ -275,6 +275,9 @@ async fn replay_only_failure_reaches_mobile_without_advancing_the_transcript() {
     let upload = async |ok| checked_upload(&client, &listener, id, ok).await;
     let mut session = Session::create_with_id(id.into(), None, Some(id.into()));
     session.is_debug = false;
+    // The upload includes cwd. The checkout itself can be named "serverless",
+    // which must not mask a leak of that word from the quota diagnostic.
+    session.working_dir = Some("fixture-project".into());
     let text = |s: &str| ContentBlock::Text {
         text: s.into(),
         cache_control: None,
@@ -304,6 +307,7 @@ async fn replay_only_failure_reaches_mobile_without_advancing_the_transcript() {
             "text": "Account quota exhausted.\nChoose a login with /model on the computer, or wait for quota to reset."
         }])
     );
+    assert_eq!(body["cwd"], "fixture-project");
     assert!(!body.to_string().contains("serverless"));
     let after = &load_state().sessions[id];
     assert_eq!(after.revision, Some(revision));
