@@ -318,6 +318,7 @@ impl ByokTenantProvider {
         &self,
         snapshot: Option<&RoutingSnapshot>,
         exact: Option<exact_route::ExactRoute>,
+        automatic: bool,
         revision_pin: &mut Option<String>,
         request: &mut byok_request::Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
@@ -332,9 +333,6 @@ impl ByokTenantProvider {
         });
         let revision = snapshot.map(|snapshot| snapshot.routing_revision);
         let manifest = snapshot.and_then(|snapshot| snapshot.routing.as_ref());
-        let automatic = self
-            .allow_account_failover
-            .load(std::sync::atomic::Ordering::Acquire);
         // Restoring the agent can set a concrete model even for a blank mobile
         // chat. A model alone pins neither the account nor the login method.
         let can_skip_renewal = automatic
@@ -596,20 +594,43 @@ impl Provider for ByokTenantProvider {
             system,
             rejected: None,
         };
+        // Only an explicit login or the unique API-key route survives a new
+        // manifest without reselecting the primary. A model alone is not a pin.
+        let pinned = exact
+            .as_ref()
+            .is_some_and(|route| route.label.is_some() || route.oauth == Some(false));
         let mut snapshot = self.fetch_routing().await?;
         let mut revision_pin = None;
         let mut revisions_left = 2;
         let mut waits = [250, 500, 1000, 2000, 4000, 8000].into_iter();
         loop {
+            let automatic = self
+                .allow_account_failover
+                .load(std::sync::atomic::Ordering::Acquire);
             let error = match self
                 .complete_on_snapshot(
                     snapshot.as_ref(),
                     exact.clone(),
+                    automatic,
                     &mut revision_pin,
                     &mut request,
                 )
                 .await
             {
+                // A draft retry re-enters complete with a fresh attempted set.
+                // Pool ranks can change or the first login may have rejected
+                // this model. Preserve the diagnostic, not retry permission.
+                Ok(stream) if self.provider_name == "openai" && (automatic || !pinned) => {
+                    use futures::TryStreamExt;
+                    use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+                    return Ok(Box::pin(stream.map_err(|error| {
+                        if error.is::<TenantOpenAIHttpsEof>() && error.chain().len() == 1 {
+                            anyhow::Error::msg(error.to_string())
+                        } else {
+                            error
+                        }
+                    })));
+                }
                 Ok(stream) => return Ok(stream),
                 Err(error) => error,
             };
