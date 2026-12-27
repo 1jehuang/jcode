@@ -44,6 +44,7 @@ enum Notice {
     Unknown,
     Stopped,
     Enabled,
+    VideoPreviewOmitted,
 }
 
 impl Notice {
@@ -111,6 +112,7 @@ impl Notice {
             }
             Self::Stopped => "Turn stopped.\nCheck the session on the computer for details.",
             Self::Enabled => AUTO_ACCOUNT_ENABLED,
+            Self::VideoPreviewOmitted => crate::message::video::PREVIEW_OMITTED,
         }.to_owned()
     }
 }
@@ -144,6 +146,11 @@ impl Tail {
             let notice = match role.as_str() {
                 "error" => Notice::error(content),
                 "system" if title.is_none() && content == AUTO_ACCOUNT_ENABLED => Notice::Enabled,
+                "system"
+                    if title.is_none() && content == crate::message::video::PREVIEW_OMITTED =>
+                {
+                    Notice::VideoPreviewOmitted
+                }
                 _ => continue,
             };
             self.notice = Some((event.timestamp, notice));

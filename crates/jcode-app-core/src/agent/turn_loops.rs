@@ -45,6 +45,7 @@ impl Agent {
         );
         let mut final_text = String::new();
         let mut preview_shown = false;
+        let mut omission_shown = false;
         let trace = trace_enabled();
         let mut context_limit_retries = 0u32;
         let mut incomplete_continuations = 0u32;
@@ -695,12 +696,17 @@ impl Agent {
                         }
                     }
                     StreamEvent::StatusDetail { detail } => {
+                        let notice = match detail.as_str() {
+                            crate::message::video::PREVIEW => Some(&mut preview_shown),
+                            crate::message::video::PREVIEW_OMITTED => Some(&mut omission_shown),
+                            _ => None,
+                        };
                         if print_output
-                            && !preview_shown
-                            && detail == crate::message::video::PREVIEW
+                            && let Some(shown) = notice
+                            && !*shown
                         {
                             eprintln!("{detail}");
-                            preview_shown = true;
+                            *shown = true;
                         }
                         if trace {
                             eprintln!("[trace] status_detail={}", detail);

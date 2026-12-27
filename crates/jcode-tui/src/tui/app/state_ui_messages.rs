@@ -139,6 +139,7 @@ impl App {
             "OpenAI reported server overload",
             "Persistent unavailable:",
             crate::message::video::PREVIEW,
+            crate::message::video::PREVIEW_OMITTED,
         ]
         .into_iter();
         if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
