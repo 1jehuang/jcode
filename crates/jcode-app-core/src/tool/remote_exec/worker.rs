@@ -289,7 +289,7 @@ where
                 let shared = device.is_some();
                 let terminal = bash_terminal_v1
                     .filter(|ms| {
-                        cfg!(unix)
+                        crate::tool::bash::TERMINAL_SUPPORTED
                             && binding.is_some()
                             && !shared
                             && name == "bash"
@@ -886,7 +886,7 @@ where
         String::new()
     };
     // Only offer group cancellation on platforms where we can enforce it.
-    let terminal = if cfg!(unix) {
+    let terminal = if crate::tool::bash::TERMINAL_SUPPORTED {
         format!(",{}", jcode_serverless::gateway::CAP_BASH_TERMINAL_V1)
     } else {
         String::new()
