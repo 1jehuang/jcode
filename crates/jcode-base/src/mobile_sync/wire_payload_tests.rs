@@ -127,15 +127,25 @@ fn image_fragment_preflight_preserves_original_fragment_boundaries() {
         "plain prose",
         "!",
         "![",
+        "vec![1, 2, 3]",
+        "vec![] ![not closed](a",
+        "![]()",
+        "![missing](file:///missing)",
         "![bad ![ok](path)",
         "![a](x)![b](y)",
         "🦀 ![a](x)",
     ] {
-        let expected: Vec<_> = text.split("![").skip(1).take(64).collect();
-        let mut fragments = text.split("![").skip(1).take(64).peekable();
-        let empty = fragments.peek().is_none();
-        assert_eq!(empty, expected.is_empty());
-        assert_eq!(fragments.collect::<Vec<_>>(), expected);
+        let expected: Vec<_> = text
+            .split("![")
+            .skip(1)
+            .take(64)
+            .filter_map(|s| s.split_once("](")?.1.split_once(')').map(|v| v.0))
+            .collect();
+        assert_eq!(image_destinations(text).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            super::super::incremental_cache::external_images(&[message(0, text.to_owned())]),
+            !expected.is_empty()
+        );
     }
     assert!(generated_images("plain assistant prose with no image destination").is_empty());
 }
