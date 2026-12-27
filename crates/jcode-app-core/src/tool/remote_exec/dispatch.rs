@@ -83,11 +83,17 @@ pub(super) async fn submit_native(
     let ready = client.reachable().await;
     // Never convert a successful probe on an old stream into permission to
     // send a Call on a new one. A failed submit did not enqueue a Call.
-    let request = with_native_client(session, Some(&owner), |selected, slot, _| {
+    let request = with_native_client(session, Some(&owner), |selected, slot, entry| {
         if !ready || !Arc::ptr_eq(&client, selected) {
             return None;
         }
-        let result = client.submit(call(slot.config.working_dir.clone()));
+        let frame = call(slot.config.working_dir.clone());
+        let result = if entry.active_slot() == Some(sandbox::SLOT) {
+            let permit = owner.upgrade()?;
+            mobile_device::submit_sandbox(session, selected, permit.workspace.as_ref(), frame)
+        } else {
+            client.submit(frame)
+        };
         (result.is_ok() || client.online()).then_some(result)
     })??;
     Ok((client, request))
