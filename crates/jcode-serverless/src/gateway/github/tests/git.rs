@@ -85,15 +85,20 @@ async fn backend(stream: TcpStream, dir: &Path, token: &str) -> Result<()> {
 
 #[tokio::test]
 async fn sandbox_git_push_clone_fetch_and_expiry_without_laptop_credentials() -> Result<()> {
-    exercise(TOKEN).await
+    exercise(TOKEN, false).await
 }
 
 #[tokio::test]
 async fn oauth_push_clone_fetch_and_expiry_without_laptop_credentials() -> Result<()> {
-    exercise("gho_example_access_fixture_only").await
+    exercise("gho_example_access_fixture_only", false).await
 }
 
-async fn exercise(token: &'static str) -> Result<()> {
+#[tokio::test]
+async fn linked_computer_turn_can_push_clone_fetch_and_retire_its_git_ticket() -> Result<()> {
+    exercise("gho_example_access_fixture_only", true).await
+}
+
+async fn exercise(token: &'static str, live_computer: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     assert!(
@@ -141,8 +146,24 @@ async fn exercise(token: &'static str) -> Result<()> {
     });
     let mut data = envelope();
     data["github"]["token"] = json!(token);
-    let (_, access) = relay.open(data.to_string().as_bytes()).unwrap();
-    let (_account, access, guest) = linked(access);
+    let (_account, access, guest) = if live_computer {
+        let delivery = Arc::new(delivery::Deliveries::default());
+        let id = Uuid::new_v4();
+        let (account, mut workspace) = workspace("a", "session_live", u64::MAX);
+        data["request"] = json!({"command_id": id.to_string(), "session_id":"session_live"});
+        delivery
+            .phone(
+                workspace.tenant().clone(),
+                &relay,
+                data.to_string().as_bytes(),
+            )
+            .unwrap();
+        let access = delivery.native(&mut workspace, id).unwrap();
+        assert!(workspace.github_enabled());
+        (account, access, workspace.github_guest(GUEST))
+    } else {
+        linked(relay.open(data.to_string().as_bytes()).unwrap().1)
+    };
     let shell = |script: String| {
         let mut cmd = isolated(root, "bash");
         cmd.args(["-ec", &script]);

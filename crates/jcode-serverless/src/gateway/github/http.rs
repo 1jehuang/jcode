@@ -258,7 +258,8 @@ impl Relay {
             .ok()
             .and_then(|commands| admission.access(&commands))
             .context("Git access expired")?;
-        let request = request.basic_auth("x-access-token", Some(access.credentials.token.expose()));
+        let credentials = access.credentials().context("Git access unavailable")?;
+        let request = request.basic_auth("x-access-token", Some(credentials.token.expose()));
         drop(access);
         request
             .send()
