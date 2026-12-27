@@ -121,6 +121,9 @@ pub struct LiveTurnProgress {
     /// An optional display hint, independent of assistant output and replay safety.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent_video_preview: bool,
+    /// Independent display hint: a preview was omitted during this turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_preview_omitted: bool,
     /// Prompt tokens (including cache reads/writes) of the current model request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
@@ -206,6 +209,7 @@ impl LiveTurnProgress {
             execution_machine: self.execution_machine.clone(),
             execution_environments: self.execution_environments.clone(),
             silent_video_preview: self.silent_video_preview,
+            video_preview_omitted: self.video_preview_omitted,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             worker_live: self.worker_live.clone(),
@@ -457,13 +461,18 @@ pub fn live_execution_reporter() -> Option<impl Fn(Option<String>) + Send + Sync
     })
 }
 
-/// Relay only the known video notice, never arbitrary provider diagnostics.
-pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static> {
+/// Relay only known video notices, never arbitrary provider diagnostics.
+pub fn live_video_preview_reporter() -> Option<impl Fn(bool) + Send + Sync + 'static> {
     let progress = current_progress()?;
-    Some(move || {
+    Some(move |omitted| {
         progress.update(|p| {
-            if !p.silent_video_preview {
-                p.silent_video_preview = true;
+            let flag = if omitted {
+                &mut p.video_preview_omitted
+            } else {
+                &mut p.silent_video_preview
+            };
+            if !*flag {
+                *flag = true;
                 p.seq += 1;
             }
         });
@@ -764,6 +773,7 @@ impl TurnCancellations {
             execution_machine: None,
             execution_environments: None,
             silent_video_preview: p.silent_video_preview,
+            video_preview_omitted: p.video_preview_omitted,
             text: p.text.clone(),
             events: p.events.clone(),
             truncated_tool_receipts: BTreeMap::new(),

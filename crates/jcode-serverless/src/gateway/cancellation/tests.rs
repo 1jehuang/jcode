@@ -106,21 +106,35 @@ async fn video_preview_is_optional_not_replay_or_assistant_progress() {
     let p = Arc::new(LiveProgress::default());
     let old = serde_json::to_value(&*p.snapshot()).unwrap();
     assert!(old.get("silent_video_preview").is_none());
-    assert!(
-        !serde_json::from_value::<LiveTurnProgress>(old)
-            .unwrap()
-            .silent_video_preview
-    );
+    assert!(old.get("video_preview_omitted").is_none());
+    let legacy = serde_json::from_value::<LiveTurnProgress>(old).unwrap();
+    assert!(!legacy.silent_video_preview && !legacy.video_preview_omitted);
     with_live_progress(p.clone(), async {
         let report = live_video_preview_reporter().unwrap();
-        report();
-        report();
+        report(true);
+        report(true);
+        {
+            let snapshot = p.snapshot();
+            assert_eq!(snapshot.seq, 1);
+            assert!(snapshot.video_preview_omitted && !snapshot.silent_video_preview);
+            assert!(!snapshot.observed_work());
+            assert!(snapshot.text.is_empty() && snapshot.events.is_empty());
+        }
+        report(false);
+        report(false);
     })
     .await;
     let p = p.snapshot();
-    assert!(p.silent_video_preview && !p.observed_work());
-    assert_eq!(p.seq, 1);
-    assert!(p.text.is_empty() && p.events.is_empty());
+    for cursor in [None, Some((0, 0))] {
+        let (snapshot, suffix) = p.result_snapshot(cursor);
+        assert_eq!(suffix, cursor.is_some());
+        let wire = serde_json::to_value(snapshot).unwrap();
+        let display: LiveTurnProgress = serde_json::from_value(wire).unwrap();
+        assert!(display.silent_video_preview && display.video_preview_omitted);
+        assert_eq!(display.seq, 2);
+        assert!(!display.observed_work());
+        assert!(display.text.is_empty() && display.events.is_empty());
+    }
 }
 
 #[tokio::test]

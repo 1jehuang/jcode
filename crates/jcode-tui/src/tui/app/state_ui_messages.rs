@@ -139,6 +139,7 @@ impl App {
             "OpenAI reported server overload",
             "Persistent unavailable:",
             crate::message::video::PREVIEW,
+            crate::message::video::PREVIEW_OMITTED,
         ]
         .into_iter();
         if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
@@ -235,6 +236,8 @@ impl App {
                         "If this chat is pinned, /model auto-account allows switching among approved accounts."
                     )
                     .into();
+                } else if let Some(notice) = Self::hosted_cause_notice(error) {
+                    message.content = notice;
                 }
             }
         }

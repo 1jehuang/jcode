@@ -55,13 +55,19 @@ pub(crate) async fn stream_response_explicit(
         .filter(|v| !v.preview)
         .map(|_| video::Exchange::default());
     if let Some(turn) = video.filter(|v| v.preview) {
-        emit_status_detail(&tx, video::PREVIEW).await;
+        emit_status_detail(&tx, "Preparing video previews on the submitting computer").await;
         let Some(rendered) = while_consumer_open(&tx, turn.render_preview(current.to_mut())).await
         else {
             return Ok(());
         };
-        rendered?;
-        detail = video::PREVIEW.to_owned();
+        // Report only actual outcomes. A mixed request can have both.
+        let preview = rendered?;
+        if preview.sampled {
+            emit_status_detail(&tx, video::PREVIEW).await;
+        }
+        if preview.omitted {
+            emit_status_detail(&tx, video::PREVIEW_OMITTED).await;
+        }
     }
     loop {
         let mut round = Round {

@@ -221,23 +221,9 @@ pub use jcode_provider_core::recovery::{
     HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, INFERENCE_NO_REPLAY, TurnStop as HostedTurnStop,
 };
 
-/// The local serverless client has already waited for its own endpoint. Do not
-/// let an outer retry or account switch start another wait for the same draft.
-pub const SERVERLESS_RECONNECT_EXHAUSTED: &str = "Could not reconnect to the Jcode serverless runtime. Your message was not sent. Retry when connected.";
-
-pub const SERVERLESS_UPLOAD_EXHAUSTED: &str =
-    "Not sent. The upload timed out before work started. Retry when connected.";
-
-/// Old daemons used a no-replay marker even for this pre-work refusal. Only
-/// the complete receipt is conclusive, never a quoted error or a bare 408.
-pub fn serverless_upload_exhausted(message: &str) -> bool {
-    const LEGACY: &str = concat!(
-        "hosted turn not replayable: 408 Request Timeout: body read timeout. ",
-        "Your message did not fully reach the gateway, likely because the network connection dropped. ",
-        "It was not resent, so send it again once you are back online."
-    );
-    matches!(message, SERVERLESS_UPLOAD_EXHAUSTED | LEGACY)
-}
+pub use jcode_provider_core::recovery::{
+    SERVERLESS_RECONNECT_EXHAUSTED, SERVERLESS_UPLOAD_EXHAUSTED, serverless_upload_exhausted,
+};
 
 /// Only for requests made before submitting a turn. A 502 from a turn POST
 /// is not evidence that the gateway didn't execute it.

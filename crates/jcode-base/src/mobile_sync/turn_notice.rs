@@ -3,7 +3,9 @@
 use super::*;
 use crate::session::{StoredReplayEvent, StoredReplayEventKind};
 use chrono::{DateTime, Utc};
-use jcode_provider_core::recovery::{TurnStop, turn_stop};
+use jcode_provider_core::recovery::{
+    HostedCause, TurnStop, hosted_cause, hosted_turn_status, turn_stop,
+};
 
 /// An explicit saved selection, not authorization to use another account.
 pub fn pinned_hosted_subscription(session: &Session) -> bool {
@@ -34,10 +36,15 @@ pub fn is_account_quota_rejection(error: &str) -> bool {
 enum Notice {
     QuotaRejection,
     Quota,
+    Hosted { cause: HostedCause, committed: bool },
+    HostedOther { status: u16, committed: bool },
     NotReplayable,
+    Cancelled,
+    RetryBudget,
     Unknown,
     Stopped,
     Enabled,
+    VideoPreviewOmitted,
 }
 
 impl Notice {
@@ -45,16 +52,52 @@ impl Notice {
         if is_account_quota_rejection(error) {
             return Self::QuotaRejection;
         }
-        match turn_stop(error) {
-            Some(TurnStop::CommittedWork) => Self::NotReplayable,
-            Some(TurnStop::Unknown) => Self::Unknown,
-            None if jcode_provider_core::is_definitive_usage_exhaustion(error) => Self::Quota,
-            _ => Self::Stopped,
+        // A cause explains the stop, never overrides an uncertain receipt or
+        // authorizes switching accounts. Retain only the shared classification.
+        let committed = match turn_stop(error) {
+            Some(TurnStop::Unknown) => return Self::Unknown,
+            Some(TurnStop::Cancelled) => return Self::Cancelled,
+            Some(TurnStop::RetryBudget) => return Self::RetryBudget,
+            Some(TurnStop::CommittedWork) => true,
+            None => false,
+        };
+        if let Some(cause) = hosted_cause(error) {
+            // An exact legacy pre-work upload refusal carried a no-replay
+            // marker. It is the only exception, not a generic HTTP 408.
+            Self::Hosted {
+                cause,
+                committed: committed && cause != HostedCause::UploadTimeout,
+            }
+        } else if let Some(status) = hosted_turn_status(error) {
+            Self::HostedOther { status, committed }
+        } else if committed {
+            Self::NotReplayable
+        } else if jcode_provider_core::is_definitive_usage_exhaustion(error) {
+            Self::Quota
+        } else {
+            Self::Stopped
         }
     }
 
-    fn text(self, pinned: bool) -> &'static str {
+    fn text(self, pinned: bool) -> String {
         match self {
+            Self::Hosted { cause, committed } => {
+                let mut text = format!("{}\n{}", cause.summary(), cause.action());
+                if committed {
+                    text.push_str("\nJcode stopped to avoid repeating work. Check what finished before continuing.");
+                }
+                return text;
+            }
+            Self::HostedOther { status, committed } => {
+                let advice = if committed {
+                    "Jcode stopped to avoid repeating work. Check the chat and workspace before continuing."
+                } else {
+                    "Check the error on the computer for details before continuing."
+                };
+                return format!("Hosted turn failed (HTTP {status}).\n{advice}");
+            }
+            Self::Cancelled => "Turn cancelled.\nCheck what finished before continuing.",
+            Self::RetryBudget => "Provider retries exhausted.\nCheck completed tools and provider availability before continuing.",
             Self::QuotaRejection if pinned => {
                 "Account quota exhausted.\nFor a pinned login, send /model auto-account to allow switching among approved accounts for this chat, or choose a login with /model on the computer."
             }
@@ -62,14 +105,15 @@ impl Notice {
                 "Account quota exhausted.\nChoose a login with /model on the computer, or wait for quota to reset."
             }
             Self::NotReplayable => {
-                "This turn cannot be replayed.\nCheck the session on the computer."
+                "Jcode stopped to avoid repeating work.\nCheck the chat and workspace on the computer before continuing."
             }
             Self::Unknown => {
-                "Turn outcome unknown.\nCheck the session on the computer before continuing."
+                "Turn outcome unknown. Work may have run.\nCheck the chat and workspace on the computer before continuing."
             }
             Self::Stopped => "Turn stopped.\nCheck the session on the computer for details.",
             Self::Enabled => AUTO_ACCOUNT_ENABLED,
-        }
+            Self::VideoPreviewOmitted => crate::message::video::PREVIEW_OMITTED,
+        }.to_owned()
     }
 }
 
@@ -102,6 +146,11 @@ impl Tail {
             let notice = match role.as_str() {
                 "error" => Notice::error(content),
                 "system" if title.is_none() && content == AUTO_ACCOUNT_ENABLED => Notice::Enabled,
+                "system"
+                    if title.is_none() && content == crate::message::video::PREVIEW_OMITTED =>
+                {
+                    Notice::VideoPreviewOmitted
+                }
                 _ => continue,
             };
             self.notice = Some((event.timestamp, notice));
@@ -144,17 +193,17 @@ impl Tail {
         if let Some((seq, _)) = old
             && let Err(index) = messages.binary_search_by_key(&seq, |m| m.seq)
         {
-            messages.insert(index, system(seq, "", None));
+            messages.insert(index, system(seq, String::new(), None));
         }
         next
     }
 }
 
-fn system(seq: usize, text: &'static str, at: Option<DateTime<Utc>>) -> WireMessage {
+fn system(seq: usize, text: String, at: Option<DateTime<Utc>>) -> WireMessage {
     WireMessage {
         seq,
         role: "system",
-        text: text.into(),
+        text,
         display_text: None,
         tool_calls: Vec::new(),
         tool_results: Vec::new(),
@@ -213,6 +262,97 @@ mod tests {
         assert_eq!(rows[0].role, "user");
         assert_eq!(rows[1].seq, 2);
         assert_eq!(rows[1].text, Notice::Stopped.text(false));
+    }
+
+    #[test]
+    fn committed_causes_explain_the_stop_without_offering_failover() {
+        use jcode_provider_core::recovery::HOSTED_LOGIN_REJECTED;
+
+        for (detail, clue) in [
+            (
+                "selected serverless account has exhausted its usage quota",
+                "quota",
+            ),
+            (HOSTED_LOGIN_REJECTED, "/login"),
+            (
+                "The model provider rate limited the request (HTTP 429). Check the provider's usage limits and reset time.",
+                "limit",
+            ),
+            (
+                "This turn lost access to the model on your device. Check the conversation and workspace for completed work before continuing. Reconnect that device and check /model. If this recurs, update Jcode on that device.",
+                "Reconnect",
+            ),
+        ] {
+            let error = format!(
+                "turn failed (409 Conflict): turn execution or persistence failed: hosted turn not replayable: {detail}"
+            );
+            let text = Notice::error(&error).text(true);
+            assert!(text.contains(clue), "{text}");
+            assert!(text.contains("repeat"));
+            assert!(!text.contains("auto-account"));
+            assert_eq!(
+                Notice::error(&format!("{error} PRIVATE")).text(true),
+                Notice::HostedOther {
+                    status: 409,
+                    committed: true
+                }
+                .text(false)
+            );
+        }
+    }
+
+    #[test]
+    fn hosted_fallback_discloses_only_outer_status_and_respects_unsent_receipts() {
+        let text =
+            Notice::error("turn failed (502 Bad Gateway): PRIVATE 401 failed /secret").text(false);
+        assert!(text.contains("HTTP 502"));
+        for private in ["PRIVATE", "401", "secret", "repeat"] {
+            assert!(!text.contains(private));
+        }
+        let legacy = concat!(
+            "hosted turn not replayable: 408 Request Timeout: body read timeout. ",
+            "Your message did not fully reach the gateway, likely because the network connection dropped. ",
+            "It was not resent, so send it again once you are back online."
+        );
+        let text = Notice::error(legacy).text(true);
+        assert!(text.contains("wasn't sent") && !text.contains("repeat"));
+        let quoted = Notice::error(&format!("hosted turn outcome unknown: {legacy}")).text(true);
+        assert!(!quoted.contains("wasn't sent") && quoted.contains("unknown"));
+    }
+
+    #[test]
+    fn admission_advice_does_not_imply_work_ran_or_offer_failover() {
+        use jcode_provider_core::recovery::{HOSTED_ACCOUNT_COOLDOWN, HOSTED_POOL_UNAVAILABLE};
+
+        for detail in [HOSTED_ACCOUNT_COOLDOWN, HOSTED_POOL_UNAVAILABLE] {
+            let error = format!(
+                "turn failed (409 Conflict): turn execution or persistence failed: {detail}"
+            );
+            let cause = hosted_cause(&error).unwrap();
+            assert_eq!(
+                Notice::error(&error).text(true),
+                format!("{}\n{}", cause.summary(), cause.action())
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_outcome_overrides_cause_and_pinned_account_advice() {
+        for detail in [
+            "selected serverless account has exhausted its usage quota",
+            jcode_provider_core::recovery::HOSTED_LOGIN_REJECTED,
+            "PRIVATE usage_limit_reached",
+        ] {
+            for error in [
+                format!("hosted turn outcome unknown: hosted turn not replayable: {detail}"),
+                format!("hosted turn not replayable: {detail}: tool outcome unknown: PRIVATE"),
+            ] {
+                assert_eq!(
+                    Notice::error(&error).text(true),
+                    Notice::Unknown.text(false)
+                );
+            }
+        }
     }
 
     #[test]
