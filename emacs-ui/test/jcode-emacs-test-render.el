@@ -256,6 +256,34 @@
           (should-not (jcode-emacs-session-turn-active-p session)))
       (jcode-emacs-test--cleanup ctx))))
 
+(ert-deftest jcode-emacs-test-chat-mode-tab-folds ()
+  "Pressing TAB in a chat buffer actually toggles the reasoning fold."
+  (let ((ctx (jcode-emacs-test--new-session-ctx "s1")))
+    (unwind-protect
+        (progn
+          (jcode-emacs-test--feed-fixture ctx "stream.ndjson")
+          (let* ((session (jcode-emacs-test--ctx-session ctx))
+                 (buffer (jcode-emacs--session-buffer session)))
+            (jcode-emacs-session-flush session)
+            (with-current-buffer buffer
+              (should (eq major-mode 'jcode-chat-mode))
+              (should (eq (current-local-map) jcode-chat-mode-map))
+              (should (eq (key-binding (kbd "TAB"))
+                          #'jcode-emacs-chat-toggle-fold))
+              (let ((overlay (cl-find-if
+                              (lambda (ov) (overlay-get ov 'jcode-emacs-fold))
+                              (overlays-in (point-min) (point-max)))))
+                (should overlay)
+                (should (overlay-get overlay 'invisible))
+                (goto-char (point-min))
+                (search-forward "[Reasoning]")
+                ;; Dispatch the key binding that TAB resolves to.
+                (call-interactively (key-binding (kbd "TAB")))
+                (should-not (overlay-get overlay 'invisible))
+                (call-interactively (key-binding (kbd "TAB")))
+                (should (overlay-get overlay 'invisible))))))
+      (jcode-emacs-test--cleanup ctx))))
+
 (ert-deftest jcode-emacs-test-chat-mode-basics ()
   "Transcript buffers use jcode-chat-mode, are read-only, and have a header."
   (let ((ctx (jcode-emacs-test--new-session-ctx "s-mode")))

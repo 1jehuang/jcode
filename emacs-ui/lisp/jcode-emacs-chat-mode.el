@@ -21,7 +21,7 @@
 (defvar-local jcode-emacs--session nil
   "Session struct bound to the current transcript buffer.")
 
-(defvar jcode-emacs-chat-mode-map
+(defvar jcode-chat-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
     (define-key map (kbd "TAB") #'jcode-emacs-chat-toggle-fold)
@@ -32,7 +32,7 @@
 (define-derived-mode jcode-chat-mode special-mode "jcode-chat"
   "Major mode for the jcode-emacs transcript buffer.
 
-\\{jcode-emacs-chat-mode-map}"
+\\{jcode-chat-mode-map}"
   (setq buffer-read-only t)
   (setq-local jcode-emacs--session nil)
   (setq-local header-line-format
