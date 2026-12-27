@@ -51,6 +51,11 @@ fn laptop_sharing_requires_explicit_local_enablement() {
 #[cfg(unix)]
 #[test]
 fn native_server_stdio_preserves_socket_override() {
+    on_cli_parser_stack(check_native_stdio);
+}
+
+#[cfg(unix)]
+fn check_native_stdio() {
     let args =
         Args::try_parse_from(["jcode", "--socket", "/run/native.sock", "server", "stdio"]).unwrap();
     assert_eq!(args.socket.as_deref(), Some("/run/native.sock"));
@@ -64,6 +69,10 @@ fn native_server_stdio_preserves_socket_override() {
 
 #[test]
 fn server_start_and_internal_keepalive_parse() {
+    on_cli_parser_stack(check_server_start);
+}
+
+fn check_server_start() {
     let args = Args::try_parse_from(["jcode", "server", "start", "--json"])
         .expect("server start should parse");
     assert!(matches!(
@@ -85,6 +94,10 @@ fn server_start_and_internal_keepalive_parse() {
 
 #[test]
 fn server_promote_parses_default_and_explicit_version() {
+    on_cli_parser_stack(check_server_promote);
+}
+
+fn check_server_promote() {
     let current = Args::try_parse_from(["jcode", "server", "promote", "--json"])
         .expect("server promote should default to current");
     assert!(matches!(
