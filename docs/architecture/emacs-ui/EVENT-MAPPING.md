@@ -16,19 +16,27 @@
 
 ## 1. 握手与连接
 
+第一帧必须是 hello（typed schema 里 `min_version`、`max_version`、`client` 必填，其它 opt-in 字段缺省为 false）：
+
+```json
+{"v":1,"id":1,"req":"hello","min_version":1,"max_version":1,
+ "client":"jcode-emacs/0.1.0","supports_tool_output_delta":true}
+```
+
 | 事件 | UI 效果 | 备注 |
 | --- | --- | --- |
 | `hello_ok {version,server,capabilities}` | 记录版本与 capability；header-line 显示 server 版本；按 capability 启用功能 | 第一帧必须是 `hello`；`version` 与请求的 `max_version` 不符则断开 |
 | `ok`（带 `reply_to`） | 请求成功回调 | 对 `send_message` 只是“bridge 解析成功” |
 | `error {code,message}` | 转录内错误行 / 回调查错 | `unsupported_version`、`unknown_session` 需给出可操作提示 |
 | `pong` | 延迟显示（可选） | 用于连接健康检查 |
+| `runtime_command_result {session_id,command,data,message}` | `jcode-emacs-info` 等运行时命令结果面板 | 带 `reply_to` 时走请求回调，否则按 session 展示 |
 | `connection_phase {phase}` | header-line 阶段文本（connecting / sending request / waiting for response / streaming / retrying (n/m)） | 与 `session_status` 分离，不要合并成“loading” |
 
 ## 2. 会话与历史
 
 | 事件 | UI 效果 | 备注 |
 | --- | --- | --- |
-| `sessions {sessions[]}` | 填充 session picker：标题、`display_title`、`working_dir`、`updated_at_ms`、`saved`、`archived`、`status` | 默认不列 archived；`transcript_bytes` 可用于排序/展示体量 |
+| `sessions {sessions[]}` | 填充 session picker：`title`（为空时回退 `working_dir` 或“未命名”）、`working_dir`、`updated_at_ms`、`saved`、`archived`、`status` | `SessionInfo` 没有 `display_title` 字段，展示名由客户端计算；默认不列 archived；`transcript_bytes` 可用于排序/展示体量 |
 | `attached {session}` | 绑定 buffer 与 session；设置 `default-directory`；更新 header-line | 一个连接一个 attached session |
 | `session_forked {session}` | 打开新 buffer（fork 结果），原 buffer 保留 | |
 | `history {session_id,messages[],images[]}` | 重建转录：`role` 决定 face；`tool` 重建工具卡片；`response_stats` 渲染 usage 卡；`images` 按 `history_message_index` / `anchor` 插入 | `role` 是 daemon 展示角色，不用 provider role |
@@ -55,7 +63,7 @@
 | `tool_start {call_id,name}` | 新建工具卡片（标题 + spinner） | 并行调用可能交错 |
 | `tool_input_delta {call_id,delta}` | 追加参数区（等宽、未解析） | 不完整 JSON，不解析 |
 | `tool_exec {call_id,name}` | 卡片状态 → running | |
-| `tool_output_delta {call_id,delta}` | 追加输出区 | 仅在 `supports_tool_output_delta` 时 |
+| `tool_output_delta {call_id,delta}` | 追加输出区 | 仅在 hello opt-in `supports_tool_output_delta` 时；bridge 只把 >8 KiB 的**最终** `tool_done.output` 切块下发，不是实时工具输出流；最后一块之后的余量在 `tool_done.output` |
 | `tool_done {call_id,name,output,error?}` | 卡片落定：成功/失败 face；输出合并；diff 高亮；超限折叠 | `output` 是 `tool_output_delta` 之后的剩余部分 |
 | `tool_call {call_id,name,input}` | 客户端自定义工具调用：执行后回 `tool_result` | v1 不注册自定义工具，记录并返回错误说明 |
 | `tools {tools[]}` | 缓存工具清单，供 `/tools` 展示 | |

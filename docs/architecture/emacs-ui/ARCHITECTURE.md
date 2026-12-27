@@ -1,6 +1,6 @@
 # emacs-ui：jcode 的 Emacs 对话前端（架构设计）
 
-- Status: Draft（设计阶段，Kaneo 任务 #1）
+- Status: Accepted（评审通过，等待人工合并 MR #5；Kaneo 任务 #1）
 - Owners: architecture-design（AD01）
 - Scope: 新增 `emacs-ui/` 目录；**不修改** 任何现有 Rust 代码
 - Related: [PARITY.md](./PARITY.md) · [EVENT-MAPPING.md](./EVENT-MAPPING.md) · [DECISIONS.md](./DECISIONS.md) · [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
@@ -73,7 +73,7 @@ flowchart LR
 4. **事件面**：`ApiEvent` 53 个变体（`text_delta`、`text_done`、`text_replace`、`reasoning_delta`、`tool_start`、`tool_input_delta`、`tool_exec`、`tool_output_delta`、`tool_done`、`permission_request`、`session_status`、`connection_phase`、`token_usage`、`todo_state`、`side_panel_state`、`applet_state`、`turn_stopped`、`turn_done`、`history`、`attached`、`sessions`、`model_info`、`session_recovery`、`unknown` 等）。
 5. **连接 = 一个 attached session**：`attach_session` 的语义是“attach 并订阅该 session 的事件流”，`detach_session` 显式解绑。因此一个连接同一时刻只服务一个 session（ADR-0004）。
 6. **权限提示在该路径不可用**：bridge 代码明确说明 legacy 协议不在该路径暴露权限提示，`hello_ok.capabilities` 不含 `permissions`，收到 `permission_response` 会返回 “this server does not issue permission prompts”。**v1 的 Emacs 客户端无法交互式批准工具调用**（见 §7 与 ADR-0006）。
-7. **能力协商**：`hello_ok.capabilities` 目前包含 `sessions`、`streaming`、`text_framing`、`tool_output_delta`、`turn_stop_reasons`、`turn_outcome`、`side_panel`、`persisted_session_discovery`、`runtime_info`、`usage_invalidation`、`named_token_usage`、`session_archive`、`session_retention`、`session_files`、`session_fork`、`todo_state`，并按 daemon 能力追加 `session_connections`、`runtime_commands`、`session_tools`、`soft_interrupt_ids`、`background_tool_result`、`mcp_ready` 等。客户端必须按 capability 决定是否启用功能，而不是按版本号猜测。
+7. **能力协商**：`hello_ok.capabilities` 目前包含 `sessions`、`streaming`、`text_framing`、`tool_output_delta`、`turn_stop_reasons`、`turn_outcome`、`side_panel`、`persisted_session_discovery`、`runtime_info`、`usage_invalidation`、`named_token_usage`、`session_archive`、`session_retention`、`session_files`、`session_fork`、`todo_state`，并按 daemon 能力追加 `session_connections`、`runtime_commands`、`session_tools`、`soft_interrupt_ids`、`background_tool_result`、`mcp_ready` 等。客户端必须按 capability 决定是否启用功能，而不是按版本号猜测。**注意**：`tool_output_delta` 虽无条件出现在 capability 列表中，但 bridge 只在 hello 请求带 `supports_tool_output_delta: true` 时，才把 **>8 KiB 的最终工具输出**切块下发（`translate.rs` 的 `tool_done` 分支），因此客户端必须在 hello 中显式 opt-in（见 `EVENT-MAPPING.md` §1）。
 8. **进程/套接字**：
    - `jcode api-bridge --stdio` 提供单连接 stdin/stdout 服务，必要时自动拉起共享 daemon，不创建 API socket；`--cleanup-on-eof` 可在 EOF 时取消并归档“由该 bridge 创建的” session。
    - `jcode api-bridge --api-socket <path>` 监听 `JCODE_API_SOCKET` / `$JCODE_RUNTIME_DIR|$XDG_RUNTIME_DIR/jcode-api.sock`。
@@ -128,6 +128,7 @@ flowchart TB
 ```text
 emacs-ui/
 ├── jcode-emacs.el                  ; 入口：autoload、defgroup、连接/建会话命令
+├── jcode-emacs-pkg.el              ; package metadata（Package-Requires / Version）
 ├── lisp/
 │   ├── jcode-emacs-transport.el    ; 子进程/socket、分帧、重连
 │   ├── jcode-emacs-protocol.el     ; 请求构造、事件结构访问器、版本协商

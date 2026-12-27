@@ -14,7 +14,7 @@ jcode-tui 支持工具调用审批：daemon 发 `permission_request`，TUI 弹�
 - bridge 源码注释明确：“The legacy protocol does not surface permission prompts on this path, so the bridge never emits `permission_request`”；
 - 收到 `permission_response` 会返回 “this server does not issue permission prompts (no `permissions` capability), so there is nothing to respond to”。
 
-也就是说：**任何 API 客户端（含 Rust/TS SDK、桌面、以及本 Emacs 插件）当前都无法参与工具审批**，工具在 daemon 侧按既有策略执行（与 TUI 的默认 unattended 行为一致）。
+也就是说：**任何 API 客户端（含 Rust/TS SDK、桌面、以及本 Emacs 插件）当前都无法参与工具审批**，工具在 daemon 侧按既有权限策略执行。TUI 经 legacy 协议可以接收 `permission_request`（`crates/jcode-tui-permissions`），差异仅在于 API 路径不暴露审批能力。
 
 Emacs 侧仍然存在需要“确认”的交互：关闭有运行中 turn 的 buffer、归档会话、rewind、发送大图片、重连后是否续跑（`session_recovery`）。
 

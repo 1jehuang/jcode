@@ -10,7 +10,7 @@ harness API 的连接语义：
 
 - `hello` 之后可以 `list_sessions`；
 - `attach_session {session_id}` 表示“attach 并订阅该 session 的事件流”，`detach_session` 解绑；
-- 事件除 `reply_to` 外都带 `session_id`；
+- 带 `session_id` 的事件按 session 路由；`hello_ok`、`ok`、`error`、`sessions`、`attached`、`session_forked`、`pong`、`soft_interrupts_cancelled`、`background_tool_result`、`credential_updated`、`unknown` 等全局/回复类事件没有 `session_id`，按 `reply_to` 或从 `attached.session.session_id` 处理；
 - 一个 `--stdio` bridge 进程只服务一个 API 连接。
 
 Emacs 侧需要决定：

@@ -21,7 +21,7 @@
 **完成定义（DoD）**
 
 1. `emacs -Q -batch -L . -L lisp -L test -l jcode-emacs-test-all -f ert-run-tests-batch-and-exit` 全绿；
-2. 测试覆盖：分帧（半行/粘包/超大行）、`hello_ok` 解析、`reply_to` 回调、未知 `ev` 跳过、`v≠1` 拒绝；
+2. 测试覆盖：分帧（半行/粘包/超大行）、`hello_ok` 解析、`reply_to` 回调、未知 `ev` 跳过、`v≠1` 拒绝；断言 hello 帧包含 `client` 与 `supports_tool_output_delta: true`；
 3. `M-x jcode-emacs` 在无 `jcode` 可执行文件时给出可读错误，不抛 backtrace。
 
 ## M1 转录与流式渲染（P0）
