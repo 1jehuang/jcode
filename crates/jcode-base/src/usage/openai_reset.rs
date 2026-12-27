@@ -519,13 +519,7 @@ async fn apply_shared_reset(account_label: Option<&str>, received: Option<Instan
     let recovery = if let Some(observation) = shared {
         super::cache::invalidate_openai_report("", account_label, Some(observation));
         // Re-read the merged result: either process may have seen a later wall.
-        account_label
-            .and_then(|label| openai_routing_quota(label).1)
-            .and_then(|at| {
-                let now = Instant::now();
-                let wall = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(at))?;
-                now.checked_sub(wall.elapsed().ok()?)
-            })
+        account_label.and_then(super::cache::openai_recovery_started)
     } else if received.is_some() {
         // Compatibility with unlabelled logins and clients predating shared evidence.
         super::cache::invalidate_openai_usage_after_reset("", account_label);

@@ -286,6 +286,23 @@ pub fn provider_unavailability_detail_for_account_label(
     Some(format_provider_unavailability_detail(entry))
 }
 
+/// A runtime block is checked before the usage cache on the request path.
+/// Re-read shared observations before refusing a blocked OpenAI subscription,
+/// never on a renderer, a healthy login or a metered credential.
+pub(crate) fn request_unavailability(provider: &str, label: Option<&str>) -> Option<String> {
+    let scope = match label {
+        Some(label) => provider_runtime_scope_key(provider, Some(label)),
+        None => current_provider_runtime_scope_key(provider),
+    };
+    let entry = runtime_provider_unavailability_for_key(&scope)?;
+    if provider == "openai" && is_quota_failure(&entry.reason) {
+        crate::usage::hydrate_openai_quota();
+        return runtime_provider_unavailability_for_key(&scope)
+            .map(format_provider_unavailability_detail);
+    }
+    Some(format_provider_unavailability_detail(entry))
+}
+
 pub(super) fn format_provider_unavailability_detail(
     entry: RuntimeProviderUnavailability,
 ) -> String {

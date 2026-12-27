@@ -131,14 +131,38 @@ fn newer_anthropic_usage(shared: &UsageData, current: &UsageData) -> bool {
 pub fn hydrate_openai_quota() {
     let generation = openai_usage_generation();
     let persisted = openai_quota::load();
+    let mut recoveries = Vec::new();
     if !persisted.is_empty()
         && let Ok(mut cache) = openai_usage_cache().lock()
         && generation == openai_usage_generation()
     {
         for (key, observation) in persisted {
+            if observation.recovery_unix_ms().is_some()
+                && let Some(label) = key.strip_prefix("label:")
+            {
+                recoveries.push(label.to_owned());
+            }
             cache.apply_shared(key, observation);
         }
     }
+    // Never take the runtime health lock while holding the usage cache.
+    // A cached receipt, a failed read or a newer wall is not a recovery.
+    for label in recoveries {
+        if let Some(started) = openai_recovery_started(&label) {
+            crate::provider::models::clear_quota_unavailability_after_probe(
+                "openai", &label, started,
+            );
+        }
+    }
+}
+
+/// Map the accepted original observation to the monotonic request clock.
+/// Truncating to milliseconds conservatively favors equal-time denials.
+pub(super) fn openai_recovery_started(label: &str) -> Option<Instant> {
+    let at = openai_routing_quota(label).1?;
+    let now = Instant::now();
+    let wall = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(at))?;
+    now.checked_sub(wall.elapsed().ok()?)
 }
 
 /// Authoritative local evidence only, never the advisory UI mirror. The second
