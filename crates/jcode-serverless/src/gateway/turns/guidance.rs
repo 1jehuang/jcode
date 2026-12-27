@@ -220,9 +220,16 @@ fn sanitized_error_detail(detail: &str) -> String {
             cause = rest.trim_start();
         }
     }
-    let reason = super::worker_rejection::fallback(cause)
-        .map(|(_, reason)| reason)
-        .or_else(|| login_conflict(&detail.to_ascii_lowercase()).map(str::to_owned));
+    // A pre-stream plan rejection is not permission to replay earlier work.
+    // Keep the status and selected login intact. Do not echo the generic
+    // instruction to resend when this turn has already done work.
+    let reason = if cause == jcode_provider_core::models::ChatGptModelUnavailable.to_string() {
+        Some(super::worker_rejection::PLAN_MODEL_UNAVAILABLE.to_owned())
+    } else {
+        super::worker_rejection::fallback(cause)
+            .map(|(_, reason)| reason)
+            .or_else(|| login_conflict(&detail.to_ascii_lowercase()).map(str::to_owned))
+    };
     let advice = reason.as_deref().unwrap_or(cause);
     if stop == Some(TurnStop::CommittedWork) && super::worker_rejection::needs_work_review(advice) {
         return format!(

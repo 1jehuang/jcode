@@ -480,6 +480,63 @@ fn provider_rejections_do_not_lose_the_committed_work_boundary() {
 }
 
 #[test]
+fn account_and_endpoint_rejections_have_distinct_private_recovery_guidance() {
+    use jcode_provider_core::models::ChatGptModelUnavailable;
+    let endpoint = compatible(
+        "https://example.invalid/private-token/v1/chat/completions",
+        "404 Not Found",
+        r#"{"error":{"message":"private user 429 invalid_api_key, please retry"}}"#,
+    );
+    for committed in [false, true] {
+        for (error, hint) in [
+            (
+                anyhow::Error::new(ChatGptModelUnavailable),
+                "ChatGPT account",
+            ),
+            (anyhow::Error::msg(endpoint.clone()), "base URL"),
+        ] {
+            let (status, error) = execution_failure(error, committed);
+            let body = client_error_body(&format!("{error:#}"));
+            if !committed {
+                assert_eq!(status, "400 Bad Request");
+            }
+            assert_eq!(
+                turn_stop(&body),
+                committed.then_some(TurnStop::CommittedWork)
+            );
+            assert_eq!(body.contains("workspace"), committed, "{body}");
+            assert!(
+                body.contains(hint)
+                    && body.contains("/refresh-model-list")
+                    && body.contains("/model"),
+                "{body}"
+            );
+            assert_eq!(body.contains("HTTP 404"), hint == "base URL");
+            for private in [
+                "invalid_api_key",
+                "private",
+                "example.invalid",
+                "retry",
+                "resend",
+                "429",
+            ] {
+                assert!(!body.contains(private), "{body}");
+            }
+            assert!(!jcode_provider_core::classify_failover_error_message(&body).should_failover());
+        }
+    }
+    let bad_input = compatible(
+        NVIDIA,
+        "400 Bad Request",
+        r#"{"error":{"message":"404 Not Found"}}"#,
+    );
+    let shown = client_error_body(&bad_input);
+    assert!(!shown.contains("base URL") && !shown.contains("404"));
+    let quoted = format!("quoted: {ChatGptModelUnavailable}");
+    assert!(!client_error_body(&quoted).contains("/refresh-model-list"));
+}
+
+#[test]
 fn local_model_not_loaded_never_dumps_the_server_inventory() {
     let inventory = "private-checkpoint, ".repeat(80);
     let json = serde_json::json!({"error": {
