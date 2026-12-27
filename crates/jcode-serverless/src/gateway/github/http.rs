@@ -190,7 +190,7 @@ impl Relay {
         };
         match reply.status().as_u16() {
             200 if reply.headers().get("content-type").is_some_and(|v| v.as_bytes() == route.response.as_bytes()) => (),
-            401 | 403 | 404 => return respond(stream, "403 Forbidden", "text/plain", b"Check the repository, token expiry and Contents access in Jcode Mobile Settings > GitHub.").await,
+            401 | 403 | 404 => return respond(stream, "403 Forbidden", "text/plain", b"Check repository and organization access on GitHub, or reconnect in Jcode Mobile Settings > GitHub.").await,
             _ => return respond(stream, "502 Bad Gateway", "text/plain", b"Unexpected GitHub response. Check the remote before retrying.").await,
         }
         // Stream packs without buffering an entire repository. A failed read

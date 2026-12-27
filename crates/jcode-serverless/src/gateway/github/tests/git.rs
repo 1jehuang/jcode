@@ -18,7 +18,7 @@ fn isolated(dir: &Path, name: &str) -> Command {
     command
 }
 
-async fn backend(stream: TcpStream, dir: &Path) -> Result<()> {
+async fn backend(stream: TcpStream, dir: &Path, token: &str) -> Result<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).await?;
@@ -41,7 +41,7 @@ async fn backend(stream: TcpStream, dir: &Path) -> Result<()> {
         headers["authorization"],
         format!(
             "Basic {}",
-            STANDARD.encode(format!("x-access-token:{TOKEN}"))
+            STANDARD.encode(format!("x-access-token:{token}"))
         )
     );
     assert!(!headers.values().any(|value| value.contains(TICKET)));
@@ -85,6 +85,15 @@ async fn backend(stream: TcpStream, dir: &Path) -> Result<()> {
 
 #[tokio::test]
 async fn sandbox_git_push_clone_fetch_and_expiry_without_laptop_credentials() -> Result<()> {
+    exercise(TOKEN).await
+}
+
+#[tokio::test]
+async fn oauth_push_clone_fetch_and_expiry_without_laptop_credentials() -> Result<()> {
+    exercise("gho_example_access_fixture_only").await
+}
+
+async fn exercise(token: &'static str) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     assert!(
@@ -108,10 +117,12 @@ async fn sandbox_git_push_clone_fetch_and_expiry_without_laptop_credentials() ->
     let dir = root.to_owned();
     let server = tokio::spawn(async move {
         while let Ok((stream, _)) = upstream.accept().await {
-            backend(stream, &dir).await.unwrap();
+            backend(stream, &dir, token).await.unwrap();
         }
     });
-    let (_, access) = relay.open(envelope().to_string().as_bytes()).unwrap();
+    let mut data = envelope();
+    data["github"]["token"] = json!(token);
+    let (_, access) = relay.open(data.to_string().as_bytes()).unwrap();
     let shell = |script: String| {
         let mut cmd = isolated(root, "bash");
         cmd.args(["-ec", &script]);
@@ -132,9 +143,10 @@ async fn sandbox_git_push_clone_fetch_and_expiry_without_laptop_credentials() ->
         cmp source/file copy/file
         test "$(git -C copy log -1 --format=%ae)" = '456+dev-owner@users.noreply.github.com'
         test "$(git -C copy config --local remote.origin.url)" = 'git@github.com:owner/my-repo.git'
-        ! grep -Ei 'jcgit_|github_pat_|127\.0\.0\.1|authorization' copy/.git/config source/.git/config
+        ! grep -Ei 'jcgit_|github_pat_|gho_|ghr_|127\.0\.0\.1|authorization' copy/.git/config source/.git/config
     "#.to_string();
     let issued = access.configure(&mut script, &origin).unwrap();
+    assert!(!script.contains(token));
     let output = timeout(Duration::from_secs(60), shell(script)).await???;
     assert!(
         output.status.success(),

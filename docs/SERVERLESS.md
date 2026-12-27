@@ -37,9 +37,13 @@ unknown outcome.
 
 ### Opt-in GitHub on mobile
 
-On a phone, link a fine-grained GitHub token in Settings, limit it to selected
-repositories and grant only the Contents access needed. Do not put credentials
-in prompts, remotes or shell commands. The optional `sandbox.github.v1` turn
+Choose **Connect GitHub** on the phone and approve Jcode Mobile on GitHub.
+This is a GitHub OAuth App, not an installation: the fixed `repo workflow`
+request covers private and public repositories and changes to Actions workflows
+without a repository picker. GitHub still enforces the user's access, branch
+rules and organization restrictions. Existing fine-grained links remain scoped
+as before until explicitly disconnected. Never put credentials in prompts,
+remotes or commands. The optional `sandbox.github.v1` turn
 envelope is unpacked after authentication and before turn preparation. The
 reusable token stays with the HTTP turn, outside the provider, session, worker
 protocol and durable checkpoint. GitHub enforces repository access. The login
@@ -58,6 +62,32 @@ future messages.
 The ticket table is local to one gateway generation. Avoid a cutover during
 active Git transfers. If the route changes mid-command, check the remote ref
 before retrying. Never replay a push on a lost receipt.
+
+#### Operator setup: GitHub OAuth
+
+Register the Jcode Mobile OAuth application with expiring tokens enabled, no
+device flow or wildcard matching and one exact redirect URI:
+`https://runtime.jcode.sh/v1/mobile/github/callback`. On each Linux gateway,
+provision `/etc/jcode-mobile-github/oauth.json` from the secret store before
+starting the generation. Use a root-owned directory (0750) and regular file
+(0640), both grouped for the gateway. The only JSON fields are `client_id`
+and `client_secret`. Never include the secret in a mobile build or a release
+archive. Rotate with overlapping GitHub client secrets, roll the gateway,
+verify exchange and let the previous generation drain before retiring its key.
+An absent or invalid file disables the broker, not normal chats or legacy Git.
+
+- `GET /v1/mobile/github/config` publishes only the client ID. The phone
+  generates state and S256 PKCE materials locally and requests `offline_access`
+  in addition to the fixed repository permissions.
+- The HTTPS callback redirects only a bounded state and code or denial to
+  `jcode://github/callback`. Do not enable URL query logging or response caching
+  on this route. The phone matches its pending state, account and visit.
+- `POST /v1/mobile/github/token` requires the production account bearer.
+  The only requests are the client ID with a code and verifier or the client
+  ID with a refresh token. The broker sends these to GitHub over HTTPS with
+  redirects and retries disabled. The phone keeps the rotating refresh grant
+  in protected storage. The turn envelope carries only current access, never
+  the refresh token or OAuth app secret. No grant is stored by the gateway.
 
 ### Native serverless chats
 

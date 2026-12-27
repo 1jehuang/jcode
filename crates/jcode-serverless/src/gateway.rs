@@ -26,6 +26,7 @@ mod disk;
 mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
 mod github;
+mod github_oauth;
 pub use github::GitHubCommand;
 pub mod handoff;
 mod hardware;
@@ -630,6 +631,8 @@ async fn handle_request(
 
     let mut grant_token: Option<String> = None;
     let mut turn_account = None;
+    let github_auth = path.starts_with(github_oauth::PREFIX);
+    let mut github_length = None;
     let mut device_headers = mobile_device::Headers::default();
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
@@ -681,6 +684,9 @@ async fn handle_request(
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
+            if github_auth && !github_oauth::record_header(&mut github_length, &key, val) {
+                return github_oauth::bad_request(&mut stream).await;
+            }
             if path == MOBILE_DEVICE_PATH && !device_headers.record(&key, val) {
                 return respond(
                     &mut stream,
@@ -693,6 +699,7 @@ async fn handle_request(
             if key == "authorization" {
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
+                        || path == github_oauth::TOKEN
                         || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
@@ -867,6 +874,24 @@ async fn handle_request(
         };
     }
     drop(reader);
+
+    if github_auth {
+        let broker = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .github_oauth
+            .clone();
+        return github_oauth::serve(
+            &mut stream,
+            method,
+            path,
+            body,
+            turn_account,
+            handlers.account_verifier,
+            broker,
+        )
+        .await;
+    }
 
     if method == "GET" && path == "/health" {
         let sandbox = handlers.turn_executor.is_some() && handlers.account_verifier.is_some();
