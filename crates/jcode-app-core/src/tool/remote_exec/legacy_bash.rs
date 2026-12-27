@@ -13,6 +13,58 @@ const STATUS_LINES: usize = 2_048;
 const OUTPUT_LINES: usize = 30_010;
 const MAX_READ_BYTES: usize = 256 * 1024;
 
+// Do not propagate device errors, task IDs, filenames or output in place of
+// the missing receipt. These fixed explanations also survive a later bg wait.
+#[derive(Clone, Copy)]
+pub(super) enum Missing {
+    Promotion,
+    Unavailable,
+    Read,
+    Status,
+    Output,
+    Changed,
+    Deadline,
+}
+
+impl Missing {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Promotion => "No verifiable device handoff was available.",
+            Self::Unavailable => "The original worker is no longer available for receipt checks.",
+            Self::Read => "The device did not return a complete receipt read.",
+            Self::Status => "The device task status could not be verified.",
+            Self::Output => "The original command output was missing, clipped or incomplete.",
+            Self::Changed => "The device task changed during the receipt check.",
+            Self::Deadline => "The deadline for observing the original command expired.",
+        }
+    }
+
+    pub(super) fn unknown(self) -> UnknownToolOutcome {
+        UnknownToolOutcome::new(format!(
+            "Bash continued on the execution device after its timeout. {} Check the original device and do not rerun the command.",
+            self.hint()
+        ))
+    }
+}
+
+// A saved error might contain provider or worker prose. Never echo that
+// content. Recognize only an entire diagnostic generated above.
+pub(in crate::tool) fn receipt_hint(saved: &str) -> Option<&'static str> {
+    use Missing::*;
+    [
+        Promotion,
+        Unavailable,
+        Read,
+        Status,
+        Output,
+        Changed,
+        Deadline,
+    ]
+    .into_iter()
+    .find(|reason| reason.unknown().to_string() == saved)
+    .map(Missing::hint)
+}
+
 pub(super) struct Watch {
     // The hosted Agent and its registry can be dropped between polls. This
     // task is not a registry tool, so owning the original scope has no cycle.
@@ -83,11 +135,15 @@ impl Watch {
         session: &str,
         path: &str,
         limit: usize,
-    ) -> Option<String> {
-        if Instant::now() >= self.deadline || !can_read(&self.registry, session) {
-            return None;
+    ) -> Result<String, Missing> {
+        if Instant::now() >= self.deadline {
+            return Err(Missing::Deadline);
         }
-        let mut read = dispatch::submit_receipt_read(session, client, path, limit)?;
+        if !can_read(&self.registry, session) {
+            return Err(Missing::Unavailable);
+        }
+        let mut read = dispatch::submit_receipt_read(session, client, path, limit)
+            .ok_or(Missing::Unavailable)?;
         let Frame::Result {
             output,
             error: None,
@@ -95,33 +151,46 @@ impl Watch {
             metadata: None,
             images,
             ..
-        } = read.recv(Duration::from_secs(15)).await.ok()?
+        } = read
+            .recv(Duration::from_secs(15))
+            .await
+            .map_err(|_| Missing::Read)?
         else {
-            return None;
+            return Err(Missing::Read);
+        };
+        let missing = if limit == OUTPUT_LINES {
+            Missing::Output
+        } else {
+            Missing::Status
         };
         if !images.is_empty() || output.len() > MAX_READ_BYTES {
-            return None;
+            return Err(missing);
         }
         // The legacy read tool numbers every line. Reject error text, binary
         // summaries, empty files, continuation hints and incomplete responses.
         let mut text = String::new();
-        for (i, line) in output.strip_suffix('\n')?.split('\n').enumerate() {
-            let (number, body) = line.split_once('\t')?;
+        for (i, line) in output
+            .strip_suffix('\n')
+            .ok_or(missing)?
+            .split('\n')
+            .enumerate()
+        {
+            let (number, body) = line.split_once('\t').ok_or(missing)?;
             if i >= limit || number != format!("{:>5}", i + 1) {
-                return None;
+                return Err(missing);
             }
             // Legacy read clips long lines at a UTF-8 boundary at or just
             // before byte 2000, then appends three dots without a flag. Even
             // a 1997-byte prefix plus dots can be a truncated command result.
             if body.len() > 2000 || (body.len() == 2000 && body.ends_with("...")) {
-                return None;
+                return Err(missing);
             }
             if i != 0 {
                 text.push('\n');
             }
             text.push_str(body);
         }
-        (!text.trim().is_empty()).then_some(text)
+        (!text.trim().is_empty()).then_some(text).ok_or(missing)
     }
 
     pub(super) async fn finish(
@@ -129,18 +198,22 @@ impl Watch {
         request: &transport::Request,
         session: &str,
         promotion: &ToolOutput,
-    ) -> Option<ToolOutput> {
-        let (_, bound) = session.split_once("::")?;
+    ) -> Result<ToolOutput, Missing> {
+        let (_, bound) = session.split_once("::").ok_or(Missing::Promotion)?;
         if !jcode_serverless::gateway::valid_session_id(bound) || !promotion.images.is_empty() {
-            return None;
+            return Err(Missing::Promotion);
         }
-        let files = Files::from_metadata(promotion.metadata.as_ref()?)?;
+        let files = promotion
+            .metadata
+            .as_ref()
+            .and_then(Files::from_metadata)
+            .ok_or(Missing::Promotion)?;
         tokio::time::timeout_at(
             self.deadline,
             self.observe(&request.client, session, bound, files, promotion),
         )
         .await
-        .ok()?
+        .map_err(|_| Missing::Deadline)?
     }
 
     async fn observe(
@@ -150,14 +223,14 @@ impl Watch {
         bound: &str,
         files: Files<'_>,
         promotion: &ToolOutput,
-    ) -> Option<ToolOutput> {
+    ) -> Result<ToolOutput, Missing> {
         let mut owner = None;
         let mut interval = Duration::from_secs(1);
         loop {
             let json = self
                 .read(client, session, files.status, STATUS_LINES)
                 .await?;
-            let row: TaskStatusFile = serde_json::from_str(&json).ok()?;
+            let row: TaskStatusFile = serde_json::from_str(&json).map_err(|_| Missing::Status)?;
             // Native reverse workers substitute their bound, unscoped session
             // for tenant::session. Never accept a suffix match or a swarm alias.
             if row.task_id != files.id
@@ -167,16 +240,17 @@ impl Watch {
                 || row.detached
                 || row.pid.is_some()
                 || row.error.is_some()
-                || row.owner_pid? == 0
+                || row.owner_pid.is_none_or(|pid| pid == 0)
             {
-                return None;
+                return Err(Missing::Status);
             }
-            let started = chrono::DateTime::parse_from_rfc3339(&row.started_at).ok()?;
-            let instance = row.owner_instance.clone()?;
+            let started = chrono::DateTime::parse_from_rfc3339(&row.started_at)
+                .map_err(|_| Missing::Status)?;
+            let instance = row.owner_instance.clone().ok_or(Missing::Status)?;
             let identity = (instance, row.owner_pid, started);
             if let Some(first) = &owner {
                 if first != &identity {
-                    return None;
+                    return Err(Missing::Changed);
                 }
             } else {
                 // A short device ID can be reused. Never claim an old record
@@ -185,7 +259,7 @@ impl Watch {
                     || !identity.0.bytes().all(|b| b.is_ascii_hexdigit())
                     || started.timestamp().abs_diff(chrono::Utc::now().timestamp()) > 300
                 {
-                    return None;
+                    return Err(Missing::Status);
                 }
                 owner = Some(identity);
             }
@@ -200,28 +274,28 @@ impl Watch {
                     interval = (interval * 2).min(Duration::from_secs(15));
                 }
                 BackgroundTaskStatus::Completed if row.exit_code == Some(0) => {
-                    confirmed_completion(&row)?;
+                    confirmed_completion(&row).ok_or(Missing::Status)?;
                     let output = self
                         .read(client, session, files.output, OUTPUT_LINES)
                         .await?;
                     if output.len() > 32 * 1024 {
-                        return None;
+                        return Err(Missing::Output);
                     }
                     if self
                         .read(client, session, files.status, STATUS_LINES)
                         .await?
                         != json
                     {
-                        return None; // ownership or terminal evidence changed during the read
+                        return Err(Missing::Changed);
                     }
                     // v1.11.7 reports zero for the adopted *future* even when
                     // the command exits 17. Preserve its output, not that zero.
                     // As for a direct legacy result, never parse stdout as an exit.
                     let mut result = ToolOutput::new(output);
                     result.title = promotion.title.clone();
-                    return Some(result);
+                    return Ok(result);
                 }
-                _ => return None,
+                _ => return Err(Missing::Status),
             }
         }
     }
