@@ -382,8 +382,28 @@ fn activity_distinguishes_model_loss_and_request_hints_without_assigning_blame()
             "cool", "cooldown", "account cooldown · /account",
         ),
         (
+            "400: The model provider returned HTTP 404. Check the configured base URL on the device running the model. Run /refresh-model-list and select the exact model ID with /model.".into(),
+            "P404", "prov 404", "provider 404 · check URL/model",
+        ),
+        (
+            "400: The model provider could not find the endpoint or model (HTTP 404). Check the API base URL and version (usually /v1) on the device running the model. Run /refresh-model-list and select the exact model ID with /model.".into(),
+            "P404", "prov 404", "provider 404 · check URL/model",
+        ),
+        (
+            "400: The model does not exist or this login cannot use it. Run /refresh-model-list and choose an available model with /model.".into(),
+            "ID", "model ID", "model ID · check access",
+        ),
+        (
+            "400: This model isn't available on your ChatGPT account. Use /model to choose an available model, then resend.".into(),
+            "plan", "GPT plan", "ChatGPT plan · /model",
+        ),
+        (
+            "400: This model isn't available on your ChatGPT account. Run /refresh-model-list on the signed-in device, then use /model to choose a model listed for that login.".into(),
+            "plan", "GPT plan", "ChatGPT plan · /model",
+        ),
+        (
             "400: The model provider rejected the request (HTTP 404). Check that the model accepts the supplied input and parameters.".into(),
-            "P404", "prov 404", "provider 404 · check model/input",
+            "P404", "prov 404", "provider 404 · check URL/model",
         ),
         (
             "400: The model provider rejected the request (HTTP 400). Check that the model accepts the supplied input and parameters.".into(),

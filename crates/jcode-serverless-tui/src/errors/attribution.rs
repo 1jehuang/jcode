@@ -173,9 +173,26 @@ fn plain_preview(status: &str, cause: &str) -> Option<Preview> {
         ],
         (
             "400",
-            "the model provider rejected the request (http 404). check that the model accepts the supplied input and parameters.",
+            "the model does not exist or this login cannot use it. run /refresh-model-list and choose an available model with /model.",
+        ) => &["model ID · check access", "model ID", "ID"],
+        (
+            "400",
+            "this model isn't available on your chatgpt account. use /model to choose an available model, then resend."
+            | "this model isn't available on your chatgpt account. run /refresh-model-list on the signed-in device, then use /model to choose a model listed for that login.",
         ) => &[
-            "provider 404 · check model/input",
+            "ChatGPT plan · /model",
+            "ChatGPT plan",
+            "GPT plan",
+            "plan",
+            "GPT",
+        ],
+        (
+            "400",
+            "the model provider rejected the request (http 404). check that the model accepts the supplied input and parameters."
+            | "the model provider returned http 404. check the configured base url on the device running the model. run /refresh-model-list and select the exact model id with /model."
+            | "the model provider could not find the endpoint or model (http 404). check the api base url and version (usually /v1) on the device running the model. run /refresh-model-list and select the exact model id with /model.",
+        ) => &[
+            "provider 404 · check URL/model",
             "provider 404",
             "prov 404",
             "P404",
