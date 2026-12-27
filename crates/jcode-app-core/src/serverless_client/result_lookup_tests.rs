@@ -2,6 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn ambiguous_or_unrequested_progress_suffixes_never_authorize_recovery() {
+    let _runtime = crate::serverless_client::test_runtime();
     for (status, echoed) in [
         ("202 Accepted", "0:2"),
         ("202 Accepted", "0:3"),
@@ -31,6 +32,7 @@ async fn ambiguous_or_unrequested_progress_suffixes_never_authorize_recovery() {
 
 #[tokio::test]
 async fn broken_stream_recovers_only_matching_reply_without_reposting() {
+    let _runtime = crate::serverless_client::test_runtime();
     for matching in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
@@ -64,6 +66,7 @@ async fn broken_stream_recovers_only_matching_reply_without_reposting() {
 
 #[tokio::test]
 async fn explicit_stop_wakes_pending_receipt_get_and_cancels_once() {
+    let _runtime = crate::serverless_client::test_runtime();
     use jcode_provider_core::recovery::{TurnStop, turn_stop};
     for (session, response) in [
         ("lookup-headers", ""),
@@ -118,6 +121,7 @@ async fn explicit_stop_wakes_pending_receipt_get_and_cancels_once() {
 
 #[tokio::test]
 async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_account() {
+    let _runtime = crate::serverless_client::test_runtime();
     let session = "receipt-body-retry";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -159,6 +163,7 @@ async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_acco
 
 #[tokio::test]
 async fn unverifiable_receipts_end_lookup_without_another_request() {
+    let _runtime = crate::serverless_client::test_runtime();
     let session = "invalid-receipt";
     for template in [
         r#"{"session_id":"other","turn_id":"ID","response":"wrong session"}"#,
@@ -210,6 +215,7 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
 
 #[tokio::test]
 async fn lost_terminal_frame_recovers_from_real_gateway_transcript() {
+    let _runtime = crate::serverless_client::test_runtime();
     use jcode_serverless::auth_proxy::TenantGrantSigner;
     use jcode_serverless::gateway::{GatewayHandlers, ServerlessGateway, TurnResult};
     use jcode_serverless::{SecretString, TenantId};
