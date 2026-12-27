@@ -11,6 +11,13 @@ fn legacy_turn_context_never_grants_automatic_account_rotation() {
     .unwrap();
     assert!(!context.allow_account_failover);
     assert_eq!(context.reasoning_effort, None);
+    assert!(context.account_quota.is_empty());
+    assert!(
+        serde_json::to_value(&context)
+            .unwrap()
+            .get("account_quota")
+            .is_none()
+    );
 }
 
 #[test]
