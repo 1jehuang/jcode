@@ -95,6 +95,18 @@ pub trait LocalSessionHost: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<()>> {
         self.deliver_images(session_id, text, images)
     }
+    /// The queue receipt is separate from the prompt. Hosts without a native
+    /// hosted turn (including legacy implementations) need not retain it.
+    fn deliver_claimed_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+        _command_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.deliver_prompt(session_id, text, images, inline_html)
+    }
     /// Deliver validated SDK media tuples without silently discarding attachments.
     fn deliver_images<'a>(
         &'a self,
@@ -400,11 +412,12 @@ pub async fn run_local_once(
         if command.text.trim().is_empty() && images.is_empty() {
             anyhow::bail!("empty message");
         }
-        host.deliver_prompt(
+        host.deliver_claimed_prompt(
             session_id,
             &command.text,
             images,
             command.supports_inline_html,
+            &command_id,
         )
         .await?;
         Ok(session_id.to_string())
