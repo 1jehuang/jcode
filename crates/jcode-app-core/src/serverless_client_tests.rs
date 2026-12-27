@@ -555,6 +555,8 @@ fn hosted_vault_repair_requires_the_exact_saved_account() {
 // while holding the process-wide test env lock.
 #[tokio::test]
 async fn panicking_turn_task_fails_the_stream_instead_of_hanging() {
+    use crate::provider::Provider as _;
+    use futures::StreamExt as _;
     let _lock = crate::storage::lock_test_env();
     let saved = jcode_env::var("JCODE_RUNTIME_DIR").ok();
     crate::env::remove_var("JCODE_RUNTIME_DIR");
