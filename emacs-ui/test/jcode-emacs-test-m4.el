@@ -51,6 +51,12 @@ rejects `send_message' for a different session like the real bridge."
        "        send({'ev': 'attached', 'session': {\n"
        "            'session_id': attached, 'title': attached, 'working_dir': '/tmp',\n"
        "            'status': 'idle', 'saved': False, 'archived': False}}, rid)\n"
+       "    elif req == 'create_session':\n"
+       "        attached = 'new-%d' % (id(f) % 100000)\n"
+       "        send({'ev': 'attached', 'session': {\n"
+       "            'session_id': attached, 'title': attached,\n"
+       "            'working_dir': f.get('working_dir') or '/tmp',\n"
+       "            'status': 'idle', 'saved': False, 'archived': False}}, rid)\n"
        "    elif req == 'get_history':\n"
        "        send({'ev': 'history', 'session_id': attached, 'messages': []}, rid)\n"
        "    elif req == 'send_message':\n"
@@ -279,6 +285,93 @@ rejects `send_message' for a different session like the real bridge."
       (ignore-errors (delete-file script))
       (setq jcode-emacs--connection nil))))
 
+(ert-deftest jcode-emacs-test-m4-bootstrap-recovery-after-kill ()
+  "Killing the bootstrap session clears the global conn; attach/picker/new-session recover."
+  (skip-unless (executable-find "python3"))
+  (let* ((script (jcode-emacs-test-m4--write-multisession-bridge))
+         (jcode-emacs-jcode-command script)
+         (jcode-emacs-transport 'stdio)
+         (jcode-emacs--connection nil)
+         (bootstrap (generate-new-buffer " *m4-recover-bootstrap*"))
+         (conn nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer bootstrap
+            (setq conn (jcode-emacs)))
+          (should (jcode-emacs-test--wait-until
+                   (lambda () (eq (jcode-emacs--connection-status conn) 'ready))
+                   5))
+          ;; Bootstrap -> attach A -> kill A buffer.
+          (jcode-emacs-sessions-attach conn "s-a")
+          (should (jcode-emacs-test--wait-until
+                   (lambda () (jcode-emacs-session-get "s-a")) 5))
+          (let ((sa (jcode-emacs-session-get "s-a")))
+            (should (eq (jcode-emacs--session-connection sa) conn))
+            (kill-buffer (jcode-emacs--session-buffer sa))
+            (should-not (jcode-emacs-session-get "s-a")))
+          ;; Global variable must no longer point at the dead connection.
+          (should-not jcode-emacs--connection)
+          (should-not (jcode-emacs--connection-process conn))
+          ;; 1) Direct attach with nil source after kill creates a fresh conn.
+          (jcode-emacs-sessions-attach nil "s-b")
+          (should (jcode-emacs-test--wait-until
+                   (lambda () (jcode-emacs-session-get "s-b")) 5))
+          (let ((sb (jcode-emacs-session-get "s-b")))
+            (should sb)
+            (should (buffer-live-p (jcode-emacs--session-buffer sb)))
+            (should-not (eq (jcode-emacs--session-connection sb) conn))
+            (kill-buffer (jcode-emacs--session-buffer sb)))
+          ;; 2) Picker after kill bootstraps a fresh connection and attaches.
+          (let (chosen)
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt candidates &rest _rest)
+                         (let ((hit (cl-find-if
+                                     (lambda (pair)
+                                       (equal (gethash "session_id" (cdr pair))
+                                              "s-b"))
+                                     candidates)))
+                           (setq chosen (and hit (car hit)))
+                           chosen))))
+              (jcode-emacs-session-picker)
+              (should (jcode-emacs-test--wait-until (lambda () chosen) 5))
+              (should (jcode-emacs-test--wait-until
+                       (lambda () (jcode-emacs-session-get "s-b")) 5)))
+          (let ((sb (jcode-emacs-session-get "s-b")))
+            (should sb)
+            (should (jcode-emacs-test--wait-until
+                     (lambda ()
+                       (eq (jcode-emacs--connection-status
+                            (jcode-emacs--session-connection sb))
+                           'ready))
+                     5))
+            (kill-buffer (jcode-emacs--session-buffer sb)))
+          ;; 3) New session after kill creates a connection and a new buffer.
+          (jcode-emacs-new-session nil "/tmp")
+          (should (jcode-emacs-test--wait-until
+                   (lambda ()
+                     (cl-some (lambda (session)
+                                (string-prefix-p "new-"
+                                                 (or (jcode-emacs--session-id session)
+                                                     "")))
+                              (jcode-emacs-session-list)))
+                   5))
+          (let ((created (cl-find-if
+                          (lambda (session)
+                            (string-prefix-p "new-"
+                                             (or (jcode-emacs--session-id session)
+                                                 "")))
+                          (jcode-emacs-session-list))))
+            (should created)
+            (should (buffer-live-p (jcode-emacs--session-buffer created))))))
+      (when (jcode-emacs--connection-p conn)
+        (ignore-errors (jcode-emacs-transport-stop conn)))
+      (when (buffer-live-p bootstrap) (kill-buffer bootstrap))
+      (dolist (session (copy-sequence (jcode-emacs-session-list)))
+        (let ((buf (jcode-emacs--session-buffer session)))
+          (when (buffer-live-p buf) (ignore-errors (kill-buffer buf)))))
+      (ignore-errors (delete-file script))
+      (setq jcode-emacs--connection nil))))
+
 (ert-deftest jcode-emacs-test-m4-kill-buffer-cleans-all-resources ()
   "kill-buffer unregisters the session, sends detach_session and cancels timers."
   (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-kill")))
@@ -322,6 +415,38 @@ rejects `send_message' for a different session like the real bridge."
                        (and (equal (gethash "req" f) "detach_session")
                             (equal (gethash "session_id" f) "s-m4-kill")))
                      frames))))
+      (jcode-emacs-test--cleanup ctx))))
+
+(ert-deftest jcode-emacs-test-m4-archive-on-kill-option ()
+  "archive-on-kill archives only client-created sessions when enabled."
+  (let ((jcode-emacs-archive-on-kill t))
+    (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-arch")))
+      (unwind-protect
+          (let ((session (jcode-emacs-test--ctx-session ctx)))
+            (setf (jcode-emacs--session-created-by-client session) t)
+            (kill-buffer (jcode-emacs--session-buffer session))
+            (let ((frames (jcode-emacs-test--sent-frames-ctx ctx)))
+              (should (cl-find-if
+                       (lambda (f)
+                         (and (equal (gethash "req" f) "archive_session")
+                              (equal (gethash "session_id" f) "s-m4-arch")))
+                       frames))
+              (should (cl-find-if
+                       (lambda (f)
+                         (equal (gethash "req" f) "detach_session"))
+                       frames))))
+        (jcode-emacs-test--cleanup ctx))))
+  ;; Default nil never archives even a client-created session.
+  (let ((ctx (jcode-emacs-test--new-session-ctx "s-m4-noarch")))
+    (unwind-protect
+        (let ((session (jcode-emacs-test--ctx-session ctx)))
+          (setf (jcode-emacs--session-created-by-client session) t)
+          (let ((jcode-emacs-archive-on-kill nil))
+            (kill-buffer (jcode-emacs--session-buffer session))
+            (should-not (cl-find-if
+                         (lambda (f)
+                           (equal (gethash "req" f) "archive_session"))
+                         (jcode-emacs-test--sent-frames-ctx ctx)))))
       (jcode-emacs-test--cleanup ctx))))
 
 (ert-deftest jcode-emacs-test-m4-prefix-does-not-steal-global-binding ()

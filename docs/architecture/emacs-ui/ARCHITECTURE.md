@@ -268,7 +268,7 @@ sequenceDiagram
 ### 6.5 可定制性
 
 - 所有 face 放入 `jcode-emacs-faces` group；颜色从 TUI 的语义色（`crates/jcode-tui-style`）映射，而不是硬编码 ANSI。
-- 所有行为开关用 `defcustom`：`jcode-emacs-jcode-command`、`jcode-emacs-transport`、`jcode-emacs-prefix`、`jcode-emacs-follow-output`、`jcode-emacs-render-markdown`、`jcode-emacs-tool-output-limit`、`jcode-emacs-stream-flush-interval`、`jcode-emacs-reconnect-*`、`jcode-emacs-archive-on-kill`、`jcode-emacs-confirm-kill-session` 等。
+- 所有行为开关用 `defcustom`：`jcode-emacs-jcode-command`、`jcode-emacs-transport`、`jcode-emacs-prefix`、`jcode-emacs-tool-output-limit`、`jcode-emacs-stream-flush-interval`、`jcode-emacs-reconnect-max-attempts`、`jcode-emacs-reconnect-initial-delay`、`jcode-emacs-reconnect-max-delay`、`jcode-emacs-reconnect-backoff-factor`、`jcode-emacs-archive-on-kill`。
 
 ## 7. 已知差距与后续（不在本设计内实现）
 

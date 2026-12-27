@@ -37,7 +37,7 @@
 | 18 | 队列消息状态 | input buffer mode-line 显示 pending 数 | P1 | `session_status.pending_soft_interrupts` |
 | 19 | prompt 历史召回 | `comint-input-ring` 风格 ring | P1 | 本地持久化可选 |
 | 20 | `!cmd` shell 直发 | `jcode-emacs-shell-command`（显式命令，不解析前缀） | P2 | API 无 `input_shell`；v1 不提供 |
-| 21 | 附件图片粘贴/拖拽 | `jcode-emacs-attach-image`（`C-c j a`）读文件 → base64 | P1 | `send_message.images` |
+| 21 | 附件图片粘贴/拖拽 | `jcode-emacs-attach-image`（`C-c j v`）读文件 → base64 | P1 | `send_message.images` |
 
 ## 4. 会话管理
 

@@ -73,6 +73,7 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   models
   models-current
   (pending-images nil)
+  (created-by-client nil)
   last-error)
 
 (declare-function jcode-emacs-chat-mode--open-buffer "jcode-emacs-chat-mode" (session))
@@ -172,11 +173,21 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
 
 (defun jcode-emacs-session--detach-and-close (session)
   "Detach SESSION from its bridge, stop the process, cancel timers.
-Removes SESSION from the registry without archiving the daemon session."
+Removes SESSION from the registry; archives only when
+`jcode-emacs-archive-on-kill' is non-nil and this client created it."
   (let ((conn (jcode-emacs--session-connection session))
-        (id (jcode-emacs--session-id session)))
+        (id (jcode-emacs--session-id session))
+        (archive-on-kill (and (boundp 'jcode-emacs-archive-on-kill)
+                              (symbol-value 'jcode-emacs-archive-on-kill))))
     (when (and conn (jcode-emacs-session--connection-live-p conn)
                (stringp id))
+      (when (and archive-on-kill
+                 (jcode-emacs--session-created-by-client session))
+        (ignore-errors
+          (jcode-emacs-protocol-request
+           conn "archive_session"
+           (list (cons "session_id" id))
+           nil 1)))
       (ignore-errors
         (jcode-emacs-protocol-request
          conn "detach_session"
@@ -185,6 +196,16 @@ Removes SESSION from the registry without archiving the daemon session."
     (when conn
       (when (fboundp 'jcode-emacs-transport-stop)
         (ignore-errors (jcode-emacs-transport-stop conn)))
+      (when (and (boundp 'jcode-emacs--connection)
+                 (eq (symbol-value 'jcode-emacs--connection) conn))
+        (set 'jcode-emacs--connection nil))
+      (let ((owner (jcode-emacs--connection-owner-buffer conn)))
+        (when (and owner (buffer-live-p owner)
+                   (boundp 'jcode-emacs--buffer-connection)
+                   (eq (buffer-local-value 'jcode-emacs--buffer-connection owner)
+                       conn))
+          (with-current-buffer owner
+            (set (make-local-variable 'jcode-emacs--buffer-connection) nil))))
       (setf (jcode-emacs--session-connection session) nil
             (jcode-emacs--connection-session conn) nil))
     (jcode-emacs-session--cancel-timers session)

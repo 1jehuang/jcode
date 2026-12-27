@@ -30,7 +30,8 @@ bundled `lisp/` directory automatically.
 - In a transcript/input buffer, `C-c j` is the command prefix
   (`C-c j h` shows the full command index). The prefix is buffer-local
   only and never overwrites a global binding; customize
-  `jcode-emacs-prefix` (nil disables it).
+  `jcode-emacs-prefix` (nil disables it). If you `setq` it directly rather
+  than via Customize, call `M-x jcode-emacs-install-keybindings` to apply.
 - Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
   walks the send history. Transcript buffer: `TAB` folds/unfolds cards
   and reasoning blocks.
@@ -48,7 +49,7 @@ bundled `lisp/` directory automatically.
 | `jcode-emacs-reconnect-initial-delay` | `0.1` | Initial backoff delay in seconds |
 | `jcode-emacs-reconnect-max-delay` | `5.0` | Backoff cap in seconds |
 | `jcode-emacs-reconnect-backoff-factor` | `2.0` | Backoff multiplier |
-| `jcode-emacs-archive-on-kill` | `nil` | Archive client-created sessions on `kill-buffer` |
+| `jcode-emacs-archive-on-kill` | `nil` | Archive sessions created by `create_session` on `kill-buffer` |
 
 Socket path resolution order: `JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` →
 `XDG_RUNTIME_DIR` → `TMPDIR` → `temporary-file-directory`
@@ -75,8 +76,10 @@ readable error instead of hanging in `connecting`.
   (ADR-0006).
 - Workspace/tab layout from `jcode-tui` is not implemented; use native
   Emacs windows and one buffer per session.
-- Applet forms/sliders are rendered as read-only summaries in v1.
+- `applet_state` is currently ignored (not rendered) in v1; only todo/side-panel snapshots and command/panel state are shown.
 - Tested on GNU Emacs 30.2; Emacs 27.1 compatibility is static only in
   this environment.
 - `soft_interrupt_ids` capability gating for queued previews is not yet
   implemented; previews also reconcile from `session_status`.
+- The `python3`-based fake bridge is used by some ERT tests; those cases
+  skip themselves when `python3` is unavailable.

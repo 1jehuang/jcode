@@ -8,6 +8,7 @@
 | [ADR-0004](./adr/ADR-0004-session-topology.md) | 会话拓扑 | Accepted | 一 session 一连接一 buffer；kill-buffer = detach |
 | [ADR-0005](./adr/ADR-0005-packaging-and-deps.md) | 依赖与打包 | Accepted | 零第三方依赖；Emacs ≥ 27.1；`C-c j` 前缀 |
 | [ADR-0006](./adr/ADR-0006-permissions.md) | 权限与确认 | Accepted | 工具审批在 API 路径不可用；客户端确认队列 + 文档明确 |
+| [ADR-0007](./adr/ADR-0007-m4-runtime-polish.md) | M4 运行时打磨与一致性收口 | Accepted | per-session 连接强制；socket 失败/有限退避重连；kill-buffer 全量清理；模式局部 `C-c j` 前缀；buffer 短 id 命名；`token_usage` 文案 |
 
 ## 待决事项（Open Questions）
 

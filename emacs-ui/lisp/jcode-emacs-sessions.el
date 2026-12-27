@@ -35,21 +35,41 @@
   (and (hash-table-p frame)
        (equal (gethash "ev" frame) "error")))
 
-(defun jcode-emacs-sessions--connection (source)
-  "Resolve SOURCE (connection, session, or nil) to a connection."
+(defun jcode-emacs-sessions--live-connection-p (conn)
+  "Return non-nil when CONN can still be reused for requests.
+Injected send-function connections (tests/custom transports) are treated
+as live; real connections require a live process or `connecting'/`ready'."
+  (and conn
+       (or (jcode-emacs--connection-send-function conn)
+           (let ((proc (jcode-emacs--connection-process conn)))
+             (and proc (process-live-p proc)))
+           (memq (jcode-emacs--connection-status conn) '(connecting ready)))))
+
+(defun jcode-emacs-sessions--global-connection ()
+  "Return the global bootstrap connection when it is still live."
+  (let ((global (and (boundp 'jcode-emacs--connection)
+                     (symbol-value 'jcode-emacs--connection))))
+    (and (jcode-emacs-sessions--live-connection-p global) global)))
+
+(defun jcode-emacs-sessions--raw-connection (source)
+  "Resolve SOURCE to a connection without checking liveness, or nil."
   (cond
    ((null source)
     (let* ((session (jcode-emacs-session-current))
            (conn (and session (jcode-emacs--session-connection session))))
-      (or conn
-          (and (boundp 'jcode-emacs--connection) jcode-emacs--connection)
-          (user-error "jcode-emacs: not connected"))))
+      (or conn (jcode-emacs-sessions--global-connection))))
    ((jcode-emacs--session-p source)
     (or (jcode-emacs--session-connection source)
-        (and (boundp 'jcode-emacs--connection) jcode-emacs--connection)
-        (user-error "jcode-emacs: session has no connection")))
+        (jcode-emacs-sessions--global-connection)))
    ((jcode-emacs--connection-p source) source)
    (t (user-error "jcode-emacs: invalid connection source"))))
+
+(defun jcode-emacs-sessions--connection (source)
+  "Resolve SOURCE (connection, session, or nil) to a live connection."
+  (let ((conn (jcode-emacs-sessions--raw-connection source)))
+    (if (jcode-emacs-sessions--live-connection-p conn)
+        conn
+      (user-error "jcode-emacs: not connected"))))
 
 (defun jcode-emacs-sessions--connection-owner (conn)
   "Return the session currently owning CONN, or nil."
@@ -94,7 +114,8 @@
 
 (defun jcode-emacs-sessions--when-ready (conn function)
   "Call FUNCTION with CONN when ready; injected send-function connections
-are treated as immediately ready for tests/custom transports."
+are treated as immediately ready for tests/custom transports.  Dead real
+connections are never queued (returns nil)."
   (if (jcode-emacs-sessions--custom-connection-p conn)
       (funcall function conn)
     (jcode-emacs-protocol-when-ready conn function)))
@@ -106,11 +127,8 @@ starts a fresh connection (one session, one connection per ADR-0004)."
   (let* ((existing (and session (jcode-emacs--session-connection session)))
          (owner (and existing (jcode-emacs-sessions--connection-owner existing))))
     (if (and existing
-             (or (null owner) (eq owner session))
-             (or (jcode-emacs--connection-send-function existing)
-                 (jcode-emacs--connection-process existing)
-                 (memq (jcode-emacs--connection-status existing)
-                       '(connecting ready))))
+             (jcode-emacs-sessions--live-connection-p existing)
+             (or (null owner) (eq owner session)))
         (progn
           (when session
             (setf (jcode-emacs--connection-session existing) session))
@@ -127,6 +145,7 @@ starts a fresh connection (one session, one connection per ADR-0004)."
               conn)
           (when session
             (setf (jcode-emacs--session-connection session) existing))
+          (setf (jcode-emacs--connection-session conn) nil)
           nil)))))
 
 ;;; Session info formatting
@@ -289,10 +308,16 @@ Creates missing session state/buffers and returns the session."
     (when (and (stringp id) (not (string-empty-p id)))
       (let* ((existing (jcode-emacs-session-get id))
              (session (or existing (jcode-emacs-session-create id))))
-        (when (and conn (not (jcode-emacs--session-connection session)))
-          (setf (jcode-emacs--session-connection session) conn))
-        (when (and conn (not (jcode-emacs--connection-session conn)))
-          (setf (jcode-emacs--connection-session conn) session))
+        (when conn
+          (let ((current (jcode-emacs--session-connection session)))
+            (when (or (null current)
+                      (not (jcode-emacs-sessions--live-connection-p current)))
+              (setf (jcode-emacs--session-connection session) conn)))
+          (let ((owner (jcode-emacs--connection-session conn)))
+            (when (or (null owner)
+                      (eq owner session)
+                      (not (jcode-emacs-sessions--live-connection-p owner)))
+              (setf (jcode-emacs--connection-session conn) session))))
         (jcode-emacs-sessions--ensure-buffers session)
         (jcode-emacs-sessions-apply-info session info)
         session))))
@@ -366,23 +391,39 @@ list of SessionInfo hash tables."
            (when callback (funcall callback infos))))))
      15)))
 
+(defun jcode-emacs-sessions--picker-with-connection (conn include)
+  "Run the `list_sessions' picker over live CONN and attach the choice."
+  (jcode-emacs-sessions-list
+   conn include
+   (lambda (_infos)
+     (let ((info (jcode-emacs-sessions--pick-from-cache include)))
+       (when info
+         (let ((id (gethash "session_id" info)))
+           (when (and (stringp id) (not (string-empty-p id)))
+             (jcode-emacs-sessions-attach conn id))))))))
+
 (defun jcode-emacs-session-picker (&optional source include-archived)
   "List sessions with `list_sessions' and attach to the chosen one.
-With prefix arg (or INCLUDE-ARCHIVED) archived sessions are listed too."
+With prefix arg (or INCLUDE-ARCHIVED) archived sessions are listed too.
+If SOURCE has no live connection (e.g. after killing the last buffer),
+a fresh bootstrap connection is created automatically."
   (interactive)
   (let* ((include (if (called-interactively-p 'any)
                       current-prefix-arg
                     include-archived))
-         (conn (jcode-emacs-sessions--connection source)))
-    (jcode-emacs-sessions-list
-     conn include
-     (lambda (_infos)
-       (let ((info (jcode-emacs-sessions--pick-from-cache include)))
-         (when info
-           (let ((id (gethash "session_id" info)))
-             (when (and (stringp id) (not (string-empty-p id)))
-               (jcode-emacs-sessions-attach conn id)))))))
-    conn))
+         (raw (ignore-errors (jcode-emacs-sessions--raw-connection source)))
+         (conn (and raw (jcode-emacs-sessions--live-connection-p raw) raw)))
+    (if conn
+        (progn
+          (jcode-emacs-sessions--picker-with-connection conn include)
+          conn)
+      (let ((new (jcode-emacs-sessions--make-connection nil)))
+        (when (jcode-emacs-sessions--start-connection new)
+          (when (boundp 'jcode-emacs--connection)
+            (set 'jcode-emacs--connection new))
+          (jcode-emacs-sessions--when-ready
+           new (lambda (c) (jcode-emacs-sessions--picker-with-connection c include)))
+          new)))))
 
 (defun jcode-emacs-sessions-open (info-or-id &optional source)
   "Open (or reuse) the local transcript buffer for a session.
@@ -439,6 +480,7 @@ request; opening after its buffer was killed recreates the buffer."
             (equal (gethash "ev" frame) "attached"))
        (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
          (when session
+           (setf (jcode-emacs--session-created-by-client session) t)
            (jcode-emacs-sessions-request-history session)
            (jcode-emacs-sessions-show session))))))
    15))
@@ -449,12 +491,17 @@ On reply, bind/reuse the session buffer, fetch history and show it.
 When SOURCE is a connection already bound to another session, a fresh
 connection is created for SESSION-ID (ADR-0004)."
   (let* ((session (jcode-emacs-session-get session-id))
-         (source-conn (ignore-errors (jcode-emacs-sessions--connection source)))
+         (raw-source (ignore-errors (jcode-emacs-sessions--raw-connection source)))
+         (source-conn (and raw-source
+                           (jcode-emacs-sessions--live-connection-p raw-source)
+                           raw-source))
          (source-owner (and source-conn (jcode-emacs-sessions--connection-owner source-conn)))
          (existing (and session (jcode-emacs--session-connection session)))
          (existing-owner (and existing (jcode-emacs-sessions--connection-owner existing)))
-         (reuse-existing (and existing (or (null existing-owner)
-                                          (eq existing-owner session))))
+         (reuse-existing (and existing
+                              (jcode-emacs-sessions--live-connection-p existing)
+                              (or (null existing-owner)
+                                  (eq existing-owner session))))
          (reuse-source (and (not reuse-existing)
                             source-conn
                             (or (null source-owner)
@@ -470,7 +517,8 @@ connection is created for SESSION-ID (ADR-0004)."
       existing)
      (reuse-source
       (when session
-        (setf (jcode-emacs--connection-session source-conn) session))
+        (setf (jcode-emacs--session-connection session) source-conn
+              (jcode-emacs--connection-session source-conn) session))
       (jcode-emacs-sessions--when-ready
        source-conn
        (lambda (conn) (jcode-emacs-sessions--send-attach conn session-id)))
@@ -502,7 +550,10 @@ connection is created for SESSION-ID (ADR-0004)."
 SOURCE may be a connection/session/nil.  If SOURCE's connection already
 serves another session, a fresh connection is created and `hello' runs
 before `create_session'."
-  (let* ((source-conn (ignore-errors (jcode-emacs-sessions--connection source)))
+  (let* ((raw (ignore-errors (jcode-emacs-sessions--raw-connection source)))
+         (source-conn (and raw
+                           (jcode-emacs-sessions--live-connection-p raw)
+                           raw))
          (owner (and source-conn (jcode-emacs-sessions--connection-owner source-conn)))
          (reuse (and source-conn
                      (or (null owner)
@@ -638,16 +689,16 @@ the daemon restores the generated title."
 ;;; Interactive session commands
 
 (defun jcode-emacs-new-session (&optional source working-dir)
-  "Create and attach a new session, defaulting to `default-directory'."
+  "Create and attach a new session, defaulting to `default-directory'.
+When SOURCE has no live connection, `sessions-create' starts a fresh one."
   (interactive)
   (let* ((source (or source (jcode-emacs-session-current)))
-         (conn (jcode-emacs-sessions--connection source))
          (dir (or working-dir
                   (if (and (called-interactively-p 'any) current-prefix-arg)
                       (read-directory-name "Working directory: "
                                            default-directory)
                     default-directory))))
-    (jcode-emacs-sessions-create conn dir)))
+    (jcode-emacs-sessions-create source dir)))
 
 (defun jcode-emacs-fork-session (&optional source session-id)
   "Fork SESSION-ID (default: current session) into a new session."

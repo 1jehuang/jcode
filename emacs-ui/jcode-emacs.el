@@ -59,6 +59,10 @@ Set to nil or an empty string to skip installing buffer-local bindings.
 The binding is installed in `jcode-emacs-mode-map' and the chat/input
 mode maps; the user's global map is never modified."
   :type '(choice (string :tag "Key sequence") (const :tag "Disabled" nil))
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'jcode-emacs-install-keybindings)
+           (jcode-emacs-install-keybindings)))
   :group 'jcode-emacs)
 
 (defcustom jcode-emacs-reconnect-max-attempts 5

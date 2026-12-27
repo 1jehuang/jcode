@@ -296,10 +296,17 @@ Returns the request id."
 
 (defun jcode-emacs-protocol-when-ready (conn function)
   "Call FUNCTION with CONN once its `hello' handshake is ready.
-When CONN is already ready, calls FUNCTION synchronously."
-  (if (eq (jcode-emacs--connection-status conn) 'ready)
+When CONN is already ready, calls FUNCTION synchronously.  For dead
+connections (`disconnected'/`error') nothing is queued; returns nil."
+  (let ((status (jcode-emacs--connection-status conn)))
+    (cond
+     ((eq status 'ready)
       (funcall function conn)
-    (push function (jcode-emacs--connection-ready-callbacks conn))))
+      conn)
+     ((eq status 'connecting)
+      (push function (jcode-emacs--connection-ready-callbacks conn))
+      conn)
+     (t nil))))
 
 (defun jcode-emacs-protocol-hello (conn &optional callback timeout)
   "Send the `hello' handshake on CONN.
