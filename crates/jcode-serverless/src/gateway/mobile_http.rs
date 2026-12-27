@@ -114,16 +114,32 @@ impl MobileWorkspace {
         &self.session_id
     }
 
+    pub(super) fn authority(&self) -> workspace_access::Turn<'_> {
+        workspace_access::Turn {
+            tenant: self.tenant.as_key(),
+            session: self.session(),
+            live: self.is_live(),
+            expires: self.grant_expires,
+        }
+    }
+
     pub fn device_authorized(&self) -> bool {
-        self.is_live() && !self.tenant.is_local() && self.grant_expires > now_unix_s()
+        self.authority().active(now_unix_s())
+    }
+
+    pub fn permits_selection(&self, current: Option<&Self>, env_allowed: bool) -> bool {
+        self.authority().permits_selection(
+            env_allowed,
+            current.is_some_and(|other| self.same_turn(other)),
+            now_unix_s(),
+        )
     }
 
     /// A second HTTP turn, even in the same chat with the same bearer bytes,
     /// cannot reuse an env tool or selection captured from the first.
     pub fn same_turn(&self, other: &Self) -> bool {
-        self.account.ptr_eq(&other.account)
-            && self.tenant == other.tenant
-            && self.scoped_session == other.scoped_session
+        self.authority()
+            .same(&other.authority(), self.account.ptr_eq(&other.account))
     }
 
     /// Unscoped, validated ID for matching a chat-specific device share.
@@ -479,10 +495,11 @@ pub(super) async fn handle(
     }
     // A tenant grant and a workspace entitlement must never be spliced across
     // two accounts, even by the holder of both credentials.
-    if !verify(account.expose().to_owned())
-        .await
-        .is_ok_and(|tenant| &tenant == ctx.tenant_id())
-    {
+    let verified = verify(account.expose().to_owned()).await.ok();
+    if !workspace_access::authenticated(
+        ctx.tenant_id().as_key(),
+        verified.as_ref().map(TenantId::as_key),
+    ) {
         return respond(
             stream,
             "403 Forbidden",
@@ -546,17 +563,21 @@ pub(super) async fn handle(
     }
     let owner = Arc::new(account);
     let mut ctx = ctx.clone();
-    ctx.sandbox = Some(MobileWorkspace {
+    let mut workspace = MobileWorkspace {
         account: Arc::downgrade(&owner),
         grant_expires,
-        github: access.as_ref().map_or_else(Weak::new, Arc::downgrade),
+        github: Weak::new(),
         tenant: ctx.tenant_id().clone(),
         session_id: id.clone(),
         // External IDs cannot contain ':'. In particular, no reverse-attached
         // device (including an older mobile relay) can fill this worker slot.
         scoped_session: ctx.tenant_id().session_key(&format!("mobile::{id}")),
         origin,
-    });
+    };
+    // Bind only after the authenticated message yields its actual scoped session.
+    // No tool, warm guest, or pending upload owns the turn's strong reference.
+    let _git = access.map(|credentials| credentials.bind(&mut workspace));
+    ctx.sandbox = Some(workspace);
     // Use the same durable checkpoint, quota, turn lease, cancellation and SSE
     // implementation as the CLI. The capability cannot survive a restart.
     handle_live_turn(

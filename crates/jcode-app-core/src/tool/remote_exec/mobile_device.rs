@@ -324,12 +324,29 @@ pub(super) fn submit(
             );
             *session_id = device.frame_session(workspace).context(OFFLINE)?;
         } else if let Binding::Sandbox(Some(workspace)) = binding
-            && client.guest.get().is_some()
-            && let Frame::Call { name, input, .. } = &mut frame
+            && let Frame::Call {
+                name,
+                input,
+                session_id,
+                ..
+            } = &mut frame
             && name == "bash"
             && let Some(Value::String(command)) = input.get_mut("command")
         {
-            ticket = workspace.github_command(command);
+            anyhow::ensure!(
+                session_id == session && workspace.session() == session,
+                OFFLINE
+            );
+            let guest = client
+                .guest
+                .get()
+                .and_then(|g| g.github.as_ref())
+                .context(OFFLINE)?;
+            ticket = Some(
+                workspace
+                    .github_command(guest, command)
+                    .context("GitHub authorization expired or unavailable. No command was run.")?,
+            );
         }
         let request = client.submit_with_ticket(frame, ticket)?;
         Ok((client.clone(), request))

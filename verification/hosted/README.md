@@ -11,17 +11,65 @@ this data-isolation claim. This is not a whole-program proof.
 ```sh
 python3 verification/kani/hosted.py  # Kani 0.68.0, see ../README.md
 uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/induction.py
+uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/workspace.py
 verification/tla/run.sh
-cargo test --locked -p jcode-serverless --lib
-cargo test --locked -p jcode-app-core --lib serverless
+cargo test --locked -p jcode-serverless --lib -- --test-threads=1
+cargo test --locked -p jcode-app-core --lib -- serverless tool::remote_exec::mobile_device tool::remote_exec::sandbox --test-threads=1
 cargo test --locked -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
 ```
 
-The formal workflow checks the first four commands (using a Python venv for
-Z3). Linux CI runs the app-core cohort. Kani records logs per harness and
-requires an explicit success for each expected name. TLC requires violations
-in the fault models. The SMT script rejects unknowns, timeouts and missing
-fault witnesses.
+The formal workflow checks the first five commands (using a Python venv for
+Z3). Linux CI runs the app-core cohort and the focused workspace gate.
+Kani records logs per harness and requires an explicit success for each
+expected name. The runner tests independently enumerate the required fault
+controls. TLC requires the expected outcomes for every checked-in configuration.
+The SMT script rejects unknowns, timeouts, duplicates and missing obligations.
+
+## Owner laptops and GitHub
+
+**Safety claim:** the owner route is usable only on the expressly selected
+live connection of the current verified tenant and turn. A mobile Git grant
+is usable only on its own private sandbox channel at issue, then by the same
+account's guest while that exact command and original turn are authorized.
+The guest receives a temporary ticket, not the GitHub token. These are checks
+at authorization time, not a promise to undo already accepted work.
+
+The normal Linux CI job runs `python3 verification/kani/hosted.py --workspace-only`,
+the pinned TLC suite, the [Z3 registry proof](workspace.md), and the actual
+Rust fixture paths. The existing dispatch policy is unchanged. Run the same
+checks on the exact candidate before rolling a gateway. A passing run on an
+older commit or a distinct deployment branch is not a release check.
+
+| Production boundary | Checked behavior |
+| --- | --- |
+| `mobile_http.rs`, `turns.rs`, `mobile_device.rs` | A verified remote identity must match the signed tenant before preparing a workspace or registering a laptop. Missing, local or mismatched identity fails. |
+| `remote_exec/{sandbox,mobile_device}.rs`, `mobile_device/scope.rs` | The permit includes environment permission, tenant, session, live request identity, scope and both grant lifetimes. The selected connection is pinned, not resolved again by name. The device checks the scoped frame locally. |
+| `serverless_runtime/sandbox/ssh.rs`, `gateway/github.rs` | Verified guest metadata belongs to the socket, not the caller. The tenant and scoped session must match. The Git envelope is bound only after authenticated session preparation. |
+| `gateway/github/http.rs` | Only the local ingress attests the guest's dedicated IPv4. The second authorization after upload rechecks membership, registration pointer, source and lifetime. Retaining an upload cannot keep a registration alive. |
+
+Kani imports the real `workspace_access.rs` predicates. The account harness uses
+independent valid 1..4-byte names or `local`, including a missing verifier
+result. Turn and guest comparisons use the four representative labels below
+and a local turn. Booleans, 64-bit time/deadline pairs, IPv4 and IPv6 socket
+peers and optional IPv4 observations are symbolic over their full domains.
+The assertions also require the permitted cases. The focused runner checks
+six harnesses including the two original scope proofs. Fifteen temporary
+source mutations must each refute the intended assertion. The [two lifecycle
+models](../tla/README.md) separately check revocation order, interleaved
+same-name tenants and nonvacuous completions. Neither is a compiler proof
+that all paths through the runtime refine the model.
+
+The Rust tests use two simultaneous accounts, a warm sandbox and a laptop,
+loopback Git with synthetic OAuth and fine-grained tokens, and an upload
+paused across retirement and replacement of the same ID. They test redaction
+and routing, not all possible information flows. Assume correct account and
+clock inputs, private authenticated worker channels, accurate liveness and
+fresh ticket IDs. The [deployment contract](../../docs/SERVERLESS.md#opt-in-github-on-mobile)
+requires trustworthy ingress and exclusive egress per active **account**.
+An address is corroboration, not a principal. Same-account code can share a
+guest. Authorized laptop tools run with the OS user's authority. No proof of
+GitHub's permission enforcement, TLS, OAuth, the phone's Keychain, host or
+guest OS isolation, or arbitrary user code is claimed.
 
 ## What is checked
 
@@ -55,8 +103,9 @@ fault witnesses.
   requires counterexamples when either owner check is weakened, `*` accepts
   non-direct turns, or legacy grants accept an owner route. Native tests cover
   every ASCII byte and all tenant/session length pairs 0..129 on fixed patterns.
-  Authentication, expiry, liveness, workspace binding, turn provenance and
-  actually checking before dispatch remain caller obligations.
+  The workspace proofs above cover the decision on supplied identity, expiry
+  and liveness inputs. Their provenance and correct invocation at dispatch
+  still require the adapter and integration checks.
 * **Workspace dispatch.** The production `remote_exec/policy.rs` selector is
   checked over all 24 combinations of scope, required-worker flag, worker mode
   and registration kind. Scoped or required sessions can select only a reverse

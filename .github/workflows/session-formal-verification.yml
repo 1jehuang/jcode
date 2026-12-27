@@ -18,7 +18,7 @@ jobs:
   kani:
     name: Kani production policy and negative controls
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -47,7 +47,7 @@ jobs:
 
   hosted-turn-replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Check partition induction and key injectivity
@@ -55,8 +55,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/solver"
           "$RUNNER_TEMP/solver/bin/pip" install z3-solver==4.13.4.0
           "$RUNNER_TEMP/solver/bin/python" verification/hosted/induction.py
+          "$RUNNER_TEMP/solver/bin/python" verification/hosted/workspace.py
       - name: Check tenant contexts, proxy, gateway and shared versus solo turns
-        run: cargo test --locked -p jcode-serverless --lib
+        run: cargo test --locked -p jcode-serverless --lib -- --test-threads=1
 
   tlc:
     name: TLC lifecycle and negative controls

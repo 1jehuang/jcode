@@ -45,7 +45,7 @@ trait Connector: Send + Sync {
         &self,
         workspace: &MobileWorkspace,
         key: Arc<PrivateKey>,
-    ) -> Result<(Box<dyn Stream>, [u8; 32])>;
+    ) -> Result<(Box<dyn Stream>, [u8; 32], std::net::Ipv4Addr)>;
 }
 
 /// The broker leases at account granularity. Chats use independent channels
@@ -152,11 +152,14 @@ impl Pool {
             account.slots.clone().try_acquire_owned().context(
                 "All sandbox connections are busy. Wait for a workspace to become idle.",
             )?;
-        let (stream, guest_id) = self.connector.open(workspace, account.key.clone()).await?;
+        let (stream, id, address) = self.connector.open(workspace, account.key.clone()).await?;
         worker::attach(
             workspace.session().to_owned(),
             workspace.directory().into(),
-            guest_id,
+            worker::Guest {
+                id,
+                github: Some(workspace.github_guest(address)),
+            },
             stream,
             self.idle,
             (lease, permit),

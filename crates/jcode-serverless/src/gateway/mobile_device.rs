@@ -73,14 +73,16 @@ impl MobileDevice {
     }
 
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
-        workspace.device_authorized()
-            && !self.remaining().is_zero()
-            && self.scope.permits_turn(
+        workspace.authority().permits_device(
+            self.scope.permits_turn(
                 self.owner.as_key(),
                 workspace.tenant().as_key(),
                 workspace.session_id(),
                 workspace.mobile_id().is_some(),
-            )
+            ),
+            !self.remaining().is_zero(),
+            now_unix_s(),
+        )
     }
 
     /// Derive this from the verified turn, never an env argument, device
@@ -237,7 +239,10 @@ impl Headers {
             tokio::time::timeout(REQUEST_READ_TIMEOUT, verify(account.expose().to_owned())).await;
         drop(account);
         let remaining = expires.saturating_sub(now_unix_s()).min(3600);
-        if !matches!(verified, Ok(Ok(ref owner)) if owner == &tenant) || remaining == 0 {
+        let account = verified.ok().and_then(Result::ok);
+        if !workspace_access::authenticated(tenant.as_key(), account.as_ref().map(TenantId::as_key))
+            || remaining == 0
+        {
             return respond(
                 &mut stream,
                 "403 Forbidden",
