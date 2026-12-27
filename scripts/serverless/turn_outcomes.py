@@ -11,6 +11,43 @@ import re
 import sys
 
 
+# Stripped, lower-case gateway text. Never use provider payloads, session IDs
+# or model names as labels. In particular a generic post-dispatch error is
+# not evidence that the inference connection was lost.
+UNKNOWN = 'hosted turn outcome unknown: '
+REVIEW = (' the request may have run. check the conversation and workspace before '
+          'continuing. do not repeat the request automatically.')
+INFERENCE_LOSSES = {
+    UNKNOWN + 'the connection to the device running the model closed before a final reply arrived. '
+              'reconnect that device.' + REVIEW,
+    UNKNOWN + 'the device running the model did not reply in time (reply deadline expired). '
+              'reconnect that device.' + REVIEW,
+}
+ACCOUNT_MESSAGES = {
+    ('400', "this model isn't available on your chatgpt account. use /model to choose an available "
+            'model, then resend.'): 'model_plan',
+    ('400', "this model isn't available on your chatgpt account. run /refresh-model-list on the "
+            'signed-in device, then use /model to choose a model listed for that login.'): 'model_plan',
+    ('409', 'jcode could not refresh the selected serverless login. check /login or choose another '
+            'account with /model.'): 'login_renewal_unavailable',
+    ('409', 'the selected serverless account is cooling down. check /account for limits and reset '
+            'times, or choose another login with /model.'): 'account_cooldown',
+}
+
+
+def inference_loss(detail):
+    if detail in INFERENCE_LOSSES:
+        return True
+    # Older agents/gateways preserve a nested sequence of stop markers.
+    # Only unwrap known leading contexts, not arbitrary quoted prose.
+    for prefix in (UNKNOWN, 'hosted turn not replayable: ', 'inference already performed work: ',
+                   UNKNOWN, 'worker failed after dispatch: ', UNKNOWN):
+        detail = detail.removeprefix(prefix)
+    return detail.startswith(('device running the model stopped responding',
+                              'the device running the model stopped responding',
+                              'inference worker disconnected'))
+
+
 def outcome(status, error):
     if status.startswith('2'):
         return 'ok'
@@ -24,13 +61,22 @@ def outcome(status, error):
             return 'unknown_tool_worker_promotion'
         if 'execution worker disconnected' in error:
             return 'unknown_tool_disconnect'
+        # A later wait can report a missing receipt without proving why it
+        # was lost. Never use the task ID as a label or infer a second launch.
+        tool = error.partition('tool outcome unknown:')[2].lstrip()
+        if re.match(r'task: \S+\s+status: unknown \(no receipt\)\.', tool):
+            return 'unknown_tool_no_receipt'
         return 'unknown_tool_other'
-    if 'device running the model stopped responding' in error or 'inference worker disconnected' in error:
+    detail = error.strip().removeprefix('turn execution or persistence failed: ')
+    if inference_loss(detail):
         return 'lost_inference'
     if 'hosted turn outcome unknown' in error:
         return 'unknown_turn'
     if 'turn explicitly cancelled' in error:
         return 'explicit_cancel'
+    account = ACCOUNT_MESSAGES.get((status[:3], detail))
+    if account:
+        return account
     if 'provider rejected this login and jcode could not refresh it' in error:
         return 'rejected_login'
     if 'this organization blocks claude oauth sign-in' in error:
