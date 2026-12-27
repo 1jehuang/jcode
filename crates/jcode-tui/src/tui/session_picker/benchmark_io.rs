@@ -20,6 +20,7 @@ impl HomeGuard {
         let runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         let runtime_path = path.join("runtime");
         std::fs::create_dir_all(&runtime_path).unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&runtime_path, std::fs::Permissions::from_mode(0o700))
