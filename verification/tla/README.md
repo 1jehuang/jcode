@@ -172,8 +172,11 @@ thread races inside operations. Run `verification/tla/run.sh` for the models.
 
 ## Owner device and GitHub command lifecycles
 
-These are **independent bounded protocol models**, not an extraction of Rust
-or a proof that the deployed gateway implements the transitions. Each starts
+These bounded protocol models use [Form-generated decisions](WorkspaceGates.tla)
+for the common turn/resource binding and Git checks. The transitions, reference
+grants, fault controls and expected traces remain separate. Run the
+[native Form check](../hosted/form/README.md) before TLC to reject stale gates.
+Neither model extracts Rust or verifies the deployed gateway. Each starts
 with live authenticated turns for A and B, one identical public session name
 and two non-wrapping turn generations per tenant. An operation by either tenant
 can interleave between any two steps. `Cancel`, `EndTurn` and `NewTurn` are
@@ -224,7 +227,7 @@ Ingress may also report `unknown`, which never matches. Shared NAT, spoofing,
 IP reuse, broker or ingress misidentification and deployment configuration are
 not verified. This is not process isolation within the same guest.
 
-The intended boundaries are sandbox-only ticket injection at `submit`,
+The intended boundaries are sandbox-only ticket injection at `submit_sandbox`,
 command registration and drop in `crates/jcode-serverless/src/gateway/github.rs`,
 and the two lookups in `gateway/github/http.rs`. Authentication, UUID freshness,
 correct turn and socket identities, and atomic authorization decisions are

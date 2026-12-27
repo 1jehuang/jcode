@@ -9,6 +9,7 @@ this data-isolation claim. This is not a whole-program proof.
 ## Reproduce from the repository root
 
 ```sh
+python3 -B verification/hosted/form/verify.py  # primary workspace specification
 python3 verification/kani/hosted.py  # Kani 0.68.0, see ../README.md
 uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/induction.py
 uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/workspace.py
@@ -18,8 +19,9 @@ cargo test --locked -p jcode-app-core --lib -- serverless tool::remote_exec::mob
 cargo test --locked -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
 ```
 
-The formal workflow checks the first five commands (using a Python venv for
-Z3). Linux CI runs the app-core cohort and the focused workspace gate.
+The formal workflow checks the native Form contract before running Kani,
+Z3, TLC and the serverless library tests. Linux CI also runs the app-core
+cohort and the focused workspace gate.
 Kani records logs per harness and requires an explicit success for each
 expected name. The runner tests independently enumerate the required fault
 controls. TLC requires the expected outcomes for every checked-in configuration.
@@ -34,7 +36,16 @@ account's guest while that exact command and original turn are authorized.
 The guest receives a temporary ticket, not the GitHub token. These are checks
 at authorization time, not a promise to undo already accepted work.
 
-The normal Linux CI job runs `python3 verification/kani/hosted.py --workspace-only`,
+**Start with [native Form](form/README.md).** One gate specification supplies
+Kani's expected decisions and the shared binding and Git predicates for the
+Z3 and TLA+ models. Form proves tenant projection for arbitrary finite write
+histories and checks that neither an old laptop selection nor an upload can
+survive a change to its pinned turn or resource. The independent backend
+checks still cover Rust representations, flat registry layouts and ordering.
+The older Lean-based Form examples below concern different contracts.
+
+The normal Linux CI job checks Form and all generated bindings, then runs
+`python3 verification/kani/hosted.py --workspace-only`,
 the pinned TLC suite, the [Z3 registry proof](workspace.md), and the actual
 Rust fixture paths. The existing dispatch policy is unchanged. Run the same
 checks on the exact candidate before rolling a gateway. A passing run on an
@@ -58,6 +69,10 @@ source mutations must each refute the intended assertion. The [two lifecycle
 models](../tla/README.md) separately check revocation order, interleaved
 same-name tenants and nonvacuous completions. Neither is a compiler proof
 that all paths through the runtime refine the model.
+
+The model starts with an authenticated binding. Pairing the phone receipt
+with a live computer message in `github/delivery.rs` is an upstream adapter,
+not a theorem about receipt delivery or the pairing timeout.
 
 The Rust tests use two simultaneous accounts, a warm sandbox and a laptop,
 loopback Git with synthetic OAuth and fine-grained tokens, and an upload

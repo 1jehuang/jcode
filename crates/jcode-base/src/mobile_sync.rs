@@ -108,6 +108,7 @@ struct SyncMemory {
     failures: BTreeMap<String, FailedSession>,
     journals: journal::Cache,
     todos: todo_payload::Watch,
+    notices: turn_notice::Watch,
 }
 
 struct FailedSession {

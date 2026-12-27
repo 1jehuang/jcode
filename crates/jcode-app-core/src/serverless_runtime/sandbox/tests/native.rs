@@ -174,6 +174,7 @@ fn serve_laptop(
                 }
                 Some("call") => {
                     assert_eq!(frame["working_dir"], "/work/repo");
+                    assert!(!line.contains("jcgit_") && !line.contains("GIT_CONFIG_VALUE_"));
                     if lose_receipt {
                         assert_eq!(frame["name"], "write");
                         calls.fetch_add(1, Ordering::SeqCst);

@@ -12,6 +12,7 @@ class HostedProofTests(unittest.TestCase):
     def test_controls_change_only_the_expected_site_not_the_harness(self):
         originals = {p: (hosted.ROOT / p).read_text() for p in (hosted.SCOPE, hosted.ACCESS)}
         proof = (hosted.ROOT / hosted.HARNESS).read_text()
+        oracle = hosted.HARNESS.with_name('form_gates.rs')
         for name, site, old, new, harness, failure in hosted.MUTATIONS:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -21,6 +22,7 @@ class HostedProofTests(unittest.TestCase):
                 self.assertIn(f'fn {harness}()', proof)
                 self.assertIn(f'"{failure}"', proof)
                 self.assertEqual((root / hosted.HARNESS).read_text(), proof)
+                self.assertEqual((root / oracle).read_bytes(), (hosted.ROOT / oracle).read_bytes())
                 self.assertEqual((root / site).read_text(), source.replace(old, new, 1))
                 self.assertNotEqual((root / site).read_text(), source)
                 for other in originals.keys() - {site}:

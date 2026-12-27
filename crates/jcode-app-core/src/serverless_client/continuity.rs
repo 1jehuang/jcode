@@ -312,12 +312,28 @@ pub fn unknown_turn_warning(session: &str) -> Option<String> {
 // resume token. A fork, helper or unrelated task cannot inherit the binding.
 tokio::task_local! { static INPUT: Tracking; }
 
+// This belongs to the initiating peer input, never the agent, provider or
+// durable cursor. Take it once when binding that row, before complete() spawns
+// the HTTP driver. A later input in the same task cannot inherit it.
+tokio::task_local! {
+    static MOBILE_COMMAND: (String, std::cell::Cell<Option<uuid::Uuid>>);
+}
+
+pub(crate) fn with_mobile_command<F: Future>(
+    session: &str,
+    command: Option<uuid::Uuid>,
+    turn: F,
+) -> impl Future<Output = F::Output> + use<F> {
+    MOBILE_COMMAND.scope((session.to_owned(), command.into()), turn)
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Tracking(Option<Arc<LocalInput>>);
 
 pub(super) struct LocalInput {
     session: String,
     message: String,
+    mobile_command: Option<uuid::Uuid>,
     before: Cursor,
     owner: in_flight::Guard,
     received: Mutex<Option<Received>>,
@@ -365,6 +381,17 @@ impl Tracking {
         Ok(Self(Some(Arc::new(LocalInput {
             session: session.id.clone(),
             message: message.id.clone(),
+            mobile_command: MOBILE_COMMAND
+                .try_with(|(owner, command)| {
+                    if owner == &session.id {
+                        // A synthetic followup after an early failure is not
+                        // the peer's input, even in the same reserved task.
+                        command.take().filter(|_| message.display_role.is_none())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(None),
             before,
             received: Mutex::default(),
             interleaves: Mutex::default(),
@@ -453,6 +480,11 @@ impl Tracking {
 }
 
 impl LocalInput {
+    pub(super) fn mobile_command(&self, session: &str) -> Option<uuid::Uuid> {
+        self.mobile_command
+            .filter(|_| self.session == session && reopen::native_session(session))
+    }
+
     pub(super) fn owner(&self) -> in_flight::Guard {
         self.owner.clone()
     }

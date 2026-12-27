@@ -1,8 +1,14 @@
 # Shared laptop and Git registries
 
-From the repository root (with the pinned package cached):
+Start with the [native Form specification](form/README.md). This Z3 refinement
+uses the generated `bound` and `git` decisions for the shared registry. It keeps
+separate solo-route expectations, array updates and fault witnesses. It does
+not extract the maps from production Rust.
+
+From the repository root (with the pinned solver cached):
 
 ```sh
+python3 -B verification/hosted/form/verify.py
 uv run --offline --no-project --with z3-solver==4.13.4.0 python verification/hosted/workspace.py
 ```
 

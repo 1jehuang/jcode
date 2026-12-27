@@ -21,6 +21,106 @@ mod result_lookup_tests;
 pub(super) mod upload;
 
 #[tokio::test]
+async fn mobile_command_is_only_on_the_matching_first_authorized_native_post() -> Result<()> {
+    use crate::message::Role;
+    use crate::session::{Session, StoredDisplayRole};
+    use continuity::tests::{Fixture, SID};
+    use continuity::{Tracking, with_mobile_command};
+    use reqwest::header::{AUTHORIZATION, HeaderValue};
+
+    const HEADER: &str = "x-jcode-mobile-command";
+    let _home = Fixture::new().await?;
+    let command = uuid::Uuid::new_v4();
+    let first_input = async |owner: &str, sid: &str, role| -> Result<Arc<continuity::LocalInput>> {
+        let mut session = Session::create_with_id(sid.into(), None, None);
+        session.provider_key = Some("serverless".into());
+        let permit = continuity::admit(&session, "serverless")?;
+        session.add_message_with_display_role(Role::User, Message::user("phone").content, role);
+        with_mobile_command(owner, Some(command), async {
+            let bind = |session: &Session| Tracking::new(session, "serverless", permit.as_ref());
+            let current = || async { Tracking::current().unwrap() };
+            let first = bind(&session)?.bind(current()).await;
+            // A second input under the same outer turn has no receipt.
+            session.add_message(Role::User, Message::user("next").content);
+            let next = bind(&session)?.bind(current()).await;
+            assert!(next.mobile_command(sid).is_none());
+            Ok(first)
+        })
+        .await
+    };
+    for (owner, sid, role) in [
+        (SID, SID, Some(StoredDisplayRole::System)),
+        ("session_other", SID, None),
+        ("native", "native", None),
+        ("session_", "session_", None),
+        ("session_exec-a", "session_exec-a", None),
+    ] {
+        assert!(
+            first_input(owner, sid, role)
+                .await?
+                .mobile_command(sid)
+                .is_none()
+        );
+    }
+    let input = first_input(SID, SID, None).await?;
+    // Like ServerlessGatewayProvider::complete, carry the input, not task
+    // locals, across the spawn. Build real requests without contacting prod.
+    tokio::spawn(async move {
+        assert!(Tracking::current().is_none());
+        let bearer = || Some(HeaderValue::from_static("Bearer fixture"));
+        for kind in [PostKind::Initial, PostKind::WithoutDevice] {
+            for scoped in [false, true] {
+                let (client, post, url) = turn_post(
+                    DEFAULT_SERVERLESS_URL,
+                    SID,
+                    kind,
+                    scoped,
+                    None,
+                    Some(&input),
+                    bearer,
+                )?;
+                let path = if scoped { "scoped-turn" } else { "turn" };
+                assert!(url.ends_with(&format!("/{SID}/{path}")));
+                let turn_id = uuid::Uuid::new_v4().to_string();
+                let request = post.header(TURN_ID_HEADER, &turn_id).build()?;
+                let headers = request.headers();
+                assert!(headers.contains_key(AUTHORIZATION));
+                assert_eq!(headers.get_all(HEADER).iter().count(), 1);
+                assert_eq!(headers[HEADER], command.to_string());
+                assert_eq!(headers[TURN_ID_HEADER], turn_id);
+                assert!(!client.get(url).build()?.headers().contains_key(HEADER));
+            }
+        }
+        for (url, sid, kind, auth) in [
+            (DEFAULT_SERVERLESS_URL, SID, PostKind::Initial, false),
+            (DEFAULT_SERVERLESS_URL, SID, PostKind::Resume, true),
+            (
+                DEFAULT_SERVERLESS_URL,
+                "session_other",
+                PostKind::Initial,
+                true,
+            ),
+            (
+                "https://runtime.jcode.sh.example",
+                SID,
+                PostKind::Initial,
+                true,
+            ),
+            ("https://runtime.jcode.sh/", SID, PostKind::Initial, true),
+        ] {
+            for scoped in [false, true] {
+                let (_, post, _) = turn_post(url, sid, kind, scoped, None, Some(&input), || {
+                    if auth { bearer() } else { None }
+                })?;
+                assert!(!post.build()?.headers().contains_key(HEADER));
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_post() {
     use reqwest::header::{AUTHORIZATION, HeaderValue};
     let (client, post, _) = turn_post(
@@ -28,6 +128,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::Initial,
         false,
+        None,
         None,
         || {
             let mut bearer = HeaderValue::from_static("Bearer synthetic-key");
@@ -47,6 +148,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "turns.v1,turns.recovery.v1,env.sandbox.v1"
     );
     assert_eq!(post.headers()[AUTHORIZATION], "Bearer synthetic-key");
+    assert!(!post.headers().contains_key("x-jcode-mobile-command"));
     assert!(post.headers()[AUTHORIZATION].is_sensitive());
     assert!(!format!("{post:?}").contains("synthetic-key"));
     let other = client
@@ -73,6 +175,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
             },
             false,
             None,
+            None,
             || panic!("unexpected login lookup"),
         )
         .unwrap();
@@ -93,6 +196,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
             PostKind::WithoutDevice,
             false,
             None,
+            None,
             || None
         )
         .is_err()
@@ -102,6 +206,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::WithoutDevice,
         true,
+        None,
         None,
         || Some(HeaderValue::from_static("Bearer fixture")),
     )
@@ -114,6 +219,7 @@ async fn sandbox_headers_are_request_local_and_only_for_the_canonical_initial_po
         "native",
         PostKind::Initial,
         false,
+        None,
         None,
         || None,
     )

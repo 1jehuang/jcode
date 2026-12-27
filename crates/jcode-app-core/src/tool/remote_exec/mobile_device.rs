@@ -305,52 +305,67 @@ pub(super) fn submit(
 ) -> Result<(Arc<Client>, transport::Request)> {
     with_current(session, |client, cwd, binding| {
         let mut frame = call(cwd);
-        let mut ticket = None;
-        if let Binding::Device(device, workspace) = binding {
-            let Frame::Call {
-                name,
-                session_id,
-                working_dir,
-                ..
-            } = &mut frame
-            else {
-                anyhow::bail!(OFFLINE);
-            };
-            anyhow::ensure!(
-                session_id == session
-                    && ROUTED.contains(&name.as_str())
-                    && working_dir.as_deref() == Some(device.directory()),
-                OFFLINE
-            );
-            *session_id = device.frame_session(workspace).context(OFFLINE)?;
-        } else if let Binding::Sandbox(Some(workspace)) = binding
-            && let Frame::Call {
-                name,
-                input,
-                session_id,
-                ..
-            } = &mut frame
-            && name == "bash"
-            && let Some(Value::String(command)) = input.get_mut("command")
-        {
-            anyhow::ensure!(
-                session_id == session && workspace.session() == session,
-                OFFLINE
-            );
-            let guest = client
-                .guest
-                .get()
-                .and_then(|g| g.github.as_ref())
-                .context(OFFLINE)?;
-            ticket = Some(
-                workspace
-                    .github_command(guest, command)
-                    .context("GitHub authorization expired or unavailable. No command was run.")?,
-            );
-        }
-        let request = client.submit_with_ticket(frame, ticket)?;
+        let request = match binding {
+            Binding::Device(device, workspace) => {
+                let Frame::Call {
+                    name,
+                    session_id,
+                    working_dir,
+                    ..
+                } = &mut frame
+                else {
+                    anyhow::bail!(OFFLINE);
+                };
+                anyhow::ensure!(
+                    session_id == session
+                        && ROUTED.contains(&name.as_str())
+                        && working_dir.as_deref() == Some(device.directory()),
+                    OFFLINE
+                );
+                *session_id = device.frame_session(workspace).context(OFFLINE)?;
+                client.submit(frame)?
+            }
+            Binding::Sandbox(workspace) => submit_sandbox(session, client, workspace, frame)?,
+        };
         Ok((client.clone(), request))
     })
+}
+
+/// Shared last hop for private guest slots only. The caller holds the
+/// selection lock through enqueue. Never derive a guest from the tool input.
+pub(super) fn submit_sandbox(
+    session: &str,
+    client: &Arc<Client>,
+    workspace: Option<&MobileWorkspace>,
+    mut frame: Frame,
+) -> Result<transport::Request> {
+    let mut ticket = None;
+    if let Frame::Call {
+        name,
+        input,
+        session_id,
+        ..
+    } = &mut frame
+        && name == "bash"
+        && let Some(Value::String(command)) = input.get_mut("command")
+        && let Some(workspace) = workspace.filter(|w| w.github_enabled())
+    {
+        anyhow::ensure!(
+            session_id == session && workspace.session() == session,
+            OFFLINE
+        );
+        let guest = client
+            .guest
+            .get()
+            .and_then(|g| g.github.as_ref())
+            .context(OFFLINE)?;
+        ticket = Some(
+            workspace
+                .github_command(guest, command)
+                .context("GitHub authorization expired or unavailable. No command was run.")?,
+        );
+    }
+    client.submit_with_ticket(frame, ticket)
 }
 
 fn redact_ticket_text(text: &mut String) {
@@ -449,7 +464,7 @@ fn with_current<T>(
     use_client(
         slot.client.as_ref().context(sandbox::NO_ENV)?,
         slot.config.working_dir.clone(),
-        Binding::Sandbox(permit.workspace.as_ref().filter(|w| w.github_enabled())),
+        Binding::Sandbox(permit.workspace.as_ref()),
     )
 }
 

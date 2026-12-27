@@ -63,7 +63,8 @@ MUTATIONS = (
 
 def make_mutant(root, site, old, new):
     """Keep production untouched and compile the same harness and companion modules."""
-    for path in (HARNESS, SCOPE, ACCESS, 'crates/jcode-serverless/src/isolation.rs',
+    for path in (HARNESS, HARNESS.with_name('form_gates.rs'), SCOPE, ACCESS,
+                 'crates/jcode-serverless/src/isolation.rs',
                  'crates/jcode-app-core/src/tool/remote_exec/policy.rs',
                  'crates/jcode-app-core/src/tool/inflight/key.rs',
                  'crates/jcode-base/src/background/ownership.rs'):

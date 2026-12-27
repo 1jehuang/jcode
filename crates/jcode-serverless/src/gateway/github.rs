@@ -4,10 +4,11 @@
 use super::*;
 use serde::Deserialize;
 use std::net::Ipv4Addr;
-use std::sync::Weak;
+use std::sync::{OnceLock, Weak};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+pub(super) mod delivery;
 mod http;
 #[cfg(test)]
 mod tests;
@@ -44,18 +45,33 @@ pub(super) struct Credentials {
 
 impl Credentials {
     pub(super) fn bind(self, workspace: &mut MobileWorkspace) -> Arc<Access> {
-        let access = Arc::new(Access {
-            credentials: self,
+        Access::attach(workspace, OnceLock::from(Some(self)))
+    }
+}
+
+pub(super) struct Access {
+    // Only a live computer message may start with an unresolved phone receipt.
+    // The first sandbox decision seals an unlinked turn, even if a phone is late.
+    credentials: OnceLock<Option<Credentials>>,
+    owner: MobileWorkspace,
+}
+
+impl Access {
+    fn attach(
+        workspace: &mut MobileWorkspace,
+        credentials: OnceLock<Option<Credentials>>,
+    ) -> Arc<Self> {
+        let access = Arc::new(Self {
+            credentials,
             owner: workspace.clone(),
         });
         workspace.github = Arc::downgrade(&access);
         access
     }
-}
 
-pub(super) struct Access {
-    credentials: Credentials,
-    owner: MobileWorkspace,
+    fn credentials(&self) -> Option<&Credentials> {
+        self.credentials.get_or_init(|| None).as_ref()
+    }
 }
 
 /// Fixed at verified SSH connect, not derived from the command or any Git header.
@@ -171,7 +187,10 @@ fn valid_login(login: &str) -> bool {
 
 impl MobileWorkspace {
     pub fn github_enabled(&self) -> bool {
-        self.is_live() && self.github.strong_count() != 0
+        self.device_authorized()
+            && self.github.upgrade().is_some_and(|access| {
+                self.same_turn(&access.owner) && access.credentials().is_some()
+            })
     }
 
     /// Only the broker connector supplies this IPv4, after pin verification.
@@ -214,7 +233,8 @@ impl Access {
             return None;
         }
         let id = Uuid::new_v4();
-        let relay = self.credentials.relay.clone();
+        let credentials = self.credentials()?;
+        let relay = credentials.relay.clone();
         {
             let Ok(mut commands) = relay.commands.lock() else {
                 oplog::log("Cannot grant Git access: registry unavailable");
@@ -247,12 +267,12 @@ impl Access {
             (format!("http.{url}.followRedirects"), "false".into()),
             (format!("http.{url}.postBuffer"), MAX_BODY_BYTES.to_string()),
             (format!("credential.{url}.helper"), String::new()),
-            ("user.name".into(), self.credentials.login.clone()),
+            ("user.name".into(), credentials.login.clone()),
             (
                 "user.email".into(),
                 format!(
                     "{}+{}@users.noreply.github.com",
-                    self.credentials.id, self.credentials.login
+                    credentials.id, credentials.login
                 ),
             ),
         ];
