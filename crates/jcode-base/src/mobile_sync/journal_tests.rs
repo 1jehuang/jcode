@@ -621,6 +621,30 @@ fn cold_scan_can_follow_a_concurrent_append_without_loading_the_transcript() {
     let next = checkpoint(&path, &result);
     session.add_message(Role::Assistant, vec![text("after the scan")]);
     session.save().unwrap();
+    // Unlike the empty offset, a nonempty prefix used to require EOF even
+    // before the scan began. The writer can append between stat and open.
+    let advanced = session_revision(&path);
+    assert!(advanced[3] > latest[3] && latest[3] > 0);
+    for prior in [None, result.cursor.clone()] {
+        let cold = prior.is_none();
+        let prepared = prepare(&path, &session.id, latest, &next, prior)
+            .unwrap()
+            .unwrap();
+        assert_eq!(SNAPSHOT_LOADS.get(), loads, "stale queued revision");
+        assert_eq!(prepared.loaded_snapshot, cold);
+        assert_eq!(prepared.cursor.unwrap().revision, advanced);
+        assert_eq!(prepared.messages, wire_messages(&session, next.uploaded));
+    }
+    assert!(journal_prefix(&path, latest[3] - 1).is_none());
+    let mut prefix = journal_prefix(&path, latest[3]).unwrap();
+    assert!(prefix.1);
+    let mut replaced = latest;
+    replaced[0] ^= 1;
+    assert!(follow_journal(&path, &mut replaced, prefix.clone()).is_none());
+    prefix.0[0] ^= 1;
+    let mut unchanged = latest;
+    assert!(follow_journal(&path, &mut unchanged, prefix).is_none());
+    assert_eq!(unchanged, latest);
     let fast = prepare(
         &path,
         &session.id,
