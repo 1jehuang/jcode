@@ -45,9 +45,31 @@ pub fn record_window_closed(session_id: &str) {
                 )
             });
         if let Err(error) = result {
-            crate::logging::debug(&format!("Could not record window closure: {error}"));
+            report_record_failure(&error);
         }
     }
+}
+
+static WARNED_REFUSED_RUNTIME_DIR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Log a failed closure write. A refused runtime dir (loose mode, wrong owner)
+/// disables closure markers for good, so say so once at warn level with the
+/// fix. Returns true when it warned.
+fn report_record_failure(error: &anyhow::Error) -> bool {
+    use std::sync::atomic::Ordering;
+    let refused = error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    if refused && !WARNED_REFUSED_RUNTIME_DIR.swap(true, Ordering::Relaxed) {
+        crate::logging::warn(&format!(
+            "Recently closed windows will not be recovered: {error}. \
+             Fix: chmod 700 the directory named by JCODE_RUNTIME_DIR, or unset it."
+        ));
+        return true;
+    }
+    crate::logging::debug(&format!("Could not record window closure: {error}"));
+    false
 }
 
 /// Reattaching invalidates the previous closure, even if no new message is sent.
@@ -180,6 +202,20 @@ mod tests {
         assert_eq!(snapshot(dir.path(), now, Duration::from_secs(60)).len(), 3);
         std::fs::write(dir.path().join("bad.json"), "not json").unwrap();
         assert_eq!(snapshot(dir.path(), now, Duration::from_secs(30)).len(), 2);
+    }
+
+    #[test]
+    fn refused_runtime_dir_warns_once_with_the_fix() {
+        let refusal = || {
+            anyhow::Error::from(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing runtime dir /x: mode 755 is open to group or others, need 700",
+            ))
+        };
+        assert!(report_record_failure(&refusal()));
+        assert!(!report_record_failure(&refusal()));
+        let other = anyhow::anyhow!("disk full");
+        assert!(!report_record_failure(&other));
     }
 
     #[test]
