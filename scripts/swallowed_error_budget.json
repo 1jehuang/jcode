@@ -1,7 +1,7 @@
 {
-  "total": 3988,
+  "total": 3990,
   "totals_by_pattern": {
-    "dot_ok": 1724,
+    "dot_ok": 1726,
     "let_underscore": 1303,
     "unwrap_or_default": 961
   },
@@ -1158,6 +1158,11 @@
     },
     "crates/jcode-base/src/mobile_sync.rs": {
       "dot_ok": 4,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/mobile_sync/journal.rs": {
+      "dot_ok": 2,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
