@@ -39,6 +39,9 @@ impl Attribution {
             && code.len() == 3
             && code.bytes().all(|b| b.is_ascii_digit())
         {
+            if let Some(preview) = gateway_preview(header, detail) {
+                return (Self::Unclear, Some((code, preview)));
+            }
             status = Some(code);
             cause = detail;
         }
@@ -155,6 +158,61 @@ impl Attribution {
         };
         (fault, status.zip(preview))
     }
+}
+
+// Match complete gateway messages before case folding or removing wrappers.
+// A 409 may follow completed work. The stream EOF is only a hint with that stop.
+fn gateway_preview(header: &str, detail: &str) -> Option<Preview> {
+    let detail = detail
+        .strip_prefix("turn execution or persistence failed: ")
+        .unwrap_or(detail);
+    let committed = detail
+        .strip_prefix(jcode_serverless::gateway::HOSTED_NO_REPLAY)
+        .and_then(|s| s.strip_prefix(' '));
+    let labels: &[&str] = match (header, committed.unwrap_or(detail)) {
+        (
+            "409" | "409 Conflict",
+            "OpenRouter cannot reserve the maximum cost of this request with the available credits. Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or choose a lower-cost model with /model.",
+        ) => &[
+            "OpenRouter max cost · trim input",
+            "OpenRouter max cost",
+            "max cost",
+            "cost",
+            "max",
+        ],
+        (
+            "409" | "409 Conflict",
+            "OpenRouter rejected the output reservation. Lower JCODE_OPENROUTER_MAX_TOKENS, check your provider credits, or choose a lower-cost model with /model.",
+        ) => &[
+            "OpenRouter · lower output tokens",
+            "output reservation",
+            "reserve",
+            "out",
+        ],
+        (
+            "409" | "409 Conflict",
+            "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.",
+        ) => &["login refresh · /login", "login refresh", "renewal", "auth"],
+        (
+            "502" | "502 Bad Gateway",
+            "OpenAI HTTPS stream ended before message completion marker"
+            | "inference already performed work: OpenAI HTTPS stream ended before message completion marker",
+        ) if committed.is_some() => {
+            return Some(Preview::Committed(&[
+                "OpenAI EOF · review",
+                "OpenAI EOF",
+                "EOF",
+            ]));
+        }
+        _ => return None,
+    };
+    Some(if committed.is_some() {
+        // Each conflict's first label suggests a change. After work, show
+        // only the condition and reserve room for the no-replay warning.
+        Preview::Committed(&labels[1..])
+    } else {
+        Preview::Known(labels)
+    })
 }
 
 // These messages identify a condition, not whose fault it is. Match the whole

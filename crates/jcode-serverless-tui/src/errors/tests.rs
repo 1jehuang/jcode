@@ -359,6 +359,11 @@ fn earlier_error_with_a_later_reply_remains_open_and_retains_the_replay_warning(
     assert!(report(&raw, true).contains("later reply recorded"));
 }
 
+const MAX_COST: &str = "OpenRouter cannot reserve the maximum cost of this request with the available credits. Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or choose a lower-cost model with /model.";
+const OUTPUT_RESERVATION: &str = "OpenRouter rejected the output reservation. Lower JCODE_OPENROUTER_MAX_TOKENS, check your provider credits, or choose a lower-cost model with /model.";
+const LOGIN_RENEWAL: &str = "Jcode could not refresh the selected serverless login. Check /login or choose another account with /model.";
+const OPENAI_EOF: &str = "OpenAI HTTPS stream ended before message completion marker";
+
 #[test]
 fn activity_distinguishes_model_loss_and_request_hints_without_assigning_blame() {
     let unknown = "502: hosted turn outcome unknown:";
@@ -376,6 +381,22 @@ fn activity_distinguishes_model_loss_and_request_hints_without_assigning_blame()
         (
             format!("{unknown} The model worker reported an error after the request was sent. {review}"),
             "TX?", "sent?", "post-dispatch · unknown/no replay",
+        ),
+        (
+            format!("409: {MAX_COST}"),
+            "cost", "max cost", "OpenRouter max cost · trim input",
+        ),
+        (
+            format!("409: {OUTPUT_RESERVATION}"),
+            "out", "reserve", "OpenRouter · lower output tokens",
+        ),
+        (
+            format!("409: {LOGIN_RENEWAL}"),
+            "auth", "renewal", "login refresh · /login",
+        ),
+        (
+            format!("502: hosted turn not replayable: {OPENAI_EOF}"),
+            "EOF×", "EOF×", "OpenAI EOF · review · no replay",
         ),
         (
             "409: The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.".into(),
@@ -425,6 +446,52 @@ fn activity_distinguishes_model_loss_and_request_hints_without_assigning_blame()
         }
         assert!(report(&snap, true).contains(&message));
     }
+}
+
+#[test]
+fn cost_renewal_and_eof_hints_require_exact_gateway_messages_and_keep_stops() {
+    let stop = "hosted turn not replayable:";
+    let mut e = SessionErrorSnapshot {
+        at_unix_s: 100,
+        occurrence_id: "0123456789abcdef0123456789abcdef".into(),
+        ..Default::default()
+    };
+    for (code, cause, compact, full) in [
+        ("409", MAX_COST, "cost×", "OpenRouter max cost"),
+        ("409", OUTPUT_RESERVATION, "reserve×", "output reservation"),
+        ("409", LOGIN_RENEWAL, "renewal×", "login refresh"),
+        ("502", OPENAI_EOF, "EOF×", "OpenAI EOF · review"),
+    ] {
+        e.message = format!("{code}: {stop} {cause}");
+        assert!(cell(&e, 225, 16).ends_with(compact));
+        assert_eq!(
+            cell(&e, 225, 46),
+            format!("Open 2m {code}: {full} · no replay")
+        );
+        for message in [
+            format!("{code}: quoting {cause}"),
+            format!("{code} quoted: {cause}"),
+            format!("{code}: {cause} private detail"),
+            format!("400: {cause}"),
+        ] {
+            let (fault, preview) = Attribution::classify(&message);
+            assert_eq!(fault, Attribution::Unclear, "{message}");
+            assert!(preview.is_none(), "{message}");
+        }
+        e.message = format!("{code}: {stop} {cause} private detail");
+        assert_eq!(cell(&e, 225, 46), format!("Open 2m {code}: no replay"));
+        e.message = format!("{code}: hosted turn outcome unknown: {stop} {cause}");
+        assert!(cell(&e, 225, 16).ends_with("turn?"));
+    }
+    assert!(
+        Attribution::classify(&format!("502: {OPENAI_EOF}"))
+            .1
+            .is_none()
+    );
+    e.message = format!(
+        "502 Bad Gateway: turn execution or persistence failed: {stop} inference already performed work: {OPENAI_EOF}"
+    );
+    assert!(cell(&e, 225, 12).ends_with("EOF×"));
 }
 
 #[test]
