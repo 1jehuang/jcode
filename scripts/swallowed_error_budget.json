@@ -1,8 +1,8 @@
 {
-  "total": 3971,
+  "total": 3972,
   "totals_by_pattern": {
     "dot_ok": 1709,
-    "let_underscore": 1302,
+    "let_underscore": 1303,
     "unwrap_or_default": 960
   },
   "tracked_files": {
@@ -73,7 +73,7 @@
     },
     "crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs": {
       "dot_ok": 0,
-      "let_underscore": 57,
+      "let_underscore": 58,
       "unwrap_or_default": 2
     },
     "crates/jcode-app-core/src/agent/utils.rs": {
