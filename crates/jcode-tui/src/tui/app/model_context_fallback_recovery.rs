@@ -187,6 +187,9 @@ impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if crate::network_retry::serverless_upload_exhausted(reason) {
+            return crate::network_retry::SERVERLESS_UPLOAD_EXHAUSTED.into();
+        }
         if crate::network_retry::committed_hosted_quota_error(reason) {
             return Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
         }
@@ -233,6 +236,22 @@ impl App {
         unknown_explained: bool,
     ) {
         use crate::network_retry::{HostedTurnStop::*, SERVERLESS_RECONNECT_EXHAUSTED};
+        let upload_timeout = crate::network_retry::serverless_upload_exhausted(cause);
+        // Normal restoration puts the submitted prompt back in an empty
+        // composer. Never attach its images to a newer draft. Queued sends
+        // also need the held-input path because they are marked as system.
+        if upload_timeout
+            && self.is_serverless_session()
+            && let Some(pending) = self.rate_limit_pending_message.as_mut()
+            && (pending.is_system || !self.input.is_empty() || !self.pending_images.is_empty())
+        {
+            if !pending.is_system
+                && let Some(raw) = self.last_submitted_input.take()
+            {
+                pending.content = raw;
+            }
+            self.hold_hosted_sends(true);
+        }
         self.stop_turn_resend();
         if !matches!(stop, Some(RetryBudget | CommittedWork)) {
             crate::tui::app::commands::disable_auto_poke(self);
@@ -246,7 +265,11 @@ impl App {
                 "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
             }
             // The error already explains that the turn was never submitted.
-            Some(RetryBudget) if cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) => return,
+            Some(RetryBudget)
+                if upload_timeout || cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) =>
+            {
+                return;
+            }
             Some(RetryBudget) => {
                 "The runtime retried the provider. Check completed tools before resending the turn."
             }

@@ -610,6 +610,7 @@ fn unverified_image_only_followup_is_reviewable_but_never_resent() {
 }
 
 include!("hosted_unknown_turn_tests.rs");
+include!("hosted_upload_tests.rs");
 
 #[test]
 fn missing_startup_stub_keeps_legacy_input_on_the_requested_hosted_chat() {
