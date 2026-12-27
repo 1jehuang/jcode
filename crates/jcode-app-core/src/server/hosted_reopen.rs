@@ -7,7 +7,7 @@ use crate::serverless_client::HOSTED_BUSY;
 use crate::serverless_client::continuity::{
     Check, Outcome, RECEIPT_BUDGET, Recovery, RecoverySlot, StoppedSubmission,
     UNKNOWN_TOOL_OUTCOME, UNVERIFIED, Warning,
-    notice::{CHECKING, IDLE, VERIFY, describe},
+    notice::{CHECKING, IDLE, VERIFY, describe, pending},
 };
 use anyhow::Context;
 
@@ -172,13 +172,17 @@ impl PendingCheck {
         let idle = IdleWindow::capture(sessions, session)?;
         let reader = idle.reader(sessions, session, agent).await?;
         let recovery = reader.as_ref().ok_or(UNVERIFIED)?;
-        let Ok(Ok(check)) =
+        let check =
             tokio::time::timeout_at(idle.deadline, recovery.confirm_pending(requested, stopped))
                 .await
-        else {
-            return Err(UNVERIFIED);
-        };
-        let check = check.ok_or(HOSTED_BUSY)?;
+                .unwrap_or(Err(pending::TIMEOUT))
+                .inspect_err(|reason| {
+                    // Only fixed notices, never the grant, URL, payload or HTTP error chain.
+                    crate::logging::warn(&format!(
+                        "Hosted follow-up refused before admission request_id={}: {reason}",
+                        request.id()
+                    ));
+                })?;
         Ok(Some(Box::new(Self(reader, check, idle))))
     }
 
@@ -198,7 +202,7 @@ impl PendingCheck {
         let recovery = reader.as_mut().context(UNVERIFIED)?;
         let outcome =
             super::super::run_blocking_io(|| owner.apply_serverless_check(recovery, check))
-                .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+                .map_err(|_| anyhow::anyhow!(pending::LOCAL))?;
         // Only a verified terminal check reaches here. Retire the poller
         // while still holding the agent, before claim_server_turn runs.
         reader.take();

@@ -1251,6 +1251,8 @@ pub struct App {
     cloud_recovery_auto_attempted: std::collections::HashSet<(String, String)>,
     // Pasted content storage (displayed as placeholders, expanded on submit)
     pasted_contents: Vec<String>,
+    // One target per async paste, until the UI consumes its bus result.
+    pending_clipboard_pastes: Vec<String>,
     // Image/video attachments use the same (media_type, base64_data) wire list.
     pending_images: Vec<(String, String)>,
     // Payloads whose `[image N]` or `[video N]` marker left the composer, keyed by

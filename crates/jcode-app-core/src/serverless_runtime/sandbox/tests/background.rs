@@ -48,6 +48,57 @@ async fn finish(peer: &mut BufReader<DuplexStream>, frame: &Value, code: i32) ->
     Ok(())
 }
 
+// Exercise retirement on the real managed transport, but with no HTTP
+// response (and hence no unrelated request deadline) on the paused clock.
+#[tokio::test(start_paused = true)]
+async fn pending_managed_bash_defers_idle_retirement_until_its_reply() -> Result<()> {
+    let session = "sandbox-idle::mobile::session_busy";
+    let _turn = worker::enter(session, false, true, true);
+    let grace = Duration::from_secs(3);
+    let (stream, peer) = tokio::io::duplex(65536);
+    let mut peer = BufReader::new(peer);
+    let ctx = ToolContext {
+        session_id: session.into(),
+        message_id: "turn".into(),
+        tool_call_id: "pending".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    let command = async {
+        worker::attach(
+            session.into(),
+            "/home/jcode".into(),
+            [1; 32],
+            stream,
+            grace,
+            (),
+        )
+        .await?;
+        remote_exec::execute("bash", json!({"command":"run once"}), &ctx).await
+    };
+    let guest = async {
+        let frame = next_call(&mut peer).await?;
+        assert_eq!(frame["input"]["command"], "run once");
+        for _ in 0..3 {
+            sleep(grace).await;
+            assert!(worker::release(session).is_err());
+            assert!(remote_exec::list_envs(session).iter().any(|env| env.online));
+        }
+        finish(&mut peer, &frame, 0).await
+    };
+    let (reply, ()) = tokio::try_join!(command, guest)?;
+    assert_eq!(reply.output, "original output");
+    // The reply starts a fresh grace period. Keep the peer open so only
+    // idle retirement, not a disconnect, can remove the guest.
+    sleep(grace / 2).await;
+    assert!(remote_exec::list_envs(session).iter().any(|env| env.online));
+    sleep(grace).await;
+    assert!(remote_exec::list_envs(session).is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn direct_managed_bash_retains_hard_timeout() -> Result<()> {
     timeout(Duration::from_secs(30), exercise(true, false)).await?
