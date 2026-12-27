@@ -558,6 +558,7 @@ fn hosted_vault_repair_requires_the_exact_saved_account() {
 // guard) must surface as a stream error. Before, the consumer awaited forever
 // while holding the process-wide test env lock.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // the env lock must span the whole turn
 async fn panicking_turn_task_fails_the_stream_instead_of_hanging() {
     use crate::provider::Provider as _;
     use futures::StreamExt as _;
