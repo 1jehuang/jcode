@@ -13,16 +13,17 @@ python3 verification/kani/hosted.py  # Kani 0.68.0, see ../README.md
 uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/induction.py
 uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/workspace.py
 verification/tla/run.sh
-cargo test --locked -p jcode-serverless --lib
-cargo test --locked -p jcode-app-core --lib serverless
+cargo test --locked -p jcode-serverless --lib -- --test-threads=1
+cargo test --locked -p jcode-app-core --lib -- serverless tool::remote_exec::mobile_device tool::remote_exec::sandbox --test-threads=1
 cargo test --locked -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
 ```
 
 The formal workflow checks the first five commands (using a Python venv for
-Z3). Linux CI runs the app-core cohort and the focused workspace gate. Kani records logs per harness and
-requires an explicit success for each expected name. TLC requires violations
-in the fault models. The SMT script rejects unknowns, timeouts and missing
-fault witnesses.
+Z3). Linux CI runs the app-core cohort and the focused workspace gate.
+Kani records logs per harness and requires an explicit success for each
+expected name. The runner tests independently enumerate the required fault
+controls. TLC requires the expected outcomes for every checked-in configuration.
+The SMT script rejects unknowns, timeouts, duplicates and missing obligations.
 
 ## Owner laptops and GitHub
 

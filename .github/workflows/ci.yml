@@ -66,8 +66,8 @@ jobs:
     # Keep *all* debug tests on their native runner. Hosted precompilation
     # cannot populate the local target directory used by later test steps.
     runs-on: ${{ matrix.os }}
-    # Leave room for reruns with a cold compiler cache.
-    timeout-minutes: 75
+    # Preserve the cold-cache build budget alongside Linux's 35-minute proof step.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 110 || 75 }}
     # Some dependencies (e.g. convert_case 0.10.0 via derive_more/crossterm, and
     # proc-macro2/quote) accidentally ship a `rust-toolchain.toml` *inside their
     # published crate*. When cargo builds such a crate its CWD is that crate dir,
@@ -177,7 +177,8 @@ jobs:
         run: |
           python3 .github/scripts/run_with_timeout.py 600 \
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
-            -p jcode-app-core --lib serverless
+            -p jcode-app-core --lib -- serverless tool::remote_exec::mobile_device \
+            tool::remote_exec::sandbox --test-threads=1
           python3 .github/scripts/run_with_timeout.py 600 \
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
             -p jcode-serverless --lib -- gateway::github gateway::mobile_device --test-threads=1
