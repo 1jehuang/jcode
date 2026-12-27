@@ -167,8 +167,16 @@ static CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> 
 #[derive(Debug, Clone)]
 struct RuntimeProviderUnavailability {
     reason: String,
-    recorded_at: Instant,
     observed_at: SystemTime,
+}
+
+/// The reducer owns ordering and expiry. Diagnostics and absolute snapshot
+/// times stay local to the corresponding blocker, never in shared state.
+#[derive(Default)]
+struct RuntimeProviderHealth {
+    health: jcode_provider_core::AccountHealth<Instant>,
+    quota: Option<RuntimeProviderUnavailability>,
+    cooldown: Option<RuntimeProviderUnavailability>,
 }
 
 /// Dynamic cache of models actually available for this account (populated from provider APIs).
@@ -190,7 +198,7 @@ static ANTHROPIC_MODEL_CATALOG_SERVICE: std::sync::LazyLock<ModelCatalogService>
         )
     });
 static ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS: std::sync::LazyLock<
-    RwLock<HashMap<String, RuntimeProviderUnavailability>>,
+    RwLock<HashMap<String, RuntimeProviderHealth>>,
 > = std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 const ACCOUNT_MODEL_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const RUNTIME_UNAVAILABLE_TTL: Duration = Duration::from_secs(10 * 60);

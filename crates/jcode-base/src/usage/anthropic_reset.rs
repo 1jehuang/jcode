@@ -274,6 +274,7 @@ pub(super) async fn fresh_access_token(account_label: Option<&str>) -> Result<St
 pub async fn prepare_anthropic_limit_reset(
     account_label: Option<String>,
 ) -> Result<std::result::Result<PendingAnthropicLimitReset, AnthropicLimitResetUnavailable>> {
+    let account_label = account_label.or_else(auth::claude::active_account_label);
     let access_token = fresh_access_token(account_label.as_deref()).await?;
     prepare_with_token(&reset_client()?, API_BASE, access_token, account_label).await
 }
@@ -381,9 +382,17 @@ impl AnthropicLimitResetOutcome {
 pub async fn consume_anthropic_limit_reset(
     pending: &PendingAnthropicLimitReset,
 ) -> Result<AnthropicLimitResetOutcome> {
+    let started = Instant::now();
     let result = consume_with_client(&reset_client()?, API_BASE, pending).await;
-    // Invalidate even on uncertain errors: a timed-out claim may have applied.
-    invalidate_anthropic_usage_reset_state(pending.account_label.as_deref());
+    // Recheck even on uncertain errors, but a timeout cannot disprove a denial.
+    let label = pending.account_label();
+    invalidate_anthropic_reset_cache(label);
+    if result
+        .as_ref()
+        .is_ok_and(AnthropicLimitResetOutcome::limits_cleared)
+    {
+        crate::provider::models::clear_quota_unavailability_after_reset("claude", label, started);
+    }
     result
 }
 
@@ -418,14 +427,24 @@ async fn consume_with_client(
     })
 }
 
-/// Drop cached quota and temporary unavailability for one Claude login after a
-/// reset. Only local state changes, so this is safe to repeat.
+/// Apply a confirmed reset notification to one pinned Claude login.
 pub fn invalidate_anthropic_usage_reset_state(account_label: Option<&str>) {
+    let started = Instant::now();
+    invalidate_anthropic_reset_cache(account_label);
+    crate::provider::models::clear_quota_unavailability_after_reset(
+        "claude",
+        account_label,
+        started,
+    );
+}
+
+/// A claim may have applied even if the caller lost the response. Refresh the
+/// display in that case without treating a missing result as recovery.
+pub(super) fn invalidate_anthropic_reset_cache(account_label: Option<&str>) {
     super::cache::invalidate_anthropic_usage_after_reset(account_label);
     if let Some(label) = account_label {
         super::banked::record_anthropic_offer(label, None);
     }
-    crate::provider::clear_claude_provider_unavailability_for_account_label(account_label);
 }
 
 #[cfg(test)]

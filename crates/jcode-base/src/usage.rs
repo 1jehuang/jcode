@@ -57,9 +57,9 @@ pub use jcode_usage_types::{
 };
 pub use model::*;
 pub use openai_reset::{
-    OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
-    invalidate_openai_usage_cache, invalidate_openai_usage_reset_state, prepare_openai_usage_reset,
-    prepare_openai_usage_reset_for_account,
+    OpenAiUsageResetOutcome, PendingOpenAiUsageReset, apply_openai_usage_reset_notification,
+    consume_openai_usage_reset, invalidate_openai_usage_cache, invalidate_openai_usage_reset_state,
+    prepare_openai_usage_reset, prepare_openai_usage_reset_for_account,
 };
 use provider_fetch::*;
 pub use remote_accounts::{
@@ -666,6 +666,8 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
 }
 
 async fn sync_cached_usage_from_reports(results: &[ProviderUsage], openai_generation: u64) {
+    // Reports can be cached or stale. Only the live fetchers have a probe
+    // start time and enough evidence to retire a runtime quota denial.
     sync_active_anthropic_usage_from_reports(results).await;
     sync_openai_usage_from_reports(results, openai_generation).await;
 }
@@ -687,9 +689,6 @@ async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
                 store_anthropic_usage(cache_key, usage_data.clone());
             }
             *cached = usage_data;
-            if report.error.is_none() {
-                crate::provider::clear_provider_unavailable_for_account("claude");
-            }
         }
         None => {
             *cached = UsageData {
@@ -712,9 +711,6 @@ async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u
     match report {
         Some(report) => {
             *cached = openai_usage_data_from_provider_report(report);
-            if report.error.is_none() {
-                crate::provider::clear_provider_unavailable_for_account("openai");
-            }
         }
         None => {
             *cached = OpenAIUsageData {
