@@ -36,8 +36,10 @@ def main() -> int:
     import tempfile
     root = tempfile.mkdtemp(prefix="jcode-heapdiff-")
     home, run, work, prof = (Path(root) / d for d in ("home", "run", "work", "prof"))
-    for d in (home, run, work, prof):
+    for d in (home, work, prof):
         d.mkdir()
+    run.mkdir(mode=0o700)
+    os.chmod(run, 0o700)
     real = Path.home() / ".jcode"
     for name in ("auth.json", "anthropic-auth.json", "openai-auth.json", "config.toml", "models"):
         if (real / name).exists():

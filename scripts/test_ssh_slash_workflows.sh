@@ -12,6 +12,7 @@ for prerequisite in ssh sshd ssh-keygen tmux python3; do
     command -v "$prerequisite" >/dev/null || { echo "Missing $prerequisite" >&2; exit 1; }
 done
 mkdir -p "$W"/{local-home,remote-home,local-run,remote-run,ssh,bin,project,local-project,frames,control}
+chmod 700 "$W/local-run" "$W/remote-run"
 # Avoid fixed ports, including collisions with other concurrent acceptance tests.
 read -r SSH_PORT MODEL_PORT < <(python3 - <<'PY'
 import socket

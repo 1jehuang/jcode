@@ -68,7 +68,7 @@ metadata_path() {
 
 ensure_parent_dirs() {
   mkdir -p "$fixture_root" "$sandbox_root" "$runtime_dir"
-  chmod 700 "$fixture_root" "$sandbox_root" 2>/dev/null || true
+  chmod 700 "$fixture_root" "$sandbox_root" "$runtime_dir" 2>/dev/null || true
 }
 
 copy_dir_contents() {
@@ -181,6 +181,7 @@ case "$command" in
   reset-sandbox)
     rm -rf "$jcode_home"
     mkdir -p "$jcode_home" "$runtime_dir"
+    chmod 700 "$runtime_dir" 2>/dev/null || true
     echo "Reset sandbox JCODE_HOME: $jcode_home"
     ;;
   delete)

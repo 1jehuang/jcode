@@ -646,7 +646,8 @@ def main():
                             pair += 1
                             for mode in ((args.arm, 'direct') if pair % 2 else ('direct', args.arm)):
                                 trial_runtime = runtime / f'{pair}-{mode}'
-                                trial_runtime.mkdir()
+                                trial_runtime.mkdir(mode=0o700)
+                                os.chmod(trial_runtime, 0o700)
                                 server = None
                                 started = time.monotonic()
                                 try:

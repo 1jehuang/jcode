@@ -491,7 +491,8 @@ def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="jcode-input-flicker-"))
     home, run = root / "home", root / "run"
     home.mkdir(parents=True)
-    run.mkdir(parents=True)
+    run.mkdir(mode=0o700, parents=True)
+    os.chmod(run, 0o700)
 
     env = os.environ.copy()
     if args.live:

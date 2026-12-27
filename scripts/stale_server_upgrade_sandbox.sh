@@ -45,6 +45,7 @@ export JCODE_SOCKET="$SANDBOX/runtime/jcode.sock"
 # Make the new client's clean release version comparable (debug build is dirty).
 export JCODE_TEST_CLIENT_VERSION_OVERRIDE="v0.22.0 (sandbox)"
 mkdir -p "$JCODE_HOME" "$JCODE_RUNTIME_DIR"
+chmod 700 "$JCODE_RUNTIME_DIR"
 
 BUILDS="$JCODE_HOME/builds"
 mkdir -p "$BUILDS/versions/0.14.6" "$BUILDS/versions/0.22.0" \

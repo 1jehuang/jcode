@@ -122,7 +122,9 @@ def run(tool, binary, sessions, idle_seconds, root, maki_no_splash=False):
     env = {k: v for k, v in os.environ.items() if not any(x in k.upper() for x in ("TOKEN", "API_KEY", "AUTH", "JCODE", "MAKI"))}
     env.update(HOME=str(work / "home"), XDG_CONFIG_HOME=str(work / "config"), XDG_DATA_HOME=str(work / "data"), XDG_STATE_HOME=str(work / "state"), XDG_CACHE_HOME=str(work / "cache"), TERM="xterm-256color", COLORTERM="truecolor", ANTHROPIC_API_KEY="sk-ant-benchmark-placeholder-not-valid", JCODE_HOME=str(work / "jcode"), JCODE_RUNTIME_DIR=str(work / "runtime"), JCODE_NO_TELEMETRY="1", JCODE_MEMORY_ENABLED="0", JCODE_TEMP_SERVER="1", JCODE_SERVER_OWNER_PID=str(os.getpid()))
     for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "JCODE_HOME", "JCODE_RUNTIME_DIR"):
-        Path(env[key]).mkdir(parents=True)
+        mode = 0o700 if key == "JCODE_RUNTIME_DIR" else 0o777
+        Path(env[key]).mkdir(mode=mode, parents=True)
+    os.chmod(env["JCODE_RUNTIME_DIR"], 0o700)
     # Model an already-onboarded install, not the first-run action picker.
     (Path(env["JCODE_HOME"]) / "setup_hints.json").write_text(json.dumps({"launch_count": 10, "onboarding_start_choice_shown": True}))
     cwd = work / "workspace"

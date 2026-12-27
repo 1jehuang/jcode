@@ -45,7 +45,9 @@ class CloudTUI:
         # arbitrarily deep artifact paths, while retaining all logs in root.
         self.runtime = tempfile.TemporaryDirectory(prefix="jca-", dir="/tmp")
         for side in ("local", "cloud"):
-            (Path(self.runtime.name) / side).mkdir()
+            side_dir = Path(self.runtime.name) / side
+            side_dir.mkdir(mode=0o700)
+            os.chmod(side_dir, 0o700)
         self.children = []
         self.files = []
         self.env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TERM": "xterm-256color",

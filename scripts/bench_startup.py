@@ -110,7 +110,8 @@ def isolated_env(root: str) -> dict[str, str]:
     env["JCODE_SOCKET"] = os.path.join(env["JCODE_RUNTIME_DIR"], "jcode.sock")
     env["JCODE_NO_TELEMETRY"] = "1"
     os.makedirs(env["JCODE_HOME"], exist_ok=True)
-    os.makedirs(env["JCODE_RUNTIME_DIR"], exist_ok=True)
+    os.makedirs(env["JCODE_RUNTIME_DIR"], mode=0o700, exist_ok=True)
+    os.chmod(env["JCODE_RUNTIME_DIR"], 0o700)
     return env
 
 
