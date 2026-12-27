@@ -1,4 +1,7 @@
 //! Re-export the wire contract shared with the lightweight SDK.
+mod video;
+pub use video::PreviewUnavailable;
+
 pub use jcode_tool_types::recovery::{
     CANCELLED, HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, HOSTED_UNKNOWN, INFERENCE_NO_REPLAY,
     TurnStop, error_envelope_stop, turn_stop, turn_stop_lowercase,

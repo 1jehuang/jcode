@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{io::Read, path::Path, sync::Arc};
 
 mod decoder;
+pub use jcode_provider_core::recovery::PreviewUnavailable;
 
 /// Media decoding belongs to the submitting client, never the shared gateway.
 /// The request holds only the reader for this turn, not a process-wide cache.
