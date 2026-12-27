@@ -321,6 +321,7 @@ fn turn_post(
     kind: PostKind,
     scoped: bool,
     transport: Option<&prewarm::TurnClient>,
+    input: Option<&continuity::LocalInput>,
     authorization: impl FnOnce() -> Option<reqwest::header::HeaderValue>,
 ) -> Result<(reqwest::Client, reqwest::RequestBuilder, String)> {
     use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER, valid_session_id};
@@ -354,10 +355,15 @@ fn turn_post(
                 }
             })
     {
-        let post = client
+        let mut post = client
             .post(&url)
             .header(CAPABILITIES_HEADER, format!("{BASE},{CAP_ENV_SANDBOX_V1}"))
             .header(reqwest::header::AUTHORIZATION, bearer);
+        // Correlate only this authenticated native submission. Never put the
+        // receipt on the shared client, in the turn body, or on a resume.
+        if let Some(command) = input.and_then(|input| input.mobile_command(session)) {
+            post = post.header("x-jcode-mobile-command", command.to_string());
+        }
         return Ok((client, post, url));
     }
     anyhow::ensure!(
@@ -671,12 +677,14 @@ impl Submission<'_> {
         } else {
             PostKind::Initial
         };
+        let input = initial.and_then(|native| native.local_input);
         let (client, post, url) = turn_post(
             self.gateway_url,
             self.session_id,
             kind,
             scoped,
             prepared.map(|p| &p.client),
+            input,
             || enrollment?.authorization(initial?.grant_lifecycle?),
         )?;
         let mut post = post
@@ -707,7 +715,7 @@ impl Submission<'_> {
             "execution workspace changed before turn submission"
         );
         let _pending_body;
-        if let Some(input) = initial.and_then(|native| native.local_input) {
+        if let Some(input) = input {
             // Worker attachment can outlive a session or cursor change.
             input.validate(self.session_id, self.gateway_url, self.grant)?;
             (post, _pending_body) = input.submit(post, self.turn_id, &self.request)?;
