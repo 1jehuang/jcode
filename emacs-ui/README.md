@@ -1,0 +1,82 @@
+# jcode-emacs
+
+Emacs front end for `jcode`, speaking the harness API v1 over
+`jcode api-bridge --stdio` (NDJSON) or an existing Unix API socket.
+
+Requires GNU Emacs 27.1+ (built-in libraries only, no third-party
+dependencies). GNU/Linux and macOS; Windows is not supported because the
+bridge is Unix-only.
+
+## Install / load
+
+```elisp
+(add-to-list 'load-path "/path/to/jcode/emacs-ui")
+(add-to-list 'load-path "/path/to/jcode/emacs-ui/lisp")
+(require 'jcode-emacs)
+```
+
+Or add `emacs-ui/` to `load-path`; `(require 'jcode-emacs)` adds its
+bundled `lisp/` directory automatically.
+
+## Quick start
+
+- `M-x jcode-emacs` connects to `jcode` (stdio by default) and performs
+  the `hello` handshake.
+- `M-x jcode-emacs-session-picker` (`C-c j s`) lists daemon sessions and
+  attaches the chosen one. Every session gets its own bridge connection
+  and transcript buffer (`*jcode: <title> (<short-id>)*`).
+- `M-x jcode-emacs-new-session` (`C-c j n`) creates a session in
+  `default-directory` (prefix arg prompts for a directory).
+- In a transcript/input buffer, `C-c j` is the command prefix
+  (`C-c j h` shows the full command index). The prefix is buffer-local
+  only and never overwrites a global binding; customize
+  `jcode-emacs-prefix` (nil disables it).
+- Input buffer: `RET` sends, `M-RET`/`C-j` inserts a newline, `M-p`/`M-n`
+  walks the send history. Transcript buffer: `TAB` folds/unfolds cards
+  and reasoning blocks.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `jcode-emacs-jcode-command` | `"jcode"` | `jcode` executable (`--stdio` mode only) |
+| `jcode-emacs-transport` | `'stdio` | `'stdio` subprocess or `'socket` Unix socket |
+| `jcode-emacs-prefix` | `"C-c j"` | Buffer-local command prefix (nil skips binding) |
+| `jcode-emacs-stream-flush-interval` | `0.05` | Coalescing interval for streaming events |
+| `jcode-emacs-tool-output-limit` | `8192` | Visible tool output bytes before folding |
+| `jcode-emacs-reconnect-max-attempts` | `5` | Max reconnect attempts after disconnect |
+| `jcode-emacs-reconnect-initial-delay` | `0.1` | Initial backoff delay in seconds |
+| `jcode-emacs-reconnect-max-delay` | `5.0` | Backoff cap in seconds |
+| `jcode-emacs-reconnect-backoff-factor` | `2.0` | Backoff multiplier |
+| `jcode-emacs-archive-on-kill` | `nil` | Archive client-created sessions on `kill-buffer` |
+
+Socket path resolution order: `JCODE_API_SOCKET` → `JCODE_RUNTIME_DIR` →
+`XDG_RUNTIME_DIR` → `TMPDIR` → `temporary-file-directory`
+(`jcode-api.sock`). Pure socket mode does not require the `jcode` binary.
+A failed socket connect leaves the connection `disconnected` with a
+readable error instead of hanging in `connecting`.
+
+## Lifecycle
+
+- One session = one connection = one transcript buffer (ADR-0004).
+  Opening a second session never steals the first session's connection;
+  sending from either buffer uses that session's own attached bridge.
+- Disconnects retry with bounded exponential backoff; the current
+  attempt count is shown in the connection status string.
+- `kill-buffer` on a transcript sends `detach_session`, stops the bridge
+  process (or closes the socket), cancels flush/spinner/reconnect timers
+  and removes the session from the registry. It does **not** archive the
+  daemon session unless `jcode-emacs-archive-on-kill` is non-nil.
+
+## Known gaps
+
+- Harness API v1 does not expose interactive permission prompts; tool
+  execution is **unattended**. `jcode-emacs` provides no "approve" UI
+  (ADR-0006).
+- Workspace/tab layout from `jcode-tui` is not implemented; use native
+  Emacs windows and one buffer per session.
+- Applet forms/sliders are rendered as read-only summaries in v1.
+- Tested on GNU Emacs 30.2; Emacs 27.1 compatibility is static only in
+  this environment.
+- `soft_interrupt_ids` capability gating for queued previews is not yet
+  implemented; previews also reconcile from `session_status`.

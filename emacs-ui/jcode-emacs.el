@@ -53,6 +53,40 @@ The remainder is hidden behind a TAB-expandable overlay."
   :type 'integer
   :group 'jcode-emacs)
 
+(defcustom jcode-emacs-prefix "C-c j"
+  "Key prefix for jcode-emacs commands in transcript/input buffers.
+Set to nil or an empty string to skip installing buffer-local bindings.
+The binding is installed in `jcode-emacs-mode-map' and the chat/input
+mode maps; the user's global map is never modified."
+  :type '(choice (string :tag "Key sequence") (const :tag "Disabled" nil))
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-reconnect-max-attempts 5
+  "Maximum consecutive reconnect attempts after a bridge disconnect."
+  :type 'integer
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-reconnect-initial-delay 0.1
+  "Initial reconnect delay in seconds (doubles up to the max delay)."
+  :type 'number
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-reconnect-max-delay 5.0
+  "Maximum delay in seconds between reconnect attempts."
+  :type 'number
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-reconnect-backoff-factor 2.0
+  "Multiplier applied to the reconnect delay after each failed attempt."
+  :type 'number
+  :group 'jcode-emacs)
+
+(defcustom jcode-emacs-archive-on-kill nil
+  "When non-nil, archive sessions created by this client on `kill-buffer'.
+Default nil: killing a buffer only detaches and ends the bridge process."
+  :type 'boolean
+  :group 'jcode-emacs)
+
 (defconst jcode-emacs-version "0.1.0"
   "Version of the jcode-emacs package.")
 
@@ -95,11 +129,25 @@ Killing the buffer stops its bridge process.")
   "Return the resolved jcode executable path, or nil."
   (jcode-emacs-transport--resolve-executable jcode-emacs-jcode-command))
 
+(defun jcode-emacs--clean-error-message (message)
+  "Return MESSAGE without duplicated jcode/error prefixes."
+  (let ((s (or message "unknown error")))
+    (while (string-match "\\`\\(?:jcode-emacs\\|jcode\\|error\\):[ \\t]*" s)
+      (setq s (substring s (match-end 0))))
+    (if (string-empty-p s) "unknown error" s)))
+
 (defun jcode-emacs--status-string (conn)
   "Return a human-readable status string for CONN."
-  (let ((status (jcode-emacs--connection-status conn)))
+  (let ((status (jcode-emacs--connection-status conn))
+        (attempts (or (jcode-emacs--connection-reconnect-attempts conn) 0))
+        (max-attempts (if (boundp 'jcode-emacs-reconnect-max-attempts)
+                          jcode-emacs-reconnect-max-attempts
+                        5)))
     (pcase status
-      ('connecting "jcode-emacs: connecting...")
+      ('connecting (format "jcode-emacs: connecting...%s"
+                           (if (> attempts 0)
+                               (format " (reconnect attempt %d/%d)" attempts max-attempts)
+                             "")))
       ('ready
        (format "jcode-emacs: connected to %s (capabilities: %s)"
                (or (jcode-emacs--connection-server-version conn) "jcode")
@@ -108,10 +156,20 @@ Killing the buffer stops its bridge process.")
                               (jcode-emacs--connection-capabilities conn)
                               ", ")
                  "(none)")))
-      ('disconnected "jcode-emacs: disconnected")
+      ('disconnected
+       (let ((suffix
+              (cond
+               ((jcode-emacs--connection-reconnect-timer conn)
+                (format " (reconnect %d/%d scheduled)"
+                        (1+ attempts) max-attempts))
+               ((> attempts 0)
+                (format " (reconnect attempts %d/%d)" attempts max-attempts))
+               (t ""))))
+         (concat "jcode-emacs: disconnected" suffix)))
       ('error
        (format "jcode-emacs: error: %s"
-               (or (jcode-emacs--connection-last-error conn) "unknown error")))
+               (jcode-emacs--clean-error-message
+                (jcode-emacs--connection-last-error conn))))
       (_ "jcode-emacs: idle"))))
 
 (defun jcode-emacs--display-status (conn)
@@ -150,9 +208,10 @@ Killing the buffer stops its bridge process.")
                                 (jcode-emacs-session-route-event ev frame))
                :status-callback #'jcode-emacs--display-status)))
     (setq jcode-emacs--connection conn)
-    (jcode-emacs--watch-buffer owner-buffer conn)
-    (jcode-emacs-transport-start conn)
-    (jcode-emacs-protocol-hello conn)
+    (when owner-buffer
+      (jcode-emacs--watch-buffer owner-buffer conn))
+    (when (jcode-emacs-transport-start conn)
+      (jcode-emacs-protocol-hello conn))
     conn))
 
 ;;;###autoload
@@ -171,7 +230,8 @@ full transcript UI is implemented in later milestones."
         (progn
           (jcode-emacs--display-status existing)
           existing)
-      (unless (jcode-emacs--resolve-executable)
+      (when (and (eq jcode-emacs-transport 'stdio)
+                 (not (jcode-emacs--resolve-executable)))
         (user-error
          "jcode executable not found: %s (customize `jcode-emacs-jcode-command')"
          jcode-emacs-jcode-command))
@@ -180,7 +240,9 @@ full transcript UI is implemented in later milestones."
         (user-error
          (signal (car err) (cdr err)))
         (error
-         (user-error "jcode-emacs: %s" (error-message-string err)))))))
+         (user-error "jcode-emacs: %s"
+                     (jcode-emacs--clean-error-message
+                      (error-message-string err))))))))
 
 (provide 'jcode-emacs)
 

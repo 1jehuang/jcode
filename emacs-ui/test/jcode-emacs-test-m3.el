@@ -408,7 +408,7 @@
             (should (string-match-p "anthropic/claude-opus-5 (high)" header))
             (should (string-match-p "generating (streaming)" header))
             (should (string-match-p "ctx 12k/200k (6%)" header))
-            (should (string-match-p "turn in 10000 / out 500" header)))
+            (should (string-match-p "in 10000 / out 500" header)))
           ;; context_cap_changed updates the percentage denominator.
           (jcode-emacs-test-m3--route
            ctx "context_cap_changed"
@@ -422,7 +422,7 @@
                  "effective_budget" 100000))
           (let ((header (jcode-emacs-session-header-line session)))
             (should (string-match-p "ctx 3k/100k (3%)" header))
-            (should (string-match-p "turn in 3000 / out 200" header)))
+            (should (string-match-p "in 3000 / out 200" header)))
           ;; Header updates through the buffer-local header-line-format too.
           (with-current-buffer (jcode-emacs--session-buffer session)
             (should (string-match-p
@@ -435,15 +435,21 @@
   (let ((ctx (jcode-emacs-test--new-session-ctx "s-m3")))
     (unwind-protect
         (let ((session (jcode-emacs-test--ctx-session ctx)))
-          (should (eq (key-binding (kbd "C-c j h")) #'jcode-emacs-help))
-          (should (eq (key-binding (kbd "C-c j s")) #'jcode-emacs-session-picker))
-          (should (eq (key-binding (kbd "C-c j n")) #'jcode-emacs-new-session))
-          (should (eq (key-binding (kbd "C-c j c")) #'jcode-emacs-clear))
-          (should (eq (key-binding (kbd "C-c j l")) #'jcode-emacs-clear-view))
-          (should (eq (key-binding (kbd "C-c j a")) #'jcode-emacs-attach-image))
-          (should (eq (key-binding (kbd "C-c j m")) #'jcode-emacs-select-model))
-          (should (eq (key-binding (kbd "C-c j o")) #'jcode-emacs-todos))
-          (should (eq (key-binding (kbd "C-c j I")) #'jcode-emacs-insert-todos))
+          (with-current-buffer (jcode-emacs--session-buffer session)
+            (should (eq (key-binding (kbd "C-c j h")) #'jcode-emacs-help))
+            (should (eq (key-binding (kbd "C-c j s")) #'jcode-emacs-session-picker))
+            (should (eq (key-binding (kbd "C-c j n")) #'jcode-emacs-new-session))
+            (should (eq (key-binding (kbd "C-c j c")) #'jcode-emacs-clear))
+            (should (eq (key-binding (kbd "C-c j l")) #'jcode-emacs-clear-view))
+            (should (eq (key-binding (kbd "C-c j a")) #'jcode-emacs-archive-session))
+            (should (eq (key-binding (kbd "C-c j r")) #'jcode-emacs-restore-session))
+            (should (eq (key-binding (kbd "C-c j R")) #'jcode-emacs-rename-session))
+            (should (eq (key-binding (kbd "C-c j v")) #'jcode-emacs-attach-image))
+            (should (eq (key-binding (kbd "C-c j m")) #'jcode-emacs-select-model))
+            (should (eq (key-binding (kbd "C-c j o")) #'jcode-emacs-todos))
+            (should (eq (key-binding (kbd "C-c j I")) #'jcode-emacs-insert-todos)))
+          ;; No global C-c j binding is stolen by require.
+          (should-not (lookup-key global-map (kbd "C-c j")))
           (let ((help (jcode-emacs-help)))
             (should (buffer-live-p help))
             (with-current-buffer help

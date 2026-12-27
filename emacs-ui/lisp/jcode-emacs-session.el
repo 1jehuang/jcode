@@ -146,12 +146,51 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
     (maphash (lambda (_id session) (push session result)) jcode-emacs--sessions)
     (nreverse result)))
 
-(defun jcode-emacs-session-unregister (session)
-  "Remove SESSION from the registry and stop its spinner timer."
+(defun jcode-emacs-session-register (session)
+  "Register SESSION in the global session registry and return it."
+  (when (jcode-emacs--session-id session)
+    (puthash (jcode-emacs--session-id session) session
+             jcode-emacs--sessions))
+  session)
+
+(defun jcode-emacs-session--cancel-timers (session)
+  "Cancel all timers owned by SESSION (flush, spinner, reconnect)."
+  (when (jcode-emacs--session-flush-timer session)
+    (cancel-timer (jcode-emacs--session-flush-timer session))
+    (setf (jcode-emacs--session-flush-timer session) nil))
   (when (fboundp 'jcode-emacs-tools-stop-spinner)
     (jcode-emacs-tools-stop-spinner session))
+  (let ((conn (jcode-emacs--session-connection session)))
+    (when (and conn (fboundp 'jcode-emacs-transport--cancel-reconnect))
+      (ignore-errors (jcode-emacs-transport--cancel-reconnect conn)))))
+
+(defun jcode-emacs-session-unregister (session)
+  "Remove SESSION from the registry and cancel its timers."
+  (jcode-emacs-session--cancel-timers session)
   (when (jcode-emacs--session-id session)
     (remhash (jcode-emacs--session-id session) jcode-emacs--sessions)))
+
+(defun jcode-emacs-session--detach-and-close (session)
+  "Detach SESSION from its bridge, stop the process, cancel timers.
+Removes SESSION from the registry without archiving the daemon session."
+  (let ((conn (jcode-emacs--session-connection session))
+        (id (jcode-emacs--session-id session)))
+    (when (and conn (jcode-emacs-session--connection-live-p conn)
+               (stringp id))
+      (ignore-errors
+        (jcode-emacs-protocol-request
+         conn "detach_session"
+         (list (cons "session_id" id))
+         nil 1)))
+    (when conn
+      (when (fboundp 'jcode-emacs-transport-stop)
+        (ignore-errors (jcode-emacs-transport-stop conn)))
+      (setf (jcode-emacs--session-connection session) nil
+            (jcode-emacs--connection-session conn) nil))
+    (jcode-emacs-session--cancel-timers session)
+    (setf (jcode-emacs--session-queue-head session) nil
+          (jcode-emacs--session-queue-tail session) nil)
+    (jcode-emacs-session-unregister session)))
 
 (defun jcode-emacs-session-current ()
   "Return the session bound to the current buffer.
@@ -177,7 +216,7 @@ an independent input buffer in `jcode-emacs-input-mode'."
                         :id id
                         :status "idle"
                         :turn (list :active nil :stopped nil :keys nil))))
-          (puthash id session jcode-emacs--sessions)
+          (jcode-emacs-session-register session)
           (jcode-emacs-chat-mode--open-buffer session)
           (jcode-emacs-input-open session)
           session))))
@@ -248,12 +287,18 @@ process filter."
                           nil #'jcode-emacs-session--timer-flush session))))
 
 (defun jcode-emacs-session--timer-flush (session)
-  "Timer callback: drain one bounded batch and reschedule if needed."
+  "Timer callback: drain one bounded batch and reschedule if needed.
+If SESSION's transcript buffer is gone, drop the queue and cancel timers."
   (setf (jcode-emacs--session-flush-timer session) nil)
-  (when (jcode-emacs--session-queue-head session)
-    (jcode-emacs-session--flush-batch session jcode-emacs-session-flush-batch-limit)
-    (when (jcode-emacs--session-queue-head session)
-      (jcode-emacs-session--schedule-flush session))))
+  (let ((buf (jcode-emacs--session-buffer session)))
+    (unless (and buf (buffer-live-p buf))
+      (setf (jcode-emacs--session-queue-head session) nil
+            (jcode-emacs--session-queue-tail session) nil)
+      (jcode-emacs-session--cancel-timers session))
+    (when (and (buffer-live-p buf) (jcode-emacs--session-queue-head session))
+      (jcode-emacs-session--flush-batch session jcode-emacs-session-flush-batch-limit)
+      (when (jcode-emacs--session-queue-head session)
+        (jcode-emacs-session--schedule-flush session)))))
 
 (defun jcode-emacs-session--flush-batch (session limit)
   "Process up to LIMIT queued events for SESSION.

@@ -76,7 +76,7 @@
 
 | 事件 | UI 效果 | 备注 |
 | --- | --- | --- |
-| `token_usage {input,output,prompt_tokens?,cache_*,pricing?,effective_budget?}` | header-line：`ctx 12k/200k · in/out · 成本（若有）` | 是“最近一次 provider 调用”，不是累计 |
+| `token_usage {input,output,prompt_tokens?,cache_*,pricing?,effective_budget?}` | header-line：`ctx 12k/200k · in/out · 成本（若有）`（文案为 `in X / out Y`，不写作 turn） | 是“最近一次 provider 调用”，不是累计 |
 | `context_cap_changed {max_context_tokens,effective_budget}` | 更新上下文百分比分母 | |
 | `kv_cache_miss {message,harness_caused,...}` | 信息行；`harness_caused=true` 用 warning face | 不要吞掉 |
 | `model_info {provider,model,reasoning_effort?,auth_method?,account_label?}` | header-line 模型段 | 也用于 `/model` 当前值 |

@@ -97,17 +97,26 @@
 (ert-deftest jcode-emacs-test-socket-path-precedence ()
   "API socket path follows JCODE_API_SOCKET > JCODE_RUNTIME_DIR > XDG_RUNTIME_DIR."
   (let ((saved (mapcar (lambda (name) (cons name (getenv name)))
-                       '("JCODE_API_SOCKET" "JCODE_RUNTIME_DIR" "XDG_RUNTIME_DIR"))))
+                       '("JCODE_API_SOCKET" "JCODE_RUNTIME_DIR" "XDG_RUNTIME_DIR"
+                         "TMPDIR"))))
     (unwind-protect
         (progn
           (setenv "JCODE_API_SOCKET" "/tmp/explicit.sock")
           (setenv "JCODE_RUNTIME_DIR" "/tmp/rt")
           (setenv "XDG_RUNTIME_DIR" "/tmp/xdg")
+          (setenv "TMPDIR" "/tmp/tmpdir")
           (should (equal (jcode-emacs-transport--api-socket-path) "/tmp/explicit.sock"))
           (setenv "JCODE_API_SOCKET" nil)
           (should (equal (jcode-emacs-transport--api-socket-path) "/tmp/rt/jcode-api.sock"))
           (setenv "JCODE_RUNTIME_DIR" nil)
-          (should (equal (jcode-emacs-transport--api-socket-path) "/tmp/xdg/jcode-api.sock")))
+          (should (equal (jcode-emacs-transport--api-socket-path) "/tmp/xdg/jcode-api.sock"))
+          (setenv "XDG_RUNTIME_DIR" nil)
+          (should (equal (jcode-emacs-transport--api-socket-path)
+                         "/tmp/tmpdir/jcode-api.sock"))
+          (setenv "TMPDIR" nil)
+          (should (equal (jcode-emacs-transport--api-socket-path)
+                         (expand-file-name "jcode-api.sock"
+                                           temporary-file-directory))))
       (dolist (pair saved)
         (setenv (car pair) (cdr pair))))))
 

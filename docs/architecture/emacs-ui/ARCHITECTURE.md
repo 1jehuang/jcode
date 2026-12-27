@@ -153,7 +153,7 @@ emacs-ui/
 (cl-defstruct (jcode-emacs--session (:constructor jcode-emacs--session-create))
   id                      ; session_id（daemon 真相的句柄）
   title display-title
-  buffer                  ; 转录 buffer（只读）
+  buffer                  ; 转录 buffer（只读，命名 *jcode: <display-title> (<short-id>)*）
   input-buffer            ; 输入 buffer
   process                 ; 子进程或 network process
   transport               ; 'stdio | 'socket
@@ -226,6 +226,7 @@ sequenceDiagram
 - attach 成功后主动发 `get_history`，用 `History`（`role`、`content`、`tool`、`response_stats`、`images`）重建转录；`history_message_index` 处理图片锚点。
 - `session_recovery` 表示上次异常中断，需要用户确认是否续跑（与 TUI 一致：由客户端决定是否发送 continuation，bridge 不会自动发）。
 - 子进程异常退出：标记 buffer header “disconnected”，提供 `jcode-emacs-reconnect`；重连后重新 `attach_session` + `get_history`，保留 buffer 内已有内容并插入分隔线（不重复历史，按 message 计数去重）。
+- 自动重连采用有限指数退避：初始 0.1s，每次 ×2，上限 5s，最多 5 次（`jcode-emacs-reconnect-*` 可配）；重连次数在状态字符串中暴露，`hello_ok` 成功后清零。socket 连接失败直接落到 `disconnected` 并带可读 `last-error`，不无限停在 `connecting`。
 
 ## 5. 与 jcode-tui 的一致性策略
 
@@ -248,7 +249,8 @@ sequenceDiagram
 - filter 内禁止 `read-*` 阻塞式交互（会卡住进程读取）；权限/确认走队列 + timer（ADR-0003/0006）。
 - 单个畸形帧只记日志并跳过，不断连接；连续 N 个错误帧才断开。
 - 子进程退出码、stderr 收集到 `*jcode-emacs-log*`；`debug-on-error` 下保留原始帧。
-- `kill-buffer`/`kill-emacs` 清理：`detach_session` → `delete-process`；`--cleanup-on-eof` 仅在“本 Emacs 创建了该 session”时启用。
+- `kill-buffer`/`kill-emacs` 清理：`detach_session` → `delete-process` → 取消 flush/spinner/reconnect timer → 从 session registry 移除（不 archive）；`--cleanup-on-eof` 仅在“本 Emacs 创建了该 session”时启用。
+- 纯 socket 模式不解析 `jcode` 二进制；仅 `--stdio` 子进程模式要求可执行文件存在。
 
 ### 6.3 安全
 
@@ -266,7 +268,7 @@ sequenceDiagram
 ### 6.5 可定制性
 
 - 所有 face 放入 `jcode-emacs-faces` group；颜色从 TUI 的语义色（`crates/jcode-tui-style`）映射，而不是硬编码 ANSI。
-- 所有行为开关用 `defcustom`：`jcode-emacs-jcode-command`、`jcode-emacs-transport`、`jcode-emacs-follow-output`、`jcode-emacs-render-markdown`、`jcode-emacs-tool-output-limit`、`jcode-emacs-stream-flush-interval`、`jcode-emacs-confirm-kill-session` 等。
+- 所有行为开关用 `defcustom`：`jcode-emacs-jcode-command`、`jcode-emacs-transport`、`jcode-emacs-prefix`、`jcode-emacs-follow-output`、`jcode-emacs-render-markdown`、`jcode-emacs-tool-output-limit`、`jcode-emacs-stream-flush-interval`、`jcode-emacs-reconnect-*`、`jcode-emacs-archive-on-kill`、`jcode-emacs-confirm-kill-session` 等。
 
 ## 7. 已知差距与后续（不在本设计内实现）
 

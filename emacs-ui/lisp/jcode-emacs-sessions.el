@@ -24,6 +24,9 @@
 (require 'jcode-emacs-chat-mode)
 (require 'jcode-emacs-input)
 
+(defvar jcode-emacs-transport 'stdio
+  "Transport used for new session connections (see entry defcustom).")
+
 (defvar jcode-emacs-sessions--cache nil
   "Most recent list of `SessionInfo' hash tables from `list_sessions'.")
 
@@ -47,6 +50,84 @@
         (user-error "jcode-emacs: session has no connection")))
    ((jcode-emacs--connection-p source) source)
    (t (user-error "jcode-emacs: invalid connection source"))))
+
+(defun jcode-emacs-sessions--connection-owner (conn)
+  "Return the session currently owning CONN, or nil."
+  (or (and conn (jcode-emacs--connection-session conn))
+      (cl-find-if (lambda (session)
+                    (eq (jcode-emacs--session-connection session) conn))
+                  (jcode-emacs-session-list))))
+
+(defun jcode-emacs-sessions--custom-connection-p (conn)
+  "Return non-nil when CONN is an injected/test send-function connection."
+  (and conn (jcode-emacs--connection-send-function conn)))
+
+(defun jcode-emacs-sessions--make-connection (owner-buffer)
+  "Create a new bridge connection for one session."
+  (jcode-emacs--connection-create
+   :transport jcode-emacs-transport
+   :owner-buffer owner-buffer
+   :status 'connecting
+   :event-handler (lambda (_conn ev frame)
+                    (jcode-emacs-session-route-event ev frame))
+   :status-callback
+   (lambda (conn)
+     (when (and (fboundp 'jcode-emacs--display-status)
+                (memq (jcode-emacs--connection-status conn)
+                      '(error disconnected)))
+       (jcode-emacs--display-status conn)))))
+
+(defun jcode-emacs-sessions--start-connection (conn)
+  "Start CONN and send `hello'; return non-nil when started."
+  (condition-case err
+      (let ((started (jcode-emacs-transport-start conn)))
+        (if (or started
+                (jcode-emacs--connection-process conn)
+                (jcode-emacs--connection-send-function conn))
+            (progn (jcode-emacs-protocol-hello conn) t)
+          nil))
+    (error
+     (setf (jcode-emacs--connection-status conn) 'disconnected
+           (jcode-emacs--connection-last-error conn) (error-message-string err))
+     (jcode-emacs-protocol--notify-status conn)
+     nil)))
+
+(defun jcode-emacs-sessions--when-ready (conn function)
+  "Call FUNCTION with CONN when ready; injected send-function connections
+are treated as immediately ready for tests/custom transports."
+  (if (jcode-emacs-sessions--custom-connection-p conn)
+      (funcall function conn)
+    (jcode-emacs-protocol-when-ready conn function)))
+
+(defun jcode-emacs-sessions--dedicated-connection (session on-ready)
+  "Call ON-READY with a connection dedicated to SESSION.
+Reuses SESSION's own live connection when present; otherwise creates and
+starts a fresh connection (one session, one connection per ADR-0004)."
+  (let* ((existing (and session (jcode-emacs--session-connection session)))
+         (owner (and existing (jcode-emacs-sessions--connection-owner existing))))
+    (if (and existing
+             (or (null owner) (eq owner session))
+             (or (jcode-emacs--connection-send-function existing)
+                 (jcode-emacs--connection-process existing)
+                 (memq (jcode-emacs--connection-status existing)
+                       '(connecting ready))))
+        (progn
+          (when session
+            (setf (jcode-emacs--connection-session existing) session))
+          (jcode-emacs-sessions--when-ready existing on-ready)
+          existing)
+      (let ((conn (jcode-emacs-sessions--make-connection
+                   (and session (jcode-emacs--session-buffer session)))))
+        (when session
+          (setf (jcode-emacs--session-connection session) conn
+                (jcode-emacs--connection-session conn) session))
+        (if (jcode-emacs-sessions--start-connection conn)
+            (progn
+              (jcode-emacs-sessions--when-ready conn on-ready)
+              conn)
+          (when session
+            (setf (jcode-emacs--session-connection session) existing))
+          nil)))))
 
 ;;; Session info formatting
 
@@ -172,8 +253,9 @@ INCLUDE-ARCHIVED includes archived sessions; PROMPT overrides the prompt."
   "Apply SessionInfo INFO metadata to SESSION."
   (when (hash-table-p info)
     (let ((title (gethash "title" info))
-          (display (or (gethash "display_title" info)
-                       (jcode-emacs-sessions-display-title info)))
+          ;; `SessionInfo' has no `display_title' field; compute the
+          ;; display title from title/working_dir per EVENT-MAPPING.
+          (display (jcode-emacs-sessions-display-title info))
           (dir (gethash "working_dir" info))
           (saved (gethash "saved" info))
           (archived (gethash "archived" info)))
@@ -191,6 +273,12 @@ INCLUDE-ARCHIVED includes archived sessions; PROMPT overrides the prompt."
           (when (buffer-live-p input)
             (with-current-buffer input
               (setq-local default-directory dir)))))
+      (let ((chat (jcode-emacs--session-buffer session)))
+        (when (buffer-live-p chat)
+          (with-current-buffer chat
+            (let ((name (jcode-emacs-chat-mode--buffer-name session)))
+              (unless (equal (buffer-name) name)
+                (rename-buffer name t))))))
       (jcode-emacs-render-refresh-header session))))
 
 (defun jcode-emacs-sessions-handle-attached (frame &optional conn)
@@ -203,6 +291,8 @@ Creates missing session state/buffers and returns the session."
              (session (or existing (jcode-emacs-session-create id))))
         (when (and conn (not (jcode-emacs--session-connection session)))
           (setf (jcode-emacs--session-connection session) conn))
+        (when (and conn (not (jcode-emacs--connection-session conn)))
+          (setf (jcode-emacs--connection-session conn) session))
         (jcode-emacs-sessions--ensure-buffers session)
         (jcode-emacs-sessions-apply-info session info)
         session))))
@@ -222,11 +312,7 @@ Creates missing session state/buffers and returns the session."
           (let ((buf (jcode-emacs--session-buffer session)))
             (when (buffer-live-p buf)
               (with-current-buffer buf
-                (let ((name (format "*jcode-emacs:%s:%s*"
-                                    (jcode-emacs--session-id session)
-                                    (string-trim
-                                     (replace-regexp-in-string
-                                      "[\n\r\t]+" " " display)))))
+                (let ((name (jcode-emacs-chat-mode--buffer-name session)))
                   (unless (equal (buffer-name) name)
                     (rename-buffer name t)))))))
         (jcode-emacs-render-refresh-header session))
@@ -317,61 +403,149 @@ request; opening after its buffer was killed recreates the buffer."
     (unless session
       (setq session (jcode-emacs-session-create id)))
     (when source
-      (let ((conn (ignore-errors (jcode-emacs-sessions--connection source))))
-        (when (and conn (not (jcode-emacs--session-connection session)))
-          (setf (jcode-emacs--session-connection session) conn))))
+      (let* ((conn (ignore-errors (jcode-emacs-sessions--connection source)))
+             (owner (and conn (jcode-emacs-sessions--connection-owner conn))))
+        (when (and conn (not (jcode-emacs--session-connection session))
+                   (or (null owner)
+                       (eq owner session)
+                       (jcode-emacs-sessions--custom-connection-p conn)))
+          (setf (jcode-emacs--session-connection session) conn)
+          (unless owner
+            (setf (jcode-emacs--connection-session conn) session)))))
+    (jcode-emacs-session-register session)
     (jcode-emacs-sessions--ensure-buffers session)
     (when (hash-table-p info-or-id)
       (jcode-emacs-sessions-apply-info session info-or-id))
     (jcode-emacs-sessions-show session)
     session))
 
+(defun jcode-emacs-sessions--send-attach (conn session-id)
+  "Send `attach_session' for SESSION-ID on CONN and handle the reply."
+  (jcode-emacs-protocol-request
+   conn "attach_session"
+   (list (cons "session_id" session-id))
+   (lambda (frame)
+     (cond
+      ((jcode-emacs-sessions--error-p frame)
+       (let ((session (jcode-emacs-session-get session-id)))
+         (if session
+             (jcode-emacs-render-insert-status
+              session
+              (format "attach error: %s" (gethash "message" frame))
+              'error)
+           (message "jcode-emacs: attach failed: %s"
+                    (gethash "message" frame)))))
+      ((and (hash-table-p frame)
+            (equal (gethash "ev" frame) "attached"))
+       (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
+         (when session
+           (jcode-emacs-sessions-request-history session)
+           (jcode-emacs-sessions-show session))))))
+   15))
+
 (defun jcode-emacs-sessions-attach (source session-id)
-  "Send `attach_session' for SESSION-ID on SOURCE.
-On reply, bind/reuse the session buffer, fetch history and show it."
-  (let ((conn (jcode-emacs-sessions--connection source)))
-    (jcode-emacs-protocol-request
-     conn "attach_session"
-     (list (cons "session_id" session-id))
-     (lambda (frame)
-       (cond
-        ((jcode-emacs-sessions--error-p frame)
-         (let ((session (jcode-emacs-session-get session-id)))
-           (if session
-               (jcode-emacs-render-insert-status
-                session
-                (format "attach error: %s" (gethash "message" frame))
-                'error)
-             (message "jcode-emacs: attach failed: %s"
-                      (gethash "message" frame)))))
-        ((and (hash-table-p frame)
-              (equal (gethash "ev" frame) "attached"))
-         (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
-           (when session
-             (jcode-emacs-sessions-request-history session)
-             (jcode-emacs-sessions-show session))))))
-     15)))
+  "Send `attach_session' for SESSION-ID on a session-dedicated connection.
+On reply, bind/reuse the session buffer, fetch history and show it.
+When SOURCE is a connection already bound to another session, a fresh
+connection is created for SESSION-ID (ADR-0004)."
+  (let* ((session (jcode-emacs-session-get session-id))
+         (source-conn (ignore-errors (jcode-emacs-sessions--connection source)))
+         (source-owner (and source-conn (jcode-emacs-sessions--connection-owner source-conn)))
+         (existing (and session (jcode-emacs--session-connection session)))
+         (existing-owner (and existing (jcode-emacs-sessions--connection-owner existing)))
+         (reuse-existing (and existing (or (null existing-owner)
+                                          (eq existing-owner session))))
+         (reuse-source (and (not reuse-existing)
+                            source-conn
+                            (or (null source-owner)
+                                (eq source-owner session)
+                                (jcode-emacs-sessions--custom-connection-p source-conn)))))
+    (cond
+     (reuse-existing
+      (when session
+        (setf (jcode-emacs--connection-session existing) session))
+      (jcode-emacs-sessions--when-ready
+       existing
+       (lambda (conn) (jcode-emacs-sessions--send-attach conn session-id)))
+      existing)
+     (reuse-source
+      (when session
+        (setf (jcode-emacs--connection-session source-conn) session))
+      (jcode-emacs-sessions--when-ready
+       source-conn
+       (lambda (conn) (jcode-emacs-sessions--send-attach conn session-id)))
+      source-conn)
+     (t
+      (jcode-emacs-sessions--dedicated-connection
+       session
+       (lambda (conn) (jcode-emacs-sessions--send-attach conn session-id)))))))
+
+(defun jcode-emacs-sessions--send-create (conn params)
+  "Send `create_session' with PARAMS on CONN and bind the new session."
+  (jcode-emacs-protocol-request
+   conn "create_session" params
+   (lambda (frame)
+     (cond
+      ((jcode-emacs-sessions--error-p frame)
+       (message "jcode-emacs: create_session failed: %s"
+                (gethash "message" frame)))
+      ((and (hash-table-p frame)
+            (equal (gethash "ev" frame) "attached"))
+       (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
+         (when session
+           (jcode-emacs-sessions-request-history session)
+           (jcode-emacs-sessions-show session))))))
+   15))
 
 (defun jcode-emacs-sessions-create (source &optional working-dir)
-  "Send `create_session' on SOURCE, optionally in WORKING-DIR."
-  (let ((conn (jcode-emacs-sessions--connection source))
-        (params nil))
+  "Send `create_session' on a connection dedicated to the new session.
+SOURCE may be a connection/session/nil.  If SOURCE's connection already
+serves another session, a fresh connection is created and `hello' runs
+before `create_session'."
+  (let* ((source-conn (ignore-errors (jcode-emacs-sessions--connection source)))
+         (owner (and source-conn (jcode-emacs-sessions--connection-owner source-conn)))
+         (reuse (and source-conn
+                     (or (null owner)
+                         (jcode-emacs-sessions--custom-connection-p source-conn))))
+         (params nil))
     (when (and (stringp working-dir) (not (string-empty-p working-dir)))
       (setq params (list (cons "working_dir" working-dir))))
-    (jcode-emacs-protocol-request
-     conn "create_session" params
-     (lambda (frame)
-       (cond
-        ((jcode-emacs-sessions--error-p frame)
-         (message "jcode-emacs: create_session failed: %s"
-                  (gethash "message" frame)))
-        ((and (hash-table-p frame)
-              (equal (gethash "ev" frame) "attached"))
-         (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
-           (when session
-             (jcode-emacs-sessions-request-history session)
-             (jcode-emacs-sessions-show session))))))
-     15)))
+    (cond
+     (reuse
+      (jcode-emacs-sessions--when-ready
+       source-conn
+       (lambda (conn) (jcode-emacs-sessions--send-create conn params))))
+     (t
+      (let ((conn (jcode-emacs-sessions--make-connection nil)))
+        (when (jcode-emacs-sessions--start-connection conn)
+          (jcode-emacs-sessions--when-ready
+           conn
+           (lambda (c) (jcode-emacs-sessions--send-create c params)))))))))
+
+(defun jcode-emacs-sessions--handle-forked (frame conn)
+  "Bind the session in `session_forked' FRAME.
+Reuses CONN for custom/test transports; for real connections a fresh
+connection is dedicated to the forked session."
+  (let* ((info (and (hash-table-p frame) (gethash "session" frame)))
+         (id (and (hash-table-p info) (gethash "session_id" info))))
+    (if (and (stringp id)
+             (or (jcode-emacs-sessions--custom-connection-p conn)
+                 (null (jcode-emacs-sessions--connection-owner conn))))
+        (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
+          (when session
+            (jcode-emacs-sessions-request-history session)
+            (jcode-emacs-sessions-show session))
+          session)
+      (when (and (stringp id) (not (string-empty-p id)))
+        (let* ((existing (jcode-emacs-session-get id))
+               (session (or existing (jcode-emacs-session-create id))))
+          (jcode-emacs-sessions--ensure-buffers session)
+          (jcode-emacs-sessions-apply-info session info)
+          (jcode-emacs-sessions--dedicated-connection
+           session
+           (lambda (new-conn)
+             (jcode-emacs-sessions--send-attach new-conn id)))
+          session)))))
 
 (defun jcode-emacs-sessions-fork (source session-id &optional kind)
   "Send `fork_session' (or `transfer_session' when KIND is `transfer')."
@@ -387,10 +561,7 @@ On reply, bind/reuse the session buffer, fetch history and show it."
                   req (gethash "message" frame)))
         ((and (hash-table-p frame)
               (equal (gethash "ev" frame) "session_forked"))
-         (let ((session (jcode-emacs-sessions-handle-attached frame conn)))
-           (when session
-             (jcode-emacs-sessions-request-history session)
-             (jcode-emacs-sessions-show session))))))
+         (jcode-emacs-sessions--handle-forked frame conn))))
      15)))
 
 (defun jcode-emacs-sessions--update-cache-flag (session-id key value)
@@ -558,13 +729,15 @@ Interactively prompts with the current display title as initial input."
       (user-error "jcode-emacs: not connected; run M-x jcode-emacs first"))
     (jcode-emacs-transport-stop conn)
     (setf (jcode-emacs--connection-fatal conn) nil
-          (jcode-emacs--connection-last-error conn) nil)
-    (jcode-emacs-transport-start conn)
-    (jcode-emacs-protocol-hello
-     conn
-     (lambda (_frame)
-       (when session
-         (jcode-emacs-sessions-attach conn (jcode-emacs--session-id session)))))
+          (jcode-emacs--connection-last-error conn) nil
+          (jcode-emacs--connection-reconnect-attempts conn) 0
+          (jcode-emacs--connection-reconnect-disabled conn) nil)
+    (when (jcode-emacs-transport-start conn)
+      (jcode-emacs-protocol-hello
+       conn
+       (lambda (_frame)
+         (when session
+           (jcode-emacs-sessions-attach conn (jcode-emacs--session-id session))))))
     conn))
 
 (provide 'jcode-emacs-sessions)
