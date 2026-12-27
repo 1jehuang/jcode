@@ -475,10 +475,15 @@ pub async fn consume_openai_usage_reset(
     // Recheck even after a timeout, but don't assume an uncertain or refused
     // redemption restored headroom before the next authoritative observation.
     let label = pending.account_label.as_deref();
-    let restored = result.as_ref().is_ok_and(OpenAiUsageResetOutcome::restored);
-    super::cache::invalidate_openai_report(&pending.credentials.access_token, label, restored);
+    let reset = match result.as_ref().map(|outcome| &outcome.code) {
+        Ok(ResetCode::Reset) => Some(openai_quota::Observation::redeemed()),
+        // A replay confirms an earlier redemption, not fresh headroom now.
+        Ok(ResetCode::AlreadyRedeemed) => Some(openai_quota::Observation::cleared()),
+        _ => None,
+    };
+    super::cache::invalidate_openai_report(&pending.credentials.access_token, label, reset);
     clear_active_usage_cell(label).await;
-    if restored {
+    if reset.is_some() {
         crate::provider::clear_openai_provider_unavailability_for_account_label(label);
     }
     result
@@ -496,7 +501,7 @@ pub async fn invalidate_openai_usage_reset_state(account_label: Option<&str>) {
 /// Force the next read-only quota check to fetch fresh data after a hard limit.
 /// Unlike reset completion, this deliberately preserves provider cooldowns.
 pub async fn invalidate_openai_usage_cache(account_label: Option<&str>) {
-    super::cache::invalidate_openai_report("", account_label, false);
+    super::cache::invalidate_openai_report("", account_label, None);
     clear_active_usage_cell(account_label).await;
 }
 

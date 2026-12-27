@@ -46,7 +46,7 @@ pub(crate) use cache::store_openai_usage;
 use cache::*;
 pub use cache::{
     account_exhaustion_reset_unix_ms, account_known_exhausted, cached_account_usage_snapshot,
-    cached_account_usage_status_snapshot, hydrate_persisted_account_usage,
+    cached_account_usage_status_snapshot, hydrate_persisted_account_usage, openai_routing_quota,
     routing_usage_generation,
 };
 pub use disk_cache::{

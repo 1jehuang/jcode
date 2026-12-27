@@ -4,6 +4,7 @@ use super::{
     AccountUsageSnapshot, ModelScopedUsageWindow, OpenAIUsageData, ProviderUsage, UsageData,
     UsageLimit,
 };
+use jcode_provider_core::AccountQuota;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -54,15 +55,19 @@ impl OpenAiUsageCache {
     pub(super) fn apply_shared(&mut self, key: String, observation: Observation) {
         let previous = self.observations.get(&key);
         let merged = observation.merge(previous);
-        if previous == Some(&merged) || (merged.deadline().is_none() && !self.known_exhausted(&key))
+        if previous == Some(&merged)
+            || (previous.is_none()
+                && merged.deadline().is_none()
+                && merged.recovery_unix_ms().is_none()
+                && !self.known_exhausted(&key))
         {
             return;
         }
         // Supersede stale ratios, not a local failure and its polling backoff.
-        if self
-            .get(&key)
-            .is_some_and(|report| report.last_error.is_none())
-        {
+        if self.get(&key).is_some_and(|report| {
+            report.last_error.is_none()
+                && (merged.recovery_unix_ms().is_none() || merged.newer_than(report))
+        }) {
             self.reports.remove(&key);
         }
         self.observations.insert(key, merged);
@@ -134,6 +139,35 @@ fn hydrate_openai_quota() {
             cache.apply_shared(key, observation);
         }
     }
+}
+
+/// Authoritative local evidence only, never the advisory UI mirror. The second
+/// value dates a fresh positive probe or confirmed redemption, not a cache hit.
+/// Like other routing reads, this does not wait, read files or trigger probes.
+pub fn openai_routing_quota(label: &str) -> (AccountQuota, Option<u64>) {
+    let key = format!("label:{}", label.trim());
+    let Some(cache) = try_usage_cache(&OPENAI_ACCOUNT_USAGE_CACHE) else {
+        return (AccountQuota::Unknown, None);
+    };
+    if let Some(observation) = cache.observations.get(&key) {
+        if let Some(reset) = observation.deadline() {
+            return (
+                AccountQuota::Exhausted {
+                    reset_unix_ms: Some(reset),
+                },
+                None,
+            );
+        }
+        if let Some(recovered) = observation.recovery_unix_ms()
+            && cache.get(&key).is_none_or(|report| {
+                observation.newer_than(report)
+                    || matches!(openai_quota::probe_quota(report), AccountQuota::Headroom)
+            })
+        {
+            return (AccountQuota::Headroom, Some(recovered));
+        }
+    }
+    (AccountQuota::Unknown, None)
 }
 
 /// Read fresh usage attributed to a saved account without probing credentials,
@@ -311,12 +345,12 @@ fn anthropic_known_exhausted(data: &UsageData) -> bool {
 }
 
 pub(super) fn openai_limit_enforced(data: &OpenAIUsageData) -> bool {
-    data.hard_limit_reached
-        && data.last_error.is_none()
-        && !data
+    data.last_error.is_none()
+        && data
             .openai_reset_credits
             .as_ref()
-            .is_some_and(|credits| credits.ordinary_usage_allowed == Some(true))
+            .and_then(|credits| credits.ordinary_usage_allowed)
+            .map_or(data.hard_limit_reached, |allowed| !allowed)
 }
 
 pub(super) fn openai_exhaustion_reset(data: &OpenAIUsageData) -> Option<u64> {
@@ -333,9 +367,10 @@ pub(super) fn openai_exhaustion_reset(data: &OpenAIUsageData) -> Option<u64> {
 }
 
 fn openai_known_exhausted(data: &OpenAIUsageData) -> bool {
-    // Rounded 100% usage is not an enforced limit. A fresh hard denial
-    // without a dated window is useful locally, but cannot survive polling TTL.
-    openai_limit_enforced(data) && (!data.is_stale() || openai_exhaustion_reset(data).is_some())
+    matches!(
+        openai_quota::probe_quota(data),
+        AccountQuota::Exhausted { .. }
+    )
 }
 
 #[cfg(test)]
@@ -635,17 +670,17 @@ mod account_snapshot_tests {
 }
 
 pub(super) fn invalidate_openai_usage_after_reset(access_token: &str, account_label: Option<&str>) {
-    invalidate_openai_report(access_token, account_label, true);
+    invalidate_openai_report(access_token, account_label, Some(Observation::cleared()));
 }
 
 /// Forcing a probe is not evidence that a subscription has recovered.
 pub(super) fn invalidate_openai_report(
     access_token: &str,
     account_label: Option<&str>,
-    reset: bool,
+    reset: Option<Observation>,
 ) {
     let key = openai_usage_cache_key(access_token, account_label);
-    let cleared = Observation::cleared();
+    let reset = reset.map(|event| openai_quota::persist(key.clone(), event, None));
     if let Ok(mut cache) = openai_usage_cache().lock() {
         OPENAI_USAGE_GENERATION.fetch_add(1, Ordering::SeqCst);
         if account_label.is_none() && access_token.is_empty() {
@@ -657,14 +692,14 @@ pub(super) fn invalidate_openai_report(
             cache
                 .reports
                 .remove(&openai_usage_cache_key(access_token, None));
-            if reset && openai_quota::saved_key(&key) {
-                cache.observations.insert(key.clone(), cleared);
+            if let Some(event) = reset
+                && openai_quota::saved_key(&key)
+            {
+                let merged = event.merge(cache.observations.get(&key));
+                cache.observations.insert(key, merged);
             }
         }
         routing_usage_changed();
-    }
-    if reset {
-        openai_quota::persist(key, cleared, None);
     }
     if let Ok(mut cache) = super::PROVIDER_USAGE_CACHE.lock() {
         // Removing just OpenAI can leave an all-fresh map of other providers,
@@ -857,28 +892,32 @@ pub(super) fn store_openai_usage_for_generation(
     store_openai_probe(generation, cache_key, data, started);
 }
 
+/// True only if this probe supplied the accepted positive recovery.
 pub(super) fn store_openai_probe(
     generation: u64,
     cache_key: String,
     data: OpenAIUsageData,
     started: Instant,
-) {
-    let observation = openai_quota::saved_key(&cache_key)
+) -> bool {
+    let mut observation = openai_quota::saved_key(&cache_key)
         .then(|| Observation::from_probe(&data, started))
         .flatten();
     {
         let Ok(mut cache) = openai_usage_cache().lock() else {
-            return;
+            return false;
         };
         // A request begun before a reset must not reinstate the old exhausted quota.
         if generation != openai_usage_generation() {
-            return;
+            return false;
         }
-        if let Some(observation) = observation {
-            if observation.merge(cache.observations.get(&cache_key)) != observation {
-                return;
+        if let Some(event) = observation {
+            let previous = cache.observations.get(&cache_key);
+            let merged = event.merge(previous);
+            if previous == Some(&merged) && merged != event {
+                return false;
             }
-            cache.observations.insert(cache_key.clone(), observation);
+            observation = Some(merged);
+            cache.observations.insert(cache_key.clone(), merged);
         }
         cache.reports.insert(cache_key.clone(), data);
         routing_usage_changed();
@@ -891,7 +930,9 @@ pub(super) fn store_openai_probe(
         {
             cache.apply_shared(cache_key, shared);
         }
+        return shared == observation && observation.recovery_unix_ms().is_some();
     }
+    false
 }
 
 pub(super) fn provider_report_from_usage_data(
@@ -1085,7 +1126,7 @@ pub(super) fn openai_snapshot_from_usage(
 ) -> AccountUsageSnapshot {
     let five_hour_ratio = usage.five_hour.as_ref().map(|window| window.usage_ratio);
     let seven_day_ratio = usage.seven_day.as_ref().map(|window| window.usage_ratio);
-    let exhausted = usage.exhausted();
+    let exhausted = openai_known_exhausted(usage);
     let five_hour_resets_at = usage.five_hour.as_ref().and_then(|w| w.resets_at.clone());
     let seven_day_resets_at = usage.seven_day.as_ref().and_then(|w| w.resets_at.clone());
 
