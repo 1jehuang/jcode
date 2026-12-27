@@ -190,7 +190,7 @@ impl Watch {
             let Ok(started) = chrono::DateTime::parse_from_rfc3339(&row.started_at) else {
                 return None; // Cannot prove freshness or continuity of ownership.
             };
-            let instance = row.owner_instance?;
+            let instance = row.owner_instance.clone()?;
             let identity = (instance, row.owner_pid, started);
             if let Some(first) = &owner {
                 if first != &identity {
@@ -223,19 +223,7 @@ impl Watch {
                     interval = (interval * 2).min(Duration::from_secs(15));
                 }
                 BackgroundTaskStatus::Completed if row.exit_code == Some(0) => {
-                    let event = row.event_history.last()?;
-                    let Ok(completed) =
-                        chrono::DateTime::parse_from_rfc3339(row.completed_at.as_deref()?)
-                    else {
-                        return None; // A terminal event alone is not sufficient evidence.
-                    };
-                    if event.kind != BackgroundTaskEventKind::Completed
-                        || event.status != Some(BackgroundTaskStatus::Completed)
-                        || event.exit_code != row.exit_code
-                        || completed < started
-                    {
-                        return None;
-                    }
+                    confirmed_completion(&row)?;
                     let output = self
                         .read(client, session, files.output, OUTPUT_LINES)
                         .await?;
@@ -260,6 +248,52 @@ impl Watch {
             }
         }
     }
+}
+
+// v1.11.7 attaches exactly one buffered progress update after starting the
+// adoption wrapper. The wrapper may have completed in between. Only recognize
+// that specific race: the measurement predates adoption, the append follows
+// completion, and the final status and its recorded progress still agree.
+fn confirmed_completion(row: &TaskStatusFile) -> Option<()> {
+    use BackgroundTaskEventKind::{Checkpoint, Completed, Progress};
+    use chrono::DateTime;
+    let done = DateTime::parse_from_rfc3339(row.completed_at.as_deref()?).ok()?;
+    let started = DateTime::parse_from_rfc3339(&row.started_at).ok()?;
+    if done < started {
+        return None;
+    }
+    let (last, earlier) = row.event_history.split_last()?;
+    let terminal = if matches!(last.kind, Progress | Checkpoint) {
+        let progress = last.progress.as_ref()?;
+        let (terminal, _) = earlier.split_last()?;
+        let appended = DateTime::parse_from_rfc3339(&last.timestamp).ok()?;
+        let recorded = DateTime::parse_from_rfc3339(&terminal.timestamp).ok()?;
+        if last.status != Some(BackgroundTaskStatus::Running)
+            || last.exit_code.is_some()
+            || last.message != progress.message
+            || row.progress.as_ref() != Some(progress)
+            || DateTime::parse_from_rfc3339(&progress.updated_at).ok()? > started
+            || recorded < done
+            || appended < recorded
+        {
+            return None;
+        }
+        terminal
+    } else {
+        last
+    };
+    (terminal.kind == Completed
+        && terminal.status == Some(BackgroundTaskStatus::Completed)
+        && terminal.exit_code == row.exit_code
+        && terminal.message.is_none()
+        && terminal.progress.is_none()
+        && row
+            .event_history
+            .iter()
+            .filter(|e| !matches!(e.kind, Progress | Checkpoint))
+            .count()
+            == 1)
+        .then_some(())
 }
 
 struct Files<'a> {

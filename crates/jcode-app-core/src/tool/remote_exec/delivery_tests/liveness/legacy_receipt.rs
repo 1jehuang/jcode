@@ -167,6 +167,77 @@ async fn verified_device_result_preserves_text_but_never_invents_an_exit() -> Re
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn accepts_only_a_buffered_checkpoint_after_a_verified_completion() -> Result<()> {
+    let registry = registry().await;
+    let session = "tenant::legacy-buffered";
+    let (client, mut peer) = attach(session).await;
+    for case in [
+        "progress",
+        "checkpoint",
+        "new",
+        "stale",
+        "different",
+        "duplicate",
+        "conflict",
+        "no-proof",
+        "wrong-exit",
+    ] {
+        let mut row = status(session);
+        let timestamp = row["started_at"].clone();
+        let pending = json!({"kind":"determinate", "percent":35, "message":"private update",
+            "updated_at":timestamp,"source":"parsed_output"});
+        row["progress"] = pending.clone();
+        let mut late = json!({"kind":"progress","status":"running", "message":"private update",
+            "progress":pending, "timestamp":timestamp});
+        let mut terminal = row["event_history"][0].clone();
+        match case {
+            "checkpoint" => late["kind"] = "checkpoint".into(),
+            "new" => {
+                let future = json!("2099-01-01T00:00:00Z");
+                late["progress"]["updated_at"] = future.clone();
+                row["progress"]["updated_at"] = future;
+            }
+            "stale" => late["timestamp"] = "2000-01-01T00:00:00Z".into(),
+            "different" => row["progress"]["percent"] = 90.into(),
+            "wrong-exit" => terminal["exit_code"] = 1.into(),
+            "conflict" => late["kind"] = "failed".into(),
+            _ => {}
+        }
+        row["event_history"] = match case {
+            "duplicate" => json!([terminal, late, late]),
+            "no-proof" => json!([late]),
+            _ => json!([terminal, late]),
+        };
+        let accept = matches!(case, "progress" | "checkpoint");
+        let snapshot = serde_json::to_string_pretty(&row)?;
+        let (out, ()) = tokio::join!(registry.execute("bash", input(), context(session)), async {
+            promote(&mut peer, promotion()).await;
+            file(&mut peer, session, STATUS, &snapshot).await;
+            if accept {
+                file(&mut peer, session, OUTPUT, PROOF).await;
+                file(&mut peer, session, STATUS, &snapshot).await;
+            }
+        });
+        if accept {
+            let result = out?;
+            assert_eq!(result.output, PROOF);
+            assert!(result.metadata.is_none());
+        } else {
+            unknown(out);
+        }
+        assert_eq!(client.pending_count(), 0);
+        assert!(
+            timeout(Duration::from_millis(1), transport::read_frame(&mut peer))
+                .await
+                .is_err(),
+            "{case}"
+        );
+    }
+    unregister_session_worker(session).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn confirmed_running_hands_off_only_a_gateway_id_and_keeps_the_same_observation() -> Result<()>
 {
