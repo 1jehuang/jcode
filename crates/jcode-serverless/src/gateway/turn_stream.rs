@@ -36,6 +36,7 @@ pub(super) struct Emitter {
     sent_vault_sync: bool,
     sent_commit: bool,
     sent_preview: bool,
+    sent_omission: bool,
     /// The client went away. The turn still runs to completion and persists.
     dead: bool,
 }
@@ -56,6 +57,7 @@ impl Emitter {
             sent_vault_sync: false,
             sent_commit: false,
             sent_preview: false,
+            sent_omission: false,
             dead: false,
         }
     }
@@ -144,6 +146,7 @@ impl Emitter {
             sync,
             committed,
             preview,
+            omission,
             mut identities,
             machine_changed,
             environments_changed,
@@ -184,6 +187,7 @@ impl Emitter {
                 sync,
                 p.committed && !self.sent_commit,
                 p.silent_video_preview && !self.sent_preview,
+                p.video_preview_omitted && !self.sent_omission,
                 identities,
                 machine_changed,
                 environments_changed,
@@ -200,6 +204,7 @@ impl Emitter {
             && !sync
             && !committed
             && !preview
+            && !omission
             && identities.is_empty()
             && !machine_changed
             && !environments_changed
@@ -249,6 +254,10 @@ impl Emitter {
         if preview {
             event["silent_video_preview"] = true.into();
             self.sent_preview = true;
+        }
+        if omission {
+            event["video_preview_omitted"] = true.into();
+            self.sent_omission = true;
         }
         if workers_changed {
             // Empty is an explicit clear. Missing means unchanged.
@@ -309,6 +318,40 @@ mod tests {
     };
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn preview_notices_are_independent_and_coalesce_on_reconnect() {
+        fn frame(emitter: &mut Emitter) -> serde_json::Value {
+            let frames = emitter.progress_frames().unwrap().unwrap();
+            serde_json::from_str(frames.strip_prefix("data: ").unwrap()).unwrap()
+        }
+        let p = Arc::new(LiveProgress::default());
+        let mut emitter = Emitter::new(p.clone());
+        with_live_progress(p.clone(), async {
+            let report = crate::gateway::cancellation::live_video_preview_reporter().unwrap();
+            report(true);
+            assert_eq!(
+                frame(&mut emitter),
+                serde_json::json!({"type":"progress", "video_preview_omitted":true})
+            );
+            report(false);
+            assert_eq!(
+                frame(&mut emitter),
+                serde_json::json!({"type":"progress", "silent_video_preview":true})
+            );
+            report(true);
+            assert!(emitter.progress_frames().unwrap().is_none());
+        })
+        .await;
+        let mut reconnect = Emitter::new(p.clone());
+        assert_eq!(
+            frame(&mut reconnect),
+            serde_json::json!({"type":"progress", "silent_video_preview":true, "video_preview_omitted":true})
+        );
+        p.update(|snapshot| snapshot.seq += 1);
+        assert!(reconnect.progress_frames().unwrap().is_none());
+        assert!(!p.snapshot().observed_work());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stalled_viewer_cannot_hold_the_turn_or_its_receipt() {

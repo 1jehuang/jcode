@@ -84,6 +84,7 @@ impl Agent {
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut receipts = super::streaming::ToolReceipts::default();
+        let mut preview_omission_recorded = false;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
@@ -1011,6 +1012,21 @@ impl Agent {
                         });
                     }
                     StreamEvent::StatusDetail { detail } => {
+                        // A headless phone session has no TUI to surface this
+                        // notice. Project it in the provisional status slot,
+                        // never as a new message in the model conversation.
+                        if detail == crate::message::video::PREVIEW_OMITTED
+                            && !preview_omission_recorded
+                            && self.provider.owns_agent_loop()
+                        {
+                            preview_omission_recorded = true;
+                            self.session.record_replay_display_message(
+                                "system",
+                                None,
+                                crate::message::video::PREVIEW_OMITTED,
+                            );
+                            self.persist_session_best_effort("video preview omission");
+                        }
                         self.last_status_detail = Some(detail.clone());
                         let _ = event_tx.send(ServerEvent::StatusDetail { detail });
                     }

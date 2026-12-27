@@ -10,7 +10,13 @@ use serde_json::json;
 const MAX_CALLS: usize = 24;
 const REPLAY_BUDGET: usize = 40 * 1024 * 1024;
 const LIMIT: &str = "Video read budget exhausted. Try a shorter clip or a narrower question.";
-pub(super) use media::PREVIEW;
+pub(super) use media::{PREVIEW, PREVIEW_OMITTED};
+
+#[derive(Default)]
+pub(super) struct Preview {
+    pub sampled: bool,
+    pub omitted: bool,
+}
 
 struct Clip {
     mime: String,
@@ -105,8 +111,8 @@ impl Turn {
 
     /// The Codex endpoint rejects video_read. Replace only the reference at
     /// its original position, never rebadge the video itself as an image.
-    pub(super) async fn render_preview(&self, request: &mut Value) -> Result<&'static str> {
-        let mut status = PREVIEW;
+    pub(super) async fn render_preview(&self, request: &mut Value) -> Result<Preview> {
+        let mut status = Preview::default();
         let mut remaining = REPLAY_BUDGET;
         for message in request["input"]
             .as_array_mut()
@@ -132,13 +138,13 @@ impl Turn {
                     Ok(_) => anyhow::bail!("Could not sample video preview"),
                     Err(err) if !clip.required && err.is::<media::PreviewUnavailable>() => {
                         parts.push(json!({"type":"input_text", "text":"[Video preview unavailable. This preview contains no frames or audio.]"}));
-                        status =
-                            "Could not decode an optional video preview. Continuing without it.";
+                        status.omitted = true;
                         continue;
                     }
                     Err(err) => return Err(err),
                 };
                 ensure!((1..=12).contains(&frames.len()), "Invalid video preview");
+                status.sampled = true;
                 parts.push(json!({"type":"input_text", "text":format!("[{PREVIEW}. {} frames follow.]", frames.len())}));
                 for mut frame in frames {
                     let timestamp = frame["timestamp_seconds"]

@@ -28,6 +28,7 @@ fn test_persistent_fallback_status_detail_is_durable_and_deduplicated() {
 #[test]
 fn test_silent_video_preview_is_durable_and_deduplicated() {
     assert_durable_status_detail(crate::message::video::PREVIEW);
+    assert_durable_status_detail(crate::message::video::PREVIEW_OMITTED);
 }
 
 fn assert_durable_status_detail(detail: &str) {

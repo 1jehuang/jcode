@@ -145,7 +145,10 @@ async fn codex_optional_preview_failure_sends_once_without_private_media() {
                 .count(),
             1
         );
-        assert!(events.iter().any(|e| matches!(e, StreamEvent::StatusDetail { detail } if detail.contains("Continuing without it"))));
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW_OMITTED)));
+        assert!(events.iter().any(
+            |e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW)
+        ));
         let (_, body) = server.await.unwrap();
         let wire = body.to_string();
         for secret in [
@@ -169,6 +172,39 @@ async fn codex_optional_preview_failure_sends_once_without_private_media() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn codex_video_preview_all_omitted_never_claims_to_have_sampled_frames() {
+    let (url, server) = mock(200, done(json!([]))).await;
+    let events = run_with_reader(
+        &provider(true, url),
+        &[private_input(), ChatMessage::user("continue")],
+        Arc::new(FailedPreview::Decode),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW))
+    );
+    let omitted = events.iter().position(|e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW_OMITTED)).unwrap();
+    let sending = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                StreamEvent::ConnectionPhase {
+                    phase: jcode_message_types::ConnectionPhase::SendingRequest
+                }
+            )
+        })
+        .unwrap();
+    assert!(omitted < sending);
+    let (_, body) = server.await.unwrap();
+    assert!(!body.to_string().contains("input_image"));
+    assert!(body.to_string().contains("Video preview unavailable"));
 }
 
 #[tokio::test]
