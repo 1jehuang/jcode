@@ -159,7 +159,8 @@ jobs:
       - name: Check owner-device and GitHub access proofs
         if: runner.os == 'Linux'
         shell: bash
-        timeout-minutes: 15
+        # The scope harnesses are CPU intensive even before the fault controls.
+        timeout-minutes: 35
         run: |
           cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup

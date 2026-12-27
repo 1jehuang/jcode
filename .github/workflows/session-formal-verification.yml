@@ -18,7 +18,7 @@ jobs:
   kani:
     name: Kani production policy and negative controls
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -47,7 +47,7 @@ jobs:
 
   hosted-turn-replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Check partition induction and key injectivity
