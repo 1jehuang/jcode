@@ -39,7 +39,7 @@ pub(crate) fn snapshot_contains_route(
     manifest: &jcode_provider_core::VaultRoutingManifest,
 ) -> bool {
     exact_route::ExactRoute::parse(provider, &route.model, route.api_method.as_deref())
-        .and_then(|exact| exact.account_with_health(provider, manifest, false))
+        .and_then(|exact| exact.account(provider, manifest))
         .is_ok()
 }
 
@@ -300,9 +300,7 @@ impl ByokTenantProvider {
                     let manifest = manifest.ok_or_else(|| {
                         anyhow::anyhow!("automatic routes require a fresh vault routing manifest")
                     })?;
-                    exact
-                        .account_with_health(&self.provider_name, manifest, false)
-                        .cloned()
+                    exact.account(&self.provider_name, manifest).cloned()
                 })
                 .transpose()?
         } else {

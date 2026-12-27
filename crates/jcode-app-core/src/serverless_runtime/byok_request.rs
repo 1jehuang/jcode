@@ -246,14 +246,7 @@ impl ByokTenantProvider {
     ) -> Result<crate::provider::EventStream> {
         let request_started_at = routing::now_unix_ms();
         let health = self.routing_state.read().await?;
-        anyhow::ensure!(
-            !health.quota_exhausted(route, request_started_at),
-            VaultRouteError::Exhausted
-        );
-        anyhow::ensure!(
-            health.healthy(route, request_started_at),
-            VaultRouteError::CoolingDown
-        );
+        health.require_healthy(route, request_started_at)?;
         let secret = self.fetch_route(route, None, revision).await?;
         if let Some(oauth) = exact.as_ref().and_then(|pin| pin.oauth) {
             let actual_oauth = secret.oauth;

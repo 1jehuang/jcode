@@ -88,6 +88,9 @@ impl Health {
 #[derive(Clone, Default)]
 pub(super) struct RoutingState {
     accounts: BTreeMap<(String, String), AccountHealth<u64>>,
+    // A watermark is not positive quota. It only prevents replay of an older
+    // dated denial by another turn, an old vault revision or a late writer.
+    recovered: BTreeMap<String, u64>,
     sticky: BTreeMap<String, String>,
 }
 
@@ -103,6 +106,8 @@ struct HealthSnapshot {
     /// this field, so always preserve and cross-check the v1 projection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     blockers: Vec<(String, String, AccountHealth<u64>)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    recovered: BTreeMap<String, u64>,
     sticky: BTreeMap<String, String>,
 }
 
@@ -131,16 +136,16 @@ fn legacy_health(
         && until - observed <= QuotaObservation::MAX_RESET_MS;
     let reset = reset.or_else(|| plan_only_deadline.then_some(until));
     let quota = reset.map(|until| AccountBlock { observed, until });
-    let cooldown = if reset != Some(until) {
-        Some(aggregate)
-    } else if plan_only_deadline {
-        Some(AccountBlock {
+    // Even a reason-tagged v1 tuple can hide a shorter independent
+    // cooldown. Without separate evidence retain its full possible range.
+    let cooldown = Some(if plan_only_deadline && reset == Some(until) {
+        AccountBlock {
             observed,
             until: possible_cooldown,
-        })
+        }
     } else {
-        None
-    };
+        aggregate
+    });
     AccountHealth { quota, cooldown }
 }
 
@@ -185,10 +190,15 @@ impl RoutingState {
                     snapshot.unavailable.len() <= 4096
                         && snapshot.quota_resets.len() <= snapshot.unavailable.len()
                         && snapshot.blockers.len() <= snapshot.unavailable.len()
+                        && snapshot.recovered.len() <= 4096
                         && snapshot.sticky.len() <= 64,
                     "tenant routing health snapshot too large"
                 );
                 let now = now_unix_ms();
+                state.recovered = snapshot.recovered;
+                state.recovered.retain(|_, at| {
+                    (1..=now).contains(at) && now - *at < QuotaObservation::MAX_RESET_MS
+                });
                 let mut resets: BTreeMap<_, _> = snapshot
                     .quota_resets
                     .into_iter()
@@ -241,6 +251,7 @@ impl RoutingState {
             unavailable: Vec::new(),
             quota_resets: Vec::new(),
             blockers: Vec::new(),
+            recovered: self.recovered.clone(),
             sticky: self.sticky.clone(),
         };
         for ((provider, key), &state) in &self.accounts {
@@ -263,6 +274,7 @@ impl RoutingState {
         anyhow::ensure!(
             snapshot.unavailable.len() <= 4096
                 && snapshot.quota_resets.len() <= snapshot.unavailable.len()
+                && snapshot.recovered.len() <= 4096
                 && snapshot.sticky.len() <= 64,
             "tenant routing health snapshot too large"
         );
@@ -271,10 +283,7 @@ impl RoutingState {
     }
 
     fn recover(&mut self, manifest: &VaultRoutingManifest, provider: &str, now: u64) -> bool {
-        if provider != "openai"
-            || manifest.version != VAULT_ROUTING_MANIFEST_VERSION
-            || self.accounts.is_empty()
-        {
+        if provider != "openai" || manifest.version != VAULT_ROUTING_MANIFEST_VERSION {
             return false;
         }
         let mut changed = false;
@@ -292,6 +301,11 @@ impl RoutingState {
                 != 1
             {
                 continue;
+            }
+            let barrier = self.recovered.entry(route.account_key.clone()).or_default();
+            if *barrier < probe_started {
+                *barrier = probe_started;
+                changed = true;
             }
             let key = identity(route);
             if let Some(state) = self.accounts.get_mut(&key)
@@ -314,6 +328,14 @@ impl RoutingState {
     }
 
     pub fn mark_exhausted(&mut self, route: &VaultAccountRoute, until: u64, observed: u64) {
+        if route.openai_login()
+            && self
+                .recovered
+                .get(&route.account_key)
+                .is_some_and(|at| observed < *at)
+        {
+            return;
+        }
         self.accounts
             .entry(identity(route))
             .or_default()
@@ -321,13 +343,28 @@ impl RoutingState {
     }
 
     fn admission(&self, route: &VaultAccountRoute, now: u64) -> AccountAdmission {
+        let recovered = self.recovered.get(&route.account_key).copied();
         self.accounts
             .get(&identity(route))
             .copied()
             .unwrap_or_default()
-            .admission(route.quota_at(now), route.unavailable_until_unix_ms, now)
+            .admission(
+                route.quota_after_recovery(now, recovered),
+                route.unavailable_until_unix_ms,
+                now,
+            )
     }
 
+    pub fn require_healthy(&self, route: &VaultAccountRoute, now: u64) -> anyhow::Result<()> {
+        use jcode_serverless::gateway::VaultRouteError;
+        match self.admission(route, now) {
+            AccountAdmission::Exhausted => Err(VaultRouteError::Exhausted.into()),
+            AccountAdmission::CoolingDown => Err(VaultRouteError::CoolingDown.into()),
+            AccountAdmission::Ready => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
     pub fn quota_exhausted(&self, route: &VaultAccountRoute, now: u64) -> bool {
         self.admission(route, now) == AccountAdmission::Exhausted
     }
@@ -547,6 +584,41 @@ mod tests {
             AccountAdmission::CoolingDown
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_strictly_older_dated_denials_are_retired_after_evidence_expires() {
+        use jcode_provider_core::AccountQuota;
+        let now = 1_000_000;
+        let mut m = personal_manifest(now);
+        let mut state = RoutingState::default();
+        assert!(state.recover(&m, "openai", now));
+        assert!(!state.recover(&m, "openai", now));
+        let route = &mut m.routes[0];
+        let later = now + QuotaObservation::FRESH_MS;
+        let reset = later + 10_000;
+        let at = now - 1_000;
+        for observed in [at - 1, at, at + 1] {
+            route.set_quota_observation(QuotaObservation::Exhausted {
+                observed_unix_ms: observed,
+                reset_unix_ms: reset,
+            });
+            assert_eq!(state.ready(route, later), observed < at);
+            assert_eq!(
+                route.quota_after_recovery(later, Some(at)) == AccountQuota::Unknown,
+                observed < at
+            );
+        }
+        route.quota_observation = None;
+        assert!(!state.ready(route, later), "legacy wall without provenance");
+        route.set_quota(AccountQuota::Unknown);
+        state.mark_exhausted(route, reset, at - 1);
+        assert!(
+            state.ready(route, later),
+            "a delayed write cannot revive the denial"
+        );
+        state.mark_exhausted(route, reset, at);
+        assert!(!state.ready(route, later));
     }
 
     #[test]

@@ -22,13 +22,21 @@ async fn live_turn_recovers_weekly_oauth_before_any_metered_credential_lookup() 
     manifest.routes[1].set_quota_observation(denial);
     let snapshot = serde_json::json!({"routing_revision":1, "routing":manifest}).to_string();
     let (mut provider, server) = openai_mock(vec![
-        ("get /v1/vault/routing ", 200, snapshot),
+        ("get /v1/vault/routing ", 200, snapshot.clone()),
         (
             "x-jcode-provider: openai#2\r\n",
             200,
             credential(ALTERNATE_SECRET),
         ),
         (ALTERNATE_SECRET, 200, responses_sse("personal")),
+        // A later turn has no new probe. The proxy still has the old wall.
+        ("get /v1/vault/routing ", 200, snapshot),
+        (
+            "x-jcode-provider: openai#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (ALTERNATE_SECRET, 200, responses_sse("personal-pinned")),
     ])
     .await;
     provider.routing_state = Arc::new(routing::Health::Shared(store.clone()));
@@ -50,14 +58,18 @@ async fn live_turn_recovers_weekly_oauth_before_any_metered_credential_lookup() 
     provider.set_automatic_account_failover(turn.allow_account_failover);
     provider.set_turn_quota(&turn.account_quota);
     drop(provider.fork().complete(&[], &[], "", None).await?);
-    server.await?;
     assert_eq!(
         provider.serving_account_key().as_deref(),
         Some("openai:personal")
     );
-    manifest.routes[1].set_quota(jcode_provider_core::AccountQuota::Unknown);
+    provider.turn_quota = Default::default();
+    provider.set_automatic_account_failover(false);
+    provider.routing_state = Arc::new(routing::Health::Shared(store.clone()));
+    drop(provider.complete(&[], &[], "", None).await?);
+    server.await?;
     let restarted = routing::Health::Shared(store).read().await?;
-    assert!(restarted.ready(&manifest.routes[1], now));
+    assert!(manifest.routes[1].quota_exhausted_at(now + 600_000));
+    assert!(restarted.ready(&manifest.routes[1], now + 600_000));
     Ok(())
 }
 

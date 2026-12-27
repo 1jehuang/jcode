@@ -136,6 +136,23 @@ impl VaultAccountRoute {
             .then_some(sample.observed())
     }
 
+    /// A vault snapshot may be much older than a long-lived relay. Once a
+    /// later positive observation was accepted while fresh, expiration loses
+    /// its ranking bonus, not the fact that an earlier wall was retired.
+    pub fn quota_after_recovery(&self, now: u64, recovered: Option<u64>) -> AccountQuota {
+        let quota = self.quota_at(now);
+        if self.openai_login()
+            && matches!(quota, AccountQuota::Exhausted { .. })
+            && let Some(denial) = self.quota_observation
+            && denial.valid_at(now)
+            && denial.quota() == quota
+            && recovered.is_some_and(|at| denial.observed() < at && at <= now)
+        {
+            return AccountQuota::Unknown;
+        }
+        quota
+    }
+
     /// Overlay only health on a validated vault identity. Equal timestamps
     /// favor denials. Never erase an undated legacy wall or a separate cooldown.
     pub fn apply_turn_quota(&mut self, sample: QuotaObservation, now: u64) {
@@ -155,12 +172,28 @@ impl VaultAccountRoute {
                 {
                     return;
                 }
-                QuotaObservation::Exhausted { reset_unix_ms, .. }
-                    if self
-                        .quota_reset_unix_ms
-                        .is_none_or(|old| old > reset_unix_ms) =>
-                {
-                    return;
+                QuotaObservation::Exhausted {
+                    observed_unix_ms,
+                    reset_unix_ms,
+                } => {
+                    // A shorter overlapping denial must still advance the
+                    // observation barrier. Never date an undated legacy wall.
+                    let Some(old) = current
+                        .filter(|old| old.valid_at(now) && old.quota() == self.quota_at(now))
+                    else {
+                        return;
+                    };
+                    if let QuotaObservation::Exhausted {
+                        reset_unix_ms: until,
+                        ..
+                    } = old
+                    {
+                        self.set_quota_observation(QuotaObservation::Exhausted {
+                            observed_unix_ms,
+                            reset_unix_ms: reset_unix_ms.max(until),
+                        });
+                        return;
+                    }
                 }
                 _ => {}
             }
