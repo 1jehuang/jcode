@@ -180,6 +180,7 @@ mod tests {
                     supports_inline_html: false,
                     submitting_client_env: None,
                     route: None,
+                    account_quota: Default::default(),
                     allow_account_failover: false,
                     allow_model_fallback: None,
                     retry_recoverable_rate_limits: false,
