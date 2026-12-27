@@ -379,6 +379,22 @@ mod tests {
     }
 
     #[test]
+    fn trustedrouter_login_identifies_openai_compatible_endpoint() {
+        for selection in ["trustedrouter", "trusted-router"] {
+            let provider = resolve_login_selection(selection, &cli_login_providers())
+                .expect("TrustedRouter CLI login provider");
+            let LoginProviderTarget::OpenAiCompatible(profile) = provider.target else {
+                panic!("TrustedRouter should use the OpenAI-compatible runtime");
+            };
+
+            assert_eq!(profile.id, "trustedrouter");
+            assert_eq!(profile.api_base, "https://api.trustedrouter.com/v1");
+            assert_eq!(profile.api_key_env, "TRUSTEDROUTER_API_KEY");
+            assert!(profile.requires_api_key);
+        }
+    }
+
+    #[test]
     fn normalize_api_base_preserves_query_values_and_host_checks() {
         assert_eq!(
             normalize_api_base("https://example.com/proxy/v1/?prefix=a%2Fb/").as_deref(),
