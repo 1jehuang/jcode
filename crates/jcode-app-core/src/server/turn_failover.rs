@@ -51,17 +51,21 @@ fn describe_route(route: &crate::provider::ModelRoute) -> String {
     format!("{} via {} ({})", route.model, method, route.provider)
 }
 
-/// A daemon countdown must not undo a same-provider pin enforced by the
-/// vault. Cross-provider offers still require their own separate consent.
+/// Respect same-provider consent for native accounts and the relay's
+/// additional vault pin. Cross-provider offers require separate consent.
 pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
+    use crate::auth::account_pool::failover_provider_family as family;
+    let same_provider_enabled = || {
+        crate::config::Config::load()
+            .provider
+            .same_provider_account_failover
+    };
     let provider = agent.provider_handle();
     if provider.name() != "serverless" {
-        return true;
+        // Native sessions may have no route or a stale method after a switch.
+        return family(provider.name()).is_none_or(|source| family(spec) != Some(source))
+            || same_provider_enabled();
     }
-    let family = |method: &str| {
-        let prefix = method.split(['@', ':']).next()?;
-        jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
-    };
     let Some(method) = agent.session_route_api_method() else {
         return false;
     };
@@ -86,10 +90,7 @@ pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
         && spec
             .split_once(':')
             .is_some_and(|(target, _)| jcode_provider_core::oauth_account_label(target).is_some());
-    (provider.automatic_account_failover() || unnamed_subscription)
-        && crate::config::Config::load()
-            .provider
-            .same_provider_account_failover
+    (provider.automatic_account_failover() || unnamed_subscription) && same_provider_enabled()
 }
 
 fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
@@ -219,7 +220,7 @@ pub(super) fn pick_failover_target(
         crate::provider::FallbackPickOptions {
             credential_failure: true,
         },
-        &pool.ordered_members(),
+        &pool.ordered_route_members(&routes),
     );
     ranked.into_iter().find_map(|index| {
         let route = &routes[index];

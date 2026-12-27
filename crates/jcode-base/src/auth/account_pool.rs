@@ -324,6 +324,33 @@ pub fn default_member(key: &str, api_key: bool) -> bool {
     key != "antigravity" && (key == JCODE_SUBSCRIPTION_KEY || !api_key)
 }
 
+/// Pool key and default membership, independent of availability: a cooling
+/// source still needs its own consent. Unknown billing methods stay manual.
+pub fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+    let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
+    let api_key = if key.ends_with("-api") {
+        true
+    } else if key.contains(':') || key == JCODE_SUBSCRIPTION_KEY {
+        false
+    } else {
+        crate::provider_catalog::login_providers()
+            .iter()
+            .find(|login| login.id == key)
+            .is_none_or(|login| {
+                login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
+            })
+    };
+    let default = default_member(&key, api_key);
+    Some((key, default))
+}
+
+/// A native provider name, saved account method or routed model spec can
+/// identify the same family even when the billing accounts differ.
+pub fn failover_provider_family(route: &str) -> Option<jcode_provider_core::DualAuthProvider> {
+    let prefix = route.split(['@', ':']).next()?;
+    jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
+}
+
 fn path() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join(FILE_NAME))
 }
@@ -489,6 +516,21 @@ impl AccountPool {
             _ => false,
         };
         account_routing_rank(self.priority(key), healthy)
+    }
+
+    /// Unlike `ordered_members`, include default-enrolled accounts in the
+    /// catalog so they compete with explicit members on priority and health.
+    pub fn ordered_route_members(&self, routes: &[jcode_provider_core::ModelRoute]) -> Vec<String> {
+        let accounts: Vec<_> = routes
+            .iter()
+            .filter(|route| route.available)
+            .filter_map(|route| fallback_pool_identity(&route.api_method, &route.provider))
+            .collect();
+        self.partition(&accounts)
+            .0
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Explicit pool members in effective priority and quota-health order.
