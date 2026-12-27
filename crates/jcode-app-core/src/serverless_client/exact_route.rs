@@ -728,6 +728,7 @@ mod tests {
 
     #[tokio::test]
     async fn serverless_model_is_a_validated_receipt_not_a_selected_route() {
+        let _runtime = crate::serverless_client::test_runtime();
         use super::super::live_relay::serving_stream;
         use crate::message::StreamEvent;
         use futures::StreamExt;
@@ -784,6 +785,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_call_clears_model_and_supersedes_queued_receipts_on_the_same_route() {
+        let _runtime = crate::serverless_client::test_runtime();
         use super::super::live_relay::serving_stream;
         use crate::message::StreamEvent;
         use futures::StreamExt;
@@ -826,6 +828,7 @@ mod tests {
 
     #[tokio::test]
     async fn hosted_receipt_reconfirms_same_identity_after_handoff_or_rollback() -> Result<()> {
+        let _runtime = crate::serverless_client::test_runtime();
         use super::super::{
             handoff::FinishedTurn,
             live_relay::{self, RelayItem},
@@ -891,6 +894,7 @@ mod tests {
 
     #[tokio::test]
     async fn hosted_receipt_without_account_clears_pin_and_same_model_progress() -> Result<()> {
+        let _runtime = crate::serverless_client::test_runtime();
         use super::super::{handoff::FinishedTurn, live_relay};
         use crate::message::StreamEvent as S;
         use futures::StreamExt;
@@ -964,6 +968,7 @@ mod tests {
 
     #[tokio::test]
     async fn serverless_receipt_is_reset_when_the_provider_is_rebound_to_a_new_session() {
+        let _runtime = crate::serverless_client::test_runtime();
         use crate::message::StreamEvent;
         use futures::StreamExt;
         let provider = gateway();

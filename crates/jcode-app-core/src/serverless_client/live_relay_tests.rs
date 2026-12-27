@@ -54,6 +54,7 @@ fn interleave_relay_preserves_roles_and_accepts_legacy_snapshots() {
 
 #[tokio::test]
 async fn live_account_poll_cannot_be_rolled_back_by_buffered_sse() {
+    let _runtime = crate::serverless_client::test_runtime();
     let mut relay = LiveRelay::default();
     let poll = Progress::Snapshot(LiveTurnProgress {
         served_account: Some("openai-api".into()),
@@ -114,6 +115,7 @@ async fn live_account_poll_cannot_be_rolled_back_by_buffered_sse() {
 
 #[tokio::test]
 async fn long_sse_stream_queues_only_new_payload_and_backpressures_the_reader() {
+    let _runtime = crate::serverless_client::test_runtime();
     const N: usize = 2048;
     const OUTPUT: usize = 64 * 1024;
     let first = json!({"type":"progress", "events":[
@@ -278,6 +280,7 @@ async fn interrupted_frames_preserve_separate_wire_and_render_positions() {
 
 #[tokio::test]
 async fn legacy_text_overlap_and_sparse_frame_state_survive_sse_and_receipt() {
+    let _runtime = crate::serverless_client::test_runtime();
     let mut relay = LiveRelay::default();
     let snapshot = |text: &str| {
         Progress::Snapshot(LiveTurnProgress {

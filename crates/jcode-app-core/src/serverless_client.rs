@@ -289,6 +289,24 @@ fn store_cached_grant(fingerprint: &str, ex: &GrantExchange, now: u64) {
     }
 }
 
+/// The process-wide test env lock plus a private runtime dir. Turn code
+/// reaches the runtime dir, which the test-support guard refuses unless
+/// `JCODE_RUNTIME_DIR` is set. Tests that already hold `lock_test_env()` call
+/// `storage::test_runtime_dir()` instead.
+#[cfg(test)]
+pub(crate) struct TestRuntime {
+    // Declared first: restores JCODE_RUNTIME_DIR before the env lock is released.
+    _runtime: crate::storage::TestRuntimeDir,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+pub(crate) fn test_runtime() -> TestRuntime {
+    let _lock = crate::storage::lock_test_env();
+    let _runtime = crate::storage::test_runtime_dir();
+    TestRuntime { _runtime, _lock }
+}
+
 #[cfg(test)]
 #[path = "grant_cache_tests.rs"]
 mod grant_cache_tests;

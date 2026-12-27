@@ -226,6 +226,7 @@ mod tests {
     #[tokio::test]
     async fn mobile_relay_uses_the_hosted_vault_without_an_import_or_inference_fallback()
     -> Result<()> {
+        let _runtime = crate::serverless_client::test_runtime();
         let signer = TenantGrantSigner::new(SecretString::new("relay-test"));
         let tenant = TenantId::remote("mobile-user")?;
         let vault = TenantSecretVault::new();

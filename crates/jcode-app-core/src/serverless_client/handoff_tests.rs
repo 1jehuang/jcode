@@ -433,6 +433,7 @@ fn assert_unknown(error: anyhow::Error) {
 
 #[tokio::test]
 async fn only_connection_failure_before_submission_is_recoverable() {
+    let _runtime = crate::serverless_client::test_runtime();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
@@ -456,6 +457,7 @@ async fn only_connection_failure_before_submission_is_recoverable() {
 
 #[tokio::test]
 async fn malformed_or_unterminated_sse_cannot_authorize_recovery() {
+    let _runtime = crate::serverless_client::test_runtime();
     let end = json!({"type":"end", "status":"200 OK", "body":r#"{"response":"done"}"#});
     assert_eq!(
         sse(&format!(": keepalive\r\n\r\ndata: {end}\r\n\r\n"))
@@ -480,6 +482,7 @@ async fn malformed_or_unterminated_sse_cannot_authorize_recovery() {
 #[tokio::test]
 async fn late_vault_conflict_cannot_replay_earlier_tools() {
     let _lock = crate::storage::lock_test_env();
+    let _runtime = crate::storage::test_runtime_dir();
     let home = tempfile::tempdir().unwrap();
     let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let end = json!({"type":"end", "status":"409 Conflict", "body":"turn execution or persistence failed: selected serverless account is not in the uploaded vault"});
@@ -536,6 +539,7 @@ fn legacy_worker_loss_is_unsafe_even_before_visible_progress() {
 
 #[tokio::test]
 async fn standalone_turn_cannot_resume_even_on_a_valid_token() {
+    let _runtime = crate::serverless_client::test_runtime();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());
     let server = async {
@@ -826,6 +830,7 @@ async fn tool_scope_checked_before_initial_post_and_again_before_resume() -> Res
 
 #[tokio::test]
 async fn stop_during_handoff_prevents_continuation_submission() {
+    let _runtime = crate::serverless_client::test_runtime();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());
     let session = "rolling_cancel_session";

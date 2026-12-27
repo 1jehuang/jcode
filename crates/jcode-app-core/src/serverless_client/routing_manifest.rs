@@ -387,6 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn auth_exchange_uploads_routing_and_legacy_omits_it() {
+        let _runtime = crate::serverless_client::test_runtime();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for include_routing in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

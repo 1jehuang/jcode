@@ -31,6 +31,8 @@ impl Provider for NoRequests {
 }
 
 struct Home {
+    // Declared first: the guard refuses the real runtime dir under test.
+    _runtime: crate::storage::TestRuntimeDir,
     _dir: tempfile::TempDir,
     previous: Option<std::ffi::OsString>,
 }
@@ -40,6 +42,7 @@ impl Home {
         let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         Self {
+            _runtime: crate::storage::test_runtime_dir(),
             _dir: dir,
             previous,
         }

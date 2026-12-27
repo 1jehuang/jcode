@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn receipt_fixture_accepts_lookup_after_abandoned_progress_connections() {
+    let _runtime = crate::serverless_client::test_runtime();
     tokio::time::timeout(Duration::from_secs(3), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -30,6 +31,7 @@ async fn receipt_fixture_accepts_lookup_after_abandoned_progress_connections() {
 
 #[tokio::test]
 async fn offline_result_checks_do_not_exhaust_the_online_budget() {
+    let _runtime = crate::serverless_client::test_runtime();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let session = "offline-receipt";
@@ -59,6 +61,7 @@ async fn offline_result_checks_do_not_exhaust_the_online_budget() {
 
 #[tokio::test]
 async fn stop_interrupts_offline_wait_without_retrying_prompt_or_lookup() {
+    let _runtime = crate::serverless_client::test_runtime();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let session = "offline-stop";

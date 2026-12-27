@@ -27,6 +27,7 @@ fn claude_bootstrap_refresh_selects_expired_and_near_expiry_accounts() {
 
 #[tokio::test]
 async fn claude_bootstrap_refresh_isolates_failure_and_bounds_wait() {
+    let _runtime = crate::serverless_client::test_runtime();
     let completed = std::sync::atomic::AtomicUsize::new(0);
     refresh_bootstrap_accounts([0, 1, 2], Duration::from_millis(10), |account| {
         let completed = &completed;
@@ -186,6 +187,7 @@ fn turn_plan_title_is_optional_and_utf8_bounded() {
 
 #[tokio::test]
 async fn submitted_turn_reports_running_client_version() {
+    let _runtime = crate::serverless_client::test_runtime();
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -263,6 +265,7 @@ async fn mock_gateway_turn_error(status: &'static str, body: &'static str) -> St
 #[tokio::test]
 async fn only_missing_vault_conflict_invalidates_cached_grant() {
     let _lock = crate::storage::lock_test_env();
+    let _runtime = crate::storage::test_runtime_dir();
     let home = tempfile::tempdir().unwrap();
     let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let cache = grant_cache_path().unwrap();
@@ -277,6 +280,7 @@ async fn only_missing_vault_conflict_invalidates_cached_grant() {
 
 #[tokio::test]
 async fn legacy_gateway_rate_limit_is_not_reported_as_connection_failure() {
+    let _runtime = crate::serverless_client::test_runtime();
     let body = "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): This request would exceed your account's rate limit. Please try again later.";
     let error = mock_gateway_turn_error("502 Bad Gateway", body).await;
     assert!(

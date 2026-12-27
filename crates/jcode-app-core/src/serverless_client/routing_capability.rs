@@ -37,6 +37,7 @@ mod tests {
 
     #[tokio::test]
     async fn routing_exchange_rejects_legacy_or_malformed_health_before_upload() {
+        let _runtime = crate::serverless_client::test_runtime();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for response in [
             r#"{"status":"ok"}"#,

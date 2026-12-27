@@ -548,6 +548,7 @@ impl Submission<'_> {
 #[cfg(test)]
 #[tokio::test(start_paused = true)]
 async fn blocked_probes_still_allow_a_periodic_gateway_check() {
+    let _runtime = crate::serverless_client::test_runtime();
     use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
     let mut hooks = TestNetworkHooks::from_probe_sequence(vec![false]);
     hooks.wait = std::sync::Arc::new(|_| Box::pin(std::future::pending()));

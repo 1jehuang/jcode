@@ -339,6 +339,7 @@ fn bound_worker(local: &Arc<dyn Provider>) -> ServerlessGatewayProvider {
 
 #[tokio::test]
 async fn worker_receipts_follow_only_the_current_root_and_survive_delayed_rollback() -> Result<()> {
+    let _runtime = crate::serverless_client::test_runtime();
     use jcode_provider_core::ServingAuth::ApiKey;
     use live_relay::RelayItem::Event;
     let local = local_provider("openai");
@@ -469,6 +470,7 @@ async fn worker_receipts_follow_only_the_current_root_and_survive_delayed_rollba
 
 #[tokio::test]
 async fn worker_new_model_less_root_cannot_inherit_or_revive_old_route() -> Result<()> {
+    let _runtime = crate::serverless_client::test_runtime();
     let local = local_provider("openai");
     let provider = bound_worker(&local);
     let (tx, rx) = mpsc::channel(3);
@@ -542,6 +544,7 @@ async fn worker_new_model_less_root_cannot_inherit_or_revive_old_route() -> Resu
 
 #[tokio::test]
 async fn delegated_model_requires_a_current_local_coordinator_observation() -> Result<()> {
+    let _runtime = crate::serverless_client::test_runtime();
     let local = local_provider("callback-test");
     let provider = bound_worker(&local);
     let (gateway, rx) = mpsc::channel(5);

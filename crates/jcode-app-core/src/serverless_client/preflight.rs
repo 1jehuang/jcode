@@ -385,6 +385,7 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_worker_wait_is_bounded_and_cannot_follow_a_session_change() {
+        let _runtime = crate::serverless_client::test_runtime();
         for rebind in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let gateway = format!("http://{}", listener.local_addr().unwrap());

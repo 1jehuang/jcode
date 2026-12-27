@@ -427,6 +427,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_switch_requires_its_own_grant_for_the_original_tenant() -> Result<()> {
+        let _runtime = crate::serverless_client::test_runtime();
         let primary = exchange("tenant").grant;
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
@@ -459,6 +460,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_clones_renew_once() {
+        let _runtime = crate::serverless_client::test_runtime();
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
             "tenant:openai:1.signature".into(),
@@ -488,6 +490,7 @@ mod tests {
     }
     #[tokio::test]
     async fn changed_identity_does_not_replace_existing_grant() {
+        let _runtime = crate::serverless_client::test_runtime();
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
             "tenant:openai:1.signature".into(),
@@ -507,6 +510,7 @@ mod tests {
     }
     #[tokio::test]
     async fn transient_failure_preserves_valid_grant_and_backs_off() {
+        let _runtime = crate::serverless_client::test_runtime();
         let token = format!("tenant:openai:{}.signature", now_unix_s() + 30);
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
@@ -592,6 +596,7 @@ mod tests {
     }
     #[tokio::test]
     async fn expired_grant_recovers_from_connect_failure() {
+        let _runtime = crate::serverless_client::test_runtime();
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
             "tenant:openai:1.signature".into(),
@@ -619,6 +624,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_offline_failure_remains_recoverable_during_cooldown() {
+        let _runtime = crate::serverless_client::test_runtime();
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
             "tenant:openai:1.signature".into(),
@@ -652,6 +658,7 @@ mod tests {
 
     #[tokio::test]
     async fn renewal_forwards_transient_status_not_account_rejection_or_private_body() {
+        let _runtime = crate::serverless_client::test_runtime();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for (status, retryable) in [(503, true), (401, false), (403, false), (429, false)] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -692,6 +699,7 @@ mod tests {
 
     #[tokio::test]
     async fn expired_failure_never_returns_stale_grant() {
+        let _runtime = crate::serverless_client::test_runtime();
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
             "tenant:openai:1.signature".into(),
@@ -716,6 +724,7 @@ mod tests {
 
     #[tokio::test]
     async fn fresh_grant_never_requires_local_login_or_network() {
+        let _runtime = crate::serverless_client::test_runtime();
         let token = exchange("tenant").grant;
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
@@ -734,6 +743,7 @@ mod tests {
 
     #[tokio::test]
     async fn changed_provider_is_rejected_without_replacing_grant() {
+        let _runtime = crate::serverless_client::test_runtime();
         let lifecycle = GrantLifecycle::new(
             "unused".into(),
             "tenant:openai:1.signature".into(),

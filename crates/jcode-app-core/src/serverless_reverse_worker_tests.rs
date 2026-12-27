@@ -66,6 +66,7 @@ impl Provider for WriteToolProvider {
 
 #[tokio::test]
 async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
+    let _runtime = crate::serverless_client::test_runtime();
     let storage_dir = tempfile::tempdir().unwrap();
     let local_workspace = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("reverse-worker-e2e-key"));
@@ -235,6 +236,7 @@ async fn foreground_worker_eof_after_dispatch_is_a_terminal_session_conflict() -
 
 #[tokio::test]
 async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated() {
+    let _runtime = crate::serverless_client::test_runtime();
     let storage_dir = tempfile::tempdir().unwrap();
     let ws_a = tempfile::tempdir().unwrap();
     let ws_b = tempfile::tempdir().unwrap();
@@ -400,6 +402,7 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
 
 #[tokio::test]
 async fn serverless_gateway_never_exposes_selfdev_tools() {
+    let _runtime = crate::serverless_client::test_runtime();
     let provider: Arc<dyn Provider> = Arc::new(WriteToolProvider::default());
     let registry = serverless_registry(provider).await;
     let names = registry.tool_names().await;

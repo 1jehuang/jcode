@@ -57,6 +57,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_turn_preserves_prompt_for_local_ui_without_retry() {
+        let _runtime = crate::serverless_client::test_runtime();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let expected = ProviderFailoverPrompt {
             from_provider: "claude".into(),
@@ -107,6 +108,7 @@ mod tests {
 
     #[tokio::test]
     async fn gateway_prompt_reaches_local_ui_without_retry_or_wrapper() {
+        let _runtime = crate::serverless_client::test_runtime();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let prompt = ProviderFailoverPrompt {
             from_provider: "claude".into(),

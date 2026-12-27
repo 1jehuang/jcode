@@ -161,6 +161,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_before_callback_registration_never_submits_remote_turn() {
+        let _runtime = crate::serverless_client::test_runtime();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let signal = crate::agent::InterruptSignal::new();
@@ -194,6 +195,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_session_stop_cancels_gateway_executor_and_checkpoint() {
+        let _runtime = crate::serverless_client::test_runtime();
         let root = tempfile::tempdir().unwrap();
         let signer = TenantGrantSigner::new(SecretString::new("cancel-regression"));
         let tenant = TenantId::remote("cancel-tenant").unwrap();

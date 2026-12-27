@@ -566,16 +566,19 @@ mod tests {
 
     #[tokio::test]
     async fn native_turn_refuses_gateway_without_context_capability_before_inference() {
+        let _runtime = crate::serverless_client::test_runtime();
         assert_missing_capability(false, false, false).await;
     }
 
     #[tokio::test]
     async fn saved_account_refuses_gateway_without_exact_route_capability_before_inference() {
+        let _runtime = crate::serverless_client::test_runtime();
         assert_missing_capability(true, false, false).await;
     }
 
     #[tokio::test]
     async fn requested_effort_refuses_gateway_without_turn_controls_before_inference() {
+        let _runtime = crate::serverless_client::test_runtime();
         assert_missing_capability(false, true, false).await;
     }
 
