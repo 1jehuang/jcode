@@ -90,6 +90,36 @@ class TurnOutcomes(unittest.TestCase):
         self.assertEqual(report['turns'], 11)
         self.assertNotIn('private', json.dumps(report))
 
+    def test_reservations_and_committed_stream_end_require_the_exact_route_and_stop(self):
+        cost = ('OpenRouter cannot reserve the maximum cost of this request with the available credits. '
+                'Shorten the prompt, lower JCODE_OPENROUTER_MAX_TOKENS, or choose a lower-cost model '
+                'with /model.')
+        reserve = ('OpenRouter rejected the output reservation. Lower JCODE_OPENROUTER_MAX_TOKENS, '
+                   'check your provider credits, or choose a lower-cost model with /model.')
+        prefix = 'turn execution or persistence failed: '
+        stop = 'hosted turn not replayable: '
+        eof = 'OpenAI HTTPS stream ended before message completion marker'
+        rows = [entry('409 Conflict', prefix + cost), entry('409', reserve),
+                entry('409', stop + cost), entry('502', cost), entry('409', 'quoted: ' + cost),
+                entry('409', reserve + ' private detail'), entry('409', cost, 'anthropic'),
+                entry('409', 'tool outcome unknown: ' + cost),
+                entry('502 Bad Gateway', prefix + stop + eof, 'openai'),
+                entry('502', stop + 'inference already performed work: ' + eof, 'openai'),
+                entry('502', stop + eof), entry('409', stop + eof, 'openai'),
+                entry('502', eof, 'openai'), entry('502', 'private: ' + stop + eof, 'openai'),
+                entry('502', stop + 'hosted inference retries exhausted: ' + eof, 'openai'),
+                entry('502', 'hosted turn outcome unknown: ' + stop + eof, 'openai')]
+        report = summarize([b'gateway turn private-id/chat: ' + row for row in rows])
+        self.assertEqual(report, summarize(rows, ledger=True))
+        self.assertEqual(report['outcomes']['worker'], dict(openrouter_max_cost=1,
+                         openrouter_output_reservation=1, other=5, unknown_tool_other=1))
+        self.assertEqual(report['outcomes']['anthropic'], dict(other=1))
+        self.assertEqual(report['outcomes']['openai'], dict(committed_openai_https_eof=2,
+                                                           other=4, unknown_turn=1))
+        self.assertEqual(report['invalid'], 0)
+        self.assertEqual(report['turns'], len(rows))
+        self.assertNotIn('private', json.dumps(report))
+
     def test_background_wait_is_not_a_second_device_promotion(self):
         prefix = ('turn execution or persistence failed: hosted turn outcome unknown: '
                   'hosted turn not replayable: tool outcome unknown: ')

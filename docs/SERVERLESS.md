@@ -1174,6 +1174,14 @@ cycle of the affected job, not the first few minutes after a switch.
 * `lost_inference` includes a model connection lost before the final
   reply and a model reply deadline. A generic post-dispatch error remains
   `unknown_turn`. Neither category permits automatic replay.
+* `openrouter_max_cost` and `openrouter_output_reservation` describe
+  rejected reservations, not an outage or a confirmed charge. Check credits
+  and the output limit on the model device. For maximum cost, also check
+  the size of the input.
+* `committed_openai_https_eof` means the HTTPS stream ended before its
+  completion marker on a turn already marked non-replayable. It does not
+  identify which connection failed or prove a tool ran. Check the original
+  receipts and do not repeat the turn automatically.
 * For `model_plan`, refresh the signed-in model list with
   `/refresh-model-list` and select a supported model with `/model`.
   For `account_cooldown` check `/account`. For `login_renewal_unavailable`
