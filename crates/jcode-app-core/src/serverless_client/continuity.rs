@@ -536,9 +536,10 @@ impl LocalInput {
         })
     }
 
-    pub(super) fn rejected(&self, turn: &str, conflict: bool) {
+    /// A replacement upload requires proof that we retired our exact witness.
+    pub(super) fn rejected(&self, turn: &str, conflict: bool) -> bool {
         if !self.pending(turn) {
-            return;
+            return false;
         }
         let mut cursor = self.before.clone();
         if conflict {
@@ -547,7 +548,9 @@ impl LocalInput {
         }
         if cursor.save(&self.session).is_err() {
             crate::logging::warn("Could not clear a declined serverless submission");
+            return false;
         }
+        true
     }
 
     pub(super) fn received(
