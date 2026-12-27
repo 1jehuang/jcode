@@ -364,7 +364,7 @@ impl Agent {
                             retry_after_compaction = true;
                             break;
                         }
-                        if let Some(reason) = super::streaming::stream_interruption(&e) {
+                        if let Some(reason) = self.stream_interruption(&e) {
                             match self
                                 .wait_for_network_recovery_blocking(
                                     &mut network_recovery,

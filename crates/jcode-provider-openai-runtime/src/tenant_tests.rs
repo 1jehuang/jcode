@@ -198,6 +198,47 @@ async fn tenant_sse_overload_preserves_bounded_retry_hint() {
 }
 
 #[tokio::test]
+async fn tenant_https_eof_is_typed_only_for_interrupted_drafts() {
+    use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+    let draft = json!({"type":"response.output_text.delta","delta":"draft"});
+    let thinking = json!({"type":"response.reasoning_summary_text.delta","delta":"thinking"});
+    let tool = json!({"type":"response.output_item.added","item":{
+        "type":"web_search_call","id":"search","status":"in_progress"
+    }});
+    let failure = json!({"type":"response.failed","response":{"error":{
+        "message":TenantOpenAIHttpsEof.to_string(),"retry_after":1
+    }}});
+    for (frames, eligible) in [
+        (vec![draft.clone()], true),
+        (vec![thinking], true),
+        (
+            vec![json!({"type":"response.created","response":{"id":"r"}})],
+            false,
+        ),
+        (vec![tool, draft.clone()], false),
+        (vec![draft, failure], false),
+    ] {
+        let body = frames
+            .into_iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect();
+        let (endpoint, server) = mock(200, body).await;
+        let mut injected = spec(true);
+        injected.endpoint = Some(endpoint);
+        let provider = TenantOpenAIProvider::new(injected).unwrap();
+        let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+        let error = loop {
+            if let Err(error) = stream.next().await.expect("missing terminal error") {
+                break error;
+            }
+        };
+        server.await.unwrap();
+        assert_eq!(error.is::<TenantOpenAIHttpsEof>(), eligible, "{error:#}");
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[tokio::test]
 async fn truncated_sse_preserves_transport_cause() {
     let (endpoint, server) = mock_response(200, ": ping\n\n".into(), 100).await;
     let mut injected = spec(true);

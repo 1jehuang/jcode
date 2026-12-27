@@ -589,7 +589,7 @@ impl Agent {
                             let _ = event_tx.send(self.take_recovery_compaction_event());
                             break;
                         }
-                        if let Some(reason) = super::streaming::stream_interruption(&e) {
+                        if let Some(reason) = self.stream_interruption(&e) {
                             let has_partial_output = !text_content.is_empty()
                                 || !tool_calls.is_empty()
                                 || !streaming_tools.is_empty()
