@@ -33,6 +33,63 @@ impl AccountQuota {
     }
 }
 
+/// A dated observation of *ordinary subscription quota*, never a credential,
+/// usage report, or authorization to change accounts. Both wire paths use the
+/// original probe time, not the time of an upload, cache hit, or handoff.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum QuotaObservation {
+    Headroom {
+        observed_unix_ms: u64,
+        valid_until_unix_ms: u64,
+    },
+    Exhausted {
+        observed_unix_ms: u64,
+        reset_unix_ms: u64,
+    },
+}
+
+impl QuotaObservation {
+    pub const FRESH_MS: u64 = 300_000;
+    pub const MAX_RESET_MS: u64 = 32 * 86_400_000;
+
+    pub fn observed(self) -> u64 {
+        match self {
+            Self::Headroom {
+                observed_unix_ms, ..
+            }
+            | Self::Exhausted {
+                observed_unix_ms, ..
+            } => observed_unix_ms,
+        }
+    }
+
+    pub fn quota(self) -> AccountQuota {
+        match self {
+            Self::Headroom { .. } => AccountQuota::Headroom,
+            Self::Exhausted { reset_unix_ms, .. } => AccountQuota::Exhausted {
+                reset_unix_ms: Some(reset_unix_ms),
+            },
+        }
+    }
+
+    pub fn valid_at(self, now: u64) -> bool {
+        let observed = self.observed();
+        if observed == 0 || observed > now {
+            return false;
+        }
+        match self {
+            Self::Headroom {
+                valid_until_unix_ms,
+                ..
+            } => now < valid_until_unix_ms && now - observed < Self::FRESH_MS,
+            Self::Exhausted { reset_unix_ms, .. } => {
+                now < reset_unix_ms && reset_unix_ms - observed <= Self::MAX_RESET_MS
+            }
+        }
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum AccountAdmission {
     Ready,

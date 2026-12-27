@@ -1,7 +1,10 @@
 //! Snapshot local routing without changing the credential-to-slot mapping.
 use super::*;
 use crate::auth::account_pool::{AccountPool, default_member};
-use jcode_provider_core::{VaultAccountRoute, VaultRoutingManifest};
+use jcode_provider_core::{
+    AccountQuota, QuotaObservation, VaultAccountRoute, VaultRoutingManifest,
+};
+use std::collections::BTreeMap;
 
 pub(super) fn collect(
     credentials: &HashMap<String, String>,
@@ -39,17 +42,43 @@ pub(super) fn account_status(key: &str) -> VaultAccountRoute {
             crate::provider::models::provider_unavailable_until_unix_ms_for_pool_key(key),
         ..Default::default()
     };
-    let (kind, label) = match key.split_once(':') {
-        Some(("claude", label)) => (Kind::Anthropic, label),
-        Some(("openai", label)) => (Kind::OpenAI, label),
+    let label = match key.split_once(':') {
+        Some(("claude", label)) => label,
+        Some(("openai", label)) => {
+            if let Some(sample) = crate::usage::openai_quota_observation(label) {
+                status.set_quota_observation(sample);
+            }
+            return status;
+        }
         _ => return status,
     };
-    status.quota_reset_unix_ms = crate::usage::account_exhaustion_reset_unix_ms(kind, label);
-    status.known_exhausted =
-        status.quota_reset_unix_ms.is_some() || crate::usage::account_known_exhausted(kind, label);
-    status.known_available =
-        !status.known_exhausted && crate::auth::account_pool::has_known_headroom(kind, label);
+    let kind = Kind::Anthropic;
+    let reset_unix_ms = crate::usage::account_exhaustion_reset_unix_ms(kind, label);
+    status.set_quota(
+        if reset_unix_ms.is_some() || crate::usage::account_known_exhausted(kind, label) {
+            AccountQuota::Exhausted { reset_unix_ms }
+        } else if crate::auth::account_pool::has_known_headroom(kind, label) {
+            AccountQuota::Headroom
+        } else {
+            AccountQuota::Unknown
+        },
+    );
     status
+}
+
+/// An interactive relay can outlive the grant upload and share usage with a
+/// different process. Refresh evidence only, never re-upload slots or tokens.
+pub(super) fn turn_quota(keys: &[String]) -> BTreeMap<String, QuotaObservation> {
+    if !keys.iter().any(|k| k.starts_with("openai:")) {
+        return BTreeMap::new();
+    }
+    crate::usage::hydrate_openai_quota();
+    keys.iter()
+        .filter_map(|key| {
+            let label = key.strip_prefix("openai:")?;
+            Some((key.clone(), crate::usage::openai_quota_observation(label)?))
+        })
+        .collect()
 }
 
 fn build(
@@ -122,6 +151,57 @@ mod tests {
             ("anthropic#2".into(), "claude:b".into(), false),
             ("anthropic#3".into(), "anthropic-api".into(), true),
         ]
+    }
+
+    #[test]
+    fn durable_weekly_only_observation_reaches_bootstrap_and_live_turn_unchanged() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let observed = now - 30_000;
+        let keys = [
+            "openai:desktop-weekly".to_string(),
+            "openai-api".to_string(),
+        ];
+        let observation = QuotaObservation::Headroom {
+            observed_unix_ms: observed,
+            valid_until_unix_ms: now + 60_000,
+        };
+        let data = serde_json::json!({ "label:desktop-weekly": {
+            "observed_unix_us": observed * 1_000, "headroom_until_unix_ms": now + 60_000
+        }, "label:not-uploaded": { "observed_unix_us": observed * 1_000, "headroom_until_unix_ms": now + 60_000 } });
+        let path = crate::storage::jcode_dir()
+            .unwrap()
+            .join("openai_quota.json");
+        crate::storage::write_json_secret(&path, &data).unwrap();
+        let creds = HashMap::from([
+            ("openai".into(), "secret1".into()),
+            ("openai#2".into(), "secret2".into()),
+        ]);
+        let manifest = collect(&creds, &keys, &["openai#2".into()].into_iter().collect());
+        let first = &manifest.routes[0];
+        assert_eq!(first.account_key, keys[0]);
+        assert_eq!(first.quota_observation, Some(observation));
+        assert!(first.known_available && !first.known_exhausted);
+        assert_eq!(
+            turn_quota(&keys),
+            BTreeMap::from([(keys[0].clone(), observation)])
+        );
+        let mut updated = data;
+        updated["label:desktop-weekly"] =
+            serde_json::json!({"observed_unix_us": now * 1_000, "reset_unix_ms": now + 3600_000});
+        crate::storage::write_json_secret(&path, &updated).unwrap();
+        let live = turn_quota(&keys);
+        assert_eq!(
+            live[&keys[0]],
+            QuotaObservation::Exhausted {
+                observed_unix_ms: now,
+                reset_unix_ms: now + 3600_000
+            }
+        );
+        assert_ne!(
+            manifest,
+            collect(&creds, &keys, &["openai#2".into()].into_iter().collect())
+        );
     }
 
     #[test]
@@ -370,6 +450,12 @@ mod tests {
         changes.push(changed);
         let mut changed = manifest.clone();
         changed.routes[0].known_available = true;
+        changes.push(changed);
+        let mut changed = manifest.clone();
+        changed.routes[0].quota_observation = Some(QuotaObservation::Headroom {
+            observed_unix_ms: 1,
+            valid_until_unix_ms: 10,
+        });
         changes.push(changed);
         let mut changed = manifest.clone();
         changed.routes[0].unavailable_until_unix_ms = Some(1234);

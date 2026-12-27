@@ -17,6 +17,8 @@ const CURRENT: &[u8] = b"jcode-interactive-relay-v4";
 const NATIVE_PROTOCOLS: &[&str] = &[
     jcode_serverless::gateway::CAP_NATIVE_CONTINUITY_V1,
     "desktop.reconcile-turn.v2",
+    // Long-lived older relays cannot send updated quota on a new turn.
+    "desktop.account-quota.v1",
     // Old relays promote long commands into a worker-local task. A new
     // client must not silently reuse one and lose its terminal receipt.
     jcode_serverless::gateway::CAP_BASH_TERMINAL_V1,

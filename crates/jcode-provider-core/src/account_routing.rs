@@ -4,7 +4,9 @@
 //! or infer consent to use a metered API credential from its provider name.
 
 mod health;
-pub use health::{AccountAdmission, AccountBlock, AccountEvent, AccountHealth, AccountQuota};
+pub use health::{
+    AccountAdmission, AccountBlock, AccountEvent, AccountHealth, AccountQuota, QuotaObservation,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +64,10 @@ pub struct VaultAccountRoute {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quota_reset_unix_ms: Option<u64>,
     pub unavailable_until_unix_ms: Option<u64>,
+    /// Optional, additive v1 metadata. Legacy booleans still express eligibility
+    /// for old readers, but can never be used as evidence of quota recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_observation: Option<QuotaObservation>,
 }
 
 impl VaultAccountRoute {
@@ -76,7 +82,11 @@ impl VaultAccountRoute {
             AccountQuota::Exhausted {
                 reset_unix_ms: self.quota_reset_unix_ms,
             }
-        } else if self.known_available {
+        } else if self.known_available
+            && self.quota_observation.is_none_or(|sample| {
+                sample.valid_at(now_unix_ms) && sample.quota() == AccountQuota::Headroom
+            })
+        {
             AccountQuota::Headroom
         } else {
             AccountQuota::Unknown
@@ -84,12 +94,78 @@ impl VaultAccountRoute {
     }
 
     pub fn set_quota(&mut self, quota: AccountQuota) {
+        self.quota_observation = None;
         self.known_available = quota == AccountQuota::Headroom;
         self.known_exhausted = matches!(quota, AccountQuota::Exhausted { .. });
         self.quota_reset_unix_ms = match quota {
             AccountQuota::Exhausted { reset_unix_ms } => reset_unix_ms,
             _ => None,
         };
+    }
+
+    pub fn set_quota_observation(&mut self, sample: QuotaObservation) {
+        self.set_quota(sample.quota());
+        self.quota_observation = Some(sample);
+    }
+
+    pub fn rank_at(&self, now: u64) -> (u32, bool) {
+        account_routing_rank(self.priority, self.quota_at(now) == AccountQuota::Headroom)
+    }
+
+    /// Only a named OpenAI OAuth account can receive a local quota observation.
+    /// Never project a slot number, an API key, or a different provider's data.
+    pub fn openai_login(&self) -> bool {
+        self.provider == "openai"
+            && self
+                .account_key
+                .strip_prefix("openai:")
+                .is_some_and(|label| {
+                    !label.trim().is_empty()
+                        && label != "default"
+                        && !label.contains([':', '@'])
+                        && !label.chars().any(char::is_control)
+                })
+    }
+
+    pub fn recovery_at(&self, now: u64) -> Option<u64> {
+        let sample = self.quota_observation?;
+        (self.openai_login()
+            && self.quota_at(now) == AccountQuota::Headroom
+            && sample.valid_at(now)
+            && sample.quota() == AccountQuota::Headroom)
+            .then_some(sample.observed())
+    }
+
+    /// Overlay only health on a validated vault identity. Equal timestamps
+    /// favor denials. Never erase an undated legacy wall or a separate cooldown.
+    pub fn apply_turn_quota(&mut self, sample: QuotaObservation, now: u64) {
+        if !self.openai_login() || !sample.valid_at(now) {
+            return;
+        }
+        let current = self.quota_observation;
+        if current.is_some_and(|old| old.observed() > sample.observed()) {
+            return;
+        }
+        if self.quota_exhausted_at(now) {
+            match sample {
+                QuotaObservation::Headroom { .. }
+                    if !current.is_some_and(|old| {
+                        old.quota() == self.quota_at(now) && old.observed() < sample.observed()
+                    }) =>
+                {
+                    return;
+                }
+                QuotaObservation::Exhausted { reset_unix_ms, .. }
+                    if self
+                        .quota_reset_unix_ms
+                        .is_none_or(|old| old > reset_unix_ms) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.set_quota_observation(sample);
     }
 
     pub fn quota_exhausted_at(&self, now_unix_ms: u64) -> bool {
@@ -122,9 +198,7 @@ impl VaultRoutingManifest {
             .iter()
             .filter(|route| route.eligible_for_failover(now_unix_ms))
             .collect();
-        order_account_candidates(&mut routes, |route| {
-            account_routing_rank(route.priority, route.known_available)
-        });
+        order_account_candidates(&mut routes, |route| route.rank_at(now_unix_ms));
         routes
     }
 }
@@ -182,6 +256,83 @@ mod tests {
                 assert_eq!(actual, expected);
             }
         }
+    }
+
+    #[test]
+    fn recovery_is_dated_scoped_and_independent_of_consent_or_transport() {
+        use QuotaObservation::{Exhausted, Headroom};
+        let mut route = VaultAccountRoute {
+            provider: "openai".into(),
+            account_key: "openai:personal".into(),
+            unavailable_until_unix_ms: Some(144),
+            priority: 2,
+            ..Default::default()
+        };
+        route.set_quota_observation(Exhausted {
+            observed_unix_ms: 50,
+            reset_unix_ms: 300,
+        });
+        let recovered = |at| Headroom {
+            observed_unix_ms: at,
+            valid_until_unix_ms: 160,
+        };
+        for at in [0, 49, 50, 101] {
+            route.apply_turn_quota(recovered(at), 100);
+            assert!(route.quota_exhausted_at(100));
+        }
+        let mut undated = route.clone();
+        undated.quota_observation = None;
+        undated.apply_turn_quota(recovered(95), 100);
+        assert!(undated.quota_exhausted_at(100));
+        route.apply_turn_quota(recovered(95), 100);
+        assert_eq!(route.recovery_at(100), Some(95));
+        assert!(!route.available_at(100));
+        assert!(route.available_at(144));
+        assert!(!route.eligible_for_failover(144));
+        assert_eq!(route.rank_at(159), (2, false));
+        assert_eq!(route.rank_at(160), (2, true));
+        assert_eq!(route.recovery_at(160), None);
+        route.apply_turn_quota(
+            Exhausted {
+                observed_unix_ms: 94,
+                reset_unix_ms: 300,
+            },
+            100,
+        );
+        assert!(!route.quota_exhausted_at(100));
+        route.apply_turn_quota(
+            Exhausted {
+                observed_unix_ms: 95,
+                reset_unix_ms: 300,
+            },
+            100,
+        );
+        assert!(route.quota_exhausted_at(100));
+        for key in [
+            "openai-api",
+            "openai",
+            "openai:default",
+            "openai:",
+            "claude:personal",
+        ] {
+            route.account_key = key.into();
+            route.apply_turn_quota(recovered(99), 100);
+            assert!(route.quota_exhausted_at(100));
+        }
+        assert!(
+            !Headroom {
+                observed_unix_ms: 1,
+                valid_until_unix_ms: u64::MAX
+            }
+            .valid_at(300_001)
+        );
+        assert!(
+            !Exhausted {
+                observed_unix_ms: 1,
+                reset_unix_ms: u64::MAX
+            }
+            .valid_at(100)
+        );
     }
 
     #[test]

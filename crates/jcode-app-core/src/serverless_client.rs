@@ -586,6 +586,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     {
                         context.allow_account_failover = false;
                     }
+                    if selection.provider == "openai" && !mobile_relay::read_only() {
+                        context.account_quota =
+                            routing_manifest::turn_quota(&Self::vault_provider_keys());
+                    }
                     context.route = selection.route.take();
                 }
                 context.reasoning_effort = selection.reasoning_effort.take();

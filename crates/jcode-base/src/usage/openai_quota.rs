@@ -1,7 +1,7 @@
 //! Local routing evidence, separate from both the last probe (which may have
 //! failed) and the advisory startup header. Never serialize a provider report.
 use super::{CACHE_DURATION, OpenAIUsageData, cache, disk_cache};
-use jcode_provider_core::AccountQuota;
+use jcode_provider_core::{AccountQuota, QuotaObservation};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -108,6 +108,19 @@ impl Observation {
             && (1..=now).contains(&self.observed_unix_us)
             && (now / 1_000) < until as i64)
             .then_some((self.observed_unix_us / 1_000) as u64)
+    }
+
+    pub(super) fn routing_observation(self) -> Option<QuotaObservation> {
+        if let Some(reset_unix_ms) = self.deadline() {
+            return Some(QuotaObservation::Exhausted {
+                observed_unix_ms: u64::try_from(self.observed_unix_us).ok()? / 1_000,
+                reset_unix_ms,
+            });
+        }
+        Some(QuotaObservation::Headroom {
+            observed_unix_ms: self.recovery_unix_ms()?,
+            valid_until_unix_ms: self.headroom_until_unix_ms?.min(self.polling_deadline()),
+        })
     }
 
     pub(super) fn deadline(self) -> Option<u64> {

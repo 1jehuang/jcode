@@ -495,16 +495,19 @@ impl AccountPool {
 /// cannot compensate for a full one. A rounded 100% is not a hard denial:
 /// the account stays eligible but loses the healthy tie-break.
 pub fn has_known_headroom(kind: crate::usage::MultiAccountProviderKind, label: &str) -> bool {
+    use jcode_provider_core::AccountQuota;
+    if kind == crate::usage::MultiAccountProviderKind::OpenAI {
+        return crate::usage::openai_routing_quota(label).0 == AccountQuota::Headroom;
+    }
     let Some(usage) = crate::usage::cached_account_usage_snapshot(kind, label) else {
         return false;
     };
-    let windows = [usage.five_hour_ratio, usage.seven_day_ratio];
-    !usage.exhausted
-        && windows.iter().any(Option::is_some)
-        && windows
-            .into_iter()
-            .flatten()
-            .all(|r| (0.0..0.99).contains(&r))
+    AccountQuota::from_windows(
+        usage.exhausted,
+        None,
+        usage.five_hour_ratio,
+        usage.seven_day_ratio,
+    ) == AccountQuota::Headroom
 }
 
 impl AccountPool {

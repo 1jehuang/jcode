@@ -4,7 +4,7 @@ use super::{
     AccountUsageSnapshot, ModelScopedUsageWindow, OpenAIUsageData, ProviderUsage, UsageData,
     UsageLimit,
 };
-use jcode_provider_core::AccountQuota;
+use jcode_provider_core::{AccountQuota, QuotaObservation};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -128,7 +128,7 @@ fn newer_anthropic_usage(shared: &UsageData, current: &UsageData) -> bool {
     })
 }
 
-fn hydrate_openai_quota() {
+pub fn hydrate_openai_quota() {
     let generation = openai_usage_generation();
     let persisted = openai_quota::load();
     if !persisted.is_empty()
@@ -145,29 +145,30 @@ fn hydrate_openai_quota() {
 /// value dates a fresh positive probe or confirmed redemption, not a cache hit.
 /// Like other routing reads, this does not wait, read files or trigger probes.
 pub fn openai_routing_quota(label: &str) -> (AccountQuota, Option<u64>) {
-    let key = format!("label:{}", label.trim());
-    let Some(cache) = try_usage_cache(&OPENAI_ACCOUNT_USAGE_CACHE) else {
-        return (AccountQuota::Unknown, None);
-    };
-    if let Some(observation) = cache.observations.get(&key) {
-        if let Some(reset) = observation.deadline() {
-            return (
-                AccountQuota::Exhausted {
-                    reset_unix_ms: Some(reset),
-                },
-                None,
-            );
-        }
-        if let Some(recovered) = observation.recovery_unix_ms()
-            && cache.get(&key).is_none_or(|report| {
-                observation.newer_than(report)
-                    || matches!(openai_quota::probe_quota(report), AccountQuota::Headroom)
-            })
-        {
-            return (AccountQuota::Headroom, Some(recovered));
-        }
+    match openai_quota_observation(label) {
+        Some(sample) => (
+            sample.quota(),
+            (sample.quota() == AccountQuota::Headroom).then_some(sample.observed()),
+        ),
+        None => (AccountQuota::Unknown, None),
     }
-    (AccountQuota::Unknown, None)
+}
+
+/// Read the verdict and its original ordering timestamp under one cache lock.
+pub fn openai_quota_observation(label: &str) -> Option<QuotaObservation> {
+    let key = format!("label:{}", label.trim());
+    let cache = try_usage_cache(&OPENAI_ACCOUNT_USAGE_CACHE)?;
+    let observation = cache.observations.get(&key)?;
+    let sample = observation.routing_observation()?;
+    if sample.quota() == AccountQuota::Headroom
+        && cache.get(&key).is_some_and(|report| {
+            !observation.newer_than(report)
+                && openai_quota::probe_quota(report) != AccountQuota::Headroom
+        })
+    {
+        return None;
+    }
+    Some(sample)
 }
 
 /// Read fresh usage attributed to a saved account without probing credentials,
