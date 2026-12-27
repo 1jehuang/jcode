@@ -14,6 +14,9 @@ use tokio::time::{Instant, sleep, timeout};
 
 #[path = "share_http.rs"]
 mod http;
+#[cfg(target_os = "linux")]
+#[path = "share_laptop.rs"]
+pub mod laptop;
 
 const SIGN_IN: &str = "Sign in on this computer with `jcode account login` before sharing.";
 const SIGN_IN_CHANGED: &str = "Sharing stopped: your Jcode login changed or was removed.";
@@ -179,11 +182,12 @@ impl Device {
 
 /// A share is revoked on either an account switch or same-account key rotation.
 /// Keep only the identity and key digest between connection attempts.
-#[derive(PartialEq, Eq)]
 struct Login {
     tenant: String,
     key_hash: [u8; 32],
     saved: bool,
+    #[cfg(target_os = "linux")]
+    consent: Option<laptop::Consent>,
 }
 
 impl Login {
@@ -218,8 +222,10 @@ impl Login {
         let saved_id = saved(catalog::JCODE_ACCOUNT_ID_ENV);
         let saved_key = saved(catalog::JCODE_API_KEY_ENV).map(SecretString::new);
         ensure!(
-            (saved_id.is_none() && saved_key.is_none())
-                || (saved_id.as_ref() == Some(&tenant) && saved_key.as_ref() == Some(&token)),
+            saved(catalog::JCODE_API_BASE_ENV)
+                .is_none_or(|base| base == catalog::DEFAULT_JCODE_API_BASE)
+                && ((saved_id.is_none() && saved_key.is_none())
+                    || (saved_id.as_ref() == Some(&tenant) && saved_key.as_ref() == Some(&token))),
             "Conflicting local Jcode logins. {SIGN_IN}"
         );
         let key_hash = Sha256::digest(token.expose().as_bytes()).into();
@@ -228,17 +234,26 @@ impl Login {
                 tenant,
                 key_hash,
                 saved: saved_id.is_some(),
+                #[cfg(target_os = "linux")]
+                consent: None,
             },
             token,
         ))
     }
 
     fn refresh(&self) -> Result<SecretString> {
-        Self::load()
-            .ok()
-            .filter(|(current, _)| current == self)
-            .map(|(_, token)| token)
-            .context(SIGN_IN_CHANGED)
+        let (current, token) = Self::load().ok().context(SIGN_IN_CHANGED)?;
+        ensure!(
+            current.tenant == self.tenant
+                && current.key_hash == self.key_hash
+                && current.saved == self.saved,
+            "{SIGN_IN_CHANGED}"
+        );
+        #[cfg(target_os = "linux")]
+        if let Some(consent) = &self.consent {
+            consent.check()?;
+        }
+        Ok(token)
     }
 
     async fn monitor(&self) -> Result<()> {
@@ -315,6 +330,15 @@ pub async fn share_mobile_device(
 ) -> Result<()> {
     let device = Device::new(name, workdir, session, all_chats)?;
     let (login, _) = Login::load()?;
+    share(device, login).await
+}
+
+async fn share(device: Device, login: Login) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    ensure!(
+        (device.scope == DeviceScope::Owner) == login.consent.is_some(),
+        "Missing or mismatched laptop enrollment"
+    );
     let client = http::client()?;
     eprintln!("{}", device.warning());
     // The owner drops the whole worker (including its JoinSet) on logout or
