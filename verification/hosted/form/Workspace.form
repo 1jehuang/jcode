@@ -4,7 +4,7 @@ import Registry
 # Each decision checks two immutable references against ONE snapshot.
 # Never resolve an old handle again by public name, session or ticket.
 def wsAt (s : LsState) (o : Nat) (turn target : WsRef) (guard : Bit) : Bit :=
-  andB (wsPin s o turn) (andB (wsPin s o target) guard)
+  wsBound (wsPin s o turn) (wsPin s o target) guard
 
 def WsAllowed (s : LsState) (o : Nat) (turn target : WsRef) (guard : Bit) : Prop :=
   And (WsValid s o turn) (And (WsValid s o target) (Holds guard))

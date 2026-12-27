@@ -8,6 +8,10 @@ mod scope;
 #[path = "../../crates/jcode-serverless/src/gateway/workspace_access.rs"]
 mod access;
 
+// Checked-in oracle from the certified Form truth table. Only the harness
+// imports it. No production function is replaced by the reference model.
+mod form_gates;
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[kani::proof]
@@ -18,7 +22,7 @@ fn hosted_account_matches_verified_remote() {
     let present: bool = kani::any();
     let admitted = access::authenticated(owner, present.then_some(verified));
     assert!(
-        admitted == (present && owner != "local" && owner == verified),
+        admitted == form_gates::account(present, owner != "local", owner == verified),
         "both account checks require the authenticated remote tenant"
     );
 }
@@ -39,15 +43,23 @@ fn hosted_device_requires_current_selection() {
     let current = turn();
     let (env, request, connected, now) = (kani::any(), kani::any(), kani::any(), kani::any());
     let same = selected.same(&current, request);
-    let exact = request && selected.tenant == current.tenant && selected.session == current.session;
+    let exact = form_gates::turn(
+        request,
+        selected.tenant == current.tenant,
+        selected.session == current.session,
+    );
     assert!(
         same == exact,
         "turn identity includes request, tenant and session"
     );
-    let live = selected.live && selected.tenant != "local" && selected.expires > now;
+    let live = form_gates::active(
+        selected.live,
+        selected.tenant != "local",
+        selected.expires > now,
+    );
     let permit = selected.permits_selection(env, same, now);
     assert!(
-        permit == (live && env && exact),
+        permit == form_gates::selection(live, env, exact),
         "selection requires the current live env permit"
     );
     // Unrestricted scope outcome. The scope and frame harnesses verify the
@@ -55,7 +67,7 @@ fn hosted_device_requires_current_selection() {
     let scope = kani::any();
     let allowed = selected.permits_device(scope, connected, now);
     assert!(
-        allowed == (live && scope && connected),
+        allowed == form_gates::device(live, scope, connected),
         "dispatch requires both leases and scope"
     );
 }
@@ -77,7 +89,12 @@ fn hosted_git_source_is_independent() {
     };
     let result = access::guest_source(peer, forwarded);
     assert!(
-        result == if proxy { forwarded } else { None },
+        result
+            == if form_gates::source(proxy, forwarded.is_some()) {
+                forwarded
+            } else {
+                None
+            },
         "only the local ingress can attest a source"
     );
 }
@@ -94,15 +111,15 @@ fn hosted_git_needs_own_live_guest() {
         session,
         address,
     };
-    let own = origin.tenant == tenant && origin.session == session;
-    let eligible = own && origin.live && origin.tenant != "local" && now < origin.expires;
+    let live = form_gates::active(origin.live, origin.tenant != "local", now < origin.expires);
+    let eligible = form_gates::guest(live, origin.tenant == tenant, origin.session == session);
     assert!(
         origin.permits_guest(tenant, session, now) == eligible,
         "Git issuance requires a live matching tenant and session"
     );
     let allowed = origin.permits_git(guest, observed, same_command, now);
     assert!(
-        allowed == (eligible && same_command && observed == Some(address)),
+        allowed == form_gates::git(eligible, same_command, observed == Some(address)),
         "Git release requires the original command and independent guest address"
     );
 }

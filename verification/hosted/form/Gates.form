@@ -19,6 +19,11 @@ def wsSource (loopback present : Bit) : Bit := andB loopback present
 def wsGit (eligible sameCommand sameAddress : Bit) : Bit :=
   andB eligible (andB sameCommand sameAddress)
 
+# Shared registry guard. TLC and Z3 supply their own independently modeled
+# turn, resource and live permission observations, not synthetic Rust pins.
+def wsBound (turnPin targetPin guard : Bit) : Bit :=
+  andB turnPin (andB targetPin guard)
+
 # Soundness AND acceptance: rejecting everything is not a valid policy.
 def WsRule (rule : Bit -> Bit -> Bit -> Bit) : Prop :=
   And (forall (a b c : Bit), Holds (rule a b c) -> And (Holds a) (And (Holds b) (Holds c)))
@@ -38,5 +43,6 @@ theorem ws_selection : WsRule wsSelection := ws_rule
 theorem ws_device : WsRule wsDevice := ws_rule
 theorem ws_guest : WsRule wsGuest := ws_rule
 theorem ws_git : WsRule wsGit := ws_rule
+theorem ws_bound : WsRule wsBound := ws_rule
 theorem ws_source (proxy present : Bit) :
     Holds (wsSource proxy present) -> And (Holds proxy) (Holds present) := and_split proxy present

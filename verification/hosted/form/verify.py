@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 
+import bridge
 import toolchain
 
 
@@ -18,7 +19,7 @@ MODULES = ('Gates', 'Registry', 'Projection', 'Workspace', 'Access')
 THEOREMS = """
 first second pair nonzero pin_valid join present valid_pin revoked replacement changed unchanged
 nil append projection projected_history observation interleaved
-required rule account turn active selection device guest git source
+required rule account turn active selection device guest git bound source
 at turn_pin target_pin stable across laptop peer_owner upload guard upload_source upload_origin
 change_in_trace dispatch_ok upload_ok no_implicit no_inherit no_reconnect no_owner_git wrong_peer
 upload_cancelled ticket_reused
@@ -62,7 +63,7 @@ def require_refutation(proc, module, theorem):
                            f'{proc.stdout[-200:]}{proc.stderr}')
 
 
-def verify(directory, artifacts):
+def verify(directory, artifacts, write_bindings=False):
     binary = toolchain.stage(directory)
     files = {name: (HERE / f'{name}.form').read_bytes() for name in MODULES}
     declared = [n for body in files.values()
@@ -90,8 +91,11 @@ def verify(directory, artifacts):
             path.write_bytes(files[module])
         print(f'PASS: rejected {name} at {theorem}', flush=True)
 
+    bindings, rows = bridge.export(binary, artifacts, write_bindings)
     if artifacts:
         summary = {
+            'bindings': bindings,
+            'certified_rows': rows,
             'form_revision': toolchain.REVISION,
             'form_sha256': toolchain.BINARY_SHA256,
             'sources': {n: sha256(data).hexdigest() for n, data in files.items()},
@@ -104,8 +108,10 @@ def verify(directory, artifacts):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--artifacts', type=Path, help='New directory for proof logs and hashes')
+    parser.add_argument('--write-bindings', action='store_true',
+                        help='Regenerate verification-only adapters instead of checking for drift')
     args = parser.parse_args()
     if args.artifacts:
         args.artifacts.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=os.getenv('JCODE_SCRATCH_DIR')) as tmp:
-        verify(Path(tmp).resolve(), args.artifacts)
+        verify(Path(tmp).resolve(), args.artifacts, args.write_bindings)

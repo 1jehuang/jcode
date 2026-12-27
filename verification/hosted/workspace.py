@@ -1,6 +1,8 @@
 """Inductive owner projections of the hosted laptop and Git registries. See workspace.md."""
 import z3 as z
 
+import form_gates
+
 
 checked = {}
 
@@ -87,7 +89,8 @@ def clear(entry):
 
 
 def select(entry, connection):
-    ok = z.And(permit(entry) == turn, allowed(turn), connection != offline, online(connection, turn))
+    ok = form_gates.bound(permit(entry) == turn, connection != offline,
+                          z.And(allowed(turn), online(connection, turn)))
     return z.If(ok, row(turn, connection), entry)
 
 
@@ -114,7 +117,8 @@ revoked_on_drop = z.Implies(z.And(saved != offline, online(saved, current)),
 
 
 def dispatch(connection):
-    ok = z.And(current != absent, allowed(current), connection != offline, online(connection, current))
+    ok = form_gates.bound(current != absent, connection != offline,
+                          z.And(allowed(current), online(connection, current)))
     return z.If(ok, connection, offline)
 
 
@@ -177,9 +181,9 @@ known = z.Bool('known')
 origin = z.Implies(known, leases[source] == tenant(observer))
 
 
-def relay(command, active, matches):
-    ok = z.And(command != missing, active[access(command)],
-               bound(access(command)) == guest(command), matches)
+def relay(command, active, same_command, same_address):
+    ok = form_gates.bound(bound(access(command)) == guest(command), command != missing,
+                          form_gates.git(active[access(command)], same_command, same_address))
     return z.If(ok, command, missing)
 
 
@@ -187,14 +191,14 @@ def from_source(command):
     return z.And(known, source == address(command))
 
 
-admitted = relay(found, live, from_source(found))
+admitted = relay(found, live, True, from_source(found))
 local_command = project(found)
 solo_admit = z.If(z.And(local_command != missing, from_source(local_command),
                         live[access(local_command)]), local_command, missing)
 check('admit only own guest command', valid(found, leases), origin, admitted != solo_admit)
 check('ignore source on foreign ticket', valid(found, leases), origin, known,
       tenant(guest(found)) != tenant(observer), session(guest(found)) == session(observer),
-      relay(found, live, True) != solo_admit, witness=True)
+      relay(found, live, True, True) != solo_admit, witness=True)
 check('share egress across tenants', valid(found, leases), known, z.Not(origin),
       tenant(guest(found)) != tenant(observer), admitted != solo_admit, witness=True)
 
@@ -202,21 +206,22 @@ check('share egress across tenants', valid(found, leases), known, z.Not(origin),
 # original admission's identity and source, not a strong reference or liveness.
 later = z.Array('later', Ticket, Command)[query]
 still_live = z.Array('still_live', Turn, z.BoolSort())
-recheck = z.And(later == admitted, from_source(later))
+same_command = later == admitted
 solo_use = z.If(z.And(solo_admit != missing, project(later) == solo_admit,
                       still_live[access(solo_admit)]), solo_admit, missing)
 upload = z.And(valid(found, leases), origin, admitted != missing)
-check('recheck same live command', upload, relay(later, still_live, recheck) != solo_use)
+check('recheck same live command', upload,
+      relay(later, still_live, same_command, from_source(later)) != solo_use)
 check('ignore pointer after ID and address reuse', upload, tenant(guest(later)) != tenant(observer),
       valid(later, z.Store(leases, source, tenant(guest(later)))),
-      relay(later, still_live, from_source(later)) != solo_use, witness=True)
+      relay(later, still_live, True, from_source(later)) != solo_use, witness=True)
 check('cache weak access across upload', upload, later == admitted, z.Not(still_live[access(later)]),
-      relay(later, live, recheck) != solo_use, witness=True)
+      relay(later, live, same_command, from_source(later)) != solo_use, witness=True)
 
 # Intended boundary: two different scoped channels in the same tenant guest.
 check('allow shared guest across own sessions', upload, issue, commands[ticket] == new,
       actor == observer, session(guest(found)) != session(actor), source == address(new),
-      relay(later, still_live, recheck) != missing, witness=True)
+      relay(later, still_live, same_command, from_source(later)) != missing, witness=True)
 
 # Match the ledger's coverage, including the positive witness.
 witnesses = sum(checked.values())

@@ -1,4 +1,5 @@
 ---------------------------- MODULE OwnerDevice ----------------------------
+EXTENDS WorkspaceGates
 \* A and B use the same public session and device name. Only the authenticated
 \* tenant distinguishes slots. A turn and a socket each have two incarnations.
 CONSTANT Fault
@@ -44,12 +45,13 @@ Dispatch(t) ==
         owner == IF Fault = "tenant" THEN "A" ELSE t
         link == slots[owner]
         route == [owner |-> owner, turn |-> r.turn, socket |-> link.socket]
+        turnPin == IF link.picked = None THEN Fault = "implicit"
+                   ELSE link.picked.turn = r.turn \/ Fault = "inherit"
+        socketPin == IF link.picked = None THEN Fault = "implicit"
+                     ELSE link.picked.socket = link.socket \/ Fault = "name"
+        permitted == (r.phase = "live" \/ Fault = r.phase) /\ (link.online \/ Fault = "expired")
     IN /\ r.running = None
-       /\ r.phase = "live" \/ Fault = r.phase
-       /\ link.online \/ Fault = "expired"
-       /\ IF link.picked = None THEN Fault = "implicit"
-          ELSE /\ link.picked.turn = r.turn \/ Fault = "inherit"
-               /\ link.picked.socket = link.socket \/ Fault = "name"
+       /\ WsBound(turnPin, socketPin, permitted)
        /\ slots' = [slots EXCEPT ![t].running = route]
        /\ event' = [last |-> "Dispatch", caller |-> t, allowed |-> r.grant, used |-> route]
 

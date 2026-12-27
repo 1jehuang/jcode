@@ -1,4 +1,5 @@
 -------------------------- MODULE GitHubCommand ----------------------------
+EXTENDS WorkspaceGates
 \* Both tenants use the same public session. Tickets are unique by origin
 \* and generation, but any peer can present any previously issued ticket.
 CONSTANT Fault
@@ -50,11 +51,12 @@ NewTurn(t) ==
 Lookup(req, postUpload) ==
     LET k == req.ticket
         r == slots[k.owner]
-    IN /\ k.guest = req.peer \/ Fault = "egress"
-       /\ k.turn = r.turn \/ Fault = "turn"
-       /\ k.command = r.command \/ Fault = "command"
-       /\ r.phase = "live" \/ (postUpload /\ Fault = "post-turn")
-       /\ r.open \/ (postUpload /\ Fault = "post-command")
+        turnPin == k.turn = r.turn \/ Fault = "turn"
+        registered == r.open \/ (postUpload /\ Fault = "post-command")
+        eligible == r.phase = "live" \/ (postUpload /\ Fault = "post-turn")
+        sameCommand == k.command = r.command \/ Fault = "command"
+        sameAddress == k.guest = req.peer \/ Fault = "egress"
+    IN WsBound(turnPin, registered, WsGit(eligible, sameCommand, sameAddress))
 
 \* Compare the observed peer and ticket identity to the live grant at each
 \* check, not to the current registry state when the network effect ends.
