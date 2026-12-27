@@ -18,6 +18,8 @@
 (require 'jcode-emacs-session)
 (require 'jcode-emacs-render)
 
+(declare-function jcode-emacs-tools-stop-spinner "jcode-emacs-tools" (session))
+
 (defvar-local jcode-emacs--session nil
   "Session struct bound to the current transcript buffer.")
 
@@ -42,21 +44,33 @@
     (visual-line-mode 1)))
 
 (defun jcode-emacs-chat-mode--kill-buffer ()
-  "Detach the session when its transcript buffer is killed."
+  "Detach the session when its transcript buffer is killed.
+Also stop any running tool spinner timer so it cannot keep ticking
+against the dead buffer."
   (when jcode-emacs--session
+    (when (fboundp 'jcode-emacs-tools-stop-spinner)
+      (jcode-emacs-tools-stop-spinner jcode-emacs--session))
     (setf (jcode-emacs--session-buffer jcode-emacs--session) nil)))
 
 (defun jcode-emacs-chat-mode--open-buffer (session)
-  "Create and return the transcript buffer for SESSION."
-  (let* ((id (jcode-emacs--session-id session))
-         (name (format "*jcode-emacs:%s*" id))
-         (buffer (get-buffer-create name)))
-    (with-current-buffer buffer
-      (jcode-chat-mode)
-      (setq-local jcode-emacs--session session)
-      (add-hook 'kill-buffer-hook #'jcode-emacs-chat-mode--kill-buffer nil t))
-    (setf (jcode-emacs--session-buffer session) buffer)
-    buffer))
+  "Create or reuse and return the transcript buffer for SESSION."
+  (let ((existing (jcode-emacs--session-buffer session)))
+    (if (and (buffer-live-p existing)
+             (with-current-buffer existing
+               (eq major-mode 'jcode-chat-mode)))
+        (progn
+          (with-current-buffer existing
+            (setq-local jcode-emacs--session session))
+          existing)
+      (let* ((id (jcode-emacs--session-id session))
+             (name (format "*jcode-emacs:%s*" id))
+             (buffer (get-buffer-create name)))
+        (with-current-buffer buffer
+          (jcode-chat-mode)
+          (setq-local jcode-emacs--session session)
+          (add-hook 'kill-buffer-hook #'jcode-emacs-chat-mode--kill-buffer nil t))
+        (setf (jcode-emacs--session-buffer session) buffer)
+        buffer))))
 
 (defun jcode-emacs-chat-mode--imenu ()
   "Build the imenu index for the current transcript buffer.

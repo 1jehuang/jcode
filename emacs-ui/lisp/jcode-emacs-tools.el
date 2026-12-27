@@ -154,13 +154,18 @@ without a preceding `tool_start')."
     found))
 
 (defun jcode-emacs-tools--spinner-tick (session)
-  "Advance spinner frames for SESSION's running cards; stop when none."
-  (if (jcode-emacs-tools--running-card-p session)
+  "Advance spinner frames for SESSION's running cards; stop when none.
+Also stop when SESSION's transcript buffer is dead or detached."
+  (let ((buf (jcode-emacs--session-buffer session)))
+    (cond
+     ((not (and buf (buffer-live-p buf)))
+      (jcode-emacs-tools-stop-spinner session))
+     ((jcode-emacs-tools--running-card-p session)
       (maphash (lambda (_call-id card)
                  (when (eq (jcode-emacs--tool-card-status card) 'running)
                    (jcode-emacs-tools--bump-spinner session card)))
-               (jcode-emacs--session-tools session))
-    (jcode-emacs-tools-stop-spinner session)))
+               (jcode-emacs--session-tools session)))
+     (t (jcode-emacs-tools-stop-spinner session)))))
 
 (defun jcode-emacs-tools--ensure-spinner-timer (session)
   "Start SESSION's spinner timer when a running card needs animation."
@@ -170,7 +175,7 @@ without a preceding `tool_start')."
           (run-with-timer 0.15 0.15 #'jcode-emacs-tools--spinner-tick session))))
 
 (defun jcode-emacs-tools--update-header (session card)
-  "Rewrite CARD's header line in SESSION's buffer."
+  "Rewrite CARD's header line in SESSION's live buffer, if any."
   (let ((buf (jcode-emacs--session-buffer session))
         (start (jcode-emacs--tool-card-start card))
         (header-end (jcode-emacs--tool-card-header-end card))
@@ -178,14 +183,16 @@ without a preceding `tool_start')."
                (jcode-emacs--tool-card-name card)
                (jcode-emacs--tool-card-status card)
                (jcode-emacs--tool-card-spinner-index card))))
-    (with-current-buffer buf
-      (jcode-emacs--with-ui
-        (let ((s (marker-position start))
-              (e (marker-position header-end)))
-          (goto-char s)
-          (delete-region s e)
-          (insert text)
-          (set-marker header-end (point)))))))
+    (when (and buf (buffer-live-p buf))
+      (with-current-buffer buf
+        (jcode-emacs--with-ui
+          (let ((s (marker-position start))
+                (e (marker-position header-end)))
+            (when (and s e)
+              (goto-char s)
+              (delete-region s e)
+              (insert text)
+              (set-marker header-end (point)))))))))
 
 (defun jcode-emacs-tools--set-status (session card status &optional error)
   "Set CARD's STATUS/ERROR on SESSION and refresh its header."

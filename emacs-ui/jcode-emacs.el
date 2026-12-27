@@ -81,6 +81,9 @@ Killing the buffer stops its bridge process.")
 (require 'jcode-emacs-chat-mode)
 (require 'jcode-emacs-input)
 (require 'jcode-emacs-tools)
+(require 'jcode-emacs-panels)
+(require 'jcode-emacs-sessions)
+(require 'jcode-emacs-commands)
 
 (defun jcode-emacs--check-platform ()
   "Signal a readable error on platforms without `jcode api-bridge --stdio'."

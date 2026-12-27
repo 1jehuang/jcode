@@ -61,6 +61,18 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
   usage
   context-cap
   last-turn-usage
+  title
+  display-title
+  working-dir
+  saved
+  archived
+  auth-method
+  account-label
+  todos
+  side-panel
+  models
+  models-current
+  (pending-images nil)
   last-error)
 
 (declare-function jcode-emacs-chat-mode--open-buffer "jcode-emacs-chat-mode" (session))
@@ -100,6 +112,27 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
                   (session frame))
 (declare-function jcode-emacs-tools-background-summary "jcode-emacs-tools" (session))
 (declare-function jcode-emacs-tools-stop-spinner "jcode-emacs-tools" (session))
+(declare-function jcode-emacs-render-clear-transcript "jcode-emacs-render"
+                  (session &optional keep-turn))
+(declare-function jcode-emacs-sessions-handle-sessions "jcode-emacs-sessions" (frame))
+(declare-function jcode-emacs-sessions-handle-attached "jcode-emacs-sessions"
+                  (frame &optional conn))
+(declare-function jcode-emacs-sessions-handle-renamed "jcode-emacs-sessions" (frame))
+(declare-function jcode-emacs-panels-handle-todo-state "jcode-emacs-panels"
+                  (session frame))
+(declare-function jcode-emacs-panels-handle-side-panel-state "jcode-emacs-panels"
+                  (session frame))
+(declare-function jcode-emacs-panels-handle-token-usage "jcode-emacs-panels"
+                  (session frame))
+(declare-function jcode-emacs-panels-handle-model-info "jcode-emacs-panels"
+                  (session frame))
+(declare-function jcode-emacs-panels-handle-context-cap-changed "jcode-emacs-panels"
+                  (session frame))
+(declare-function jcode-emacs-panels-handle-models "jcode-emacs-panels"
+                  (session frame))
+(declare-function jcode-emacs-panels-header-line "jcode-emacs-panels" (session))
+(declare-function jcode-emacs-commands-handle-compacted "jcode-emacs-commands"
+                  (session frame))
 
 ;;; Registry and construction
 
@@ -114,7 +147,9 @@ This variable is `defcustom'-ed in `jcode-emacs.el'.")
     (nreverse result)))
 
 (defun jcode-emacs-session-unregister (session)
-  "Remove SESSION from the registry."
+  "Remove SESSION from the registry and stop its spinner timer."
+  (when (fboundp 'jcode-emacs-tools-stop-spinner)
+    (jcode-emacs-tools-stop-spinner session))
   (when (jcode-emacs--session-id session)
     (remhash (jcode-emacs--session-id session) jcode-emacs--sessions)))
 
@@ -149,16 +184,35 @@ an independent input buffer in `jcode-emacs-input-mode'."
 
 ;;; Event queue and coalescing
 
+(defconst jcode-emacs-session--pre-bind-events
+  '("todo_state" "side_panel_state" "applet_state" "session_status"
+    "connection_phase" "session_renamed" "model_info" "token_usage"
+    "context_cap_changed" "models" "compacted" "session_recovery")
+  "Session-scoped events that may arrive before `attached'.")
+
 (defun jcode-emacs-session-route-event (ev frame)
   "Enqueue FRAME for the session named by its `session_id' field.
 Returns the target session, or nil when the frame does not name a
 registered session."
   (when (and (hash-table-p frame) (stringp ev))
-    (let* ((sid (gethash "session_id" frame))
-           (session (jcode-emacs-session-get sid)))
-      (when session
-        (jcode-emacs-session-enqueue-event session ev frame)
-        session))))
+    (cond
+     ((equal ev "sessions")
+      (when (fboundp 'jcode-emacs-sessions-handle-sessions)
+        (jcode-emacs-sessions-handle-sessions frame))
+      nil)
+     ((member ev '("attached" "session_forked"))
+      (when (fboundp 'jcode-emacs-sessions-handle-attached)
+        (jcode-emacs-sessions-handle-attached frame)))
+     (t
+      (let* ((sid (gethash "session_id" frame))
+             (session (jcode-emacs-session-get sid)))
+        (when (and (null session)
+                   (stringp sid) (not (string-empty-p sid))
+                   (member ev jcode-emacs-session--pre-bind-events))
+          (setq session (jcode-emacs-session-create sid)))
+        (when session
+          (jcode-emacs-session-enqueue-event session ev frame)
+          session))))))
 
 (defun jcode-emacs-session-enqueue-event (session ev frame)
   "Append (EV . FRAME) to SESSION's pending queue and arm the flush timer.
@@ -343,6 +397,30 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
     (jcode-emacs-tools-handle-soft-interrupt-injected session frame))
    ((equal ev "soft_interrupts_cancelled")
     (jcode-emacs-tools-handle-soft-interrupts-cancelled session frame))
+   ((equal ev "session_renamed")
+    (when (fboundp 'jcode-emacs-sessions-handle-renamed)
+      (jcode-emacs-sessions-handle-renamed frame)))
+   ((equal ev "todo_state")
+    (when (fboundp 'jcode-emacs-panels-handle-todo-state)
+      (jcode-emacs-panels-handle-todo-state session frame)))
+   ((equal ev "side_panel_state")
+    (when (fboundp 'jcode-emacs-panels-handle-side-panel-state)
+      (jcode-emacs-panels-handle-side-panel-state session frame)))
+   ((equal ev "token_usage")
+    (when (fboundp 'jcode-emacs-panels-handle-token-usage)
+      (jcode-emacs-panels-handle-token-usage session frame)))
+   ((equal ev "model_info")
+    (when (fboundp 'jcode-emacs-panels-handle-model-info)
+      (jcode-emacs-panels-handle-model-info session frame)))
+   ((equal ev "context_cap_changed")
+    (when (fboundp 'jcode-emacs-panels-handle-context-cap-changed)
+      (jcode-emacs-panels-handle-context-cap-changed session frame)))
+   ((equal ev "models")
+    (when (fboundp 'jcode-emacs-panels-handle-models)
+      (jcode-emacs-panels-handle-models session frame)))
+   ((equal ev "compacted")
+    (when (fboundp 'jcode-emacs-commands-handle-compacted)
+      (jcode-emacs-commands-handle-compacted session frame)))
    ((equal ev "session_status")
     (setf (jcode-emacs--session-status session) (gethash "status" frame))
     (let ((pending (gethash "pending_soft_interrupts" frame)))
@@ -378,24 +456,37 @@ Cancels the pending flush timer.  Useful for tests and batch replay."
 (defun jcode-emacs-session-send-message (session content)
   "Send CONTENT as a user message on SESSION.
 Inserts a queued local user bubble immediately and sends `send_message'.
+Any images queued by `jcode-emacs-attach-image' are included once.
 Signals an error when SESSION has no live connection."
   (let ((conn (jcode-emacs--session-connection session)))
     (unless (jcode-emacs-session--connection-live-p conn)
       (error "jcode-emacs: no live connection for session %s"
              (jcode-emacs--session-id session)))
-    (jcode-emacs-render-user-message session content t)
-    (jcode-emacs-protocol-request
-     conn "send_message"
-     (list (cons "session_id" (jcode-emacs--session-id session))
-           (cons "content" content))
-     (lambda (frame)
-       (when (and (hash-table-p frame)
-                  (equal (gethash "ev" frame) "error"))
-         (jcode-emacs-render-insert-status
-          session
-          (format "send error: %s" (gethash "message" frame))
-          'error)))
-     15)))
+    (let* ((images (jcode-emacs--session-pending-images session))
+           (params (list (cons "session_id" (jcode-emacs--session-id session))
+                         (cons "content" content))))
+      (when images
+        (setq params
+              (append params
+                      (list (cons "images"
+                                  (vconcat
+                                   (mapcar (lambda (pair)
+                                             (vector (car pair) (cdr pair)))
+                                           images)))))))
+      (jcode-emacs-render-user-message session content t)
+      (let ((id (jcode-emacs-protocol-request
+                 conn "send_message" params
+                 (lambda (frame)
+                   (when (and (hash-table-p frame)
+                              (equal (gethash "ev" frame) "error"))
+                     (jcode-emacs-render-insert-status
+                      session
+                      (format "send error: %s" (gethash "message" frame))
+                      'error)))
+                 15)))
+        (when images
+          (setf (jcode-emacs--session-pending-images session) nil))
+        id))))
 
 ;;; Header line
 
@@ -403,19 +494,21 @@ Signals an error when SESSION has no live connection."
   "Return the header-line string for SESSION."
   (if (null session)
       ""
-    (let* ((status (or (jcode-emacs--session-status session) "idle"))
-           (phase (jcode-emacs--session-connection-phase session))
-           (turn (jcode-emacs--session-turn session))
-           (parts (list "jcode-emacs" status)))
-      (when phase
-        (setq parts (append parts (list phase))))
-      (when (plist-get turn :active)
-        (setq parts (append parts (list "turn active"))))
-      (when (fboundp 'jcode-emacs-tools-background-summary)
-        (let ((bg (jcode-emacs-tools-background-summary session)))
-          (when bg
-            (setq parts (append parts (list bg))))))
-      (mapconcat #'identity parts " · "))))
+    (if (fboundp 'jcode-emacs-panels-header-line)
+        (jcode-emacs-panels-header-line session)
+      (let* ((status (or (jcode-emacs--session-status session) "idle"))
+             (phase (jcode-emacs--session-connection-phase session))
+             (turn (jcode-emacs--session-turn session))
+             (parts (list "jcode-emacs" status)))
+        (when phase
+          (setq parts (append parts (list phase))))
+        (when (plist-get turn :active)
+          (setq parts (append parts (list "turn active"))))
+        (when (fboundp 'jcode-emacs-tools-background-summary)
+          (let ((bg (jcode-emacs-tools-background-summary session)))
+            (when bg
+              (setq parts (append parts (list bg))))))
+        (mapconcat #'identity parts " · ")))))
 
 (provide 'jcode-emacs-session)
 

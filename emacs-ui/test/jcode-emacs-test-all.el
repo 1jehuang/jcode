@@ -18,7 +18,8 @@
                   "jcode-emacs-test-m1-helpers"
                   "jcode-emacs-test-render"
                   "jcode-emacs-test-input"
-                  "jcode-emacs-test-tools"))
+                  "jcode-emacs-test-tools"
+                  "jcode-emacs-test-m3"))
     (load (expand-file-name file dir) nil 'nomessage)))
 
 (provide 'jcode-emacs-test-all)

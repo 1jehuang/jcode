@@ -555,6 +555,31 @@ idempotent.  Tool rows and `response_stats' snapshots are rendered."
           (jcode-emacs--session-last-assistant-key session) nil
           (jcode-emacs--session-reasoning-key session) nil)))
 
+(defun jcode-emacs-render-clear-transcript (session &optional keep-turn)
+  "Erase SESSION's transcript and reset its render state.
+When KEEP-TURN is non-nil the active turn state is preserved (view-only
+clearing, used by `jcode-emacs-clear-view')."
+  (let ((buf (jcode-emacs--session-buffer session)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (jcode-emacs--with-ui
+          (erase-buffer)))))
+  (clrhash (jcode-emacs--session-blocks session))
+  (setf (jcode-emacs--session-messages session) nil
+        (jcode-emacs--session-pending-user-bubbles session) nil
+        (jcode-emacs--session-stream-key session) nil
+        (jcode-emacs--session-last-assistant-key session) nil
+        (jcode-emacs--session-reasoning-key session) nil)
+  (unless keep-turn
+    (setf (jcode-emacs--session-turn session)
+          (list :active nil :stopped nil :keys nil)))
+  ;; M2 tool state, when that module is present.
+  (when (fboundp 'jcode-emacs--session-tools)
+    (clrhash (jcode-emacs--session-tools session)))
+  (when (fboundp 'jcode-emacs--session-tool-last-call-id)
+    (setf (jcode-emacs--session-tool-last-call-id session) nil))
+  (jcode-emacs-render-refresh-header session))
+
 (provide 'jcode-emacs-render)
 
 ;;; jcode-emacs-render.el ends here
