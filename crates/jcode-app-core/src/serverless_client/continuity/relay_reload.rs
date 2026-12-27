@@ -42,7 +42,7 @@ impl Recovery {
         if !key.empty_lock_busy() {
             return false;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(11), async {
+        if tokio::time::timeout(Duration::from_secs(11), async {
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 if Self::require_unowned(sid).is_err() || !key.empty_lock_busy() {
@@ -50,7 +50,11 @@ impl Recovery {
                 }
             }
         })
-        .await;
+        .await
+        .is_err()
+        {
+            crate::logging::debug("Timed out waiting for the retiring serverless receipt reader");
+        }
         true
     }
 

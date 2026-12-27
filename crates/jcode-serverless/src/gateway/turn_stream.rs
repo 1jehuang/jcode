@@ -110,15 +110,30 @@ impl Emitter {
         self.write(stream, format!("data: {event}\n\n").as_bytes())
             .await;
         if !self.dead {
-            let _ = timeout(WRITE_LIMIT, stream.shutdown()).await;
+            Self::shutdown(stream).await;
         }
         Ok(())
     }
 
     /// Emit new text and changed token counters. Returns whether it wrote.
     async fn flush_progress(&mut self, stream: &mut (impl AsyncWrite + Unpin)) -> bool {
+        match self.progress_frames() {
+            Ok(Some(frames)) => {
+                self.write(stream, frames.as_bytes()).await;
+                true
+            }
+            Ok(None) => false,
+            Err(_) => {
+                // The cursors have advanced. Do not send an incomplete batch.
+                self.fail_delivery(stream).await;
+                false
+            }
+        }
+    }
+
+    fn progress_frames(&mut self) -> Result<Option<String>, std::fmt::Error> {
         if self.dead {
-            return false;
+            return Ok(None);
         }
         let (
             delta,
@@ -135,7 +150,7 @@ impl Emitter {
         ) = {
             let mut p = self.progress.snapshot();
             if p.seq == self.seq {
-                return false;
+                return Ok(None);
             }
             self.seq = p.seq;
             let delta = p.text.get(self.sent_text..).unwrap_or_default().to_string();
@@ -189,7 +204,7 @@ impl Emitter {
             && !machine_changed
             && !environments_changed
         {
-            return false;
+            return Ok(None);
         }
         self.tokens = tokens;
         // Initial polling can get ahead of buffered SSE frames. Preserve each
@@ -200,7 +215,7 @@ impl Emitter {
             for identity in identities {
                 let mut frame = serde_json::json!(identity);
                 frame["type"] = "progress".into();
-                write!(frames, "data: {frame}\n\n").unwrap();
+                write!(frames, "data: {frame}\n\n")?;
             }
             let mut event = serde_json::json!(latest);
             event["seq"] = self.seq.into();
@@ -251,9 +266,8 @@ impl Emitter {
         if let Some(output) = tokens.1 {
             event["output_tokens"] = output.into();
         }
-        write!(frames, "data: {event}\n\n").unwrap();
-        self.write(stream, frames.as_bytes()).await;
-        true
+        write!(frames, "data: {event}\n\n")?;
+        Ok(Some(frames))
     }
 
     async fn write(&mut self, stream: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) {
@@ -268,9 +282,21 @@ impl Emitter {
         if !matches!(delivery, Ok(Ok(()))) {
             // A prefix may already be on the wire. Never retry or append an
             // end event to it. Wake the reader without waiting for the turn.
-            self.dead = true;
-            self.progress.response_failed();
-            let _ = timeout(WRITE_LIMIT, stream.shutdown()).await;
+            self.fail_delivery(stream).await;
+        }
+    }
+
+    async fn fail_delivery(&mut self, stream: &mut (impl AsyncWrite + Unpin)) {
+        self.dead = true;
+        self.progress.response_failed();
+        Self::shutdown(stream).await;
+    }
+
+    async fn shutdown(stream: &mut (impl AsyncWrite + Unpin)) {
+        // The response has already finished or failed. Closing the transport
+        // is best-effort and must not change the turn's outcome.
+        if !matches!(timeout(WRITE_LIMIT, stream.shutdown()).await, Ok(Ok(()))) {
+            super::oplog::log("gateway event stream shutdown incomplete");
         }
     }
 }

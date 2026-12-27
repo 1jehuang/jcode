@@ -73,6 +73,22 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Waiting for a long Bash command
+
+Wait on the **gateway** task ID with `bg`. A foreground timeout does not
+mean the shell stopped. Older native workers such as v1.11.7 can move the
+command to a device-local task after ten minutes. If the original turn
+permits `read`, the gateway can observe that task's status and output over
+the same selected connection. It does not run a helper shell, follow a
+replacement worker or submit the command again.
+
+The gateway checks the session and task owner, then checks the terminal
+record again after reading output. The legacy wrapper's zero is **not**
+the command's exit code. Check the output when the exit is unreported.
+Missing, inconsistent or clipped evidence stays unknown. A hosted `bg cancel`
+can stop waiting without stopping the command. If the outcome is unknown,
+check the original device and logs. Do not rerun the command automatically.
+
 #### Moving a running Bash command to the background on mobile
 
 When `/health` advertises `turns.background.v1`, send a single authenticated
@@ -1035,10 +1051,13 @@ units and simulated processes, HTTP responses, systemd and firewall rules.
 ### Verify the turn, not just the listener
 
 Before approving a gateway, run this on the build host with the exact binary
-that will be checksummed and staged:
+that will be checksummed and staged. Set `next` from the reviewed clean source
+revision, **not** from the binary. A source-only builder may not have Git
+metadata. If `--version` is unknown or stale, rebuild with the Git metadata
+from the isolated checkout. Do not relabel a binary with a runtime override.
 
 ```sh
-python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode
+python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode --expected-revision "$next"
 ```
 
 The isolated CLI, reverse worker and gateway must

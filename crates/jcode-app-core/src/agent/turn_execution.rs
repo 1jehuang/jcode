@@ -1236,56 +1236,6 @@ impl Agent {
         self.registry.execute(name, input, ctx).await
     }
 
-    pub fn add_manual_tool_use(
-        &mut self,
-        tool_call_id: String,
-        tool_name: String,
-        input: serde_json::Value,
-    ) -> Result<String> {
-        let message_id = self.add_message(
-            Role::Assistant,
-            vec![ContentBlock::ToolUse {
-                id: tool_call_id,
-                name: tool_name,
-                input,
-                thought_signature: None,
-            }],
-        );
-        self.session.save()?;
-        Ok(message_id)
-    }
-
-    pub fn add_manual_tool_result(
-        &mut self,
-        tool_call_id: String,
-        output: crate::tool::ToolOutput,
-        duration_ms: u64,
-    ) -> Result<()> {
-        let blocks = tool_output_to_content_blocks(tool_call_id, output);
-        self.add_message_with_duration(Role::User, blocks, Some(duration_ms));
-        self.session.save()?;
-        Ok(())
-    }
-
-    pub fn add_manual_tool_error(
-        &mut self,
-        tool_call_id: String,
-        error: String,
-        duration_ms: u64,
-    ) -> Result<()> {
-        self.add_message_with_duration(
-            Role::User,
-            vec![ContentBlock::ToolResult {
-                tool_use_id: tool_call_id,
-                content: error,
-                is_error: Some(true),
-            }],
-            Some(duration_ms),
-        );
-        self.session.save()?;
-        Ok(())
-    }
-
     pub(super) fn validate_tool_allowed(&self, name: &str) -> Result<()> {
         let name = Registry::resolve_tool_name_for_session(&self.session.id, name);
         self.registry.check_turn_scope(name)?;

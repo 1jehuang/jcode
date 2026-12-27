@@ -113,14 +113,7 @@ impl App {
                 content,
             );
         } else {
-            self.push_display_message(DisplayMessage {
-                role: "system".to_string(),
-                content,
-                tool_calls: Vec::new(),
-                duration_secs: None,
-                title: Some("Connection".to_string()),
-                tool_data: None,
-            });
+            self.push_display_message(DisplayMessage::system(content).with_title("Connection"));
         }
         true
     }

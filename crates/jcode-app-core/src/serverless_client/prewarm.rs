@@ -156,9 +156,15 @@ impl Warmup {
                     grants.prime_enrollment(&endpoint, &provider).await;
                 }
             };
-            let _ =
-                tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(dial, prime) })
-                    .await;
+            let probes = async { tokio::join!(dial, prime) };
+            if tokio::time::timeout(Duration::from_secs(10), probes)
+                .await
+                .is_err()
+            {
+                // Keep any completed connection until expiry. The foreground
+                // still verifies capabilities and supplies missing transports.
+                crate::logging::debug("Hosted connection prewarm timed out");
+            }
             // A handoff emptied this slot. Nothing left to expire.
             if !slot
                 .lock()

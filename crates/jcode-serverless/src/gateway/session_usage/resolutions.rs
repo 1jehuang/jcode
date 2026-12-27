@@ -183,18 +183,17 @@ pub(in crate::gateway) async fn serve(
     root: PathBuf,
     body: &[u8],
 ) -> Result<()> {
-    let Some(update) = (body.len() <= 2048)
-        .then(|| serde_json::from_slice::<Update>(body).ok())
-        .flatten()
-        .filter(Update::valid)
-    else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid error resolution",
-        )
-        .await;
+    let update = match (body.len() <= 2048).then(|| serde_json::from_slice::<Update>(body)) {
+        Some(Ok(update)) if update.valid() => update,
+        _ => {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid error resolution",
+            )
+            .await;
+        }
     };
     match tokio::task::spawn_blocking(move || update.apply(&root)).await {
         Ok(Ok(true)) => respond(stream, "200 OK", "application/json", br#"{"ok":true}"#).await,

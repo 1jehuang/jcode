@@ -76,20 +76,26 @@ impl Peers {
         let peers = self.clone();
         let store = ctx.store().clone();
         let path = format!("handoffs/{session}.lock");
-        tokio::task::spawn_blocking(move || {
-            let file = store.scoped_reader(path).ok()?;
-            let lease = file.metadata().ok()?;
+        let lookup = tokio::task::spawn_blocking(move || -> Result<Option<Peer>> {
+            let file = store.scoped_reader(path)?;
+            let lease = file.metadata()?;
             let mut candidates = peers
                 .0
                 .iter()
                 .copied()
                 .filter(|p| p.current() && p.holds(&lease));
-            let peer = candidates.next()?;
-            (candidates.next().is_none() && peer.current()).then_some(peer)
+            let Some(peer) = candidates.next() else {
+                return Ok(None);
+            };
+            Ok((candidates.next().is_none() && peer.current()).then_some(peer))
         })
-        .await
-        .ok()
-        .flatten()
+        .await;
+        // A failed probe is never proof of ownership. Do not connect or send
+        // a grant unless we identified one current lease holder.
+        match lookup {
+            Ok(Ok(peer)) => peer,
+            _ => None,
+        }
     }
 
     async fn connect_owner(&self, ctx: &TenantContext, session: &str) -> Result<Option<TcpStream>> {
@@ -217,11 +223,11 @@ fn exclusive(info: &str, pid: u32, inode: u64) -> bool {
         fields.next() == Some("FLOCK")
             && fields.next() == Some("ADVISORY")
             && fields.next() == Some("WRITE")
-            && fields.next().and_then(|p| p.parse().ok()) == Some(pid)
+            && fields.next().is_some_and(|p| p.parse::<u32>() == Ok(pid))
             && fields
                 .next()
-                .and_then(|s| s.rsplit(':').next()?.parse().ok())
-                == Some(inode)
+                .and_then(|s| s.rsplit(':').next())
+                .is_some_and(|n| n.parse::<u64>() == Ok(inode))
             && fields.eq(["0", "EOF"])
     })
 }
@@ -265,7 +271,7 @@ impl Peer {
         let start = stat
             .rsplit_once(')')
             .and_then(|(_, s)| s.split_whitespace().nth(19));
-        start.and_then(|s| s.parse().ok()) == Some(self.started)
+        start.is_some_and(|s| s.parse::<u64>() == Ok(self.started))
             && fs::read_link(format!("{path}/fd/{}", self.fd)).is_ok_and(|p| {
                 p.as_os_str() == std::ffi::OsStr::new(&format!("socket:[{}]", self.inode))
             })

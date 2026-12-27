@@ -336,17 +336,51 @@ pub(super) fn submit(
     })
 }
 
+fn redact_ticket_text(text: &mut String) {
+    static TICKETS: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"jcgit_[a-fA-F0-9]{32}").inspect_err(|_| {
+                crate::logging::warn(
+                    "Cannot initialize device Git ticket matcher, withholding suspect fields",
+                );
+            })
+        });
+    if !text.contains("jcgit_") {
+        return;
+    }
+    let Ok(tickets) = TICKETS.as_ref() else {
+        // A broken matcher must never expose a possible credential.
+        *text = "[redacted]".into();
+        return;
+    };
+    if let std::borrow::Cow::Owned(clean) = tickets.replace_all(text, "[redacted]") {
+        *text = clean;
+    }
+}
+
+// Redact keys as well as values without serializing and reparsing the
+// receipt. In particular, keep exit codes and handoff flags intact.
+fn redact_ticket_metadata(value: &mut Value) {
+    match value {
+        Value::String(text) => redact_ticket_text(text),
+        Value::Array(items) => items.iter_mut().for_each(redact_ticket_metadata),
+        Value::Object(fields) => {
+            fields.values_mut().for_each(redact_ticket_metadata);
+            if fields.keys().any(|key| key.contains("jcgit_")) {
+                for (mut key, value) in std::mem::take(fields) {
+                    redact_ticket_text(&mut key);
+                    fields.insert(key, value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Frame {
     // A process listing can also reflect a *different* command's current
     // ticket. Redact all such values, even from an unlinked guest command.
     pub(super) fn redact_git_tickets(&mut self) {
-        static TICKETS: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| regex::Regex::new(r"jcgit_[a-fA-F0-9]{32}").unwrap());
-        let redact = |text: &mut String| {
-            if let std::borrow::Cow::Owned(clean) = TICKETS.replace_all(text, "[redacted]") {
-                *text = clean;
-            }
-        };
         if let Frame::Result {
             output,
             title,
@@ -355,15 +389,12 @@ impl Frame {
             ..
         } = self
         {
-            redact(output);
+            redact_ticket_text(output);
             for text in title.iter_mut().chain(error.iter_mut()) {
-                redact(text);
+                redact_ticket_text(text);
             }
             if let Some(value) = metadata {
-                let json = value.to_string();
-                if let std::borrow::Cow::Owned(clean) = TICKETS.replace_all(&json, "[redacted]") {
-                    *value = serde_json::from_str(&clean).unwrap_or_default();
-                }
+                redact_ticket_metadata(value);
             }
         }
     }
@@ -403,4 +434,50 @@ fn with_current<T>(
         slot.config.working_dir.clone(),
         Binding::Sandbox(permit.workspace.as_ref().filter(|w| w.github_enabled())),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Frame;
+    use serde_json::json;
+
+    #[test]
+    fn redaction_covers_other_tickets_and_nested_keys_without_losing_the_receipt() {
+        let ticket = format!("jcgit_{}", "aB09".repeat(8));
+        let other = format!("jcgit_{}", "f".repeat(32));
+        let mut result = Frame::Result {
+            id: 1,
+            output: format!("α{ticket}{other}β"),
+            title: Some(format!("git {ticket}")),
+            error: Some(format!("failed {other}")),
+            images: Vec::new(),
+            metadata: Some(json!({
+                "exit_code": 17,
+                "timeout_promoted": false,
+                "nested": [{ (ticket): other }, "jcgit_short", null],
+            })),
+        };
+        result.redact_git_tickets();
+        let Frame::Result {
+            output,
+            title,
+            error,
+            metadata,
+            ..
+        } = result
+        else {
+            unreachable!()
+        };
+        assert_eq!(output, "α[redacted][redacted]β");
+        assert_eq!(title.as_deref(), Some("git [redacted]"));
+        assert_eq!(error.as_deref(), Some("failed [redacted]"));
+        assert_eq!(
+            metadata,
+            Some(json!({
+                "exit_code": 17,
+                "timeout_promoted": false,
+                "nested": [{ "[redacted]": "[redacted]" }, "jcgit_short", null],
+            }))
+        );
+    }
 }

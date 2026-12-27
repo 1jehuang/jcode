@@ -58,14 +58,16 @@ fn native_rows(history: Vec<Value>, tool_metrics: bool) -> (Vec<Row>, bool) {
         };
         // Skip unknown provider blocks individually. Never render a whole
         // native message or a tool-use block's private signature as text.
-        let blocks: Vec<ContentBlock> = blocks
-            .drain(..)
-            .filter_map(|block| serde_json::from_value(block).ok())
-            .collect();
-        let text = jcode_message_types::provider_native::visible_text_parts(&blocks).join("\n");
+        let mut known = Vec::new();
+        for block in blocks.drain(..) {
+            if let Ok(block) = serde_json::from_value::<ContentBlock>(block) {
+                known.push(block);
+            }
+        }
+        let text = jcode_message_types::provider_native::visible_text_parts(&known).join("\n");
         let mut media = Vec::new();
         let mut result = None;
-        for block in blocks {
+        for block in known {
             match block {
                 ContentBlock::OpenAICompaction { .. } => compacted = true,
                 ContentBlock::ToolUse {
@@ -152,9 +154,10 @@ fn display_rows(saved: StoredTranscript, tool_metrics: bool) -> Vec<Row> {
         .filter(|h| !h.is_empty())
         .or(saved.relay_history.filter(|h| !h.is_empty()));
     let legacy = native.is_none();
-    let (tail, compacted) = native
-        .map(|history| native_rows(history, tool_metrics))
-        .unwrap_or_default();
+    let (tail, compacted) = native.map_or_else(
+        || (Vec::new(), false),
+        |history| native_rows(history, tool_metrics),
+    );
     // Compaction replaces the prefix with a private model summary. Recover
     // preceding display pairs only where the retained tail has a clear start.
     let prefix = if legacy || (compacted && tail.is_empty()) {

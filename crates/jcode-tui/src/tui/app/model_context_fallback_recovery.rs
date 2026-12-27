@@ -307,7 +307,7 @@ impl App {
             },
             &pool.ordered_members(),
         );
-        let Some(selection) = ranked
+        let Some((selection, target_label)) = ranked
             .into_iter()
             .map(|i| &routes[i])
             .filter(|route| {
@@ -318,20 +318,19 @@ impl App {
                     && !self.exhausted_during_turn(&route.api_method)
             })
             .map(crate::provider::RouteSelection::from_model_route)
-            .find(|selection| {
-                selection.account_label().is_some()
-                    && crate::provider::MultiProvider::is_failover_route_pool_approved(
-                        &selection.routed_model_spec(),
-                    )
+            .find_map(|selection| {
+                let account = selection.account_label()?;
+                if !crate::provider::MultiProvider::is_failover_route_pool_approved(
+                    &selection.routed_model_spec(),
+                ) {
+                    return None;
+                }
+                let target_label = format!("{} on {account}", selection.model);
+                Some((selection, target_label))
             })
         else {
             return;
         };
-        let target_label = format!(
-            "{} on {}",
-            selection.model,
-            selection.account_label().unwrap()
-        );
         self.offer_manual_fallback(selection, target_label, source.into(), Some(payload));
     }
 

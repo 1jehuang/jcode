@@ -101,10 +101,12 @@ struct Dispatch {
 /// A gateway admission is not the command's exit. Close new dispatches
 /// before JS can handle the rejection. Already started siblings still drain.
 pub(super) fn record_bash_handoff(id: &str) {
-    let _ = SCRIPT_CALL.try_with(|(dispatch, n)| {
-        let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
-        state.pending_bash.insert(*n, id.to_owned());
-    });
+    let Ok((dispatch, n)) = SCRIPT_CALL.try_with(Clone::clone) else {
+        // Outside a script there is no JS dispatch to stop.
+        return;
+    };
+    let mut state = dispatch.lock().unwrap_or_else(|e| e.into_inner());
+    state.pending_bash.insert(n, id.to_owned());
 }
 
 fn handoff_report(tasks: BTreeMap<usize, String>) -> ToolOutput {
@@ -364,9 +366,7 @@ impl Tool for CodemodeTool {
             registry,
             ctx: ctx.clone(),
             dispatch: Arc::new(Mutex::new(Dispatch {
-                on_loss: super::FOREGROUND_RECEIPTS
-                    .try_with(Clone::clone)
-                    .unwrap_or_default(),
+                on_loss: super::foreground_receipts::current(),
                 ..Default::default()
             })),
             wait_deadline: Instant::now() + limits.timeout.saturating_sub(WAIT_SETTLEMENT_MARGIN),

@@ -330,7 +330,15 @@ fn turn_post(
         && let Some(bearer) = authorization()
         && let Some(client) = transport
             .and_then(prewarm::TurnClient::for_account)
-            .or_else(|| sandbox::direct_client().ok())
+            .or_else(|| match sandbox::direct_client() {
+                Ok(client) => Some(client),
+                Err(_) => {
+                    // Never send the bearer via a proxy-capable fallback. Only
+                    // a turn with a device can proceed without the sandbox.
+                    crate::logging::debug("Sandbox direct client unavailable, withholding bearer");
+                    None
+                }
+            })
     {
         let post = client
             .post(&url)
@@ -743,9 +751,14 @@ impl Submission<'_> {
             && resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+                .is_some_and(|value| {
+                    value.to_str().is_ok_and(|content_type| {
+                        let mime = content_type
+                            .split_once(';')
+                            .map_or(content_type, |(mime, _)| mime);
+                        mime.trim().eq_ignore_ascii_case("text/event-stream")
+                    })
+                });
         let (status, body) = if streamed {
             // A follow-up can arrive as soon as the final frame is shown.
             // Prepare only the next independent transports during this body.

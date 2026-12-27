@@ -2,6 +2,152 @@
 
 use super::*;
 
+#[tokio::test]
+async fn compatible_chat_url_and_tagged_models_survive_catalog_refresh_and_rejections() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_openrouter_autodetect_env();
+    let home = TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let config = jcode_base::config::NamedProviderConfig {
+        base_url: format!("http://{addr}/proxy/v1/chat/completions/?rev=2&key=a%2Fb"),
+        api_key: Some("fixture".into()),
+        default_model: Some("qwen3:8b".into()),
+        model_catalog: true,
+        ..Default::default()
+    };
+    let mut provider =
+        OpenRouterProvider::new_named_openai_compatible("workbench", &config).unwrap();
+    provider.client = Client::builder().no_proxy().build().unwrap();
+
+    let serve = async {
+        // No alternate path, extra catalog fetch, or replay of a rejected POST.
+        for (model, status, body) in [
+            (
+                None,
+                200,
+                r#"{"data":[{"id":"qwen3:8b","object":"model"}]}"#,
+            ),
+            (
+                None,
+                200,
+                r#"{"data":[{"id":"qwen3:8b"},{"id":"phi4-mini:latest"},{"id":"future-coder:97b"}]}"#,
+            ),
+            (None, 200, "{}"),
+            (
+                Some("qwen3:8b"),
+                404,
+                "{\"error\":{\"type\":\"not_found_error\",\"message\":\"model 'qwen3:8b' not found\"}}\n",
+            ),
+            (
+                Some("phi4-mini:latest"),
+                400,
+                "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"registry.ollama.ai/library/phi4-mini:latest does not support tools\"}}\n",
+            ),
+            (
+                Some("future-coder:97b"),
+                200,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            ),
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+            }
+            let path = if model.is_some() {
+                "POST /proxy/v1/chat/completions"
+            } else {
+                "GET /proxy/v1/models"
+            };
+            assert_eq!(
+                headers.lines().next().unwrap(),
+                format!("{path}?rev=2&key=a%2Fb HTTP/1.1")
+            );
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains("\r\nauthorization: bearer fixture\r\n"));
+            if let Some(model) = model {
+                let length = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap();
+                let mut data = vec![0; length.parse().unwrap()];
+                reader.read_exact(&mut data).await.unwrap();
+                let request: Value = serde_json::from_slice(&data).unwrap();
+                assert_eq!(request["model"], model);
+                assert_eq!(request["tools"][0]["function"]["name"], "read");
+                assert!(request.get("provider").is_none());
+            }
+            let kind = if status == 200 && model.is_some() {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            let reply = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        }
+    };
+    let run = async {
+        provider.prefetch_models().await.unwrap();
+        provider.prefetch_models().await.unwrap();
+        assert_eq!(provider.available_models_for_switching(), ["qwen3:8b"]);
+        provider.refresh_model_catalog().await.unwrap();
+        assert!(provider.refresh_model_catalog().await.is_err());
+        assert!(
+            provider
+                .model_routes()
+                .iter()
+                .any(|route| route.model == "future-coder:97b"
+                    && route.available
+                    && route.api_method == "openai-compatible:workbench")
+        );
+        let tools = [ToolDefinition {
+            name: "read".into(),
+            description: "read".into(),
+            input_schema: serde_json::json!({"type":"object","properties":{}}),
+            defer_loading: false,
+        }];
+        for (selection, status) in [
+            ("workbench:qwen3:8b", Some("404 Not Found")),
+            ("phi4-mini:latest", Some("400 Bad Request")),
+            ("workbench:future-coder:97b", None),
+        ] {
+            provider.set_model(selection).unwrap();
+            let events = provider
+                .complete(&[Message::user("test")], &tools, "", None)
+                .await
+                .unwrap()
+                .collect::<Vec<_>>()
+                .await;
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, Ok(StreamEvent::RetryRollback { .. })))
+            );
+            if let Some(status) = status {
+                let failure = events.last().unwrap().as_ref().unwrap_err().to_string();
+                assert!(failure.contains(&format!("\n  status: {status}\n  response: ")));
+                assert!(failure.contains("\n\n"));
+            } else {
+                assert!(events.iter().all(Result::is_ok));
+                assert!(events.iter().any(
+                    |event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "ok")
+                ));
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), futures::future::join(serve, run))
+        .await
+        .unwrap();
+}
+
 /// Issue #1167: OpenCode Go/Zen require a stable per-conversation
 /// `x-opencode-session` header; other OpenAI-compatible hosts must not get it.
 #[test]

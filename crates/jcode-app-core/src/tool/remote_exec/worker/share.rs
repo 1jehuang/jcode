@@ -54,13 +54,28 @@ fn hostname() -> Option<String> {
     if let Ok(output) = jcode_env::command("/bin/hostname").output()
         && output.status.success()
     {
-        return String::from_utf8(output.stdout).ok().and_then(nonempty);
+        let Ok(name) = String::from_utf8(output.stdout) else {
+            return None;
+        };
+        return nonempty(name);
     }
-    ["/proc/sys/kernel/hostname", "/etc/hostname"]
-        .into_iter()
-        .find_map(|path| std::fs::read_to_string(path).ok().and_then(nonempty))
-        .or_else(|| jcode_env::var("HOSTNAME").ok().and_then(nonempty))
-        .or_else(|| jcode_env::var("COMPUTERNAME").ok().and_then(nonempty))
+    // These platform-specific hints are optional. Try the next source if one
+    // is absent or unreadable, then require an explicit --name.
+    for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
+        if let Ok(value) = std::fs::read_to_string(path)
+            && let Some(name) = nonempty(value)
+        {
+            return Some(name);
+        }
+    }
+    for key in ["HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(value) = jcode_env::var(key)
+            && let Some(name) = nonempty(value)
+        {
+            return Some(name);
+        }
+    }
+    None
 }
 
 impl Device {
@@ -177,9 +192,21 @@ impl Device {
             if awake.resumed() {
                 return Ok(());
             }
-            match connection {
+            // Login verification may outlast a grant. Drop that socket before
+            // polling the worker even once and use the usual retry backoff.
+            let connection = match connection {
                 Ok(Ok((stream, expires))) => {
                     login.refresh()?;
+                    expires
+                        .duration_since(SystemTime::now())
+                        .map(|remaining| (stream, expires, remaining))
+                        .map_err(|_| http::Failure::Retry)
+                }
+                Ok(Err(failure)) => Err(failure),
+                Err(_) => Err(http::Failure::Retry),
+            };
+            match connection {
+                Ok((stream, expires, remaining)) if !remaining.is_zero() => {
                     previously_connected = true;
                     eprintln!(
                         "Connected. Select {} with the env tool in Cloud.",
@@ -188,9 +215,6 @@ impl Device {
                     let connected = Instant::now();
                     // Drop active work and obtain a fresh grant even if the gateway
                     // does not close the socket at the end of the lease.
-                    let remaining = expires
-                        .duration_since(SystemTime::now())
-                        .unwrap_or_default();
                     let serving = self.serve(
                         stream,
                         Lease::SignedIn {
@@ -211,8 +235,8 @@ impl Device {
                         backoff = Duration::from_secs(1);
                     }
                 }
-                Ok(Err(http::Failure::Stop(message))) => bail!("{message}"),
-                Ok(Err(http::Failure::Conflict))
+                Err(http::Failure::Stop(message)) => bail!("{message}"),
+                Err(http::Failure::Conflict)
                     if !previously_connected && self.scope != DeviceScope::Owner =>
                 {
                     bail!(
@@ -221,7 +245,7 @@ impl Device {
                 }
                 // A previous socket may still own the name briefly, even on
                 // the first attempt after a service restart or system resume.
-                Ok(Err(http::Failure::Conflict | http::Failure::Retry)) | Err(_) => {}
+                Err(http::Failure::Conflict | http::Failure::Retry) | Ok(_) => {}
             }
             eprintln!(
                 "Device disconnected. Reconnecting in {}s...",
@@ -295,7 +319,7 @@ impl Login {
     }
 
     fn refresh(&self) -> Result<SecretString> {
-        let (current, token) = Self::load().ok().context(SIGN_IN_CHANGED)?;
+        let (current, token) = Self::load().map_err(|_| anyhow::anyhow!(SIGN_IN_CHANGED))?;
         ensure!(
             current.tenant == self.tenant
                 && current.key_hash == self.key_hash

@@ -274,6 +274,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 message: "409: selected serverless account is not in the uploaded vault".into(),
                 at_unix_s: now.saturating_sub(125),
                 occurrence_id: "0123456789abcdef0123456789abcdef".into(),
+                later_reply: false,
                 resolution: None,
             }),
             client_version: Some("1.5.0-dev".into()),

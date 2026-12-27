@@ -169,7 +169,6 @@ where
     let mut reader = BufReader::new(reader);
     let mut draining = false;
     let mut terminal_flush: Option<Instant> = None;
-    let mut expired_callbacks = HashMap::new();
     let mut deadline = std::pin::pin!(tokio::time::sleep(TOOL_REPLY_TIMEOUT));
     let flush_by = 'serve: loop {
         // Pin across task completions. Recreating a partially read frame here
@@ -197,9 +196,9 @@ where
                     };
                     // Close callback waiters through their normal InferEnd
                     // error path. Nothing else inherits the Bash extension.
-                    expired_callbacks = callbacks.expire();
+                    let expired_callbacks = callbacks.expire();
                     for (id, (task, terminal)) in &running {
-                        if terminal.is_none() && !expired_callbacks.contains_key(id) {
+                        if terminal.is_none() && !expired_callbacks.contains(id) {
                             task.abort();
                         }
                     }
@@ -448,6 +447,7 @@ where
                 if let Some((task, _)) = running.remove(&id) {
                     task.abort();
                 }
+                callbacks.cancel(id);
             }
             Frame::ProbeEnv {
                 id,
@@ -512,13 +512,7 @@ where
                 content,
                 is_error,
             } => {
-                // A receipt can cross the drain timeout on the wire. Consume
-                // only that exact outstanding ID pair, and only once.
-                if let Some(expected) = expired_callbacks.remove(&id) {
-                    anyhow::ensure!(expected == request_id, "mismatched native tool receipt");
-                } else {
-                    callbacks.deliver(id, request_id, content, is_error)?;
-                }
+                callbacks.deliver(id, request_id, content, is_error)?;
             }
             _ => anyhow::bail!("unexpected reply on worker request channel"),
         }
@@ -606,7 +600,11 @@ impl Drop for RequestGroup {
                 && error.raw_os_error() != Some(libc::ESRCH)
             {
                 crate::logging::warn("Could not terminate remote process group");
-                let _ = child.start_kill();
+                if let Err(error) = child.start_kill()
+                    && error.raw_os_error() != Some(libc::ESRCH)
+                {
+                    crate::logging::warn("Could not terminate remote process leader");
+                }
             }
             // Aborting the request drops its future. Keep an explicit waiter:
             // Tokio orphan cleanup need not run while a peer hook stays live.

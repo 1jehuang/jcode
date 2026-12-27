@@ -10,6 +10,7 @@
 
 use super::StoredMessage;
 use super::parallel_messages::DiskDecoder;
+use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use std::io::{Read, Seek};
@@ -20,23 +21,39 @@ const MIN_BYTES: u64 = (2 * WINDOW) as u64;
 const ARRAY: &[u8] = br#","messages":["#;
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path, len: u64) -> Option<(T, Vec<StoredMessage>)> {
+    load_with(path, len, |_| {})
+}
+
+pub(super) fn load_with<T: DeserializeOwned>(
+    path: &Path,
+    len: u64,
+    mut on_batch: impl FnMut(&mut [StoredMessage]),
+) -> Option<(T, Vec<StoredMessage>)> {
     if len < MIN_BYTES {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
+    // This path is speculative. The caller retries from disk with the
+    // ordinary loader, which owns strict reads and backup recovery.
+    let Ok(file) = std::fs::File::open(path) else {
+        return None;
+    };
     let decoder = DiskDecoder::new();
     let mut messages = Vec::new();
     let metadata = read(file, WINDOW, |records| {
-        messages.extend(decoder.parse(records).ok()?);
-        Some(())
-    })?;
-    Some((metadata, messages))
+        messages.extend(decoder.parse(records)?);
+        on_batch(&mut messages);
+        Ok(())
+    });
+    match metadata {
+        Ok(snapshot) => Some((snapshot, messages)),
+        Err(_) => None, // Discard every batch, including any already decoded.
+    }
 }
 
 pub(super) fn metadata<T: DeserializeOwned>(mut file: std::fs::File) -> anyhow::Result<T> {
     let len = file.metadata()?.len();
     if len >= MIN_BYTES {
-        if let Some(stub) = read(&mut file, WINDOW, |_| Some(())) {
+        if let Ok(stub) = read(&mut file, WINDOW, |_| Ok(())) {
             return Ok(stub);
         }
         file.rewind()?;
@@ -49,16 +66,14 @@ pub(super) fn metadata<T: DeserializeOwned>(mut file: std::fs::File) -> anyhow::
 fn read<T: DeserializeOwned>(
     mut file: impl Read,
     window: usize,
-    mut consume: impl FnMut(&[&RawValue]) -> Option<()>,
-) -> Option<T> {
+    mut consume: impl FnMut(&[&RawValue]) -> Result<()>,
+) -> Result<T> {
     let mut buf = Vec::with_capacity(window);
-    file.by_ref()
-        .take(window as u64)
-        .read_to_end(&mut buf)
-        .ok()?;
+    file.by_ref().take(window as u64).read_to_end(&mut buf)?;
     let mut pos = buf[..buf.len().min(64 * 1024)]
         .windows(ARRAY.len())
-        .position(|b| b == ARRAY)?
+        .position(|b| b == ARRAY)
+        .context("snapshot has no leading message array")?
         + ARRAY.len();
     // Do not mistake a nested field, an escaped quote or a malformed prefix
     // for a top-level messages array. Closing just this array and the root
@@ -70,7 +85,7 @@ fn read<T: DeserializeOwned>(
     }
     let mut envelope = buf[..pos].to_vec();
     envelope.extend_from_slice(b"]}");
-    serde_json::from_slice::<Prefix>(&envelope).ok()?;
+    serde_json::from_slice::<Prefix>(&envelope)?;
     envelope.truncate(pos);
 
     loop {
@@ -80,14 +95,14 @@ fn read<T: DeserializeOwned>(
             // Only the canonical array of objects uses this fast path. In
             // particular we must not accept a trailing comma or missing item.
             if *first != b'{' {
-                return None;
+                bail!("expected a message object");
             }
             let mut stream =
                 serde_json::Deserializer::from_slice(&buf[pos..]).into_iter::<&RawValue>();
-            let record = match stream.next()? {
+            let record = match stream.next().context("missing message object")? {
                 Ok(record) => record,
                 Err(e) if e.is_eof() => break,
-                Err(_) => return None,
+                Err(e) => return Err(e.into()),
             };
             let end = pos + stream.byte_offset();
             let Some(separator) = buf.get(end) else { break };
@@ -99,7 +114,7 @@ fn read<T: DeserializeOwned>(
                     complete = true;
                     break;
                 }
-                _ => return None,
+                _ => bail!("invalid message separator"),
             }
         }
         if !batch.is_empty() {
@@ -108,16 +123,16 @@ fn read<T: DeserializeOwned>(
         if complete {
             envelope.extend_from_slice(&buf[pos..]);
             drop(buf);
-            file.read_to_end(&mut envelope).ok()?;
-            return serde_json::from_str(std::str::from_utf8(&envelope).ok()?).ok();
+            file.read_to_end(&mut envelope)?;
+            return Ok(serde_json::from_str(std::str::from_utf8(&envelope)?)?);
         }
         // Keep only the partial record. Grow geometrically when a single
         // record is larger than a window so we never rescan it quadratically.
         buf.drain(..pos);
         pos = 0;
         let more = window.max(buf.len());
-        if file.by_ref().take(more as u64).read_to_end(&mut buf).ok()? == 0 {
-            return None;
+        if file.by_ref().take(more as u64).read_to_end(&mut buf)? == 0 {
+            bail!("truncated message array");
         }
     }
 }
@@ -133,16 +148,16 @@ mod tests {
         tail: String,
     }
 
-    fn parse(input: &[u8], window: usize) -> Option<Envelope> {
+    fn parse(input: &[u8], window: usize) -> Result<Envelope> {
         let mut messages = Vec::new();
         let decoder = DiskDecoder::new();
         let mut snapshot: Envelope = read(input, window, |batch| {
-            messages.extend(decoder.parse(batch).ok()?);
-            Some(())
+            messages.extend(decoder.parse(batch)?);
+            Ok(())
         })?;
         assert!(snapshot.messages.is_empty());
         snapshot.messages = messages;
-        Some(snapshot)
+        Ok(snapshot)
     }
 
     fn message(i: usize, text: &str) -> String {
@@ -161,7 +176,8 @@ mod tests {
         let expected: Envelope = serde_json::from_str(&json).unwrap();
         let expected_messages = serde_json::to_string(&expected.messages).unwrap();
         for window in 32..=json.len() + 1 {
-            let got = parse(json.as_bytes(), window).unwrap_or_else(|| panic!("window={window}"));
+            let got =
+                parse(json.as_bytes(), window).unwrap_or_else(|e| panic!("window={window}: {e}"));
             assert_eq!(got.id, expected.id);
             assert_eq!(got.tail, expected.tail);
             assert_eq!(
@@ -175,7 +191,7 @@ mod tests {
     fn malformed_or_noncanonical_input_cannot_yield_a_partial_snapshot() {
         let first = message(0, &"x".repeat(4096));
         let good = format!(r#"{{"id":"s","messages":[{first}],"tail":"ok"}}"#);
-        assert!(parse(good.as_bytes(), 64).is_some());
+        assert!(parse(good.as_bytes(), 64).is_ok());
         for text in [
             good.replace("],\"tail\"", ",],\"tail\""),
             good.replace("],\"tail\"", ",{}],\"tail\""),
@@ -187,11 +203,11 @@ mod tests {
             format!("{good} false"),
             format!(r#"{{"nested":{good},"id":"s","messages":[],"tail":"ok"}}"#),
         ] {
-            assert!(parse(text.as_bytes(), 64).is_none());
+            assert!(parse(text.as_bytes(), 64).is_err());
         }
         let mut invalid = good.into_bytes();
         invalid[1024] = 0xff;
-        assert!(parse(&invalid, 64).is_none());
+        assert!(parse(&invalid, 64).is_err());
     }
 
     #[test]
@@ -205,7 +221,7 @@ mod tests {
         let result: Envelope = read(json.as_bytes(), 4096, |records| {
             assert!(records.len() < 10);
             count += records.len();
-            Some(())
+            Ok(())
         })
         .unwrap();
         assert_eq!(count, 200);

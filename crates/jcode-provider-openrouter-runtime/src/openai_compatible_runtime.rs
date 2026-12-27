@@ -53,7 +53,7 @@ impl OpenRouterProvider {
         let model = resolved
             .default_model
             .clone()
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+            .unwrap_or_else(|| placeholder_model(Some(&resolved.id)));
 
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),

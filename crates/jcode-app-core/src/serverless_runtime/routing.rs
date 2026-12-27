@@ -16,6 +16,15 @@ pub(super) enum Health {
 }
 
 impl Health {
+    #[cfg(test)]
+    fn lock_memory(
+        state: &std::sync::Mutex<RoutingState>,
+    ) -> anyhow::Result<std::sync::MutexGuard<'_, RoutingState>> {
+        state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("in-memory routing health lock poisoned"))
+    }
+
     pub(super) async fn read(&self) -> anyhow::Result<RoutingState> {
         match self {
             Self::Shared(store) => {
@@ -24,7 +33,7 @@ impl Health {
                     .await
             }
             #[cfg(test)]
-            Self::Memory(state) => Ok(state.lock().unwrap().clone()),
+            Self::Memory(state) => Ok(Self::lock_memory(state)?.clone()),
         }
     }
 
@@ -47,7 +56,7 @@ impl Health {
             }
             #[cfg(test)]
             Self::Memory(state) => {
-                let mut current = state.lock().unwrap();
+                let mut current = Self::lock_memory(state)?;
                 apply(&mut current);
                 Ok(current.clone())
             }
@@ -60,6 +69,8 @@ pub(super) struct RoutingState {
     /// Deadline plus failure observation time. A request that started before
     /// that observation cannot clear it when its older success arrives late.
     unavailable_until: BTreeMap<(String, String), (u64, u64)>,
+    /// A concurrent, longer transport cooldown must not extend a quota denial.
+    quota_resets: BTreeMap<(String, String), u64>,
     sticky: BTreeMap<String, String>,
 }
 
@@ -67,6 +78,10 @@ pub(super) struct RoutingState {
 struct HealthSnapshot {
     version: u32,
     unavailable: Vec<(String, String, u64, u64)>,
+    /// Older generations still enforce the full deadline in `unavailable`.
+    /// An absent reason is a cooldown, not evidence of an exhausted plan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    quota_resets: Vec<(String, String, u64)>,
     sticky: BTreeMap<String, String>,
 }
 
@@ -104,7 +119,9 @@ impl RoutingState {
                     "unsupported tenant routing health version"
                 );
                 anyhow::ensure!(
-                    snapshot.unavailable.len() <= 4096 && snapshot.sticky.len() <= 64,
+                    snapshot.unavailable.len() <= 4096
+                        && snapshot.quota_resets.len() <= snapshot.unavailable.len()
+                        && snapshot.sticky.len() <= 64,
                     "tenant routing health snapshot too large"
                 );
                 let now = now_unix_ms();
@@ -114,6 +131,18 @@ impl RoutingState {
                     .filter(|(_, _, until, _)| *until > now)
                     .map(|(provider, key, until, observed)| ((provider, key), (until, observed)))
                     .collect();
+                for (provider, key, reset) in snapshot.quota_resets {
+                    let account = (provider, key);
+                    // A reason never adds or extends an eligibility deadline.
+                    if reset > now
+                        && state
+                            .unavailable_until
+                            .get(&account)
+                            .is_some_and(|(until, _)| reset <= *until)
+                    {
+                        state.quota_resets.insert(account, reset);
+                    }
+                }
                 state.sticky = snapshot.sticky;
             }
             Err(error)
@@ -137,10 +166,18 @@ impl RoutingState {
                     (provider.clone(), key.clone(), *until, *observed)
                 })
                 .collect(),
+            quota_resets: self
+                .quota_resets
+                .iter()
+                .filter(|(_, reset)| **reset > now)
+                .map(|((provider, key), reset)| (provider.clone(), key.clone(), *reset))
+                .collect(),
             sticky: self.sticky.clone(),
         };
         anyhow::ensure!(
-            snapshot.unavailable.len() <= 4096 && snapshot.sticky.len() <= 64,
+            snapshot.unavailable.len() <= 4096
+                && snapshot.quota_resets.len() <= snapshot.unavailable.len()
+                && snapshot.sticky.len() <= 64,
             "tenant routing health snapshot too large"
         );
         let bytes = serde_json::to_vec(&snapshot)?;
@@ -156,6 +193,23 @@ impl RoutingState {
         deadline.1 = deadline.1.max(observed_at);
     }
 
+    pub fn mark_exhausted(&mut self, route: &VaultAccountRoute, reset: u64, observed_at: u64) {
+        self.mark_unavailable(route, reset, observed_at);
+        let deadline = self
+            .quota_resets
+            .entry((route.provider.clone(), route.account_key.clone()))
+            .or_default();
+        *deadline = (*deadline).max(reset);
+    }
+
+    pub fn quota_exhausted(&self, route: &VaultAccountRoute, now: u64) -> bool {
+        route.quota_exhausted_at(now)
+            || self
+                .quota_resets
+                .get(&(route.provider.clone(), route.account_key.clone()))
+                .is_some_and(|reset| *reset > now)
+    }
+
     pub fn mark_success(&mut self, route: &VaultAccountRoute, request_started_at: u64) {
         let key = (route.provider.clone(), route.account_key.clone());
         if self
@@ -168,6 +222,7 @@ impl RoutingState {
         self.sticky
             .insert(route.provider.clone(), route.account_key.clone());
         self.unavailable_until.remove(&key);
+        self.quota_resets.remove(&key);
     }
 
     pub fn ready(&self, route: &VaultAccountRoute, now: u64) -> bool {
@@ -333,6 +388,44 @@ mod tests {
         let snapshot = String::from_utf8(a.read_scoped(HEALTH_PATH).unwrap()).unwrap();
         assert!(!snapshot.contains("secret"));
         assert!(!snapshot.contains("grant"));
+    }
+
+    #[test]
+    fn plan_denials_do_not_outlive_resets_or_override_legacy_health() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store =
+            TenantStore::for_tenant(root.path(), jcode_serverless::TenantId::remote("timing")?)?;
+        let m = manifest();
+        let route = &m.routes[0];
+        let now = now_unix_ms();
+        let reset = now + 60_000;
+        let cooldown = reset + 300_000;
+        let mut health = RoutingState::default();
+        health.mark_exhausted(route, reset, now);
+        health.mark_unavailable(route, cooldown, now + 1);
+        health.mark_success(route, now);
+        health.save(&store)?;
+        let mut health = RoutingState::load(&store)?;
+        assert!(health.quota_exhausted(route, reset - 1));
+        assert!(!health.quota_exhausted(&m.routes[1], now));
+        assert!(!health.quota_exhausted(route, reset));
+        assert!(!health.ready(route, reset));
+        assert!(health.ready(route, cooldown));
+        // A draining v1 writer can drop the new, optional reason. A reader
+        // must honor the original tuple and not guess the reason from its age.
+        let mut old: serde_json::Value = serde_json::from_slice(&store.read_scoped(HEALTH_PATH)?)?;
+        old.as_object_mut().unwrap().remove("quota_resets");
+        assert_eq!(old["unavailable"][0][2], cooldown);
+        store.replace_scoped(HEALTH_PATH, &serde_json::to_vec(&old)?)?;
+        let legacy = RoutingState::load(&store)?;
+        assert!(!legacy.ready(route, now));
+        assert!(!legacy.quota_exhausted(route, now));
+        health.mark_success(route, now + 2);
+        health.save(&store)?;
+        let cleared = RoutingState::load(&store)?;
+        assert!(!cleared.quota_exhausted(route, now + 3));
+        assert!(cleared.ready(route, now + 3));
+        Ok(())
     }
 
     #[tokio::test]

@@ -22,6 +22,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod account_verifier;
+use account_verifier::account_verifier_with_storage;
+pub use account_verifier::jcode_account_verifier;
 mod byok_request;
 #[path = "serverless_runtime/conversation.rs"]
 mod conversation;
@@ -116,53 +119,6 @@ pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
     tenant_id.session_key(session_id)
 }
 
-/// Verifies a user's Jcode account token against `https://api.jcode.sh/v1/me`
-/// (or `JCODE_API_BASE` if configured) and returns their canonical `TenantId`.
-/// Any valid Jcode account (including free tier) is accepted; inference uses
-/// the user's own BYOK credentials imported into `jcode-auth-proxy`.
-pub fn jcode_account_verifier() -> jcode_serverless::gateway::AccountVerifier {
-    account_verifier_with_storage(None)
-}
-
-fn account_verifier_with_storage(
-    storage_root: Option<PathBuf>,
-) -> jcode_serverless::gateway::AccountVerifier {
-    let client = reqwest::Client::new();
-    let api_base = optional_env(crate::subscription_catalog::JCODE_API_BASE_ENV)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| crate::subscription_catalog::DEFAULT_JCODE_API_BASE.to_string());
-    Arc::new(move |account_token| {
-        let client = client.clone();
-        let api_base = api_base.clone();
-        let storage_root = storage_root.clone();
-        Box::pin(async move {
-            let me = crate::subscription_api::fetch_subscription_me_with(
-                &client,
-                &api_base,
-                &account_token,
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("Jcode account verification failed: {e}"))?;
-            let tenant = TenantId::remote(me.account_id)?;
-            if let Some(root) = storage_root {
-                let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
-                let limit = me.serverless.map(|allowance| allowance.limit_seconds);
-                tokio::task::spawn_blocking(move || {
-                    jcode_serverless::gateway::set_verified_account(
-                        &store,
-                        limit,
-                        &me.tier,
-                        me.status.eq_ignore_ascii_case("active"),
-                        me.account_created_at_unix_s,
-                    )
-                })
-                .await??;
-            }
-            Ok(tenant)
-        })
-    })
-}
-
 /// Host-privileged tools that must never be exposed to multi-tenant serverless sessions.
 pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "debug_socket"];
 
@@ -217,14 +173,6 @@ fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
     // the provider supplied a more precise reset hint.
     jcode_provider_core::retry_after::retry_after_from_error(error)
         .unwrap_or(std::time::Duration::from_secs(5 * 60))
-}
-
-fn byok_failure_deadline(error: &anyhow::Error, observed_at: u64) -> u64 {
-    // The bounded retry hint controls transport backoff. It must not replace
-    // a plan reset that can legitimately be hours or days away.
-    jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error).unwrap_or_else(|| {
-        observed_at.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
-    })
 }
 
 fn require_supported_byok_provider(provider: &str) -> Result<()> {
@@ -292,11 +240,24 @@ impl ByokTenantProvider {
     async fn record_failure(
         &self,
         route: &jcode_provider_core::VaultAccountRoute,
-        until: u64,
-        observed: u64,
+        error: &anyhow::Error,
     ) -> Result<routing::RoutingState> {
+        let observed = routing::now_unix_ms();
+        // Transport retry hints and account-wide plan resets are not
+        // interchangeable. Only the provider's structured denial establishes
+        // a quota reset, which can be hours or days away.
+        let reset = jcode_provider_core::retry_after::quota_reset_unix_ms_from_error(error);
+        let until = reset.unwrap_or_else(|| {
+            observed.saturating_add(byok_failure_cooldown(error).as_millis() as u64)
+        });
         self.routing_state
-            .update(|state| state.mark_unavailable(route, until, observed))
+            .update(|state| {
+                if let Some(reset) = reset {
+                    state.mark_exhausted(route, reset, observed);
+                } else {
+                    state.mark_unavailable(route, until, observed);
+                }
+            })
             .await
     }
 
@@ -357,9 +318,9 @@ impl ByokTenantProvider {
             })
         });
         if let Some(exact) = exact.filter(|_| automatic_candidates.is_none()) {
-            let manifest = manifest.ok_or_else(|| {
-                anyhow::anyhow!("exact routes require a fresh vault routing manifest")
-            })?;
+            // Without a manifest we cannot prove an account is missing. Never
+            // ask a relay to repair and repost this turn or guess a primary.
+            let manifest = manifest.ok_or(VaultRouteError::ExactManifestMissing)?;
             let route = exact.account(&self.provider_name, manifest)?;
             anyhow::ensure!(
                 revision_pin
@@ -474,9 +435,7 @@ impl ByokTenantProvider {
                     return Err(byok_request::legacy_plan_offer(&route, request.messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
-                    let observed_at = routing::now_unix_ms();
-                    let until = byok_failure_deadline(&error, observed_at);
-                    let state = self.record_failure(&route, until, observed_at).await?;
+                    let state = self.record_failure(&route, &error).await?;
                     // A changed manifest may have enrolled new billing identities.
                     // Do not undo the revision pin by rebuilding its pool on error.
                     if resuming {

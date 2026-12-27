@@ -46,6 +46,11 @@ pub mod oplog;
 pub use onboarding::{
     ExperienceFeedback, OnboardingEvent, TenantOnboardingSnapshot, submit_feedback,
 };
+mod server;
+pub use server::{
+    AccountVerifier, GatewayHandlers, MobileModelDiscoverer, ServerlessGateway, TurnAdmission,
+    TurnExecutor, WorkerAttachHandler, WorkerCapabilities,
+};
 mod response_usage;
 mod serving;
 mod session_cost;
@@ -64,6 +69,7 @@ mod turns;
 pub use turns::VaultRouteError;
 mod usage;
 mod vault_exchange;
+pub use vault_exchange::{AuthExchangeRequest, validate_byok_snapshot};
 mod vault_routes;
 mod worker;
 use admin_session::{admin_awaiting_admission, admin_session_path};
@@ -257,113 +263,6 @@ pub use capabilities::{
 mod turn_types;
 pub use turn_types::{JarvisMode, ToolScope, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
-/// Acquire executor resources after session admission but before charging usage.
-/// The returned guard stays alive until execution completes or is cancelled.
-pub type TurnAdmission = Arc<
-    dyn Fn(
-            TenantContext,
-            String,
-        ) -> Pin<Box<dyn Future<Output = Result<Arc<dyn Send + Sync>>> + Send>>
-        + Send
-        + Sync,
->;
-
-pub type TurnExecutor = Arc<
-    dyn Fn(
-            TenantContext,
-            String,
-            TurnRequest,
-        ) -> Pin<Box<dyn Future<Output = Result<TurnResult>> + Send>>
-        + Send
-        + Sync,
->;
-
-/// Features offered on this specific upgraded connection. A turn's header,
-/// a version number or a previous binding is not sufficient.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub struct WorkerCapabilities {
-    pub probe: bool,
-    // Preserve the recovery fingerprint for older workers across a roll.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub bash_terminal: bool,
-}
-
-pub type WorkerAttachHandler = Arc<
-    dyn Fn(
-            TenantContext,
-            String,
-            TcpStream,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            WorkerCapabilities,
-        ) -> Pin<Box<dyn Future<Output = ()> + Send>>
-        + Send
-        + Sync,
->;
-
-pub type AccountVerifier =
-    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
-
-/// Discover provider-default models only for the slots a tenant's vault holds.
-pub type MobileModelDiscoverer = fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>;
-
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct AuthExchangeRequest {
-    pub account_token: String,
-    #[serde(default = "default_provider")]
-    pub provider: String,
-    /// Optional BYOK provider credentials imported from the user's local/cloud auth
-    /// into the out-of-process AuthProxy vault. Never persisted in the gateway.
-    #[serde(default)]
-    pub credentials: HashMap<String, String>,
-    /// Exact-slot OAuth refresh metadata, forwarded only to the isolated proxy.
-    /// Never persisted in the gateway or included in client-facing diagnostics.
-    #[serde(default)]
-    pub oauth_credentials: HashMap<String, serde_json::Value>,
-    #[serde(default)]
-    pub routing: Option<jcode_provider_core::VaultRoutingManifest>,
-    /// Account email, used to label this tenant in the operator dashboard.
-    /// Never used for auth; purely cosmetic metadata stored in account.json.
-    #[serde(default)]
-    pub account_email: Option<String>,
-}
-
-/// Empty exchanges can reuse a stored vault or bootstrap sign-in. A nonempty
-/// snapshot replaces the vault, so it must contain a runnable primary slot.
-/// Reject before issuing a grant so interactive clients can boot locally.
-pub fn validate_byok_snapshot(credentials: &HashMap<String, String>) -> Result<()> {
-    anyhow::ensure!(
-        credentials.is_empty()
-            || ["anthropic", "openai"].iter().any(|slot| {
-                credentials
-                    .get(*slot)
-                    .is_some_and(|key| !key.trim().is_empty())
-            }),
-        "This vault has no Claude or OpenAI account. Update Jcode for worker-backed inference or run `jcode --no-serverless`."
-    );
-    Ok(())
-}
-
-impl AuthExchangeRequest {
-    fn vault_import_payload(&self) -> Result<String> {
-        match &self.routing {
-            Some(routing) => Ok(serde_json::to_string(&serde_json::json!({
-                "credentials": self.credentials,
-                "routing": routing,
-                "oauth_credentials": self.oauth_credentials,
-            }))?),
-            None => {
-                anyhow::ensure!(
-                    self.oauth_credentials.is_empty(),
-                    "OAuth metadata requires exact account routing"
-                );
-                Ok(serde_json::to_string(&self.credentials)?)
-            }
-        }
-    }
-}
-
 /// Called under the tenant's shared account-health lock. Only the credential
 /// kind crosses this boundary, not the name of the selected vault account.
 pub type MobileOAuth = fn(
@@ -372,210 +271,7 @@ pub type MobileOAuth = fn(
     &str,
 ) -> Result<Option<bool>>;
 
-#[derive(Clone, Default)]
-pub struct GatewayHandlers {
-    /// Discover provider-default models only for slots reported by this tenant's vault.
-    pub mobile_models: Option<MobileModelDiscoverer>,
-    /// Preview the unpinned route without fetching a credential or starting a turn.
-    pub mobile_oauth: Option<MobileOAuth>,
-    pub turn_admission: Option<TurnAdmission>,
-    pub turn_executor: Option<TurnExecutor>,
-    pub worker_attach: Option<WorkerAttachHandler>,
-    /// Deliberate laptop shares, never regular session workers.
-    pub mobile_device: Option<MobileDeviceHandler>,
-    /// Verifies a Jcode account token for grant exchange and live sandbox access.
-    pub account_verifier: Option<AccountVerifier>,
-    /// Triggered by authenticated `POST /v1/admin/reload` (e.g. from a GitHub Release webhook).
-    pub reload_handler: Option<ReloadHandler>,
-    /// When set, `GET /v1/admin/status` and `POST /v1/admin/reload` require `X-Jcode-Admin-Token` matching this secret.
-    pub admin_token: Option<SecretString>,
-    /// Optional override for per-tenant turns/minute rate limit (defaults to 60).
-    pub max_turns_per_minute: Option<usize>,
-}
-
 pub use inventory::scan_inflight_checkpoints;
-
-fn operator_setting(name: &str) -> Result<Option<String>> {
-    match jcode_env::var(name) {
-        Ok(value) => Ok(Some(value)),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be Unicode"),
-    }
-}
-
-fn recovery_enabled(value: Option<&str>) -> bool {
-    !value.is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off"
-        )
-    })
-}
-
-#[test]
-fn rolling_recovery_requires_explicit_operator_opt_out() {
-    for value in [None, Some(""), Some("1"), Some("true"), Some("typo")] {
-        assert!(recovery_enabled(value));
-    }
-    for value in [Some("0"), Some("false"), Some(" off "), Some("FALSE")] {
-        assert!(!recovery_enabled(value));
-    }
-}
-
-pub struct ServerlessGateway {
-    addr: SocketAddr,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl ServerlessGateway {
-    pub async fn start(
-        bind_addr: SocketAddr,
-        storage_root: PathBuf,
-        proxy_endpoint: String,
-        signer: TenantGrantSigner,
-    ) -> Result<Self> {
-        Self::start_with_handlers(
-            bind_addr,
-            storage_root,
-            proxy_endpoint,
-            signer,
-            GatewayHandlers::default(),
-        )
-        .await
-    }
-
-    pub async fn start_with_handlers(
-        bind_addr: SocketAddr,
-        storage_root: PathBuf,
-        proxy_endpoint: String,
-        signer: TenantGrantSigner,
-        mut handlers: GatewayHandlers,
-    ) -> Result<Self> {
-        let listener = TcpListener::bind(bind_addr).await?;
-        let addr = listener.local_addr()?;
-        // A rolling replacement can share tenant storage while the previous
-        // generation still owns live turns. Recovery must then be explicitly
-        // disabled to avoid replaying those turns and their tool side effects.
-        // Only the operator's process environment controls this startup policy.
-        let recover = operator_setting("JCODE_SERVERLESS_RECOVER_INFLIGHT")?;
-        let recovered = if recovery_enabled(recover.as_deref()) {
-            scan_inflight_checkpoints(&storage_root)
-        } else {
-            Vec::new()
-        };
-        let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
-        #[cfg(target_os = "linux")]
-        if !recovery_enabled(recover.as_deref()) && addr.ip() == std::net::Ipv4Addr::LOCALHOST {
-            initial_metrics.phone_peers = continuity::phone::Peers::configured(
-                operator_setting("JCODE_SERVERLESS_PHONE_PEERS")?.as_deref(),
-                addr.port(),
-            )?;
-        }
-        let idle = idle::Policy::parse(operator_setting("JCODE_SERVERLESS_IDLE_CLOSE_SECS")?)?;
-        if !cfg!(test) {
-            initial_metrics.session_usage.start_release_refresh();
-        }
-        handlers.turn_executor = handlers.turn_executor.take().map(|executor| {
-            TenantContext::with_turn_grants(initial_metrics.hardware.wrap(executor), signer.clone())
-        });
-        initial_metrics.idle = idle.clone();
-        let metrics = Arc::new(StdMutex::new(initial_metrics));
-
-        // Only unclaimed queue records can be recovered. An interrupted agent
-        // may already have sent a tool request before reporting any progress.
-        if !recovered.is_empty()
-            && let Some(executor) = handlers.turn_executor.clone()
-        {
-            let storage_root_bg = storage_root.clone();
-            let proxy_endpoint_bg = proxy_endpoint.clone();
-            let signer_bg = signer.clone();
-            let recovery_metrics = metrics.clone();
-            let admission = handlers.turn_admission.clone();
-            tokio::spawn(async move {
-                for cp in recovered {
-                    // Never bootstrap a proxy grant from a request field. The
-                    // saved proof is checked again under the session lease.
-                    let Some(grant_provider) = cp.grant_provider.as_deref() else {
-                        continue;
-                    };
-                    let tid = match TenantId::remote(&cp.tenant_id) {
-                        Ok(tid) => tid,
-                        Err(error) => {
-                            crate::gateway::oplog::log(format!(
-                                "gateway checkpoint tenant invalid: {error:#}"
-                            ));
-                            continue;
-                        }
-                    };
-                    let ctx = match TenantContext::hosted(
-                        tid,
-                        &storage_root_bg,
-                        proxy_endpoint_bg.clone(),
-                        &signer_bg,
-                        grant_provider,
-                        FIXED_PROXY_GRANT_TTL_SECS,
-                    ) {
-                        Ok(ctx) => ctx,
-                        Err(error) => {
-                            crate::gateway::oplog::log(format!(
-                                "gateway checkpoint store unavailable: {error:#}"
-                            ));
-                            continue;
-                        }
-                    };
-                    let _turn = idle.track(ctx.tenant_id().as_key(), &cp.session_id, true);
-                    if let Err(error) = turns::resume_checkpoint(
-                        ctx,
-                        cp,
-                        &executor,
-                        admission.as_ref(),
-                        &recovery_metrics,
-                    )
-                    .await
-                    {
-                        crate::gateway::oplog::log(format!(
-                            "gateway checkpoint recovery failed: {error:#}"
-                        ));
-                    }
-                }
-            });
-        }
-        let task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let storage_root = storage_root.clone();
-                let proxy_endpoint = proxy_endpoint.clone();
-                let signer = signer.clone();
-                let handlers = handlers.clone();
-                let metrics = Arc::clone(&metrics);
-                tokio::spawn(async move {
-                    if let Err(error) = handle_request(
-                        stream,
-                        storage_root,
-                        proxy_endpoint,
-                        signer,
-                        handlers,
-                        metrics,
-                    )
-                    .await
-                    {
-                        crate::gateway::oplog::log(format!("gateway request failed: {error:#}"));
-                    }
-                });
-            }
-        });
-        Ok(Self { addr, task })
-    }
-
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-}
-
-impl Drop for ServerlessGateway {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
 
 async fn respond(
     stream: &mut TcpStream,

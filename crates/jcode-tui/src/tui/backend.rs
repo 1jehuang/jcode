@@ -12,6 +12,8 @@ use poll_policy::{
 };
 
 mod debug_events;
+mod focus;
+mod model_requests;
 #[path = "backend_screen.rs"]
 mod screen;
 mod ssh_sessions;
@@ -884,66 +886,6 @@ impl RemoteConnection {
         self.server_accepts_video.is_none()
     }
 
-    /// Tell the server whether this window has focus, and whether an
-    /// unfocused window is out of sight, once per change, so it can batch
-    /// streamed text for sessions nobody is looking at. A no-op until the
-    /// server has advertised support.
-    pub async fn sync_focus(&mut self, focused: bool, hidden: bool) {
-        let hidden = hidden && !focused;
-        if !self.server_accepts_focus || self.reported_focus == Some((focused, hidden)) {
-            return;
-        }
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        if self
-            .send_request(Request::ClientFocus {
-                id,
-                focused,
-                hidden,
-            })
-            .await
-            .is_ok()
-        {
-            self.reported_focus = Some((focused, hidden));
-            if focused && self.composer_focus_after.is_some() {
-                self.composer_focus_after = Some(Instant::now() + COMPOSER_FOCUS_INTERVAL);
-            }
-        }
-    }
-
-    /// Repeat only an already-reported focus state. Never wait behind, or
-    /// add to, a busy writer on the key-to-paint path.
-    pub(super) fn hint_hosted_composer_activity(&mut self) {
-        let now = Instant::now();
-        if !self.server_accepts_focus
-            || self.reported_focus != Some((true, false))
-            || self.composer_focus_after.is_none_or(|after| now < after)
-            || self
-                .outbound_pending
-                .load(std::sync::atomic::Ordering::Acquire)
-                != 0
-            || self.writer.try_lock().is_err()
-        {
-            return;
-        }
-        let Ok(mut bytes) = serde_json::to_vec(&Request::ClientFocus {
-            id: self.next_request_id,
-            focused: true,
-            hidden: false,
-        }) else {
-            return;
-        };
-        bytes.push(b'\n');
-        if let Ok(done) = self.enqueue_outbound(bytes) {
-            self.next_request_id += 1;
-            self.composer_focus_after = Some(now + COMPOSER_FOCUS_INTERVAL);
-            // Retain the writer receipt without waiting on the UI thread.
-            tokio::spawn(async move {
-                let _ = done.await;
-            });
-        }
-    }
-
     /// Ask the server for the fully route-expanded model catalog.
     ///
     /// The bootstrap `History` payload deliberately ships model *names* only
@@ -1060,151 +1002,6 @@ impl RemoteConnection {
         // session. Allow that payload to replace the current display state.
         self.has_loaded_history = false;
         self.send_request(Request::RewindUndo { id }).await?;
-        Ok(id)
-    }
-
-    /// Cycle the active model on the server
-    pub async fn cycle_model(&mut self, direction: i8) -> Result<()> {
-        let request = Request::CycleModel {
-            id: self.next_request_id,
-            direction,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Trigger a background refresh of available models on the server.
-    pub async fn refresh_models(&mut self) -> Result<()> {
-        let request = Request::RefreshModels {
-            id: self.next_request_id,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Set the active model on the server
-    pub async fn set_model(&mut self, model: &str) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetModel {
-            id,
-            model: model.to_string(),
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// A successful write does not imply the session accepted --model. The
-    /// server may even defer that mutation while a resumed agent is busy.
-    /// Fail closed before dispatching any startup work on a different route.
-    pub(crate) async fn confirm_initial_model(&mut self, model: &str) -> Result<()> {
-        let request = self.set_model(model).await?;
-        let mut events = std::collections::VecDeque::new();
-        loop {
-            let event = match self.next_event().await {
-                RemoteRead::Event(event) => event,
-                RemoteRead::Disconnected(reason) => {
-                    anyhow::bail!("Disconnected before confirming --model '{model}': {reason:?}")
-                }
-            };
-            let confirmed = match &event {
-                ServerEvent::ModelChanged {
-                    id,
-                    error: Some(error),
-                    ..
-                }
-                | ServerEvent::Error {
-                    id, message: error, ..
-                } if *id == request => {
-                    anyhow::bail!("Failed to select --model '{model}': {error}")
-                }
-                ServerEvent::ModelChanged {
-                    id, error: None, ..
-                } => *id == request,
-                _ => false,
-            };
-            // Replay through normal event handling, including the matching
-            // ModelChanged, rather than dropping history or unscoped updates.
-            events.push_back(Box::new(event));
-            if confirmed {
-                self.bootstrap_events = events;
-                return Ok(());
-            }
-            anyhow::ensure!(
-                events.len() < 1024,
-                "Too many events before confirming --model '{model}'"
-            );
-        }
-    }
-
-    pub async fn set_route_selection(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-    ) -> Result<u64> {
-        self.set_route_selection_with_retry(selection, false).await
-    }
-
-    pub(super) async fn set_route_selection_with_retry(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-        retry_failed_input: bool,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetRoute {
-            id,
-            selection,
-            automatic_failover: false,
-            retry_failed_input,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
-        Ok(id)
-    }
-
-    /// Apply an automatic target only if the daemon still approves its pool membership.
-    pub async fn set_route_selection_for_failover(
-        &mut self,
-        selection: crate::provider::RouteSelection,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        self.send_request(Request::SetRoute {
-            id,
-            selection,
-            automatic_failover: true,
-            retry_failed_input: false,
-        })
-        .await?;
-        Ok(id)
-    }
-
-    /// Set or clear the session-scoped subagent model on the server.
-    pub async fn set_subagent_model(&mut self, model: Option<String>) -> Result<()> {
-        let request = Request::SetSubagentModel {
-            id: self.next_request_id,
-            model,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await
-    }
-
-    /// Set a worker model on the server, for this session or (with `global`)
-    /// as the server's own default.
-    pub async fn set_agent_model(
-        &mut self,
-        target: String,
-        model: Option<String>,
-        global: bool,
-    ) -> Result<u64> {
-        let id = self.next_request_id;
-        let request = Request::SetAgentModel {
-            id,
-            target,
-            model,
-            global,
-        };
-        self.next_request_id += 1;
-        self.send_request(request).await?;
         Ok(id)
     }
 
