@@ -328,7 +328,7 @@ pub(super) async fn handle_client(
         Request::Subscribe {
             target_session_id: Some(target),
             ..
-        } => existing_only || crate::session::session_exists(target),
+        } => existing_only || has_saved_target(target),
         _ => false,
     };
     let provider = if resumes_existing_session {
@@ -1567,7 +1567,7 @@ pub(super) async fn handle_client(
                     // wrong-session attachment.
                     if require_live
                         || relay_handoff.is_some()
-                        || crate::session::session_exists(&target_session_id)
+                        || has_saved_target(&target_session_id)
                         || sessions.read().await.contains_key(&target_session_id)
                     {
                         let pre_resume_session_id = client_session_id.clone();
