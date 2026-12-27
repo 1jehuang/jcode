@@ -22,6 +22,8 @@ pub mod timing;
 pub mod translate;
 
 #[cfg(all(test, unix))]
+mod runtime_dir_tests;
+#[cfg(all(test, unix))]
 mod session_presence_tests;
 #[cfg(all(test, unix))]
 mod stdio_tests;
@@ -61,6 +63,9 @@ fn release_large_frame(buffer: &mut Vec<u8>) {
 /// connections receiving unknown requests. Never probe on the session stream.
 async fn daemon_capabilities(socket: &std::path::Path) -> Option<Vec<String>> {
     let probe = async {
+        if jcode_harness_api::validate_runtime_socket_path(socket).is_err() {
+            return None;
+        }
         let mut stream = Stream::connect(socket).await.ok()?;
         write_json_line(&mut stream, &serde_json::json!({"type":"ping", "id":0}))
             .await
@@ -99,6 +104,8 @@ struct DaemonUserConnections {
 /// resumes, or creates a session. Failed snapshots clear connection presence.
 async fn daemon_user_connections(socket: &std::path::Path) -> DaemonUserConnections {
     let probe = async {
+        jcode_harness_api::validate_runtime_socket_path(socket)
+            .context("validate daemon runtime directory")?;
         let mut stream = Stream::connect(socket)
             .await
             .context("connect presence probe")?;
@@ -219,12 +226,17 @@ impl Drop for InstanceLock {
 }
 
 /// Prepare the parent directory for a bridge socket or lock file.
-/// When the path sits inside the resolved runtime directory, enforce `0700`
-/// owner-checked directory invariants fail-closed.
+/// When the path sits inside the resolved runtime directory (directly or in a
+/// subdirectory), enforce `0700` owner-checked directory invariants fail-closed.
 fn ensure_socket_parent_dir(path: &std::path::Path, label: &str) -> Result<()> {
-    ensure_socket_parent_dir_with_runtime(path, &jcode_harness_api::resolve_runtime_dir(), label)
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    jcode_harness_api::ensure_runtime_or_custom_dir(parent)
+        .with_context(|| format!("prepare {label} directory {}", parent.display()))
 }
 
+#[cfg(all(test, unix))]
 fn ensure_socket_parent_dir_with_runtime(
     path: &std::path::Path,
     runtime_dir: &std::path::Path,
@@ -233,14 +245,8 @@ fn ensure_socket_parent_dir_with_runtime(
     let Some(parent) = path.parent() else {
         return Ok(());
     };
-    if parent == runtime_dir {
-        jcode_harness_api::ensure_private_runtime_dir(parent)
-            .with_context(|| format!("prepare {label} runtime directory {}", parent.display()))?;
-    } else {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create {label} directory {}", parent.display()))?;
-    }
-    Ok(())
+    jcode_harness_api::ensure_runtime_or_custom_dir_for_root(parent, runtime_dir, false)
+        .with_context(|| format!("prepare {label} directory {}", parent.display()))
 }
 
 /// Take the exclusive bridge lock beside the API socket, or report that a live
@@ -292,6 +298,8 @@ pub async fn run_bridge(api_socket: PathBuf, legacy_socket: PathBuf) -> Result<(
         Err(error) => return Err(error).context("remove stale API socket"),
     }
     ensure_socket_parent_dir(&api_socket, "API socket")?;
+    jcode_harness_api::check_unix_socket_path_len(&api_socket)
+        .with_context(|| format!("validate API socket path {}", api_socket.display()))?;
     // `mut` only on Windows: the named-pipe listener republishes a pipe
     // instance on every accept, so accepting takes `&mut self`. Unix's
     // UnixListener::accept takes `&self`, and an unconditional `mut` there is
@@ -468,6 +476,12 @@ where
     }
     let hello_at = std::time::Instant::now();
     // Do not claim a usable connection before the native daemon is reachable.
+    jcode_harness_api::validate_runtime_socket_path(&legacy_socket).with_context(|| {
+        format!(
+            "validate legacy socket runtime dir {}",
+            legacy_socket.display()
+        )
+    })?;
     let legacy = Stream::connect(&legacy_socket)
         .await
         .with_context(|| format!("connect legacy socket {}", legacy_socket.display()))?;
@@ -1006,24 +1020,6 @@ mod single_instance_tests {
         drop(first);
         assert!(super::single_instance_lock(&socket).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn runtime_dir_parent_fails_closed_on_symlink() {
-        let base =
-            std::env::temp_dir().join(format!("jcode-bridge-symlink-rt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let real = base.join("real");
-        std::fs::create_dir_all(&real).unwrap();
-        let link = base.join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-
-        let socket = link.join("jcode-api.sock");
-        assert!(
-            super::ensure_socket_parent_dir_with_runtime(&socket, &link, "API socket").is_err(),
-            "bridge must refuse a symlinked runtime directory"
-        );
-        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

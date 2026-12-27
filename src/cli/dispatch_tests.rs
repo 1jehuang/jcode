@@ -537,23 +537,55 @@ fn spawn_lock_fails_closed_on_symlink_runtime_directory() {
         );
     }
 
-    // Real owned runtime dir with permissive mode is tightened to 0700.
+    // Existing group/world-writable explicit JCODE_RUNTIME_DIR (0775) is refused
+    // without mutating its mode.
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o775)).expect("set 0775");
+    {
+        let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &real);
+        let lock_path = real.join("jcode.sock.spawning");
+        assert!(
+            try_acquire_spawn_lock(&lock_path).is_err(),
+            "spawn lock must refuse group-writable explicit runtime dir without silent chmod"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&real)
+                .expect("real metadata after refusal")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o775,
+            "group-writable explicit runtime dir must not be silently chmodded"
+        );
+    }
+
+    // Valid owned explicit runtime dir (0755) succeeds without silently chmodding,
+    // while a symlinked subdir inside it fails closed.
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).expect("set 0755");
     {
         let _runtime_dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", &real);
         let lock_path = real.join("jcode.sock.spawning");
         let guard = try_acquire_spawn_lock(&lock_path)
-            .expect("owned runtime dir should succeed")
+            .expect("owned 0755 explicit runtime dir should succeed")
             .expect("first lock should succeed");
+        drop(guard);
         assert_eq!(
             std::fs::symlink_metadata(&real)
-                .expect("real metadata after lock")
+                .expect("real metadata after 0755 lock")
                 .permissions()
                 .mode()
                 & 0o777,
-            0o700,
-            "owned runtime dir must be tightened to 0700"
+            0o755,
+            "owned 0755 explicit runtime dir must not be silently chmodded"
         );
-        drop(guard);
+
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).expect("create outside");
+        let sub_link = real.join("sub-link");
+        std::os::unix::fs::symlink(&outside, &sub_link).expect("symlink subdir");
+        assert!(
+            try_acquire_spawn_lock(&sub_link.join("named.sock.spawning")).is_err(),
+            "spawn lock must fail closed on symlinked subdirectory under runtime dir"
+        );
     }
 }
 

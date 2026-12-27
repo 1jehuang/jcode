@@ -111,6 +111,7 @@ pub fn cleanup_socket_pair(path: &std::path::Path) {
 /// process running with the daemon lock held while new clients can no longer
 /// discover or connect to it.
 pub async fn connect_socket(path: &std::path::Path) -> Result<Stream> {
+    crate::storage::validate_runtime_socket_path(path)?;
     match Stream::connect(path).await {
         Ok(stream) => Ok(stream),
         Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused && path.exists() => {
@@ -141,7 +142,9 @@ pub(super) async fn socket_has_live_listener(path: &std::path::Path) -> bool {
 
     #[cfg(not(windows))]
     {
-        crate::transport::is_socket_path(path) && Stream::connect(path).await.is_ok()
+        crate::storage::validate_runtime_socket_path(path).is_ok()
+            && crate::transport::is_socket_path(path)
+            && Stream::connect(path).await.is_ok()
     }
 }
 
@@ -281,17 +284,14 @@ impl Drop for DaemonLockGuard {
 }
 
 /// Ensure the parent directory for a daemon socket or lock exists.
-/// When it is the resolved runtime directory, enforce `0700` owner-checked
-/// directory invariants fail-closed.
+/// When it is equal to or under the resolved runtime directory, enforce `0700`
+/// owner-checked directory invariants fail-closed across the runtime root and
+/// every intermediate subdirectory component.
 pub(super) fn ensure_socket_parent_dir(path: &std::path::Path) -> Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
-    if parent == crate::storage::resolve_runtime_dir() {
-        crate::storage::ensure_private_runtime_dir(parent)?;
-    } else {
-        std::fs::create_dir_all(parent)?;
-    }
+    crate::storage::ensure_runtime_or_custom_dir(parent)?;
     Ok(())
 }
 

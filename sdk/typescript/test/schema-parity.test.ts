@@ -77,15 +77,21 @@ test("protocol minor version matches the Rust constant", () => {
 });
 
 test("socket path rules match the Rust resolver", async () => {
-  const storage = fs.readFileSync(
+  const storageLib = fs.readFileSync(
     path.resolve(here, "../../../crates/jcode-storage/src/lib.rs"),
     "utf8",
   );
+  const storageRuntime = fs.readFileSync(
+    path.resolve(here, "../../../crates/jcode-storage/src/runtime_dir.rs"),
+    "utf8",
+  );
   for (const key of ["JCODE_RUNTIME_DIR", "XDG_RUNTIME_DIR", "darwin_user_temp_dir"]) {
-    assert.ok(storage.includes(key), `${key} missing from jcode-storage runtime resolver`);
+    assert.ok(storageRuntime.includes(key), `${key} missing from jcode-storage runtime resolver`);
   }
-  assert.ok(!storage.includes('var("TMPDIR")'), "jcode-storage must not read TMPDIR");
-  assert.ok(!storage.includes('var_os("TMPDIR")'), "jcode-storage must not read TMPDIR");
+  for (const text of [storageLib, storageRuntime]) {
+    assert.ok(!text.includes('var("TMPDIR")'), "jcode-storage must not read TMPDIR");
+    assert.ok(!text.includes('var_os("TMPDIR")'), "jcode-storage must not read TMPDIR");
+  }
 
   const source = fs.readFileSync(path.join(rustCrate, "sockets.rs"), "utf8");
   for (const key of ["jcode_storage", "JCODE_API_SOCKET", "JCODE_SOCKET"]) {

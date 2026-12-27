@@ -5,11 +5,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  HarnessError,
   apiSocketPath,
+  ensureExplicitRuntimeDir,
   ensurePrivateRuntimeDir,
+  ensureRuntimeSubdir,
   legacySocketPath,
   resolveRuntimeDir,
   runtimeDir,
+  unixSocketTransport,
+  validateRuntimeSocketPath,
 } from "../dist/index.js";
 
 test("resolveRuntimeDir precedence: JCODE_RUNTIME_DIR > XDG_RUNTIME_DIR > platform default", () => {
@@ -180,3 +185,125 @@ test("ensurePrivateRuntimeDir creates 0700, tightens permissive owned dir, and f
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test(
+  "ensureExplicitRuntimeDir creates missing 0700, refuses group/world-writable without chmod, and does not mutate owned 0755",
+  { skip: process.platform === "win32" },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "jcode-sdk-explicit-rt-"));
+    try {
+      const fresh = path.join(root, "fresh");
+      ensureExplicitRuntimeDir(fresh);
+      assert.equal(fs.lstatSync(fresh).mode & 0o777, 0o700);
+
+      const writable = path.join(root, "writable");
+      fs.mkdirSync(writable, { mode: 0o775 });
+      fs.chmodSync(writable, 0o775);
+      assert.throws(() => ensureExplicitRuntimeDir(writable), /insecure permissions 0775/);
+      assert.equal(
+        fs.lstatSync(writable).mode & 0o777,
+        0o775,
+        "explicit runtime dir permissions must not be silently mutated",
+      );
+
+      const owned0755 = path.join(root, "owned-0755");
+      fs.mkdirSync(owned0755, { mode: 0o755 });
+      fs.chmodSync(owned0755, 0o755);
+      ensureExplicitRuntimeDir(owned0755);
+      assert.equal(
+        fs.lstatSync(owned0755).mode & 0o777,
+        0o755,
+        "owned 0755 explicit dir must not be silently chmodded",
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "ensureRuntimeSubdir and validateRuntimeSocketPath fail closed on symlinks, permissive dirs, and foreign uid",
+  { skip: process.platform === "win32" },
+  async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "jcode-sdk-subdir-rt-"));
+    try {
+      const runtime = path.join(root, "rt");
+      const outside = path.join(root, "outside");
+      fs.mkdirSync(outside, { mode: 0o755 });
+      fs.chmodSync(outside, 0o755);
+
+      // Creates nested 0700 subdirs cleanly.
+      const nested = path.join(runtime, "a", "b");
+      ensureRuntimeSubdir(nested, { runtimeRoot: runtime, managedDefault: false });
+      assert.equal(fs.lstatSync(runtime).mode & 0o777, 0o700);
+      assert.equal(fs.lstatSync(path.join(runtime, "a")).mode & 0o777, 0o700);
+      assert.equal(fs.lstatSync(nested).mode & 0o777, 0o700);
+
+      // Rejects symlinked intermediate subdirectory without touching target.
+      const evilSub = path.join(runtime, "evil-sub");
+      fs.symlinkSync(outside, evilSub);
+      assert.throws(
+        () =>
+          ensureRuntimeSubdir(path.join(evilSub, "leaf"), {
+            runtimeRoot: runtime,
+            managedDefault: false,
+          }),
+        /symlink/,
+      );
+      assert.equal(fs.lstatSync(outside).mode & 0o777, 0o755);
+      assert.ok(!fs.existsSync(path.join(outside, "leaf")));
+
+      // Client-side validation allows non-existent runtime root (no creation) and valid 0700 tree.
+      const missing = path.join(root, "missing");
+      validateRuntimeSocketPath(path.join(missing, "jcode-api.sock"), { runtimeRoot: missing });
+      assert.ok(!fs.existsSync(missing));
+      validateRuntimeSocketPath(path.join(nested, "jcode-api.sock"), { runtimeRoot: runtime });
+
+      // Client-side validation rejects symlink subdir, permissive root, and foreign uid.
+      assert.throws(
+        () =>
+          validateRuntimeSocketPath(path.join(evilSub, "jcode-api.sock"), {
+            runtimeRoot: runtime,
+          }),
+        /symlink/,
+      );
+      assert.throws(
+        () =>
+          validateRuntimeSocketPath(path.join(outside, "jcode-api.sock"), {
+            runtimeRoot: outside,
+          }),
+        /insecure permissions 0755/,
+      );
+      const foreignUid = (process.geteuid?.() ?? 0) + 1;
+      assert.throws(
+        () =>
+          validateRuntimeSocketPath(path.join(runtime, "jcode-api.sock"), {
+            runtimeRoot: runtime,
+            expectedUid: foreignUid,
+          }),
+        /owned by uid/,
+      );
+
+      // unixSocketTransport fails closed with HarnessError before dialing an unsafe runtime dir.
+      const writableRt = path.join(root, "writable-rt");
+      fs.mkdirSync(writableRt, { mode: 0o775 });
+      fs.chmodSync(writableRt, 0o775);
+      const savedRt = process.env.JCODE_RUNTIME_DIR;
+      try {
+        process.env.JCODE_RUNTIME_DIR = writableRt;
+        await assert.rejects(
+          () => unixSocketTransport(path.join(writableRt, "jcode-api.sock")),
+          (err: unknown) =>
+            err instanceof HarnessError &&
+            err.code === "connect_failed" &&
+            /unsafe runtime directory/.test(err.message),
+        );
+      } finally {
+        if (savedRt === undefined) delete process.env.JCODE_RUNTIME_DIR;
+        else process.env.JCODE_RUNTIME_DIR = savedRt;
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

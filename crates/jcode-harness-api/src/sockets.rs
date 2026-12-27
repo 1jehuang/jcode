@@ -7,7 +7,10 @@
 use std::path::PathBuf;
 
 pub use jcode_storage::{
-    ensure_private_runtime_dir, prepare_runtime_dir, resolve_runtime_dir, runtime_dir,
+    check_unix_socket_path_len, ensure_explicit_runtime_dir, ensure_private_runtime_dir,
+    ensure_runtime_or_custom_dir, ensure_runtime_or_custom_dir_for_root, ensure_runtime_subdir,
+    prepare_runtime_dir, resolve_runtime_dir, runtime_dir, validate_runtime_socket_path,
+    validate_runtime_socket_path_for_root,
 };
 
 /// Path of the versioned harness API socket. `JCODE_API_SOCKET` overrides it.
