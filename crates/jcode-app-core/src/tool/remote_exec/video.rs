@@ -1,7 +1,9 @@
 //! Private video RPC. Only the submitting device may run a media decoder.
 //! This is deliberately not a registry tool or a member of ROUTED.
 use super::*;
-use crate::message::video::{Local, METADATA_ERROR, Reader, valid_metadata, validate};
+use crate::message::video::{
+    Local, METADATA_ERROR, PreviewUnavailable, Reader, valid_metadata, validate,
+};
 use anyhow::ensure;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
@@ -41,6 +43,7 @@ impl Reader for RemoteVideoReader {
         let mut request = client.submit(Frame::Call {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: METHOD.into(),
+            bash_terminal_v1: None,
             input: json!({"mime": mime, "data": data, "call": call}),
             session_id: session.to_owned(),
             message_id: String::new(),
@@ -63,8 +66,17 @@ impl Reader for RemoteVideoReader {
             {
                 anyhow::bail!(UPGRADE);
             }
+            if let Some(cause) = PreviewUnavailable::from_diagnostic(&error) {
+                if call.is_none() {
+                    return Err(cause.into());
+                }
+                anyhow::bail!(cause.diagnostic());
+            }
+            if error == METADATA_ERROR {
+                anyhow::bail!(METADATA_ERROR);
+            }
             anyhow::bail!(
-                "The submitting client could not decode this video. Check the file and install FFmpeg 6 or newer on that device."
+                "The submitting client could not read this video. Check the file and reconnect that device."
             );
         }
         let value = metadata.context(UPGRADE)?;

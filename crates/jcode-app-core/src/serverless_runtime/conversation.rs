@@ -402,10 +402,13 @@ pub(super) async fn execute(
                 event = rx.recv() => {
                     let Some(event) = event else { break };
                     if let crate::protocol::ServerEvent::StatusDetail { detail } = &event
-                        && detail == crate::message::video::PREVIEW
                         && let Some(preview) = &preview
                     {
-                        preview();
+                        match detail.as_str() {
+                            crate::message::video::PREVIEW => preview(false),
+                            crate::message::video::PREVIEW_OMITTED => preview(true),
+                            _ => {}
+                        }
                     }
                     if let Some(event) = live_event(event) { report(event); }
                 }
@@ -497,6 +500,7 @@ pub(super) async fn execute(
             supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -1008,6 +1012,7 @@ mod tests {
             supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
@@ -1056,6 +1061,7 @@ mod tests {
             supports_inline_html: false,
             submitting_client_env: None,
             route: None,
+            account_quota: Default::default(),
             allow_account_failover: false,
             allow_model_fallback: None,
             retry_recoverable_rate_limits: false,

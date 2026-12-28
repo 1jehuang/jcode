@@ -41,6 +41,44 @@ fn listener_pin(port: u16) -> Result<String> {
 }
 
 #[tokio::test]
+async fn stop_never_acknowledges_an_unreachable_live_predecessor() -> Result<()> {
+    let f = Fixture::start().await?;
+    let ctx = TenantContext::remote(
+        TenantId::remote("owner")?,
+        f._root.path(),
+        "unused",
+        f.grant("owner", "anthropic"),
+    )?;
+    let lease = handoff::Lease::acquire(&ctx, ID)?.unwrap();
+    let cp = json!({"tenant_id":"owner", "session_id":ID, "prompt":"previous",
+        "provider":"anthropic", "unfinished":true, "pending_turn_id":FIRST, "updated_at_unix_s":0});
+    ctx.store().replace_scoped(
+        format!("sessions/{ID}.checkpoint.json"),
+        &serde_json::to_vec(&cp)?,
+    )?;
+    let stop = || {
+        f.client
+            .post(f.url(&format!("/v1/sessions/{ID}/turns/{FIRST}/cancel")))
+            .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+    };
+    // No enrolled predecessor and no local descriptor. Holding the lock is
+    // not the same as delivering a stop signal to its owner.
+    assert_eq!(stop().send().await?.status(), 503);
+    drop(lease);
+    assert_eq!(
+        stop()
+            .header("x-jcode-phone-local", "1")
+            .send()
+            .await?
+            .status(),
+        503
+    );
+    assert_eq!(stop().send().await?.status(), 202);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_phone_observes_and_follows_the_exact_draining_turn() -> Result<()> {
     if let Some(root) = jcode_env::var_os(ROOT) {
         return check_from_new_gateway(root.into()).await;
@@ -111,11 +149,54 @@ async fn check_from_new_gateway(root: PathBuf) -> Result<()> {
         .await?;
     assert_eq!(observed["state"], "active");
     assert_eq!(observed["active_turn_id"], FIRST);
+    let rows = &observed["history"]["messages"];
+    assert_eq!(rows[1]["content"], "still working");
+    assert_eq!(rows[2]["role"], "tool_running");
+    assert_eq!(rows[2]["tool"], json!({"id":"check", "name":"read"}));
+    assert!(!observed.to_string().contains("private"));
+    let detailed: Value = client
+        .get(format!("{session}/continuity"))
+        .header(GRANT_HEADER, grant.expose())
+        .header(VIEW, "mobile")
+        .header("x-jcode-phone-tool-intents", "1")
+        .header("x-jcode-phone-tool-metrics", "1")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        detailed["history"]["messages"][2]["tool"]["input"],
+        json!({"intent":"Check the map"})
+    );
+    assert_eq!(
+        detailed["history"]["messages"][3],
+        json!({
+            "role":"tool_succeeded", "content":"", "tool":{"name":"tool", "id":"other",
+                "input":{"output_bytes":"private界".len()*8000}}
+        })
+    );
+    assert!(!detailed.to_string().contains("private"));
+    let same: Value = client
+        .get(format!("{session}/continuity"))
+        .header(GRANT_HEADER, grant.expose())
+        .header(VIEW, "mobile")
+        .header(
+            "x-jcode-continuity-known",
+            observed["cursor"].as_str().unwrap(),
+        )
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(same.get("history").is_none());
     // A desktop may have its own read bridge. Phone-local and malformed
     // marked reads cannot fall through to that bridge or claim its stream.
     let progress = || get(FIRST, "progress").header(VIEW, "mobile");
     for request in [
         progress().header("x-jcode-phone-local", "1"),
+        get(FIRST, "progress").header("x-jcode-phone-local", "1"),
         progress().header("x-jcode-continuity-known", "a".repeat(64)),
         progress().header(TURN_ID_HEADER, SECOND),
         progress().body("unexpected"),

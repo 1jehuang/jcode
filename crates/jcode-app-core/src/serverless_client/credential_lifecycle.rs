@@ -161,7 +161,7 @@ impl CurrentGrant {
 }
 
 // Check the cache key, not the signature. Only the gateway can verify the latter.
-fn expiry(token: &str, tenant: &str, provider: &str) -> Option<u64> {
+pub(super) fn expiry(token: &str, tenant: &str, provider: &str) -> Option<u64> {
     let (payload, _) = token.rsplit_once('.')?;
     let (owner, rest) = payload.split_once(':')?;
     let (scope, timestamp) = rest.split_once(':')?;

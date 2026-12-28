@@ -17,14 +17,19 @@ pub(super) struct Offer {
     pub name: Option<String>,
     pub client: Option<String>,
     pub idle_close: bool,
-    pub probe: bool,
+    #[serde(flatten)]
+    pub capabilities: WorkerCapabilities,
 }
 
 impl Offer {
     // Only the fingerprint crosses the generation boundary. Never replace the
     // owner's workspace, capabilities or authority with the caller's values.
-    fn fingerprint(&self) -> [u8; 32] {
-        Sha256::digest(serde_json::to_vec(self).expect("strings and booleans")).into()
+    fn fingerprint(&self) -> Option<[u8; 32]> {
+        // An unencodable offer cannot establish affinity. Never hash a fallback.
+        let Ok(bytes) = serde_json::to_vec(self) else {
+            return None;
+        };
+        Some(Sha256::digest(bytes).into())
     }
 }
 
@@ -68,7 +73,7 @@ pub(super) fn pin(
         })
         .max_by_key(|(id, _)| *id)
     {
-        let _ = progress.worker.set(Arc::clone(binding));
+        progress.worker.get_or_init(|| Arc::clone(binding));
     }
 }
 
@@ -81,7 +86,9 @@ pub(super) async fn upgrade(
     let Some(turn) = turn else {
         return serve(stream, Arc::new(binding), None, metrics).await;
     };
-    let origin = binding.offer.fingerprint();
+    let Some(origin) = binding.offer.fingerprint() else {
+        return rejected(stream).await;
+    };
     if continuity::uuid(turn) && binding.offer.client.is_some() {
         let ctx = &binding.ctx;
         let session = &binding.session;
@@ -129,7 +136,7 @@ async fn reconnect(
     let Some(binding) = active
         .worker
         .get()
-        .filter(|b| b.offer.fingerprint() == origin)
+        .filter(|b| b.offer.fingerprint() == Some(origin))
     else {
         return rejected(stream).await;
     };
@@ -229,7 +236,7 @@ async fn serve(
         offer.workdir.clone(),
         offer.name.clone(),
         offer.client.clone(),
-        offer.probe,
+        offer.capabilities,
     );
     tokio::pin!(attached);
     if let (Some(idle), Some(socket)) = (idle, shutdown) {

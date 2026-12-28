@@ -59,9 +59,7 @@ pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
         .trim_start();
     // Committed vault conflicts retain their exact wire messages.
     if !committed && lower.eq_ignore_ascii_case(VaultRouteError::PoolUnavailable.message()) {
-        return Some(
-            "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model.",
-        );
+        return Some(jcode_provider_core::recovery::HOSTED_POOL_UNAVAILABLE);
     }
     if lower.starts_with("anthropic api error (403 forbidden): ")
         && lower.contains("oauth authentication is currently not allowed")
@@ -94,9 +92,7 @@ pub(super) fn login_conflict(lower: &str) -> Option<&'static str> {
         );
     }
     if !committed && lower == "selected serverless account is cooling down" {
-        return Some(
-            "The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.",
-        );
+        return Some(jcode_provider_core::recovery::HOSTED_ACCOUNT_COOLDOWN);
     }
     if lower.starts_with("auth proxy routing unavailable (403") {
         return Some(
@@ -164,28 +160,56 @@ pub(super) fn client_error_body(detail: &str) -> String {
     )
 }
 
-fn sanitized_error_detail(detail: &str) -> String {
-    // A committed inference disconnect used to print three nested stop
-    // markers. Preserve the stronger uncertainty and never suggest replay.
-    if let Some(cause) = detail.strip_prefix(HOSTED_UNKNOWN) {
-        let cause = cause.trim_start();
-        let cause = cause
-            .strip_prefix(HOSTED_NO_REPLAY)
-            .unwrap_or(cause)
-            .trim_start();
-        let cause = cause
+/// Only recognize a connection loss from the complete reverse inference chain.
+/// An agent-style model may have done work before its stream ended. Never
+/// expose its arbitrary diagnostic, or promote a quoted status to retry advice.
+fn worker_loss(detail: &str) -> Option<&'static str> {
+    use jcode_provider_core::recovery::INFERENCE_NO_REPLAY;
+    let cause = detail.strip_prefix(HOSTED_UNKNOWN)?.trim_start();
+    let cause = cause
+        .strip_prefix(HOSTED_NO_REPLAY)
+        .unwrap_or(cause)
+        .trim_start();
+    // The agent adds this context after a tool or MessageEnd, independently
+    // of the gateway's commitment marker. Require the separator and inner stop.
+    let cause = if let Some(rest) = cause.strip_prefix(INFERENCE_NO_REPLAY) {
+        rest.strip_prefix(": ")?
+            .strip_prefix(HOSTED_UNKNOWN)?
+            .trim_start()
+    } else {
+        cause
             .strip_prefix(HOSTED_UNKNOWN)
             .unwrap_or(cause)
-            .trim_start();
-        if matches!(
-            cause,
-            "inference worker disconnected or silent: execution worker disconnected"
-                | "inference worker disconnected or silent: worker reply deadline expired"
-        ) {
-            return format!(
-                "{HOSTED_UNKNOWN} The device running the model stopped responding. Reconnect it and check the conversation and workspace before resending. The request may have run."
-            );
+            .trim_start()
+    };
+    let dispatched = cause.strip_prefix("worker failed after dispatch: ");
+    let loss = dispatched
+        .and_then(|reason| reason.strip_prefix(HOSTED_UNKNOWN))
+        .map(str::trim_start)
+        .unwrap_or(cause);
+    match loss {
+        "inference worker disconnected or silent: execution worker disconnected"
+        | "inference worker disconnected: inference worker disconnected" => Some(
+            "The connection to the device running the model closed before a final reply arrived. Reconnect that device.",
+        ),
+        "inference worker disconnected or silent: worker reply deadline expired"
+        | "inference worker disconnected or silent: worker reply deadline expired: deadline has elapsed" => {
+            Some(
+                "The device running the model did not reply in time (reply deadline expired). Reconnect that device.",
+            )
         }
+        _ if dispatched.is_some() => {
+            Some("The model worker reported an error after the request was sent.")
+        }
+        _ => None,
+    }
+}
+
+fn sanitized_error_detail(detail: &str) -> String {
+    if let Some(reason) = worker_loss(detail) {
+        return format!(
+            "{HOSTED_UNKNOWN} {reason} The request may have run. Check the conversation and workspace before continuing. Do not repeat the request automatically."
+        );
     }
     let stop = jcode_provider_core::recovery::turn_stop(detail);
     // A reverse worker and the gateway can both mark the same completed work.
@@ -196,9 +220,16 @@ fn sanitized_error_detail(detail: &str) -> String {
             cause = rest.trim_start();
         }
     }
-    let reason = super::worker_rejection::fallback(cause)
-        .map(|(_, reason)| reason)
-        .or_else(|| login_conflict(&detail.to_ascii_lowercase()).map(str::to_owned));
+    // A pre-stream plan rejection is not permission to replay earlier work.
+    // Keep the status and selected login intact. Do not echo the generic
+    // instruction to resend when this turn has already done work.
+    let reason = if cause == jcode_provider_core::models::ChatGptModelUnavailable.to_string() {
+        Some(super::worker_rejection::PLAN_MODEL_UNAVAILABLE.to_owned())
+    } else {
+        super::worker_rejection::fallback(cause)
+            .map(|(_, reason)| reason)
+            .or_else(|| login_conflict(&detail.to_ascii_lowercase()).map(str::to_owned))
+    };
     let advice = reason.as_deref().unwrap_or(cause);
     if stop == Some(TurnStop::CommittedWork) && super::worker_rejection::needs_work_review(advice) {
         return format!(

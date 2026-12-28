@@ -30,7 +30,7 @@ impl Agent {
         session_id: &str,
         working_dir: Option<&str>,
     ) -> Result<SessionStatus> {
-        self.restore_session_inner(session_id, working_dir, true)
+        self.restore_session_inner(session_id, working_dir, true, None)
     }
 
     /// Restore without persisting. The caller must call
@@ -42,7 +42,21 @@ impl Agent {
         session_id: &str,
         working_dir: Option<&str>,
     ) -> Result<SessionStatus> {
-        self.restore_session_inner(session_id, working_dir, false)
+        self.restore_session_inner(session_id, working_dir, false, None)
+    }
+
+    pub(crate) fn restore_relay_snapshot(
+        &mut self,
+        session: Session,
+        reader: &mut crate::serverless_client::continuity::Recovery,
+    ) -> Result<SessionStatus> {
+        let sid = session.id.clone();
+        let notices = crate::soft_interrupt_store::passive_snapshot(&sid)?;
+        // Last possible check after the authenticated GET, immediately
+        // before ownership. Never re-open via load_for_resume or take().
+        reader.recheck_relay(&session)?;
+        session.claim_relay_presence()?;
+        self.restore_session_inner(&sid, None, false, Some((session, notices)))
     }
 
     /// Persist state recorded by [`Self::restore_session_deferring_save`].
@@ -67,16 +81,21 @@ impl Agent {
         ));
     }
 
-    pub(in crate::agent) fn restore_session_inner(
+    fn restore_session_inner(
         &mut self,
         session_id: &str,
         working_dir: Option<&str>,
         persist: bool,
+        relay: Option<(Session, Vec<jcode_agent_runtime::SoftInterruptMessage>)>,
     ) -> Result<SessionStatus> {
         let restore_start = Instant::now();
         let restore_cpu_start = crate::server::thread_cpu_ms();
         let load_start = Instant::now();
-        let mut session = Session::load_for_resume(session_id)?;
+        let (mut session, notices) = match relay {
+            Some((snapshot, notices)) => (snapshot, Some(notices)),
+            None => (Session::load_for_resume(session_id)?, None),
+        };
+        let preclaimed = notices.is_some();
         if let Some(working_dir) = working_dir {
             session.working_dir = Some(working_dir.to_string());
             session.refresh_initial_session_context_message();
@@ -127,7 +146,18 @@ impl Agent {
 
         let reset_start = Instant::now();
         self.reset_runtime_state_for_session_change();
-        let restored_soft_interrupts = self.restore_persisted_soft_interrupts();
+        let restored_soft_interrupts = if let Some(notices) = notices {
+            // Keep the backing file until the next ordinary queue snapshot.
+            // A late human interrupt is neither removed nor armed by reload.
+            let count = notices.len();
+            self.soft_interrupt_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(notices);
+            count
+        } else {
+            self.restore_persisted_soft_interrupts()
+        };
         let reset_ms = reset_start.elapsed().as_millis();
 
         let model_start = Instant::now();
@@ -138,7 +168,12 @@ impl Agent {
         let mark_active_start = Instant::now();
         // begin_concurrency_tracking writes the presence markers.
         self.session.mark_active_unregistered();
-        self.begin_concurrency_tracking();
+        if preclaimed {
+            self.finish_concurrency_tracking();
+            self.activate_concurrency_with_presence(true);
+        } else {
+            self.begin_concurrency_tracking();
+        }
         let mark_active_ms = mark_active_start.elapsed().as_millis();
         self.sync_memory_dedup_state_from_session();
 

@@ -50,7 +50,7 @@ pub(super) async fn init_compatible_runtime(
         if resolved.requires_api_key {
             ensure_external_api_key_auth_allowed_for_explicit_choice(&resolved.api_key_env)?;
         }
-        runtime_model_hint = resolved.default_model.clone();
+        runtime_model_hint = crate::provider_catalog::profile_model_pin(&resolved);
         resolved.display_name
     };
     notify(&format!(

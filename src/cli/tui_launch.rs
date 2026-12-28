@@ -18,6 +18,14 @@ use super::terminal::{
 
 pub(crate) use crate::session_launch::resumed_window_title;
 
+// Box::pin alone can still construct the future on the caller's stack. Keep
+// these large temporaries out of every poll of the main dispatcher, including
+// terminals and daemons that never run the command.
+#[inline(never)]
+pub(super) fn boxed_command<F: Future>(build: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(build())
+}
+
 pub async fn run_client() -> Result<()> {
     let mut client = server::Client::connect().await?;
 
@@ -137,6 +145,7 @@ mod turn_envelope_tests {
 #[derive(Default)]
 pub struct TuiLaunchOptions {
     pub resume_session: Option<String>,
+    pub initial_connection: Option<Box<tui::backend::RemoteConnection>>,
     pub local_resume_from: Option<u32>,
     pub startup_hints: Option<setup_hints::StartupHints>,
     pub server_spawning: bool,
@@ -150,6 +159,7 @@ pub struct TuiLaunchOptions {
 pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     let TuiLaunchOptions {
         resume_session,
+        initial_connection,
         local_resume_from,
         startup_hints,
         server_spawning,
@@ -214,11 +224,15 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     }
     startup_profile::mark("terminal_title");
 
-    let mut app = if let (Some(owner), Some(id)) = (local_resume_from, &resume_session) {
-        tui::App::new_for_local_resume(id.clone(), owner)
-    } else {
-        tui::App::new_for_remote_with_options(resume_session.clone(), fresh_spawn)
-    };
+    // Keep a single App allocation across the listener check and the event
+    // loop rather than reserving space for it in both futures.
+    let mut app = Box::new(
+        if let (Some(owner), Some(id)) = (local_resume_from, &resume_session) {
+            tui::App::new_for_local_resume(id.clone(), owner)
+        } else {
+            tui::App::new_for_remote_with_options(resume_session.clone(), fresh_spawn)
+        },
+    );
     if let Some(model_spec) = initial_model_spec {
         app.set_initial_model_spec(model_spec);
     }
@@ -243,7 +257,8 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
 
     // Do not carry the full event-loop future through every nested CLI
     // dispatcher, including commands that never create a terminal.
-    let result = Box::pin(app.run_remote(terminal, remote_working_dir)).await;
+    let result =
+        Box::pin(app.run_remote_boxed(terminal, remote_working_dir, initial_connection)).await;
 
     // On the error path, `?` returns here while `tui_runtime` is still alive, so
     // its `Drop` guarantees the terminal is restored (issue #214). On the happy

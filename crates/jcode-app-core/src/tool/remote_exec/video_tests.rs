@@ -337,6 +337,50 @@ async fn legacy_metadata_diagnostic_stops_at_the_submitting_worker_boundary() {
 }
 
 #[tokio::test]
+async fn only_an_exact_worker_decoder_failure_can_skip_a_preview() {
+    let key = "video-decoder-error::clip";
+    let mut peer = attach(key, "client", ORIGIN).await;
+    let reader = reader(key);
+    let metadata = json!({"type":"video_metadata_call", "video_id":"clip"});
+    // The first reply is from the released worker that rejected captioned MP4s.
+    let decode = "Could not decode the video. Try an MP4 with H.264 video.";
+    for (call, error, cause) in [
+        (None, decode, Some(PreviewUnavailable::Decode)),
+        (
+            None,
+            "Video decoding timed out. Try a shorter interval.",
+            Some(PreviewUnavailable::Timeout),
+        ),
+        (
+            None,
+            "Could not decode the video. Try an MP4 with H.264 video. PRIVATE",
+            None,
+        ),
+        (
+            None,
+            "video requires a bound reverse worker for this session",
+            None,
+        ),
+        (None, "hosted turn outcome unknown: PRIVATE", None),
+        (Some(&metadata), decode, None),
+    ] {
+        let mut sample = reader.sample(MIME, CLIP, call);
+        assert!(futures::poll!(&mut sample).is_pending());
+        let Frame::Call { id, .. } = receive(&mut peer).await else {
+            panic!()
+        };
+        reply(&mut peer, id, None, Some(error)).await;
+        let failure = sample.await.unwrap_err();
+        assert_eq!(failure.downcast_ref::<PreviewUnavailable>().copied(), cause);
+        if let Some(cause) = cause {
+            assert_eq!(failure.to_string(), cause.diagnostic());
+        }
+        assert!(!format!("{failure:#}").contains("PRIVATE"));
+    }
+    unregister_session_worker(key).await;
+}
+
+#[tokio::test]
 async fn legacy_worker_requests_upgrade_and_replies_are_never_echoed() {
     let key = "video-legacy::clip";
     let mut peer = attach(key, "client", ORIGIN).await;

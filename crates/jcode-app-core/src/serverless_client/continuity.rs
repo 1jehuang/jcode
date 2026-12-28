@@ -12,11 +12,20 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod interleaves;
 pub(crate) mod notice;
 mod reopen;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) use reopen::{Check, Outcome, Recovery, StoppedSubmission, Warning};
+
+/// Sharing the *reader*, not a second file descriptor, serializes the
+/// periodic observer with a fresh witnessed check. Empty once settled.
+pub(crate) type RecoverySlot = tokio::sync::Mutex<Option<Recovery>>;
+
+// Grant renewal and an authenticated checkpoint may outlast the short idle
+// lock / bootstrap window. Never hold the agent across this network budget.
+pub(crate) const RECEIPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
 pub const UNKNOWN_TOOL_OUTCOME: &str = "hosted turn outcome unknown: tool outcome unknown: The hosted turn stopped without a tool result. Check its effects in the original workspace before continuing.";
@@ -251,9 +260,18 @@ fn local_cursor(session: &str) -> Option<Cursor> {
     if !jcode_serverless::gateway::valid_session_id(session) {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path(session).ok()?).ok()?)
-        .ok()
-        .filter(Cursor::valid)
+    // A desktop hint requires a readable, valid primary witness. Never
+    // substitute a backup or an empty cursor for a missing or damaged one.
+    let Ok(path) = path(session) else {
+        return None;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return None;
+    };
+    let Ok(cursor) = serde_json::from_slice::<Cursor>(&bytes) else {
+        return None;
+    };
+    cursor.valid().then_some(cursor)
 }
 
 /// Never accept a notification as transcript data or as a session selector.
@@ -294,15 +312,32 @@ pub fn unknown_turn_warning(session: &str) -> Option<String> {
 // resume token. A fork, helper or unrelated task cannot inherit the binding.
 tokio::task_local! { static INPUT: Tracking; }
 
+// This belongs to the initiating peer input, never the agent, provider or
+// durable cursor. Take it once when binding that row, before complete() spawns
+// the HTTP driver. A later input in the same task cannot inherit it.
+tokio::task_local! {
+    static MOBILE_COMMAND: (String, std::cell::Cell<Option<uuid::Uuid>>);
+}
+
+pub(crate) fn with_mobile_command<F: Future>(
+    session: &str,
+    command: Option<uuid::Uuid>,
+    turn: F,
+) -> impl Future<Output = F::Output> + use<F> {
+    MOBILE_COMMAND.scope((session.to_owned(), command.into()), turn)
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Tracking(Option<Arc<LocalInput>>);
 
 pub(super) struct LocalInput {
     session: String,
     message: String,
+    mobile_command: Option<uuid::Uuid>,
     before: Cursor,
     owner: in_flight::Guard,
     received: Mutex<Option<Received>>,
+    interleaves: Mutex<Option<interleaves::Receipts>>,
 }
 
 /// The HTTP driver can outlive the future awaiting its response. Only one
@@ -346,9 +381,21 @@ impl Tracking {
         Ok(Self(Some(Arc::new(LocalInput {
             session: session.id.clone(),
             message: message.id.clone(),
+            mobile_command: MOBILE_COMMAND
+                .try_with(|(owner, command)| {
+                    if owner == &session.id {
+                        // A synthetic followup after an early failure is not
+                        // the peer's input, even in the same reserved task.
+                        command.take().filter(|_| message.display_role.is_none())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(None),
             before,
             received: Mutex::default(),
-            owner: permit.owner.duplicate().context(UNVERIFIED)?,
+            interleaves: Mutex::default(),
+            owner: permit.owner.clone(),
         }))))
     }
 
@@ -357,7 +404,8 @@ impl Tracking {
     }
 
     pub(super) fn current() -> Option<Arc<LocalInput>> {
-        INPUT.try_with(|input| input.0.clone()).ok().flatten()
+        // A task outside bind() has no local input by design.
+        INPUT.try_with(|input| input.0.clone()).unwrap_or(None)
     }
 
     pub(crate) fn reply_id(&self, session: &Session) -> Result<Option<String>> {
@@ -432,8 +480,13 @@ impl Tracking {
 }
 
 impl LocalInput {
-    pub(super) fn owner(&self) -> Result<in_flight::Guard> {
-        self.owner.duplicate().context(UNVERIFIED)
+    pub(super) fn mobile_command(&self, session: &str) -> Option<uuid::Uuid> {
+        self.mobile_command
+            .filter(|_| self.session == session && reopen::native_session(session))
+    }
+
+    pub(super) fn owner(&self) -> in_flight::Guard {
+        self.owner.clone()
     }
 
     fn pending(&self, turn: &str) -> bool {
@@ -507,15 +560,18 @@ impl LocalInput {
         cursor
             .save(&self.session)
             .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+        *self.interleaves.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(interleaves::Receipts::new(turn_id));
         Ok(match cursor.head {
             Some(head) => post.header(REVISION, head.turn_id),
             None => post,
         })
     }
 
-    pub(super) fn rejected(&self, turn: &str, conflict: bool) {
+    /// A replacement upload requires proof that we retired our exact witness.
+    pub(super) fn rejected(&self, turn: &str, conflict: bool) -> bool {
         if !self.pending(turn) {
-            return;
+            return false;
         }
         let mut cursor = self.before.clone();
         if conflict {
@@ -524,7 +580,9 @@ impl LocalInput {
         }
         if cursor.save(&self.session).is_err() {
             crate::logging::warn("Could not clear a declined serverless submission");
+            return false;
         }
+        true
     }
 
     pub(super) fn received(

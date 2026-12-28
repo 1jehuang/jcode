@@ -1,6 +1,6 @@
 //! Validate the entire local/remote suffix before adding a single row. A
 //! divergent tail is not a draft to upload, truncate or replace with phone data.
-use super::{Anchor, Commit, UNVERIFIED};
+use super::{Anchor, Commit, Recovery, UNVERIFIED, interleaves};
 use crate::message::{ContentBlock, Role};
 use crate::session::{Session, StoredMessage};
 use anyhow::{Context, Result, ensure};
@@ -30,10 +30,12 @@ fn row(turn: &str, role: Role, text: &str) -> StoredMessage {
 pub(super) fn after_receipts<'a>(
     session: &'a Session,
     pending: &Anchor,
+    recovery: &Recovery,
 ) -> Result<&'a [StoredMessage]> {
     let index = pending.position(session)?;
     ensure!(session.messages[index].role == Role::User, UNVERIFIED);
     let mut tail = &session.messages[index + 1..];
+    let mut confirmed = recovery.interleaves.iter();
     loop {
         // The relay also journals machine notices between rounds. Preserve
         // them in place. Never infer their provenance from the message text.
@@ -44,6 +46,29 @@ pub(super) fn after_receipts<'a>(
         {
             tail = rest;
         }
+        // A user row, even between successful tools, is *not* a receipt
+        // unless this exact submission witnessed the injection. Do not
+        // reinterpret a legacy prompt or a held follow-up by its text.
+        if let [row, rest @ ..] = tail
+            && row.role == Role::User
+        {
+            let proof = confirmed.next().context(UNVERIFIED)?;
+            let position = session.messages.len() - tail.len();
+            ensure!(
+                *proof
+                    == interleaves::fingerprint(
+                        &recovery.cursor.scope,
+                        pending,
+                        session,
+                        index,
+                        position
+                    )?
+                    && session.messages.iter().filter(|m| m.id == row.id).count() == 1,
+                UNVERIFIED
+            );
+            tail = rest;
+            continue;
+        }
         if let [calls, results, rest @ ..] = tail
             && calls.role == Role::Assistant
             && results.role == Role::User
@@ -51,13 +76,23 @@ pub(super) fn after_receipts<'a>(
                 .content
                 .iter()
                 .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
-            && results
-                .content
-                .iter()
-                .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
         {
+            let mut ids = calls.content.iter().filter_map(|b| match b {
+                ContentBlock::ToolUse { id, .. } => Some(id),
+                _ => None,
+            });
+            for block in results.content.iter() {
+                if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                    ensure!(
+                        !tool_use_id.is_empty() && ids.next() == Some(tool_use_id),
+                        UNVERIFIED
+                    );
+                }
+            }
+            ensure!(ids.next().is_none(), UNVERIFIED);
             tail = rest;
         } else {
+            ensure!(confirmed.next().is_none(), UNVERIFIED);
             return Ok(tail);
         }
     }
@@ -66,10 +101,11 @@ pub(super) fn after_receipts<'a>(
 pub(super) fn plan(
     session: &Session,
     anchor: &Anchor,
-    pending: bool,
-    declined: Option<&str>,
+    recovery: &Recovery,
     commits: &[Commit],
 ) -> Result<(Vec<StoredMessage>, Anchor)> {
+    let pending = recovery.cursor.pending.is_some();
+    let declined = recovery.cursor.declined.as_deref();
     let offset = commits
         .iter()
         .position(|c| c.turn_id == anchor.turn_id)
@@ -78,7 +114,7 @@ pub(super) fn plan(
     ensure!(later.iter().all(|c| c.mobile), UNVERIFIED);
     let mut tail = if pending {
         ensure!(!first.mobile, UNVERIFIED);
-        after_receipts(session, anchor)?
+        after_receipts(session, anchor, recovery)?
     } else {
         let index = anchor.position(session)?;
         let saved = &session.messages[index];

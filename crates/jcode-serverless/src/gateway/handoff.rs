@@ -23,6 +23,14 @@ pub(super) struct Headers {
     pub expected_revision: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Resume<'a> {
+    pub token: &'a str,
+    pub body: &'a [u8],
+    pub scope: Option<&'a ToolScope>,
+    pub grant_provider: Option<&'a str>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Pending {
     tenant: String,
@@ -36,6 +44,9 @@ pub(super) struct Pending {
     // Bind the receipt to the original bytes, but execute only the saved policy.
     #[serde(default)]
     request_sha256: Option<[u8; 32]>,
+    // Verified on the original submission, never inferred from request.provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_provider: Option<String>,
     pub request: TurnRequest,
     pub state: Value,
     pub usage: Option<TurnUsage>,
@@ -98,11 +109,7 @@ impl Lease {
             path: PathBuf::from(format!("handoffs/{session}.json")),
         }))
     }
-    pub async fn admit(
-        &self,
-        turn: &str,
-        resume: Option<(&str, &[u8], Option<&ToolScope>)>,
-    ) -> Result<Option<Pending>> {
+    pub async fn admit(&self, turn: &str, resume: Option<Resume<'_>>) -> Result<Option<Pending>> {
         let Some(raw) = self.store.read_optional(&self.path)? else {
             ensure!(resume.is_none(), "no pending handoff");
             return Ok(None);
@@ -115,14 +122,15 @@ impl Lease {
             &pending.session,
         );
         let expired = pending.expires < now_unix_s();
-        let receipt = resume.map(|(token, ..)| ct_eq(pending.token.as_bytes(), token.as_bytes()));
+        let receipt = resume.map(|r| ct_eq(pending.token.as_bytes(), r.token.as_bytes()));
         let matches = match resume {
-            Some((_, body, scope))
-                if owned && !expired && receipt == Some(true) && pending.turn == turn =>
-            {
+            Some(r) if owned && !expired && receipt == Some(true) && pending.turn == turn => {
                 // A byte digest alone doesn't prove the draining executor
                 // understood and persisted the restriction in those bytes.
-                pending.request.tool_scope() == scope && pending.matches_request(body)?
+                (pending.grant_provider.is_none()
+                    || pending.grant_provider.as_deref() == r.grant_provider)
+                    && pending.request.tool_scope() == r.scope
+                    && pending.matches_request(r.body)?
             }
             _ => false,
         };
@@ -150,6 +158,7 @@ impl Lease {
         turn: &str,
         request: &TurnRequest,
         body: &[u8],
+        grant_provider: Option<&str>,
         state: Value,
         usage: Option<TurnUsage>,
     ) -> Result<String> {
@@ -163,6 +172,7 @@ impl Lease {
             expires,
             reserved_routes: self.routes.bridge(&token, expires).await?,
             request_sha256: Some(Sha256::digest(body).into()),
+            grant_provider: grant_provider.map(str::to_owned),
             request: request.clone(),
             state,
             usage,

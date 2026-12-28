@@ -10,12 +10,19 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+#[path = "relay_reload_tests.rs"]
+pub(crate) mod relay_reload;
+
 pub(crate) const SID: &str = "session_desktop_reopen";
 const TENANT: &str = "desktop-fixture";
 pub(crate) const GRANT: &str = "desktop-fixture:anthropic:4102444800.fixture";
 pub(crate) const FIRST: &str = "00000000-1111-4222-8333-444444444440";
 pub(crate) const SECOND: &str = "00000000-1111-4222-8333-444444444441";
 const THIRD: &str = "00000000-1111-4222-8333-444444444442";
+
+pub(crate) fn bound_mobile_command(session: &str) -> Option<uuid::Uuid> {
+    Tracking::current()?.mobile_command(session)
+}
 
 pub(crate) struct Fixture {
     listener: TcpListener,
@@ -507,14 +514,73 @@ async fn stopped_submission_requires_its_exact_failure_and_unchanged_revision() 
         f.respond("/continuity", "200 OK", &failed.to_string())
             .await
     };
-    let ((), check) = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::try_join!(serve, recovery.confirm_pending(None, Some(stopped())))
+    let (served, check) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(serve, recovery.confirm_pending(None, Some(stopped())))
     })
-    .await??;
-    assert!(recovery.apply(&mut session, check)?.warning == Some(Warning::Failed));
+    .await?;
+    served?;
+    assert!(
+        recovery
+            .apply(&mut session, check.expect("expected failure"))?
+            .warning
+            == Some(Warning::Failed)
+    );
     drop(recovery);
     assert_eq!(session.messages.len(), 3);
     assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fresh_check_retries_transient_gets_but_not_invalid_or_denied_receipts() -> Result<()> {
+    use super::notice::pending;
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    let mut recovery = f.open(&session)?;
+    let saved = std::fs::read(path(SID)?)?;
+    for (status, expected) in [
+        ("401 Unauthorized", pending::ACCESS),
+        ("403 Forbidden", pending::ACCESS),
+        ("200 OK", pending::MISMATCH),
+        ("429 Too Many Requests", pending::UNAVAILABLE),
+    ] {
+        let (served, result) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                f.respond("/continuity", status, "{private response body"),
+                recovery.confirm_pending(Some(FIRST), None),
+            )
+        })
+        .await?;
+        served?;
+        assert_eq!(result.err(), Some(expected));
+        assert!(crate::serverless_client::pending_check_notice(expected).is_some());
+        assert_eq!(std::fs::read(path(SID)?)?, saved);
+    }
+    // A dropped socket before any response and a transient HTTP failure are
+    // both safe to retry. Only the final, matching status can release input.
+    let serve = async {
+        let (peer, headers) = f.request().await?;
+        assert!(headers.starts_with(&format!("GET /v1/sessions/{SID}/continuity HTTP/1.1")));
+        drop(peer);
+        f.respond("/continuity", "503 Service Unavailable", "private body")
+            .await?;
+        f.respond(
+            "/continuity",
+            "200 OK",
+            &blocked("failed", Some(FIRST)).to_string(),
+        )
+        .await
+    };
+    let (served, result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(serve, recovery.confirm_pending(Some(FIRST), None))
+    })
+    .await?;
+    served?;
+    assert!(
+        recovery
+            .apply(&mut session, result.expect("matching status"))?
+            .pending_failed
+    );
     Ok(())
 }
 
@@ -723,6 +789,151 @@ pub(crate) fn add_tool_round(session: &mut Session, id: &str) {
             is_error: None,
         }],
     );
+}
+
+fn interrupted_with_interleaves(f: &Fixture) -> Result<Session> {
+    let mut s = Session::create_with_id(SID.to_owned(), None, None);
+    s.provider_key = Some("serverless".into());
+    let permit = admit(&s, "serverless")?;
+    let prompt = s.add_message(Role::User, Message::user("original").content);
+    s.model_usage_turn_id = Some(format!("{SID}:{prompt}"));
+    s.save()?;
+    let tracking = Tracking::new(&s, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), FIRST)?;
+    add_tool_round(&mut s, "before");
+    s.add_message(Role::User, Message::user("private caption").content);
+    tracking.record_interleave(&s, Some("user"));
+    s.save()?;
+    s.add_message_with_display_role(
+        Role::User,
+        Message::user("machine notice").content,
+        Some(crate::session::StoredDisplayRole::System),
+    );
+    add_tool_round(&mut s, "between");
+    s.add_message_with_display_role(
+        Role::User,
+        vec![ContentBlock::attachment(
+            "image/webp".into(),
+            "private photo".into(),
+        )],
+        Some(crate::session::StoredDisplayRole::JarvisUser),
+    );
+    tracking.record_interleave(&s, Some("jarvis_user"));
+    s.save()?;
+    assert!(input.pending(FIRST));
+    assert_eq!(pending_turn_id(SID).as_deref(), Some(FIRST));
+    let proof = std::fs::read_to_string(path(SID)?.with_extension("interleaves.json"))?;
+    for secret in ["private", SID, GRANT, &f.url] {
+        assert!(!proof.contains(secret));
+    }
+    Session::load(SID)
+}
+
+#[tokio::test]
+async fn confirmed_human_interleaves_survive_poll_crash_and_phone_suffix_once() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut s = interrupted_with_interleaves(&f)?;
+    let before = serde_json::to_value(&s.messages)?;
+    let mut r = f.open(&s)?;
+    let mut active = snapshot("active", &[]);
+    active["active_turn_id"] = FIRST.into();
+    let poll = f.check(&r, active).await?;
+    assert!(r.apply(&mut s, poll)?.active);
+    let pending = std::fs::read(path(SID)?)?;
+    let body = snapshot("ready", &[(FIRST, false), (SECOND, true)]);
+    let answer = f.check(&r, body.clone()).await?;
+    assert!(r.apply(&mut s, answer)?.changed);
+    drop(r);
+    assert_eq!(serde_json::to_value(&s.messages[..8])?, before);
+    assert_eq!(s.messages[8].id, reply_id(FIRST));
+    assert_eq!(s.messages[10].id, reply_id(SECOND));
+    std::fs::write(path(SID)?, pending)?;
+    let mut restored = Session::load(SID)?;
+    let mut r = f.open(&restored)?;
+    let check = f.check(&r, body).await?;
+    assert!(!r.apply(&mut restored, check)?.changed);
+    drop(r);
+    assert_eq!(restored.messages.len(), 11);
+    assert!(admit(&restored, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interleaves_never_cover_drafts_changed_receipts_or_unknown_effects() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut s = interrupted_with_interleaves(&f)?;
+    let mut r = f.open(&s)?;
+    let refused = blocked("failed", Some(FIRST));
+    let before = std::fs::read(path(SID)?)?;
+    for case in 0..7 {
+        let mut edited = Session::load(SID)?;
+        match case {
+            0 => edited.messages[3].content = Message::user("change").content.into(),
+            1 => edited.messages[7].display_role = None,
+            2 => edited.messages[7].content = Message::user("other media").content.into(),
+            3 => edited.messages.swap(3, 4),
+            4 => edited.messages[6].content = edited.messages[2].content.clone(),
+            5 => {
+                edited.messages.pop();
+            }
+            _ => {
+                edited.add_message(Role::User, Message::user("private caption").content);
+            }
+        }
+        for response in [refused.clone(), snapshot("ready", &[(FIRST, false)])] {
+            let check = f.check(&r, response).await?;
+            assert!(r.apply(&mut edited, check).is_err(), "case {case}");
+            assert_eq!(std::fs::read(path(SID)?)?, before);
+        }
+    }
+    let file = path(SID)?.with_extension("interleaves.json");
+    let proof = std::fs::read(&file)?;
+    let check = f.check(&r, refused.clone()).await?;
+    std::fs::remove_file(&file)?;
+    assert!(r.apply(&mut s, check).is_err());
+    drop(r);
+    // Same model-usage anchor, unmodified text, surrounding complete tools
+    // and an older .bak are insufficient without the original proofs.
+    let mut r = f.open(&s)?;
+    let check = f.check(&r, refused).await?;
+    assert!(r.apply(&mut s, check).is_err());
+    drop(r);
+    std::fs::write(&file, proof)?;
+    let mut r = f.open(&s)?;
+    let check = f.check(&r, blocked("unknown_outcome", Some(FIRST))).await?;
+    assert!(r.apply(&mut s, check)?.warning == Some(Warning::Unknown));
+    drop(r);
+    assert!(unknown_turn_code(SID).is_some());
+    assert!(admit(&s, "serverless").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unlabelled_interleave_or_replaced_submission_cannot_witness_a_prompt() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut s = Session::create_with_id(SID.to_owned(), None, None);
+    s.provider_key = Some("serverless".into());
+    let permit = admit(&s, "serverless")?;
+    s.add_message(Role::User, Message::user("first").content);
+    s.save()?;
+    let tracking = Tracking::new(&s, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.record_submission(reqwest::Client::new().post(&f.url), FIRST)?;
+    add_tool_round(&mut s, "first");
+    s.add_message(Role::User, Message::user("possible draft").content);
+    tracking.record_interleave(&s, None);
+    tracking.record_interleave(&s, Some("unknown"));
+    input.before.submitting(&input.message, SECOND)?.save(SID)?;
+    tracking.record_interleave(&s, Some("user"));
+    assert!(!path(SID)?.with_extension("interleaves.json").exists());
+    add_tool_round(&mut s, "second");
+    s.save()?;
+    drop((tracking, permit));
+    let mut r = f.open(&s)?;
+    let check = f.check(&r, blocked("failed", Some(SECOND))).await?;
+    assert!(r.apply(&mut s, check).is_err());
+    Ok(())
 }
 
 #[tokio::test]

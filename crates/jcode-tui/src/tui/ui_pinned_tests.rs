@@ -495,6 +495,52 @@ fn render_side_panel_markdown_keeps_text_after_mermaid_block() {
 const PANEL_FLOWCHART: &str = "```mermaid\nflowchart TD\n    A[Input] --> B{Valid?}\n    B -->|yes| C[Store]\n    B -->|no| D[Retry]\n```\n";
 
 #[test]
+fn catchup_mermaid_renders_in_the_side_panel_without_shortening_the_brief() {
+    let session = crate::session::Session::create_with_id("catchup_fox".into(), None, None);
+    let mut brief = crate::catchup::build_brief(&session);
+    brief.reason =
+        "Stopped: \"not found\"\nReview the last build and the complete error output".into();
+    brief.activity_steps = vec![
+        "Inspected `src/[example].rs`".into(),
+        "Ran tests · `cargo test --locked && echo \"done\"`".into(),
+    ];
+    let page = sample_mermaid_page(crate::catchup::render_markdown(
+        &session, None, None, &brief,
+    ));
+    let chart = page
+        .content
+        .split("```mermaid\n")
+        .nth(1)
+        .unwrap()
+        .split("```\n")
+        .next()
+        .unwrap();
+    assert!(chart.contains("Why: Stopped: 'not found' Review the last build"));
+    assert!(!chart.contains("complete error output"));
+    assert!(page.content.contains(&brief.reason));
+    assert!(page.content.contains(&brief.needs_from_user));
+    assert!(page.content.contains(&brief.activity_steps[1]));
+    let rendered = with_mermaid_placeholder_mode(|| {
+        render_side_panel_markdown_cached(&page, Rect::new(0, 0, 48, 30), true, true)
+    });
+    assert_eq!(rendered.image_placements.len(), 1, "{}", page.content);
+
+    brief.activity_steps[0] = "Inspected `src/日本語.rs`".into();
+    let page = sample_mermaid_page(crate::catchup::render_markdown(
+        &session, None, None, &brief,
+    ));
+    let fallback = with_mermaid_placeholder_mode(|| {
+        render_side_panel_markdown_cached(&page, Rect::new(0, 0, 48, 30), true, true)
+    });
+    assert!(fallback.image_placements.is_empty());
+    let text: String = fallback.lines.iter().map(ToString::to_string).collect();
+    assert!(
+        text.contains("B --> C[\"Inspected `src/日本語.rs`\"]"),
+        "{text}"
+    );
+}
+
+#[test]
 fn unsupported_mermaid_in_side_panel_preserves_source_instead_of_blank_rows() {
     let chart = "xychart-beta\n    title \"Volume\"\n    x-axis [A, B, C, D]\n    y-axis \"Count\" 0 --> 100\n    bar [10, 50, 80, 30]";
     let page = sample_mermaid_page(format!("```mermaid\n{chart}\n```\n"));

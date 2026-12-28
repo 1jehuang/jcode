@@ -136,8 +136,8 @@ impl App {
     }
 
     /// Apply the server's verdict on a by-id recovery cancel. Only interrupts
-    /// the server still had queued (or never acknowledged) are requeued. One it
-    /// already accepted is running or injected, so requeueing would duplicate it.
+    /// the server still had queued are safe to retry remotely. The local-only
+    /// path may also requeue an input that nobody acknowledged.
     pub(super) fn finish_soft_interrupt_recovery(
         &mut self,
         id: u64,
@@ -190,9 +190,10 @@ impl App {
             };
             self.pending_soft_interrupts.remove(pending);
             let images = self.take_pending_soft_interrupt_images(request_id);
-            if !was_queued && unacked && self.hosted_input_guard() {
-                // The ACK may have been lost after injection. Only a positive
-                // by-id cancellation establishes that the input was not used.
+            if !was_queued && self.hosted_input_guard() {
+                // The local ACK proves neither injection nor refusal by the
+                // gateway. Without a positive by-id cancellation, keep the
+                // original text and media available for review only.
                 self.hold_hosted_input(content, images);
             } else if was_queued || unacked {
                 recovered.push((content, images));

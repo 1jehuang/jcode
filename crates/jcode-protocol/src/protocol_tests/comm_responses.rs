@@ -209,6 +209,28 @@ fn test_session_close_requested_roundtrip() -> Result<()> {
 }
 
 #[test]
+fn mobile_session_close_requested_requires_target_and_expiry() -> Result<()> {
+    let event = ServerEvent::MobileSessionCloseRequested {
+        session_id: "session_fox".into(),
+        expires_at_ms: 1_800_000_000_123,
+    };
+    let json = encode_event(&event);
+    assert!(json.contains("\"type\":\"mobile_session_close_requested\""));
+    assert!(matches!(
+        parse_event_json(json.trim())?,
+        ServerEvent::MobileSessionCloseRequested { session_id, expires_at_ms: 1_800_000_000_123 }
+            if session_id == "session_fox"
+    ));
+    for invalid in [
+        r#"{"type":"mobile_session_close_requested","session_id":"session_fox"}"#,
+        r#"{"type":"mobile_session_close_requested","expires_at_ms":42}"#,
+    ] {
+        assert!(parse_event_json(invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn test_comm_status_response_roundtrip() -> Result<()> {
     let event = ServerEvent::CommStatusResponse {
         id: 57,

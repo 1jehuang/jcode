@@ -1251,6 +1251,8 @@ pub struct App {
     cloud_recovery_auto_attempted: std::collections::HashSet<(String, String)>,
     // Pasted content storage (displayed as placeholders, expanded on submit)
     pasted_contents: Vec<String>,
+    // One target per async paste, until the UI consumes its bus result.
+    pending_clipboard_pastes: Vec<String>,
     // Image/video attachments use the same (media_type, base64_data) wire list.
     pending_images: Vec<(String, String)>,
     // Payloads whose `[image N]` or `[video N]` marker left the composer, keyed by
@@ -1762,8 +1764,8 @@ pub struct App {
     stashed_input: Option<input::ComposerDraft>,
     // Only explicit recall can move an unconfirmed hosted send into the composer.
     hosted_drafts: Vec<hosted_input::Draft>,
-    // A legacy snapshot can precede the first authoritative provider label.
-    legacy_reload_unclassified: bool,
+    // A reload snapshot can precede the first authoritative provider label.
+    reload_input_unclassified: bool,
     // Undo history for in-progress input editing (Ctrl+Z)
     input_undo_stack: Vec<(String, usize)>,
     input_typing_undo: Option<(Instant, usize)>,

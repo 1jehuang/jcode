@@ -59,123 +59,9 @@ mod history_dedup_tests;
 #[path = "server_events/hosted_reopen_tests.rs"]
 mod hosted_reopen_tests;
 
-// A scoped terminal still owns the active turn until dispatch returns. It
-// needs the same session checks as an idle viewer, not the idle checks.
-fn synced_hosted_session<'a>(app: &App, remote: &'a impl RemoteEventState) -> Option<&'a str> {
-    let session = remote.connected_session_id()?;
-    (app.is_remote
-        && !app.is_replay
-        && !crate::tui::is_ssh_remote()
-        && app.is_serverless_session()
-        && !app.remote_session_facts_provisional
-        && remote.has_loaded_history()
-        && app.remote_session_id.as_deref() == Some(session))
-    .then_some(session)
-}
-
-pub(super) fn hosted_viewer(app: &App, remote: &impl RemoteEventState, session: &str) -> bool {
-    synced_hosted_session(app, remote) == Some(session)
-        && !app.is_processing
-        && app.current_message_id.is_none()
-        && app.remote_turn_fence.active.is_none()
-        && !app.pending_turn
-}
-
-pub(super) fn take_hosted_refresh(app: &mut App, remote: &RemoteConnection) -> bool {
-    let Some((session, witness)) = app.idle_hibernation.hosted_refresh.take() else {
-        return false;
-    };
-    if !hosted_viewer(app, remote, &session)
-        || !crate::serverless_client::verified_history_refresh(&session, &witness)
-    {
-        return false;
-    }
-    app.idle_hibernation.last_hosted_refresh = Some(witness);
-    true
-}
-
-fn show_unknown_turn(app: &mut App, session: &str) -> bool {
-    // Read the current local receipt, never a code in an event or saved chat.
-    let Some(warning) = crate::serverless_client::unknown_turn_warning(session) else {
-        return false;
-    };
-    app.expire_local_resume_offer();
-    const TITLE: &str = "Hosted turn";
-    if !app.display_messages().last().is_some_and(|row| {
-        row.role == "system" && row.title.as_deref() == Some(TITLE) && row.content == warning
-    }) {
-        app.push_display_message(DisplayMessage::system(warning).with_title(TITLE));
-    }
-    true
-}
-
-// A daemon admission error can be unscoped while another window owns the
-// active stream. In either case, an unknown result is not a busy rejection.
-fn hold_unknown_hosted_send(
-    app: &mut App,
-    stop: Option<crate::network_retry::HostedTurnStop>,
-) -> bool {
-    if !matches!(stop, Some(crate::network_retry::HostedTurnStop::Unknown))
-        || !app.hosted_input_guard()
-    {
-        return false;
-    }
-    app.expire_local_resume_offer();
-    app.hold_hosted_sends(app.rate_limit_pending_message.is_some());
-    true
-}
-
-fn hosted_notice(
-    app: &mut App,
-    remote: &impl RemoteEventState,
-    event: &ServerEvent,
-) -> Option<bool> {
-    let ServerEvent::Notification {
-        from_session,
-        from_name,
-        message,
-        notification_type:
-            crate::protocol::NotificationType::Message {
-                scope,
-                channel: Some(channel),
-                ..
-            },
-    } = event
-    else {
-        return None;
-    };
-    let (kind, target) = channel.split_once('/')?;
-    if !matches!(kind, "hosted-history" | "hosted-status") {
-        return None;
-    }
-    if from_session != "jcode"
-        || from_name.as_deref() != Some("Serverless")
-        || scope.as_deref() != Some("background_activity")
-    {
-        return Some(false);
-    }
-    if kind == "hosted-status" {
-        if !hosted_viewer(app, remote, target) {
-            return Some(false);
-        }
-        let Some(status) = crate::serverless_client::known_reopen_status(message) else {
-            return Some(false);
-        };
-        app.set_status_notice(status);
-        return Some(true);
-    }
-    let Some((session, witness)) = target.split_once('/') else {
-        return Some(false);
-    };
-    if !hosted_viewer(app, remote, session)
-        || app.idle_hibernation.last_hosted_refresh.as_deref() == Some(witness)
-        || !crate::serverless_client::verified_history_refresh(session, witness)
-    {
-        return Some(false);
-    }
-    app.idle_hibernation.hosted_refresh = Some((session.to_owned(), witness.to_owned()));
-    Some(true)
-}
+mod hosted;
+pub(super) use hosted::{hold_for_hosted_receipt, hosted_viewer, take_hosted_refresh};
+use hosted::{hold_unknown_hosted_send, hosted_notice, show_unknown_turn, synced_hosted_session};
 
 fn handle_server_event_inner(
     app: &mut App,
@@ -1111,9 +997,12 @@ fn handle_server_event_inner(
                 && !is_permanent_refresh_rejection)
                 .then(|| event_dispatch::hosted_request_rejection(&message))
                 .flatten();
+            let worker_server_error = event_dispatch::hosted_worker_server_error(&message);
             let reset_duration = if hosted_stop.is_some()
                 || policy_stop
+                || rejected.is_some()
                 || request_rejection.is_some()
+                || worker_server_error.is_some()
                 || missing_login
                 || is_failover_prompt
                 || is_permanent_refresh_rejection
@@ -1192,7 +1081,11 @@ fn handle_server_event_inner(
             if !is_failover_prompt && !unknown_explained {
                 app.push_turn_notice(
                     DisplayMessage::error(rejected.map(str::to_owned).unwrap_or_else(|| {
-                        App::compact_provider_failure(request_rejection.unwrap_or(&message))
+                        App::compact_provider_failure(
+                            request_rejection
+                                .or(worker_server_error)
+                                .unwrap_or(&message),
+                        )
                     })),
                     &message,
                 );
@@ -1216,7 +1109,9 @@ fn handle_server_event_inner(
             if hosted_stop.is_some() || missing_login {
                 hold_unknown_hosted_send(app, hosted_stop);
                 app.stop_hosted_resend(hosted_stop, &message, unknown_explained);
-                return false;
+                // The spinner is idle now. Without an F2 offer or more input,
+                // nothing else may repaint the notice and restored draft.
+                return true;
             }
             if policy_stop {
                 app.stop_turn_resend();
@@ -1228,13 +1123,26 @@ fn handle_server_event_inner(
                 app.set_status_notice("The request was rejected. Not retrying.");
                 return false;
             }
+            if worker_server_error.is_some() {
+                // Do not restart the worker's transport budget by resending
+                // the entire turn. Keep the existing manual choice for typed
+                // input, never stage a switch for a background continuation.
+                app.stop_turn_resend();
+                app.set_status_notice("Provider error. Automatic resend stopped.");
+                if let Some(draft) =
+                    failed_fallback_payload.filter(|p| !p.is_system && !p.auto_retry)
+                {
+                    app.offer_fallback_after_error_with_payload(&message, Some(draft));
+                }
+                return false;
+            }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
             // the error line above is the whole explanation. Offer the next
             // pool account as one line and skip retry/poke chatter, since
             // resending to the spent account can never succeed.
             if !is_failover_prompt
                 && jcode_provider_core::classify_failover_error_message(&message)
-                    .should_mark_provider_unavailable()
+                    .should_try_another_account()
                 && !crate::tui::app::commands::is_auto_poke_connectivity_error(&message)
                 && app.offer_fallback_after_error_with_payload(
                     &message,
@@ -1253,10 +1161,8 @@ fn handle_server_event_inner(
                 return false;
             }
             if rejected.is_some() {
-                app.restore_terminal_remote_retry_input();
-                app.clear_pending_remote_retry();
+                app.stop_turn_resend();
                 crate::tui::app::commands::disable_auto_poke(app);
-                app.overnight_auto_poke = None;
                 app.set_status_notice(
                     "Not retrying. Send again after resolving the account or model issue.",
                 );
@@ -1799,8 +1705,11 @@ fn handle_server_event_inner(
             // A cold attach can lack both a session stub and a runtime hint.
             // Classify the old snapshot before the initial History clears its
             // retry deadline and releases the queue. Local retries stay armed.
-            if std::mem::take(&mut app.legacy_reload_unclassified) && hosted {
-                app.hold_legacy_hosted_reload();
+            if (std::mem::take(&mut app.reload_input_unclassified)
+                || app.reload_recovery_blocks_queue())
+                && hosted
+            {
+                app.hold_hosted_reload_input();
             }
             remote.set_session_id(session_id.clone());
             app.bind_remote_session(&session_id);
@@ -1837,6 +1746,18 @@ fn handle_server_event_inner(
 
             if session_changed {
                 if !preserve_startup_send {
+                    // A cold resume without a provider hint could not classify
+                    // the saved retry earlier. The initial bind must not drop
+                    // its text and attachments when clearing the deadline.
+                    if hosted
+                        && prev_session_id.is_none()
+                        && app.resume_session_id.as_deref() == Some(session_id.as_str())
+                        && app.rate_limit_pending_message.is_some()
+                        && !crate::tui::is_ssh_remote()
+                        && !app.is_replay
+                    {
+                        app.hold_hosted_sends(true);
+                    }
                     app.rate_limit_pending_message = None;
                 }
                 app.rate_limit_reset = None;
@@ -2223,7 +2144,11 @@ fn handle_server_event_inner(
                     }
                 }
 
-                if history_matches_pending_startup_prompt(app) {
+                // Equal text alone cannot prove a newly staged prompt was
+                // already sent while the previous turn still needs review.
+                if !hold_for_hosted_receipt(app, remote)
+                    && history_matches_pending_startup_prompt(app)
+                {
                     crate::logging::info(
                         "Reload-restored startup prompt already present in server history; skipping client resubmit",
                     );

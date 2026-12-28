@@ -18,6 +18,7 @@ pub(super) struct RestoredReloadInput {
     pub cursor: usize,
     pub pending_images: Vec<(String, String)>,
     pub submit_on_restore: bool,
+    pub review_if_hosted: bool,
     // None distinguishes legacy snapshots which mixed sent and unsent input.
     pub hosted_drafts: Option<Vec<hosted_input::Draft>>,
     pub queued_messages: Vec<String>,
@@ -296,14 +297,14 @@ impl App {
     pub(super) fn restore_input_for_reload(session_id: &str) -> Option<RestoredReloadInput> {
         let jcode_dir = crate::storage::jcode_dir().ok()?;
         let path = jcode_dir.join(format!("client-input-{}", session_id));
-        if !path.exists() {
-            return None;
-        }
         let data = std::fs::read_to_string(&path).ok()?;
-        if let Err(error) = std::fs::remove_file(&path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            crate::logging::warn(&format!("Could not remove restored input file: {error}"));
+        // Two viewers can read the same session's handoff during one update.
+        // Only the one that consumed it may restore the draft or submission.
+        if let Err(error) = std::fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::warn(&format!("Could not claim restored input file: {error}"));
+            }
+            return None;
         }
 
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
@@ -514,6 +515,8 @@ impl App {
                 cursor,
                 pending_images,
                 submit_on_restore,
+                review_if_hosted: value.get("review_if_hosted").and_then(|v| v.as_bool())
+                    == Some(true),
                 hosted_drafts: value.get("hosted_drafts").and_then(|drafts| {
                     let mut drafts: Vec<hosted_input::Draft> =
                         serde::Deserialize::deserialize(drafts).ok()?;

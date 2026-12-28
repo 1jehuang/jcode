@@ -20,7 +20,9 @@ impl Tool for EchoTool {
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         if input["lost"] == true {
-            return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
+            return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test")
+                .with_partial(ToolOutput::new("Task ID: device-only"))
+                .into());
         }
         Ok(ToolOutput::new(input["text"].as_str().unwrap_or_default()))
     }
@@ -54,6 +56,7 @@ async fn batch_does_not_downgrade_a_missing_worker_receipt_to_partial_success() 
     assert!(!format!("{error:?}").contains("committed"));
     let (text, blocks) = crate::agent::tool_error_result("batch", &mut error);
     assert!(text.contains("committed"));
+    assert!(!text.contains("device-only"));
     assert!(text.contains("Skipped:"));
     assert!(!text.contains("must-not-run"));
     assert!(

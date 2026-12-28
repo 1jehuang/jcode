@@ -3,17 +3,21 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "turns/failure_tests.rs"]
+mod failure_tests;
 #[path = "turns/worker_rejection_tests.rs"]
 mod worker_rejection_tests;
 
 fn context(root: &std::path::Path) -> TenantContext {
-    TenantContext::remote(
+    let mut ctx = TenantContext::remote(
         TenantId::remote("test-tenant").unwrap(),
         root,
         "http://127.0.0.1:1",
         SecretString::new("test-grant"),
     )
-    .unwrap()
+    .unwrap();
+    ctx.grant_provider = Some("anthropic".into());
+    ctx
 }
 
 fn recovery_metrics(root: &std::path::Path) -> StdMutex<GatewayMetrics> {
@@ -101,6 +105,15 @@ async fn recovery_stop_during_cleanup_cannot_erase_a_lost_receipt() -> Result<()
     Ok(())
 }
 
+#[test]
+fn clock_requires_the_original_turn_identity() {
+    let mut cp = checkpoint();
+    assert_eq!(cp.started_at_ms("original-turn"), None);
+    cp.turn_clock = Some(("original-turn".into(), 123));
+    assert_eq!(cp.started_at_ms("other-turn"), None);
+    assert_eq!(cp.started_at_ms("original-turn"), Some(123));
+}
+
 fn checkpoint() -> TurnCheckpoint {
     TurnCheckpoint {
         context: None,
@@ -109,8 +122,10 @@ fn checkpoint() -> TurnCheckpoint {
         prompt: "retry this turn".into(),
         provider: "anthropic".into(),
         in_flight: true,
+        turn_clock: None,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
+        grant_provider: Some("anthropic".into()),
         continuity: None,
         updated_at_unix_s: 1,
         recent_attempt_ids: vec![],
@@ -143,6 +158,38 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
     std::fs::remove_file(ctx.store().resolve("sessions/session.json").unwrap()).unwrap();
     std::fs::create_dir(ctx.store().resolve("sessions/session.json").unwrap()).unwrap();
     assert!(load_transcript(&ctx, "session").is_err());
+}
+
+#[test]
+fn upload_conflict_never_masks_storage_or_managed_transcript_damage() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ctx = context(root.path());
+    let internal = |id| {
+        let (status, error) = load_submission_history(&ctx, id).err().unwrap();
+        assert_eq!(status, "500 Internal Server Error", "{error}");
+    };
+    for bytes in [
+        "{",
+        "{} trailing",
+        r#"{"t\u0075rns":[{"prompt":"incomplete"}]}"#,
+        r#"{"context":{"history":false}}"#,
+        r#"{"last_turn_id":"prior"}"#,
+        r#"{"native_commits":[]}"#,
+    ] {
+        ctx.store()
+            .write_scoped("sessions/session.json", bytes.as_bytes())?;
+        internal("session");
+    }
+    ctx.store().write_scoped("sessions/session.json", b"{}")?;
+    assert!(load_transcript(&ctx, "session").is_err());
+    store_checkpoint(&ctx, &checkpoint())?;
+    internal("session");
+    ctx.store()
+        .write_scoped("sessions/session_exec-fork.json", b"{}")?;
+    internal("session_exec-fork");
+    std::fs::create_dir(ctx.store().resolve("sessions/unreadable.json")?)?;
+    internal("unreadable");
+    Ok(())
 }
 
 #[test]
@@ -410,9 +457,107 @@ fn old_prompt_only_requests_and_checkpoints_still_decode() {
     object.insert("in_flight".into(), legacy);
     object.remove("pending_dispatch");
     object.remove("pending_turn_id");
+    object.remove("grant_provider");
     let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
     assert!(checkpoint.context.is_none());
     assert!(!checkpoint.can_dispatch());
+}
+
+#[tokio::test]
+async fn boot_renewal_requires_the_current_queued_provider_proof() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let metrics = recovery_metrics(root.path());
+    let signer = TenantGrantSigner::new(SecretString::new("test-signer"));
+    let before = now_unix_s();
+    let ctx = TenantContext::hosted(
+        TenantId::remote("test-tenant")?,
+        root.path(),
+        "unused",
+        &signer,
+        "anthropic",
+        FIXED_PROXY_GRANT_TTL_SECS,
+    )?;
+    let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+        unreachable!()
+    };
+    let original = grant.current()?;
+    let (_, _, expiry) = signer.verify_with_expiry(original.expose())?;
+    assert!((before + 86_400..=now_unix_s() + 86_400).contains(&expiry));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let executor = TenantContext::with_turn_grants(
+        Arc::new(move |ctx, _, _| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                unreachable!()
+            };
+            tx.send((grant.clone(), grant.current().unwrap())).unwrap();
+            Box::pin(async {
+                Ok(TurnResult {
+                    usage: None,
+                    served_account: None,
+                    context: None,
+                    response: "answer".into(),
+                })
+            })
+        }),
+        signer.clone(),
+    );
+    let cp = checkpoint();
+    let path = "sessions/session.checkpoint.json";
+    let reject_admission: TurnAdmission = Arc::new(|_, _| panic!("unproven boot admission"));
+    for proof in [None, Some("anthropic#2"), Some("openai")] {
+        let mut held = cp.clone();
+        held.grant_provider = proof.map(str::to_owned);
+        store_checkpoint(&ctx, &held)?;
+        let bytes = ctx.store().read_scoped(path)?;
+        assert!(scan_inflight_checkpoints(root.path()).is_empty());
+        // Also try the old, valid inventory snapshot. The on-disk proof
+        // changed without changing the queue ID, so the lease must reject it.
+        for inventory in [held, cp.clone()] {
+            assert!(
+                resume_checkpoint(
+                    ctx.clone(),
+                    inventory,
+                    &executor,
+                    Some(&reject_admission),
+                    &metrics
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(ctx.store().read_scoped(path)?, bytes);
+        }
+    }
+    assert_eq!(metrics.lock().unwrap().total_turns, 0);
+    assert!(
+        ctx.store()
+            .read_optional("sessions/session.json")?
+            .is_none()
+    );
+    store_checkpoint(&ctx, &cp)?;
+    let mut stale = cp.clone();
+    stale.grant_provider = None;
+    assert!(
+        resume_checkpoint(ctx.clone(), stale, &executor, None, &metrics)
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    resume_checkpoint(ctx.clone(), cp.clone(), &executor, None, &metrics).await?;
+    let (ended, issued) = rx.try_recv()?;
+    assert!(ended.current().is_err());
+    let (tenant, scope, expiry) = signer.verify_with_expiry(issued.expose())?;
+    assert_eq!(
+        (tenant.as_str(), scope.as_str()),
+        ("test-tenant", "anthropic")
+    );
+    assert!((before + 300..=now_unix_s() + 300).contains(&expiry));
+    assert!(
+        resume_checkpoint(ctx.clone(), cp, &executor, None, &metrics)
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    Ok(())
 }
 
 #[tokio::test]
@@ -862,225 +1007,6 @@ async fn streaming_turn_sends_live_text_then_the_plain_result() {
 }
 
 #[tokio::test]
-async fn late_vault_conflicts_preserve_completed_tools_and_do_not_masquerade_as_502() {
-    use jcode_provider_core::recovery::{TurnStop, turn_stop};
-    for streaming in [false, true] {
-        for fault in [
-            VaultRouteError::Missing,
-            VaultRouteError::RenewalUnavailable,
-            VaultRouteError::Exhausted,
-            VaultRouteError::CoolingDown,
-            VaultRouteError::PoolUnavailable,
-            VaultRouteError::RevisionChanged,
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let executor: TurnExecutor = Arc::new(move |_, _, _| {
-                Box::pin(async move {
-                    let sync = LiveVaultSync::capture();
-                    assert!(!sync.request());
-                    live_event_reporter().unwrap()(LiveTurnEvent::ToolDone {
-                        id: "write".into(),
-                        output: "applied".into(),
-                        is_error: false,
-                    });
-                    if fault == VaultRouteError::Missing {
-                        assert!(sync.request());
-                        assert!(sync.request());
-                    }
-                    Err(fault.into())
-                })
-            });
-            let (response, metrics) =
-                live_turn_with(context(root.path()), Some(executor), streaming).await;
-            let body = if streaming {
-                let frames = sse_events(&response);
-                let end = frames.last().unwrap();
-                assert_eq!(end["status"], "409 Conflict");
-                assert_eq!(
-                    frames
-                        .iter()
-                        .filter(|event| event["vault_sync_requested"] == true)
-                        .count(),
-                    usize::from(fault == VaultRouteError::Missing)
-                );
-                end["body"].as_str().unwrap().to_owned()
-            } else {
-                assert!(response.starts_with("HTTP/1.1 409 Conflict"));
-                response.split_once("\r\n\r\n").unwrap().1.to_owned()
-            };
-            assert_eq!(turn_stop(&body), Some(TurnStop::CommittedWork));
-            assert!(body.ends_with(fault.message()));
-            assert!(scan_inflight_checkpoints(root.path()).is_empty());
-            assert_eq!(
-                metrics.lock().unwrap().recent_turns[0].status,
-                "409 Conflict"
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn typed_missing_tool_receipts_are_conflicts_not_transient_upstream_failures() {
-    use jcode_provider_core::recovery::{TurnStop, turn_stop};
-    use jcode_tool_types::{ToolOutput, UnknownToolOutcome};
-    for streaming in [false, true] {
-        for committed in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let executor: TurnExecutor = Arc::new(move |_, _, _| {
-                Box::pin(async move {
-                    if committed {
-                        live_event_reporter().unwrap()(LiveTurnEvent::ToolExec {
-                            id: "inspect".into(),
-                        });
-                    }
-                    Err(anyhow::Error::new(
-                        UnknownToolOutcome::new(if committed {
-                            "execution worker disconnected"
-                        } else {
-                            "Missing batch receipts for 3 (bg). Do not repeat the batch."
-                        })
-                        .with_partial(ToolOutput::new("private completed sibling")),
-                    )
-                    .context("tool completion"))
-                })
-            });
-            let (response, metrics) =
-                live_turn_with(context(root.path()), Some(executor), streaming).await;
-            let body = if streaming {
-                let end = sse_events(&response).pop().unwrap();
-                assert_eq!(end["status"], "409 Conflict");
-                end["body"].as_str().unwrap().to_owned()
-            } else {
-                assert!(response.starts_with("HTTP/1.1 409 Conflict"));
-                response.split_once("\r\n\r\n").unwrap().1.to_owned()
-            };
-            assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
-            assert!(body.contains(HOSTED_NO_REPLAY));
-            assert!(body.contains(if committed {
-                "execution worker disconnected"
-            } else {
-                "Do not repeat the batch"
-            }));
-            assert!(!body.contains("private completed sibling"));
-            assert!(scan_inflight_checkpoints(root.path()).is_empty());
-            assert_eq!(
-                metrics.lock().unwrap().recent_turns[0].status,
-                "409 Conflict"
-            );
-        }
-    }
-    let imitation = UnknownToolOutcome::new("execution worker disconnected").to_string();
-    for committed in [false, true] {
-        assert_eq!(
-            execution_failure(anyhow::Error::msg(imitation.clone()), committed).0,
-            "502 Bad Gateway"
-        );
-    }
-}
-
-#[tokio::test]
-async fn failure_after_tool_is_never_a_preflight_rejection() {
-    for streaming in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let ctx = context(root.path());
-        let executor: TurnExecutor = Arc::new(|ctx, _, _| {
-            Box::pin(async move {
-                let saved: TurnCheckpoint = serde_json::from_slice(
-                    &ctx.store()
-                        .read_scoped("sessions/session.checkpoint.json")?,
-                )?;
-                assert!(!saved.can_dispatch());
-                let report = live_event_reporter().unwrap();
-                report(LiveTurnEvent::ToolDone {
-                    id: "done".into(),
-                    output: "applied".into(),
-                    is_error: false,
-                });
-                anyhow::bail!("429 Too Many Requests")
-            })
-        });
-        let (response, _) = live_turn_with(ctx, Some(executor), streaming).await;
-        assert!(response.contains("502 Bad Gateway"), "{response}");
-        assert!(response.contains(HOSTED_NO_REPLAY), "{response}");
-        assert!(scan_inflight_checkpoints(root.path()).is_empty());
-    }
-}
-
-#[tokio::test]
-async fn terminal_failure_outranks_quota_even_without_a_live_progress_packet() {
-    use jcode_provider_core::recovery::{TurnStop, turn_stop};
-    for streaming in [false, true] {
-        for after_tool in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let executor: TurnExecutor = Arc::new(move |_, _, _| {
-                Box::pin(async move {
-                    if after_tool {
-                        live_event_reporter().unwrap()(LiveTurnEvent::ToolExec {
-                            id: "wrote".into(),
-                        });
-                        return Err(super::super::usage::Exhausted {
-                            code: "serverless_hours_exhausted",
-                            used_seconds: 1.0,
-                            limit_seconds: 1.0,
-                            remaining_seconds: 0.0,
-                            reset_at_unix_s: 42,
-                            upgrade_url: "https://jcode.sh/pricing",
-                        }
-                        .into());
-                    }
-                    anyhow::bail!(
-                        "429 Too Many Requests: sk-private {} tool outcome unknown: lost reply",
-                        "provider detail ".repeat(100)
-                    )
-                })
-            });
-            let (response, _) =
-                live_turn_with(context(root.path()), Some(executor), streaming).await;
-            let body = if streaming {
-                let end = sse_events(&response).pop().unwrap();
-                assert_eq!(end["status"], "502 Bad Gateway");
-                end["body"].as_str().unwrap().to_owned()
-            } else {
-                assert!(
-                    response.starts_with("HTTP/1.1 502 Bad Gateway"),
-                    "{response}"
-                );
-                response.split_once("\r\n\r\n").unwrap().1.to_owned()
-            };
-            let expected = if after_tool {
-                TurnStop::CommittedWork
-            } else {
-                TurnStop::Unknown
-            };
-            assert_eq!(turn_stop(&body), Some(expected), "{body}");
-            assert!(!body.contains("sk-private"));
-            assert!(body.len() < 700);
-        }
-    }
-}
-
-#[tokio::test]
-async fn streaming_turn_reports_failures_in_the_end_event() {
-    let root = tempfile::tempdir().unwrap();
-    let ctx = context(root.path());
-    let executor: TurnExecutor = Arc::new(|_, _, _| {
-        Box::pin(async {
-            Err(anyhow::anyhow!(
-                "Anthropic BYOK error (429 Too Many Requests): slow down"
-            ))
-        })
-    });
-    let (response, metrics) = live_turn_with(ctx, Some(executor), true).await;
-    let end = sse_events(&response).pop().unwrap();
-    assert_eq!(end["type"], "end");
-    assert_eq!(end["status"], "429 Too Many Requests");
-    assert!(end["body"].as_str().unwrap().contains("slow down"));
-    let metrics = metrics.lock().unwrap();
-    assert_eq!(metrics.failed_turns, 1);
-    assert_eq!(metrics.active_turns, 0);
-}
-
-#[tokio::test]
 async fn recovery_rejects_foreign_and_completed_checkpoints_before_execution() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -1125,10 +1051,22 @@ async fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let secret = serde_json::json!({"owner":"a"});
     let body = serde_json::to_vec(&request).unwrap();
     let token = lease_a
-        .publish("turn", &request, &body, secret.clone(), None)
+        .publish(
+            "turn",
+            &request,
+            &body,
+            a.grant_provider.as_deref(),
+            secret.clone(),
+            None,
+        )
         .await
         .unwrap();
-    let resume = Some((token.as_str(), body.as_slice(), None));
+    let resume = Some(handoff::Resume {
+        token: &token,
+        body: &body,
+        scope: None,
+        grant_provider: a.grant_provider.as_deref(),
+    });
     let path = "handoffs/shared.json";
     let bytes = a.store().read_scoped(path).unwrap();
     b.store().replace_scoped(path, &bytes).unwrap();

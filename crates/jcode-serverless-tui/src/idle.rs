@@ -1,4 +1,5 @@
-use super::{Snapshot, WorkerSnapshot, fmt_uptime};
+use super::{Snapshot, WorkerSnapshot, fmt_uptime, session_columns::short_age};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub(super) struct Clock {
@@ -13,28 +14,42 @@ impl Clock {
         self.attached = Some(self.attached.map_or(at, |prev| prev.min(at)));
     }
 
-    pub fn label(&self, snap: &Snapshot, turn: Option<usize>, now: u64) -> String {
+    pub fn label(&self, snap: &Snapshot, turn: Option<usize>, now: u64, width: usize) -> String {
+        let label = |since, lower_bound| {
+            let (long, short) = if lower_bound {
+                ("● Idle for at least ", "Idle ≥")
+            } else {
+                ("● Idle for ", "● Idle ")
+            };
+            if width > long.width() {
+                let age = fmt_uptime(now.saturating_sub(since));
+                let prefix = if long.width() + age.len() <= width {
+                    long
+                } else {
+                    short
+                };
+                if prefix.width() + age.len() <= width {
+                    return format!("{prefix}{age}");
+                }
+            }
+            format!("{short}{}", short_age(now, since))
+        };
         if let Some(t) = self.idle_since {
-            return format!("● Idle for {}", fmt_uptime(now.saturating_sub(t)));
+            return label(t, false);
         }
         let last = turn.map(|i| snap.recent_turns[i].at_unix_s);
-        let Some(mut since) = last.max(self.attached) else {
+        let Some(since) = last.max(self.attached) else {
             return "● Idle".into();
         };
         // Legacy gateways may have evicted a more recent completion from their rolling history.
-        let mut qualifier = "";
         if last.is_none() && snap.total_turns > snap.recent_turns.len() as u64 {
             let Some(oldest) = snap.oldest_turn else {
                 return "● Idle".into();
             };
             if since < oldest {
-                since = oldest;
-                qualifier = "at least ";
+                return label(oldest, true);
             }
         }
-        format!(
-            "● Idle for {qualifier}{}",
-            fmt_uptime(now.saturating_sub(since))
-        )
+        label(since, false)
     }
 }

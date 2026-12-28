@@ -2,9 +2,9 @@
 //! stdin as the *only* input protocol forbids nested local paths and URLs,
 //! without breaking MP4 files with an index at the end (as `pipe:` would).
 
-use super::{MAX_PIXELS, TIMEOUT, TOO_LARGE, UNREADABLE};
+use super::{MAX_PIXELS, PreviewUnavailable, TIMEOUT, TOO_LARGE, UNREADABLE};
 use anyhow::{Context, Result, ensure};
-use std::{fmt, path::PathBuf, process::Stdio, time::Duration};
+use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -16,20 +16,8 @@ const CODECS: &str = concat!(
     "flv,vp6f,wmv1,wmv2,wmv3,vc1,wmapro,wmav1,wmav2,mp2,mp2float,",
     "aac,opus,libopus,vorbis,mp3,mp3float,ac3,eac3,alac,flac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le"
 );
-const STORAGE: &str = "Could not prepare private video storage.";
-const INSTALL: Unavailable = Unavailable(
-    "Video decoding requires FFmpeg 6 or newer with ffmpeg and ffprobe on PATH and fd input support.",
-);
-
-#[derive(Debug)]
-pub(super) struct Unavailable(pub(super) &'static str);
-
-impl fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
-impl std::error::Error for Unavailable {}
+const STORAGE: PreviewUnavailable = PreviewUnavailable::Storage;
+const INSTALL: PreviewUnavailable = PreviewUnavailable::Dependency;
 
 #[derive(Clone, Copy)]
 pub(super) enum Tool {
@@ -160,18 +148,21 @@ impl Input {
             "-format_whitelist",
             FORMATS,
             "-codec_whitelist",
-            CODECS,
         ]);
-        if matches!(tool, Tool::Decode) {
-            cmd.args([
+        // ffprobe opens *all* streams before selecting any, including the
+        // optional timed-text track of a captioned MP4. Only the probe needs
+        // it. Frame/audio extraction still maps one approved A/V stream.
+        match tool {
+            Tool::Probe => cmd.arg(format!("{CODECS},mov_text")),
+            Tool::Decode => cmd.arg(CODECS).args([
                 "-nostdin",
                 "-xerror",
                 "-filter_threads",
                 "1",
                 "-filter_complex_threads",
                 "1",
-            ]);
-        }
+            ]),
+        };
         Ok(cmd)
     }
 }

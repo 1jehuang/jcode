@@ -61,8 +61,15 @@ impl<'de> Deserialize<'de> for ResponseUsage {
     }
 }
 
+enum ProgressRead {
+    Full,
+    Probe,
+    After(usize, usize),
+}
+
 #[derive(Default)]
 pub(super) struct ReceiptHeaders {
+    progress: Option<ProgressRead>,
     pub(super) serving_model: bool,
     response_usage: Option<bool>,
     session_api_cost: Option<bool>,
@@ -70,6 +77,43 @@ pub(super) struct ReceiptHeaders {
 }
 
 impl ReceiptHeaders {
+    pub(super) fn set_progress_read(&mut self, value: &str) {
+        // A duplicate or invalid header never selects a partial response.
+        self.progress = Some(if self.progress.is_some() {
+            ProgressRead::Full
+        } else if value == "probe" {
+            ProgressRead::Probe
+        } else if let Some((events, text)) = value.split_once(':')
+            && let (Ok(events), Ok(text)) = (events.parse(), text.parse())
+            && (events, text) != (0, 0)
+            && value == format!("{events}:{text}")
+        {
+            ProgressRead::After(events, text)
+        } else {
+            ProgressRead::Full
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn forwarded(serving_model: bool, after: Option<(usize, usize)>) -> Self {
+        Self {
+            serving_model,
+            progress: after.map(|(events, text)| ProgressRead::After(events, text)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn probe(&self) -> bool {
+        matches!(self.progress.as_ref(), Some(ProgressRead::Probe))
+    }
+
+    pub(super) fn after(&self) -> Option<(usize, usize)> {
+        match self.progress.as_ref()? {
+            ProgressRead::After(events, text) => Some((*events, *text)),
+            _ => None,
+        }
+    }
+
     pub(super) fn set_session_api_cost(&mut self, value: &str) {
         self.session_api_cost = Some(self.session_api_cost.is_none() && value == "1");
     }

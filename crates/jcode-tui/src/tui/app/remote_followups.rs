@@ -91,6 +91,10 @@ pub(in super::super) async fn process_remote_followups(
         return;
     }
 
+    if server_events::hold_for_hosted_receipt(app, remote) {
+        return;
+    }
+
     if app.dispatch_local_resume(remote).await {
         return;
     }
@@ -208,6 +212,9 @@ pub(in super::super) async fn process_remote_followups(
         app.clear_visible_turn_started();
         app.replay_processing_started_ms = None;
         app.replay_elapsed_override = None;
+        if server_events::hold_for_hosted_receipt(app, remote) {
+            return;
+        }
     }
 
     if app.submit_input_on_startup && !app.is_processing {

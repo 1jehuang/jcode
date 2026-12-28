@@ -37,6 +37,51 @@ fn first(request: &AuthExchangeRequest) -> &VaultAccountRoute {
     &request.routing.as_ref().unwrap().routes[0]
 }
 
+#[tokio::test(start_paused = true)]
+async fn health_lease_is_bounded_tenant_scoped_and_independent_of_import() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let owner = context(dir.path(), "owner");
+    let peer = context(dir.path(), "owner");
+    let other = context(dir.path(), "other");
+    let lock = owner
+        .store()
+        .scoped_lock_file("routing/account-health-v1.lock")?;
+    lock.try_lock_shared()?;
+    peer.store().with_account_health(false, || Ok(())).await?;
+    assert!(
+        peer.store()
+            .with_account_health(true, || -> Result<()> { panic!("writer raced reader") })
+            .await
+            .is_err()
+    );
+    lock.unlock()?;
+    lock.try_lock()?;
+    assert!(
+        peer.store()
+            .with_account_health(false, || -> Result<()> { panic!("reader raced writer") })
+            .await
+            .is_err()
+    );
+    other.store().with_account_health(true, || Ok(())).await?;
+    assert!(
+        begin_import(peer.store(), &snapshot(&["other"]))
+            .await?
+            .is_some()
+    );
+    lock.unlock()?;
+    peer.store()
+        .with_account_health(true, || {
+            assert!(matches!(
+                lock.try_lock_shared(),
+                Err(TryLockError::WouldBlock)
+            ));
+            Ok(())
+        })
+        .await?;
+    lock.try_lock()?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn only_live_identities_are_required_and_only_in_the_owning_tenant() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -166,32 +211,46 @@ async fn pending_handoff_survives_old_owner_exit_then_transfers_without_a_gap() 
     let req: TurnRequest = serde_json::from_slice(body)?;
     let lease = handoff::Lease::acquire(&old, "session")?.unwrap();
     let token = lease
-        .publish("turn", &req, body, json!({"completed":1}), None)
+        .publish(
+            "turn",
+            &req,
+            body,
+            Some("openai#2"),
+            json!({"completed":1}),
+            None,
+        )
         .await?;
     drop(lease);
     drop(old);
     assert!(begin_import(writer.store(), &replacement).await?.is_none());
     let next = context(dir.path(), "alice");
     let lease = handoff::Lease::acquire(&next, "session")?.unwrap();
-    assert!(
-        lease
-            .admit("turn", Some(("wrong", body, None)))
-            .await
-            .is_err()
-    );
-    assert!(begin_import(writer.store(), &replacement).await?.is_none());
-    assert!(
-        lease
-            .admit("turn", Some((&token, body, None)))
-            .await?
-            .is_some()
-    );
-    assert!(
-        lease
-            .admit("turn", Some((&token, body, None)))
-            .await
-            .is_err()
-    );
+    let resume = handoff::Resume {
+        token: &token,
+        body,
+        scope: None,
+        grant_provider: Some("openai#2"),
+    };
+    for invalid in [
+        handoff::Resume {
+            token: "wrong",
+            ..resume
+        },
+        handoff::Resume {
+            grant_provider: Some("openai"),
+            ..resume
+        },
+        handoff::Resume {
+            grant_provider: None,
+            ..resume
+        },
+    ] {
+        assert!(lease.admit("turn", Some(invalid)).await.is_err());
+        assert!(next.store().read_optional(bridge_path(&token))?.is_some());
+        assert!(begin_import(writer.store(), &replacement).await?.is_none());
+    }
+    assert!(lease.admit("turn", Some(resume)).await?.is_some());
+    assert!(lease.admit("turn", Some(resume)).await.is_err());
     assert!(next.store().read_optional(bridge_path(&token))?.is_none());
     drop(lease);
     assert!(begin_import(writer.store(), &replacement).await?.is_none());

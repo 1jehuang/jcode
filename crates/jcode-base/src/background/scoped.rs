@@ -50,14 +50,13 @@ impl BackgroundTaskManager {
                 }
             }
         }
-        tasks.sort_by(|a, b| b.task_id.cmp(&a.task_id));
+        Self::newest_first(&mut tasks);
         tasks
     }
 
     pub(super) fn new_task_id(session: &str) -> String {
         if session.contains("::") {
-            // Do not recycle short local IDs in a shared namespace. Retain the
-            // time prefix for the existing latest-task sort order.
+            // Do not recycle short local IDs in a shared namespace.
             format!(
                 "{}{}",
                 Self::generate_task_id(),

@@ -30,6 +30,71 @@ fn progress() -> BackgroundTaskProgress {
     }
 }
 
+fn write_status(
+    manager: &background::BackgroundTaskManager,
+    sid: &str,
+    id: &str,
+    status: BackgroundTaskStatus,
+    error: Option<String>,
+) -> Result<()> {
+    std::fs::write(
+        manager.status_path_for(id),
+        serde_json::to_vec(&serde_json::json!({
+            "task_id":id, "session_id":sid, "tool_name":"test",
+            "started_at":"now", "status":status, "error":error,
+        }))?,
+    )?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn multi_wait_rejects_disappearing_status_without_masking_unknown() -> Result<()> {
+    use super::super::BgTool;
+    use crate::tool::{ToolExecutionMode, remote_exec::UnknownToolOutcome};
+    use BackgroundTaskStatus::*;
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let sid = "multi-wait::missing";
+    let mut agent = ctx(sid);
+    agent.execution_mode = ToolExecutionMode::AgentTurn;
+    let ids: [String; 2] = ["pending".into(), "other".into()];
+    write_status(&manager, sid, &ids[0], Running, None)?;
+    write_status(&manager, sid, &ids[1], Completed, None)?;
+    let input = serde_json::json!({"action":"wait", "intent":"wait for both",
+        "task_ids":ids, "wait_mode":"all", "return_on_progress":false});
+    let mut wait = std::pin::pin!(BgTool::execute_with_manager(&manager, input, agent.clone()));
+    until_blocking(sid, &mut wait).await;
+    std::fs::remove_file(manager.status_path_for(&ids[0]))?;
+    assert_eq!(
+        wait.await.unwrap_err().to_string(),
+        "Task not found: pending"
+    );
+    assert!(wait_registry::current(sid).is_none());
+
+    let lost = UnknownToolOutcome::new("lost reply").to_string();
+    write_status(&manager, sid, &ids[1], Failed, Some(lost))?;
+    let error = wait_snapshot(&manager, &agent, &ids).await.unwrap_err();
+    assert!(error.is::<UnknownToolOutcome>() && error.to_string().contains(&ids[1]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_failure_waits_for_a_failure_or_all_terminal() -> Result<()> {
+    use BackgroundTaskStatus::*;
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let sid = "bg_first_failure";
+    let ctx = ctx(sid);
+    let ids: [String; 2] = ["done".into(), "other".into()];
+    let wait = || wait_many(&manager, &ctx, &ids, Duration::ZERO, false, "first_failure");
+    write_status(&manager, sid, &ids[0], Completed, None)?;
+    write_status(&manager, sid, &ids[1], Running, None)?;
+    assert_eq!(wait().await?.0, "timeout");
+    write_status(&manager, sid, &ids[1], Completed, None)?;
+    assert_eq!(wait().await?.0, "all_finished");
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn multi_wait_wakes_on_checkpoint_and_cancellation_before_recheck() -> Result<()> {
     let dir = tempfile::tempdir()?;

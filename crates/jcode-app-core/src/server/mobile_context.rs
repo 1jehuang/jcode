@@ -38,20 +38,21 @@ fn sources(host: &DaemonSessions, sessions: &[LiveSession]) -> Vec<Source> {
             let id = &session.session_id;
             let member = members.get(id)?;
             let owner = agents.get(id)?;
-            let agent = owner.try_lock().ok();
+            // A busy turn may hold the agent for minutes. Prefer its published
+            // observer, then fall back to session and member metadata without waiting.
+            let agent = owner.try_lock();
             let (provider, receipts) = match host.sessions.mobile_observer(id) {
                 Some((provider, receipts)) => (Some(provider), Some(receipts)),
-                None => (
-                    agent
-                        .as_ref()
-                        .map(|a| a.provider_handle())
-                        .or_else(|| provider_for_session(id)),
-                    None,
-                ),
+                None => match &agent {
+                    Ok(agent) => (Some(agent.provider_handle()), None),
+                    Err(_) => (provider_for_session(id), None),
+                },
             };
-            let cwd = agent
-                .and_then(|agent| agent.working_dir().map(PathBuf::from))
-                .or_else(|| member.working_dir.clone());
+            let cwd = match agent {
+                Ok(agent) => agent.working_dir().map(PathBuf::from),
+                Err(_) => None,
+            }
+            .or_else(|| member.working_dir.clone());
             Some(Source {
                 id: id.clone(),
                 provider,

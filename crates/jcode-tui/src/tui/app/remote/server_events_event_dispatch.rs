@@ -420,33 +420,54 @@ pub(super) fn should_defer_history_for_runtime_identity_with_allow(
 }
 
 /// Only the gateway's outer execution status counts, never an HTTP code or
-/// quoted rejection inside another failure. Admission and 429s are separate.
-pub(super) fn hosted_request_rejection(message: &str) -> Option<&str> {
+/// quoted rejection inside another failure.
+fn hosted_execution_failure(message: &str) -> Option<(&str, &str)> {
     let message = message.trim();
-    let message = message.strip_prefix("Stream error: ").unwrap_or(message);
-    let (status, detail) = message
+    message
+        .strip_prefix("Stream error: ")
+        .unwrap_or(message)
         .strip_prefix("turn failed (")?
-        .split_once("): turn execution or persistence failed: ")?;
+        .split_once("): turn execution or persistence failed: ")
+}
+
+pub(super) fn hosted_request_rejection(message: &str) -> Option<&str> {
+    let (status, detail) = hosted_execution_failure(message)?;
     matches!(status, "400 Bad Request" | "409 Conflict").then_some(detail)
+}
+
+// The worker owns the retry policy for this inference. Its final, sanitized
+// HTTP status isn't a lost connection and doesn't prove how many attempts ran.
+// Match the gateway's complete worker_rejection::fallback envelope only.
+pub(super) fn hosted_worker_server_error(message: &str) -> Option<&str> {
+    let ("502 Bad Gateway", detail) = hosted_execution_failure(message)? else {
+        return None;
+    };
+    let status = detail
+        .strip_prefix("The model provider returned HTTP ")?
+        .strip_suffix(". Check the provider's service status.")?;
+    matches!(status.as_bytes(), [b'5', b'0'..=b'9', b'0'..=b'9']).then_some(detail)
 }
 
 // These gateway rejections require a different route or a later attempt, not
 // another copy of the same prompt. Keep structured failover offers separate.
 pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
-    let (_, failure) = message.split_once("turn failed (")?;
-    let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;
-    match detail.trim() {
-        "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model."
-        | "no BYOK pool account currently available" => Some(
+    let (status, detail) = hosted_execution_failure(message)?;
+    match (status, detail.trim()) {
+        (
+            _,
+            jcode_provider_core::recovery::HOSTED_POOL_UNAVAILABLE
+            | "no BYOK pool account currently available",
+        ) => Some(
             "Jcode received your message, but no account in the automatic pool is available. Check /account for reset times or select another account with /model.",
         ),
-        "selected serverless account is cooling down" => Some(
+        ("409 Conflict", jcode_provider_core::recovery::HOSTED_ACCOUNT_COOLDOWN)
+        | (_, "selected serverless account is cooling down") => Some(
             "Jcode received your message, but this account is temporarily unavailable. Changing models on the same account won't clear the cooldown. Check /account or choose another account with /model.",
         ),
-        "selected serverless account has exhausted its usage quota" => {
+        (_, "selected serverless account has exhausted its usage quota") => {
             Some(App::HOSTED_QUOTA_NOTICE)
         }
-        detail
+        (_, detail)
             if detail.starts_with("OpenAI API error 400 ")
                 && detail.contains("not supported when using Codex with a ChatGPT account") =>
         {

@@ -9,7 +9,7 @@ impl App {
         let resumable = self
             .rate_limit_pending_message
             .as_ref()
-            .filter(|_| !hosted && !self.legacy_reload_unclassified);
+            .filter(|_| !hosted && !self.reload_input_unclassified);
         let resume_prompt = resumable.filter(|pending| {
             !pending.auto_retry
                 && !pending.is_system
@@ -165,8 +165,9 @@ impl App {
                     "media_type": media_type,
                     "data": data,
                 })).collect::<Vec<_>>(),
-                "submit_on_restore": resume_prompt.is_some() || (self.legacy_reload_unclassified && self.submit_input_on_startup),
-                "hosted_drafts": (!self.legacy_reload_unclassified).then_some(&hosted_drafts),
+                "submit_on_restore": resume_prompt.is_some() || (self.reload_input_unclassified && self.submit_input_on_startup),
+                "review_if_hosted": self.reload_input_unclassified,
+                "hosted_drafts": (!self.reload_input_unclassified || !hosted_drafts.is_empty()).then_some(&hosted_drafts),
                 "queued_messages": queued_messages,
                 "queued_images": queued_images,
                 "queued_commands": self.queued_commands,
@@ -187,7 +188,7 @@ impl App {
                 "final_response_todo_fingerprint": self.final_response_todo_fingerprint,
                 "peer_poke_fingerprint": self.peer_poke_fingerprint,
             });
-            if hosted || self.legacy_reload_unclassified || !hosted_drafts.is_empty() {
+            if hosted || self.reload_input_unclassified || !hosted_drafts.is_empty() {
                 // Publish a single owner-only copy, with no stale .bak from
                 // which an older client could pick up a dispatched message.
                 let save = || -> anyhow::Result<()> {

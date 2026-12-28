@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod files;
+mod grants;
+pub use grants::{ProxyGrant, WorkerGrant};
 
 use super::{SecretString, isolation};
 use anyhow::{Context, Result, bail};
@@ -60,10 +62,7 @@ pub enum CredentialTransport {
     Direct,
     /// Multi-tenant serverless mode: send requests through an out-of-process Auth Proxy
     /// with a short-lived signed grant so the runtime never holds raw user API keys.
-    AuthProxy {
-        endpoint: String,
-        grant: SecretString,
-    },
+    AuthProxy { endpoint: String, grant: ProxyGrant },
 }
 
 impl CredentialTransport {
@@ -234,6 +233,8 @@ impl TenantStore {
 #[derive(Debug, Clone)]
 pub struct TenantContext {
     pub(crate) sandbox: Option<crate::gateway::MobileWorkspace>,
+    /// Set only after verification at the gateway or under the checkpoint lease.
+    pub(crate) grant_provider: Option<String>,
     store: TenantStore,
     transport: CredentialTransport,
     vault_routes: crate::gateway::LiveVaultRoutes,
@@ -289,6 +290,7 @@ impl TenantContext {
     pub fn local(jcode_home: PathBuf) -> Self {
         Self {
             sandbox: None,
+            grant_provider: None,
             store: TenantStore::local(jcode_home),
             transport: CredentialTransport::Direct,
             vault_routes: Default::default(),
@@ -316,11 +318,12 @@ impl TenantContext {
         let store = TenantStore::for_tenant(base_dir, tenant_id)?;
         Ok(Self {
             sandbox: None,
+            grant_provider: None,
             vault_routes: crate::gateway::LiveVaultRoutes::hosted(&store),
             store,
             transport: CredentialTransport::AuthProxy {
                 endpoint: proxy_endpoint.into(),
-                grant,
+                grant: grant.into(),
             },
         })
     }
@@ -377,7 +380,10 @@ mod tests {
             let CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
                 panic!()
             };
-            assert_eq!(signer.verify(grant.expose()).unwrap().0, name);
+            assert_eq!(
+                signer.verify(grant.current().unwrap().expose()).unwrap().0,
+                name
+            );
             assert_eq!(ctx.store().root(), root.path().join("tenants").join(name));
             assert_eq!(
                 ctx.tenant_id().session_key("shared"),

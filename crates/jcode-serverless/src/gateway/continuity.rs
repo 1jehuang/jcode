@@ -180,6 +180,19 @@ fn pending_turn(cp: &TurnCheckpoint) -> Option<&str> {
     })
 }
 
+/// A live predecessor can own a consumed resume even when boot replay is
+/// disabled. Only an exact pending identity under an exclusive lease counts.
+#[cfg(target_os = "linux")]
+pub(super) fn pending_elsewhere(ctx: &TenantContext, id: &str, turn: &str) -> Result<bool> {
+    if !native_id(id) && !super::valid_mobile_id(id) {
+        return Ok(false);
+    }
+    Ok(
+        checkpoint(ctx, id)?.as_ref().and_then(pending_turn) == Some(turn)
+            && observe::other_owner(ctx, id)?,
+    )
+}
+
 fn revision(saved: &StoredTranscript) -> Result<Option<&str>> {
     let commits = &saved.native_commits;
     let Some(last) = commits.last() else {

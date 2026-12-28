@@ -94,7 +94,9 @@ fn crash_hint_excludes_idle_sessions_of_the_same_dead_owner() -> Result<()> {
     for id in [idle, busy] {
         let mut session = Session::create_with_id(id.into(), None, None);
         session.mark_active_with_pid(pid);
-        session.save()?;
+        // Crash detection needs both snapshots. Ordinary save skips an empty
+        // session unless the caller happens to run with JCODE_TEST_SESSION.
+        session.save_prepared()?;
     }
     let markers = storage::streaming_pids_dir().expect("test marker directory");
     std::fs::create_dir_all(&markers)?;

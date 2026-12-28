@@ -2,21 +2,25 @@
 //! handoff, or obtain workspace authority. Only IDs and display data leave.
 use super::*;
 use crate::gateway::{
-    GatewayMetrics, LiveTurnEvent, MAX_BODY_BYTES, TcpStream,
+    GatewayMetrics, LiveTurnEvent, LiveTurnProgress, MAX_BODY_BYTES, TcpStream,
     cancellation::TurnCancellations,
     mobile, respond,
     turns::{self, StoredTurn},
 };
+use jcode_harness_api::{HistoryMessage, HistoryTool};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::io::AsyncWriteExt;
 
 #[derive(Default)]
 pub(in crate::gateway) struct Viewer {
     pub(in crate::gateway) mobile: bool,
+    pub(in crate::gateway) tool_intents: bool,
+    pub(in crate::gateway) tool_metrics: bool,
     pub(super) known: Option<String>,
-    pub(super) local_only: bool,
+    pub(in crate::gateway) local_only: bool,
     pub(in crate::gateway) revision: Option<String>,
 }
 
@@ -26,6 +30,14 @@ impl Viewer {
             // A peer can only narrow routing, never authorize an operation.
             // Pre-upgrade owners ignore this non-continuity header.
             "x-jcode-phone-local" if !self.local_only && value == "1" => self.local_only = true,
+            // Older gateways reject unknown continuity-* headers. They can
+            // safely ignore this display-only opt-in and return bare cards.
+            "x-jcode-phone-tool-intents" if !self.tool_intents && value == "1" => {
+                self.tool_intents = true
+            }
+            "x-jcode-phone-tool-metrics" if !self.tool_metrics && value == "1" => {
+                self.tool_metrics = true
+            }
             "x-jcode-continuity-view" if !self.mobile && value == "mobile" => self.mobile = true,
             "x-jcode-continuity-known"
                 if self.known.is_none()
@@ -46,7 +58,7 @@ impl Viewer {
 pub(in crate::gateway) async fn observe(
     stream: &mut TcpStream,
     ctx: &TenantContext,
-    provider: &str,
+    (provider, grant): (&str, &str),
     method: &str,
     id: &str,
     viewer: Viewer,
@@ -79,30 +91,69 @@ pub(in crate::gateway) async fn observe(
         )
         .await;
     }
+    let body = match read(ctx, id, viewer, metrics, grant).await {
+        Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
+        Ok(None) => {
+            return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
+        }
+        _ => {
+            return respond(
+                stream,
+                "409 Conflict",
+                "text/plain",
+                b"session state unavailable",
+            )
+            .await;
+        }
+    };
+    respond_private(stream, &body).await
+}
+
+async fn read(
+    ctx: &TenantContext,
+    id: &str,
+    viewer: Viewer,
+    metrics: &Mutex<GatewayMetrics>,
+    _grant: &str,
+) -> Result<Option<Vec<u8>>> {
+    let ctx = ctx.clone();
+    let id = id.to_owned();
+    let (ctx, id, cp) = tokio::task::spawn_blocking(move || {
+        let cp = checkpoint(&ctx, &id);
+        (ctx, id, cp)
+    })
+    .await?;
+    let Some(cp) = cp? else { return Ok(None) };
     let active = metrics
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .cancellations
         .clone();
-    let ctx = ctx.clone();
-    let id = id.to_owned();
-    let body =
-        match tokio::task::spawn_blocking(move || snapshot(&ctx, &id, &active, viewer)).await? {
-            Ok(Some(bytes)) if bytes.len() <= MAX_BODY_BYTES => bytes,
-            Ok(None) => {
-                return respond(stream, "404 Not Found", "text/plain", b"no native session").await;
-            }
-            _ => {
-                return respond(
-                    stream,
-                    "409 Conflict",
-                    "text/plain",
-                    b"session state unavailable",
-                )
-                .await;
-            }
-        };
-    respond_private(stream, &body).await
+    // Fresh connections can land on the new generation while the tool and
+    // its entire event timeline still belong to the previous process.
+    #[cfg(target_os = "linux")]
+    let peer = if viewer.mobile
+        && !viewer.local_only
+        && cp.in_flight
+        && let Some(turn) = pending_turn(&cp).filter(|t| uuid(t))
+        && active
+            .active_turn_id(ctx.tenant_id().as_key(), &id)
+            .is_none()
+    {
+        let peers = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .phone_peers
+            .clone();
+        peers.display(&ctx, &id, turn, _grant).await?
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let peer = None;
+    tokio::task::spawn_blocking(move || snapshot(&ctx, &id, &active, viewer, cp, peer))
+        .await?
+        .map(Some)
 }
 
 pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Result<()> {
@@ -118,7 +169,7 @@ pub(super) async fn respond_private(stream: &mut TcpStream, body: &[u8]) -> Resu
 // A draining gateway has its own progress registry. A durable in-flight
 // record alone does NOT mean the executor survived. Do not create a lock
 // file, write to it or hold it while reading history.
-fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
+pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     let file = ctx.store().scoped_reader(format!("handoffs/{id}.lock"))?;
     match file.try_lock_shared() {
         Ok(()) => {
@@ -135,10 +186,9 @@ fn snapshot(
     id: &str,
     active: &TurnCancellations,
     viewer: Viewer,
-) -> Result<Option<Vec<u8>>> {
-    let Some(mut cp) = checkpoint(ctx, id)? else {
-        return Ok(None);
-    };
+    mut cp: TurnCheckpoint,
+    peer: Option<LiveTurnProgress>,
+) -> Result<Vec<u8>> {
     let tenant = ctx.tenant_id().as_key();
     let mut saved = turns::load_transcript(ctx, id)?;
     let revision = revision(&saved)?;
@@ -165,29 +215,23 @@ fn snapshot(
     } else {
         None
     };
-    let mut text = String::new();
-    let mut seq = 0;
+    let mut live = Vec::new();
     if let Some(token) = running.filter(|token| uuid(token)) {
         reply["state"] = "active".into();
         reply["active_turn_id"] = token.into();
         if viewer.mobile
-            && let Some(handle) = active.live_progress(tenant, id, token)
+            && let Some(ms) = cp.started_at_ms(token)
         {
-            let p = handle.snapshot();
-            seq = p.seq;
-            if let Some(rows) = &p.execution_environments {
-                reply["execution_environments"] = json!(rows);
-            }
-            // Do not export raw provider frames, tool arguments or reasoning.
-            for event in &p.events {
-                match event {
-                    LiveTurnEvent::Text { text: delta } => text.push_str(delta),
-                    LiveTurnEvent::RetryRollback { .. } => text.clear(),
-                    _ => (),
+            reply["active_turn_started_at_ms"] = ms.into();
+        }
+        if viewer.mobile {
+            let handle = active.live_progress(tenant, id, token);
+            let progress = handle.as_ref().map(|handle| handle.snapshot());
+            if let Some(p) = progress.as_deref().or(peer.as_ref()) {
+                if let Some(rows) = &p.execution_environments {
+                    reply["execution_environments"] = json!(rows);
                 }
-            }
-            if p.events.is_empty() {
-                text.clone_from(&p.text);
+                live = live_rows(p, &viewer);
             }
         }
     } else if ctx
@@ -215,23 +259,34 @@ fn snapshot(
         reply["committed"] = Value::Array(saved.native_commits.iter().zip(&saved.turns[start..]).map(|(c,turn)|
             json!({"turn_id":c.turn_id,"mobile":c.mobile,"prompt":turn.prompt,"response":turn.response})).collect());
     } else if reply["state"] != "blocked" {
-        let hash = Sha256::digest(serde_json::to_vec(&(
-            tenant, id, revision, running, seq, &text,
-        ))?);
-        let cursor = hex::encode(hash);
+        // A status-only change must refresh the cards. Private reasoning and
+        // argument deltas need not make a phone download the entire chat.
+        // Saved failures use a different role for receipt-aware phones even
+        // without a live tail. Never let an old cursor hide that transition.
+        let mut hash = Sha256::new();
+        if viewer.tool_metrics {
+            hash.update(b"tool-metrics-v1:");
+        }
+        hash.update(serde_json::to_vec(&(tenant, id, revision, running, &live))?);
+        let cursor = hex::encode(hash.finalize());
         if viewer.known.as_ref() != Some(&cursor) {
             if running.is_some() {
-                append_active(&mut saved, &mut cp, text);
+                append_active_prompt(&mut saved, &mut cp);
             }
-            reply["history"] =
-                serde_json::to_value(mobile::history::event(id.to_owned(), saved, 4096))?;
+            reply["history"] = serde_json::to_value(mobile::history::event_with_live(
+                id.to_owned(),
+                saved,
+                4096,
+                live,
+                viewer.tool_metrics,
+            ))?;
         }
         reply["cursor"] = cursor.into();
     }
-    Ok(Some(serde_json::to_vec(&reply)?))
+    Ok(serde_json::to_vec(&reply)?)
 }
 
-fn append_active(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint, text: String) {
+fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
     // Context can contain a newer local prefix on a first native turn. Do
     // not project the checkpoint itself, only the normal display history.
     let mut context = cp.context.take().or_else(|| saved.context.take());
@@ -242,14 +297,172 @@ fn append_active(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint, text: St
             })
         });
         c.history.push(prompt);
-        if !text.is_empty() {
-            c.history
-                .push(json!({"role":"assistant", "content":[{"type":"text","text":text}]}));
-        }
         saved.context = context;
+    } else if let Some(history) = saved.relay_history.as_mut().filter(|h| !h.is_empty()) {
+        history.push(json!({"role":"user", "content":[{"type":"text","text":cp.prompt}]}));
     }
     saved.turns.push(StoredTurn {
         prompt: std::mem::take(&mut cp.prompt),
-        response: text,
+        response: String::new(),
     });
 }
+
+// Only pending calls need a scratch buffer. Never parse a suffix after
+// overflow, or retry a malformed object as a partial JSON substring.
+const MAX_INTENT_INPUT: usize = 1024 * 1024;
+
+fn attach_intent(row: &mut HistoryMessage, input: &str) {
+    // Deserialize only the allowlisted field. Struct deserialization also
+    // accepts sequences, so require an object explicitly. Nested fields,
+    // duplicate intents and incomplete JSON never become display strings.
+    #[derive(serde::Deserialize)]
+    struct DisplayInput {
+        intent: String,
+    }
+    const CHARS: usize = 200;
+    if input.trim_start().starts_with('{')
+        && let Ok(display) = serde_json::from_str::<DisplayInput>(input)
+        && let Some(mut intent) =
+            crate::gateway::session_usage::preview(&display.intent, 4 * (CHARS + 1))
+        && let Some(tool) = &mut row.tool
+    {
+        if let Some((end, _)) = intent.char_indices().nth(CHARS) {
+            intent.truncate(end);
+            intent.push('…');
+        }
+        tool.input = json!({"intent":intent});
+    }
+}
+
+/// Fold the ordered display stream, not the provider's accumulated text.
+/// A tool occupies its first position even if parallel calls finish in reverse
+/// order. Never copy raw arguments, output, reasoning or private interleaves.
+fn live_rows(progress: &LiveTurnProgress, viewer: &Viewer) -> Vec<HistoryMessage> {
+    use LiveTurnEvent as E;
+    let intents = viewer.tool_intents;
+    let mut rows: Vec<HistoryMessage> = Vec::new();
+    // Bind a call's first position to its last result event. Compute display
+    // metrics only after folding retries, duplicate events and late names.
+    let mut calls = HashMap::<&String, (usize, Option<usize>)>::new();
+    let mut inputs = HashMap::<usize, String>::new();
+    let mut dispatched = 0;
+    for (event_index, event) in progress.events.iter().enumerate() {
+        match event {
+            E::Text { text } if !text.is_empty() => {
+                if let Some(last) = rows.last_mut().filter(|m| m.role == "assistant") {
+                    last.content.push_str(text);
+                } else {
+                    rows.push(assistant(text));
+                }
+            }
+            E::ToolInput {
+                id: Some(id),
+                delta,
+            } if intents => {
+                // The agent resolves legacy provider deltas to their call ID.
+                // Do not guess an owner when the stream has no such binding.
+                if let Some((index, _)) = calls.get(id)
+                    && let Some(input) = inputs.get_mut(index)
+                {
+                    if delta.len() <= MAX_INTENT_INPUT - input.len() {
+                        input.push_str(delta);
+                    } else {
+                        inputs.remove(index);
+                    }
+                }
+            }
+            E::ToolStart { id, .. } | E::ToolExec { id } | E::ToolDone { id, .. }
+                if !id.is_empty() =>
+            {
+                let (index, done) = calls.entry(id).or_insert_with(|| {
+                    let index = rows.len();
+                    if intents && matches!(event, E::ToolStart { .. }) {
+                        inputs.insert(index, String::new());
+                    }
+                    rows.push(HistoryMessage {
+                        role: "tool_start".into(),
+                        content: String::new(),
+                        tool: Some(HistoryTool {
+                            id: id.clone(),
+                            name: "tool".into(),
+                            input: Value::Null,
+                        }),
+                        response_stats: None,
+                    });
+                    (index, None)
+                });
+                let row = &mut rows[*index];
+                if let E::ToolStart { name, .. } = event {
+                    if let Some(tool) = &mut row.tool
+                        && !name.is_empty()
+                    {
+                        tool.name.clone_from(name);
+                    }
+                } else {
+                    dispatched = dispatched.max(*index + 1);
+                    if let Some(input) = inputs.remove(index) {
+                        attach_intent(row, &input);
+                    }
+                    if let E::ToolDone { is_error, .. } = event {
+                        *done = Some(event_index);
+                        // Keep the legacy success shape for older clients. An
+                        // intent is not proof of an empty tool result.
+                        row.role = if *is_error {
+                            "tool_failed"
+                        } else if viewer.tool_metrics
+                            || row.tool.as_ref().is_some_and(|t| !t.input.is_null())
+                        {
+                            "tool_succeeded"
+                        } else {
+                            "tool"
+                        }
+                        .into();
+                    } else if row.role == "tool_start" {
+                        row.role = "tool_running".into();
+                    }
+                }
+            }
+            E::RetryRollback { .. } => {
+                // Discard this attempt's partial text and input, not earlier
+                // tool rounds or a call already dispatched to a worker.
+                rows.truncate(dispatched);
+                calls.retain(|_, (index, _)| *index < dispatched);
+                inputs.clear();
+            }
+            _ => {}
+        }
+    }
+    for (index, input) in inputs {
+        attach_intent(&mut rows[index], &input);
+    }
+    if viewer.tool_metrics {
+        for (index, event) in calls.into_values() {
+            if let Some(event) = event
+                && let Some(tool) = &mut rows[index].tool
+                && let Some((bytes, changes)) = progress.tool_receipt(event, &tool.name)
+            {
+                tool.input["output_bytes"] = bytes.into();
+                if let Some(lines) = changes {
+                    tool.input["changes"] = json!(lines);
+                }
+            }
+        }
+    }
+    if progress.events.is_empty() && !progress.text.is_empty() {
+        rows.push(assistant(&progress.text));
+    }
+    rows.retain(|row| row.tool.is_some() || !row.content.trim().is_empty());
+    rows
+}
+
+fn assistant(text: &str) -> HistoryMessage {
+    HistoryMessage {
+        role: "assistant".into(),
+        content: text.into(),
+        tool: None,
+        response_stats: None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

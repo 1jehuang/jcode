@@ -144,6 +144,8 @@ enum Disconnect {
     Legacy,
     DifferentTurn,
     UnknownOutcome,
+    TerminalConflict,
+    TerminalMismatch,
 }
 
 #[tokio::test]
@@ -155,6 +157,12 @@ async fn tracked_desktop_agent_records_each_post_and_blocks_after_losing_the_res
 #[tokio::test]
 async fn lost_stream_with_a_missing_result_checks_the_exact_tool_outcome_in_place() -> Result<()> {
     tracked_desktop_disconnect(Disconnect::UnknownOutcome).await
+}
+
+#[tokio::test]
+async fn streamed_terminal_conflict_requires_exact_evidence_before_showing_review() -> Result<()> {
+    tracked_desktop_disconnect(Disconnect::TerminalConflict).await?;
+    tracked_desktop_disconnect(Disconnect::TerminalMismatch).await
 }
 
 #[tokio::test]
@@ -174,6 +182,9 @@ async fn receipt_get(
         assert_ne!(socket.read_line(&mut headers).await?, 0);
     }
     assert!(headers.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+    if path.ends_with("/progress") {
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "probe");
+    }
     assert_eq!(header(&headers, GRANT_HEADER), grant);
     assert!(!headers.to_ascii_lowercase().contains("authorization:"));
     Ok(socket)
@@ -187,28 +198,62 @@ async fn missing_result(
     turns: &[String],
     disconnect: Disconnect,
 ) -> Result<()> {
-    socket
-        .get_mut()
-        .write_all(
-            concat!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n",
-                "X-Jcode-Turn-Result: v1\r\nContent-Length: 9999\r\n\r\n",
-                "data: {\"type\":\"progress\",\"text\":\"partial\"}\n\n",
-            )
-            .as_bytes(),
+    if matches!(
+        disconnect,
+        Disconnect::TerminalConflict | Disconnect::TerminalMismatch
+    ) {
+        let end = json!({
+            "type":"end", "status":"409 Conflict",
+            "body":"turn execution or persistence failed: hosted turn outcome unknown: hosted turn not replayable: tool outcome unknown: Task: private task"
+        });
+        reply(
+            &mut socket,
+            "text/event-stream",
+            &format!("data: {end}\n\n"),
         )
-        .await?;
-    drop(socket);
-    let path = format!("/v1/sessions/{sid}/turns/{}/result", turns[2]);
-    let mut lookup = receipt_get(listener, &path, grant).await?;
-    lookup
-        .get_mut()
-        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        .await?;
+        .await;
+        if disconnect == Disconnect::TerminalConflict {
+            let mut busy =
+                receipt_get(listener, &format!("/v1/sessions/{sid}/continuity"), grant).await?;
+            busy.get_mut()
+                .write_all(
+                    b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await?;
+        }
+    } else {
+        socket
+            .get_mut()
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n",
+                    "X-Jcode-Turn-Result: v1\r\nContent-Length: 9999\r\n\r\n",
+                    "data: {\"type\":\"progress\",\"text\":\"partial\"}\n\n",
+                )
+                .as_bytes(),
+            )
+            .await?;
+        if disconnect == Disconnect::DifferentTurn {
+            socket.get_mut().write_all(concat!(
+            "data: {\"type\":\"progress\",\"seq\":2,\"events\":[",
+            "{\"kind\":\"interleaved\",\"content\":\"confirmed addition\",\"display_role\":\"user\"}]}\n\n"
+        ).as_bytes()).await?;
+        }
+        drop(socket);
+        let path = format!("/v1/sessions/{sid}/turns/{}/result", turns[2]);
+        let mut lookup = receipt_get(listener, &path, grant).await?;
+        lookup
+            .get_mut()
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await?;
+    }
     if disconnect != Disconnect::Legacy {
         let mut check =
             receipt_get(listener, &format!("/v1/sessions/{sid}/continuity"), grant).await?;
-        let failed = if disconnect == Disconnect::DifferentTurn {
+        let failed = if matches!(
+            disconnect,
+            Disconnect::DifferentTurn | Disconnect::TerminalMismatch
+        ) {
             &turns[0]
         } else {
             &turns[2]
@@ -319,6 +364,30 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
                 .await;
             } else if disconnect != Disconnect::BeforeHeaders {
                 missing_result(&listener, socket, &sid, grant, &turns, disconnect).await?;
+            } else {
+                // The POST was fully read but no headers came back. The client
+                // checks the original turn with a read-only GET, never a resend.
+                drop(socket);
+                let path = format!("/v1/sessions/{sid}/turns/{}/result", turns[2]);
+                let mut lookup = receipt_get(&listener, &path, grant).await?;
+                lookup
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await?;
+                drop(lookup);
+                let mut check =
+                    receipt_get(&listener, &format!("/v1/sessions/{sid}/continuity"), grant)
+                        .await?;
+                let body = json!({
+                    "tenant_id":"fixture", "session_id":sid, "provider":"openai",
+                    "state":"blocked", "reason":"unknown_outcome", "failed_turn_id":turns[0],
+                    "revision":turns[1], "committed":[
+                        {"turn_id":turns[1],"mobile":false,"prompt":"prompt 1","response":"same answer"}
+                    ]
+                });
+                reply(&mut check, "application/json", &body.to_string()).await;
             }
             // Otherwise the last POST is fully read, with no response headers.
         }
@@ -336,8 +405,14 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
             .unwrap_err();
         if disconnect != Disconnect::BeforeHeaders {
             let message = format!("{error:#}");
-            if disconnect == Disconnect::UnknownOutcome {
+            assert!(!message.contains("private task"));
+            if matches!(
+                disconnect,
+                Disconnect::UnknownOutcome | Disconnect::TerminalConflict
+            ) {
                 assert_eq!(message, UNKNOWN_TOOL_OUTCOME);
+            } else if disconnect == Disconnect::TerminalMismatch {
+                assert_eq!(message, UNVERIFIED);
             } else {
                 assert!(
                     message.contains("no matching result was saved"),
@@ -363,15 +438,19 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
         .iter()
         .filter(|m| !m.has_context_display_role())
         .collect();
+    let mut expected = vec![
+        "prompt 0",
+        "same answer",
+        "prompt 1",
+        "same answer",
+        "prompt 2",
+    ];
+    if disconnect == Disconnect::DifferentTurn {
+        expected.push("confirmed addition");
+    }
     assert_eq!(
         chat.iter().map(|m| m.content_preview()).collect::<Vec<_>>(),
-        [
-            "prompt 0",
-            "same answer",
-            "prompt 1",
-            "same answer",
-            "prompt 2"
-        ]
+        expected
     );
     for (index, turn) in turns.iter().take(2).enumerate() {
         assert_eq!(chat[2 * index + 1].role, Role::Assistant);
@@ -380,7 +459,10 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
             format!("message_hosted_{turn}_reply")
         );
     }
-    if disconnect == Disconnect::UnknownOutcome {
+    if matches!(
+        disconnect,
+        Disconnect::UnknownOutcome | Disconnect::TerminalConflict
+    ) {
         let code = unknown_turn_code(&sid).expect("local review code before reopening");
         assert!(unknown_turn_warning(&sid).unwrap().contains(&code));
     } else {
@@ -393,7 +475,9 @@ async fn tracked_desktop_disconnect(disconnect: Disconnect) -> Result<()> {
                 .await
                 .is_err()
         );
-        return Ok(());
+        if disconnect != Disconnect::DifferentTurn {
+            return Ok(());
+        }
     }
     let before = saved.messages.len();
     let mut recovery = continuity::Recovery::open(&saved, "serverless")?.expect("tracked session");
@@ -681,16 +765,16 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
                     .unwrap(),
             );
         }
-        let mut lookup = receipt_get(&listener, &format!("{turn}/result"), "grant")
-            .await
-            .unwrap();
+        let (mut lookup, headers) = next_lookup_headers(&listener, session, id).await;
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "0:3");
         tokio::time::resume();
-        let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
-        lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let body = r#"{"seq":2,"text":"lo","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500,"session_api_cost":{"nanos":"123"}}"#;
+        lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nx-jcode-progress-from: 0:3\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         let mut replacement =
             accept_worker_grant(&listener, session, &env, "grant", Some(id)).await;
         confirm_worker_alive(&mut replacement).await.unwrap();
-        let mut last = next_lookup(&listener, session, id).await;
+        let (mut last, headers) = next_lookup_headers(&listener, session, id).await;
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "0:5");
         let result = json!({"session_id":session,"turn_id":id,"response":"hello!","served_model":"claude-snapshot",
             "session_api_cost":{"nanos":"456","partial":true}});
         reply(&mut last, "application/json", &result.to_string()).await;
@@ -856,7 +940,11 @@ async fn worker_eof(case: WorkerEof) -> Result<()> {
         } else {
             json!({"type":"end", "status":"200 OK", "body":r#"{"response":"hello"}"#})
         };
-        let active = r#"{"seq":3,"text":"never relay this snapshot"}"#;
+        let active = if case == WorkerEof::LateFailure {
+            r#"{"seq":3,"committed":true}"#
+        } else {
+            r#"{"seq":3,"text":"never relay this snapshot"}"#
+        };
         let mut replacement = None;
         match case {
             WorkerEof::Recover => {
@@ -1025,7 +1113,6 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
             vault_sync: Default::default(),
             supersede_stale: None,
             cancel: cancellation::register(
-                &client,
                 &gateway,
                 session,
                 expired,
@@ -1086,7 +1173,12 @@ async fn worker_repair_uses_the_renewed_original_result_grant() -> Result<()> {
         let ((), result) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(
                 server,
-                submission.lookup_result(&client, Some(&progress), submission.worker_repair())
+                submission.lookup_result(
+                    &client,
+                    Some(&progress),
+                    submission.worker_repair(),
+                    ProgressOffset::default()
+                )
             )
         })
         .await?;

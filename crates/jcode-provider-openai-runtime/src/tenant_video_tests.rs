@@ -1,5 +1,5 @@
 use super::*;
-use jcode_base::message::video::{Reader, SUBMITTER};
+use jcode_base::message::video::{self as media, Reader, SUBMITTER};
 use jcode_provider_openai::request::video_id;
 use tokio::time::timeout;
 
@@ -63,18 +63,178 @@ async fn run_messages(
     provider: &TenantOpenAIProvider,
     messages: &[ChatMessage],
 ) -> Result<Vec<StreamEvent>> {
+    run_with_reader(provider, messages, Arc::new(Fixture)).await
+}
+
+async fn run_with_reader(
+    provider: &TenantOpenAIProvider,
+    messages: &[ChatMessage],
+    reader: Arc<dyn Reader>,
+) -> Result<Vec<StreamEvent>> {
     use futures::TryStreamExt;
     assert!(provider.supports_video_input());
     // The task-local ends before the spawned HTTP loop makes its first read.
     let stream = SUBMITTER
         .scope(
-            Arc::new(Fixture),
+            reader,
             provider.complete(messages, &[], "instructions", None),
         )
         .await?;
     timeout(Duration::from_secs(10), stream.try_collect())
         .await
         .unwrap()
+}
+
+const PRIVATE: &str = "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQz";
+
+enum FailedPreview {
+    Decode,
+    Unknown,
+    Malformed,
+}
+
+#[async_trait]
+impl Reader for FailedPreview {
+    async fn sample(&self, mime: &str, data: &str, call: Option<&Value>) -> Result<Value> {
+        assert!(call.is_none());
+        if data != PRIVATE {
+            return Fixture.sample(mime, data, call).await;
+        }
+        match self {
+            Self::Decode => Err(anyhow::Error::new(media::PreviewUnavailable::Decode)
+                .context("private decoder diagnostic")),
+            Self::Unknown => anyhow::bail!("private decoder diagnostic"),
+            Self::Malformed => Ok(json!([])),
+        }
+    }
+}
+
+fn private_input() -> ChatMessage {
+    ChatMessage::user_with_images("inspect", vec![("video/mp4".into(), PRIVATE.into())])
+}
+
+#[tokio::test]
+async fn codex_optional_preview_failure_sends_once_without_private_media() {
+    let call: ChatMessage = serde_json::from_value(json!({"role":"assistant", "content":[
+        {"type":"tool_use","id":"read1","name":"read","input":{"path":"captioned.mp4"}}
+    ]}))
+    .unwrap();
+    let mut result = ChatMessage::tool_result("read1", "finished captioned MP4", false);
+    result.content.push(private_input().content[0].clone());
+    let tool = vec![input()[0].clone(), call, result];
+    let mut replay = tool.clone();
+    replay.push(ChatMessage::user("continue"));
+    for messages in [tool, replay, vec![private_input(), input()[0].clone()]] {
+        let (url, server) = mock(200, done(json!([]))).await;
+        let events = run_with_reader(
+            &provider(true, url),
+            &messages,
+            Arc::new(FailedPreview::Decode),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    StreamEvent::ConnectionPhase {
+                        phase: jcode_message_types::ConnectionPhase::SendingRequest
+                    }
+                ))
+                .count(),
+            1
+        );
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW_OMITTED)));
+        assert!(events.iter().any(
+            |e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW)
+        ));
+        let (_, body) = server.await.unwrap();
+        let wire = body.to_string();
+        for secret in [
+            PRIVATE,
+            CLIP,
+            "private decoder diagnostic",
+            "input_video_reference",
+        ] {
+            assert!(!wire.contains(secret));
+        }
+        assert_eq!(wire.matches("Video preview unavailable").count(), 1);
+        assert!(wire.contains(FRAME) && wire.contains("data:image/png;base64,aGk="));
+        if messages.len() > 2 {
+            assert!(
+                body["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["type"] == "function_call_output"
+                        && item["output"] == "finished captioned MP4")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_video_preview_all_omitted_never_claims_to_have_sampled_frames() {
+    let (url, server) = mock(200, done(json!([]))).await;
+    let events = run_with_reader(
+        &provider(true, url),
+        &[private_input(), ChatMessage::user("continue")],
+        Arc::new(FailedPreview::Decode),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW))
+    );
+    let omitted = events.iter().position(|e| matches!(e, StreamEvent::StatusDetail { detail } if detail == media::PREVIEW_OMITTED)).unwrap();
+    let sending = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                StreamEvent::ConnectionPhase {
+                    phase: jcode_message_types::ConnectionPhase::SendingRequest
+                }
+            )
+        })
+        .unwrap();
+    assert!(omitted < sending);
+    let (_, body) = server.await.unwrap();
+    assert!(!body.to_string().contains("input_image"));
+    assert!(body.to_string().contains("Video preview unavailable"));
+}
+
+#[tokio::test]
+async fn codex_fresh_or_unclassified_preview_failure_never_sends() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = provider(
+        true,
+        format!("http://{}/responses", listener.local_addr().unwrap()),
+    );
+    for (reader, last) in [
+        (FailedPreview::Decode, private_input()),
+        (
+            FailedPreview::Decode,
+            ChatMessage::user("<system-reminder>internal</system-reminder>"),
+        ),
+        (FailedPreview::Unknown, ChatMessage::user("continue")),
+        (FailedPreview::Malformed, ChatMessage::user("continue")),
+    ] {
+        let messages = [private_input(), last];
+        assert!(
+            run_with_reader(&api, &messages, Arc::new(reader))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

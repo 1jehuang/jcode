@@ -9,6 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const PRIMARY_SECRET: &str = "sk-primary-regression-secret";
+const OPENAI_DEFAULT_REQUEST: &str = "sk-primary-regression-secret|model|gpt-6.3-astra";
 pub(super) const ALTERNATE_SECRET: &str = "sk-alternate-regression-secret";
 const TEST_GRANT: &str = "tenant-grant-regression-secret";
 
@@ -296,7 +297,7 @@ async fn native_mock(
     (
         ByokTenantProvider {
             proxy_endpoint: endpoint.clone(),
-            grant: TEST_GRANT.to_string(),
+            grant: jcode_serverless::SecretString::new(TEST_GRANT).into(),
             provider_name: provider.to_string(),
             client: reqwest::Client::builder()
                 .no_proxy()
@@ -305,7 +306,8 @@ async fn native_mock(
                 .unwrap(),
             native_endpoint: Some(format!("{endpoint}/v1/{path}")),
             fallbacks: Default::default(),
-            routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
+            routing_state: Arc::new(routing::Health::Memory(Default::default())),
+            turn_quota: Default::default(),
             vault_sync: Default::default(),
             vault_routes: Default::default(),
             exact_route: std::sync::Mutex::new(None),
@@ -789,7 +791,7 @@ async fn byok_turn_remembers_an_accepted_plan_fallback_but_not_after_pinning() -
         200,
         credential(PRIMARY_SECRET),
     );
-    let original = "sk-primary-regression-secret|model|gpt-6.1-sol";
+    let original = OPENAI_DEFAULT_REQUEST;
     let repaired = "sk-primary-regression-secret|model|gpt-6-luna";
     let denial = r#"{"error":{"code":"model_not_in_account"}}"#;
     let (provider, server) = openai_mock(vec![
@@ -805,7 +807,10 @@ async fn byok_turn_remembers_an_accepted_plan_fallback_but_not_after_pinning() -
         (original, 400, denial.into()),
     ])
     .await;
-    provider.set_model("openai-oauth@a:gpt-6.1-sol")?;
+    provider.set_model(&format!(
+        "openai-oauth@a:{}",
+        jcode_provider_core::DEFAULT_OPENAI_MODEL
+    ))?;
     provider.set_automatic_model_fallback(Some(true));
     for _ in 0..2 {
         provider
@@ -828,146 +833,8 @@ async fn byok_turn_remembers_an_accepted_plan_fallback_but_not_after_pinning() -
     Ok(())
 }
 
-#[tokio::test]
-async fn byok_automatic_source_rotates_but_manual_pin_does_not() {
-    use futures::StreamExt;
-    for automatic in [false, true] {
-        let mut steps = vec![
-            ("get /v1/vault/routing ", 200, openai_routing_response()),
-            (
-                "x-jcode-provider: openai\r\n",
-                200,
-                credential(PRIMARY_SECRET),
-            ),
-            (
-                "sk-primary-regression-secret|model|gpt-future-native-2077|effort|high",
-                429,
-                "rate limit exceeded".into(),
-            ),
-        ];
-        if automatic {
-            steps.extend([
-                (
-                    "x-jcode-provider: openai#2\r\n",
-                    200,
-                    credential(ALTERNATE_SECRET),
-                ),
-                (
-                    "sk-alternate-regression-secret|model|gpt-future-native-2077|effort|high",
-                    200,
-                    responses_sse("rotated"),
-                ),
-            ]);
-        }
-        let (provider, server) = openai_mock(steps).await;
-        provider
-            .set_model("openai-oauth@a:gpt-future-native-2077")
-            .unwrap();
-        provider.set_automatic_account_failover(automatic);
-        provider.set_reasoning_effort("high").unwrap();
-        let result = provider.complete(&[], &[], "", None).await;
-        if automatic {
-            let events: Vec<_> = result.unwrap().collect().await;
-            assert!(events.iter().any(
-                |event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "rotated")
-            ));
-        } else {
-            assert!(result.is_err());
-        }
-        server.await.unwrap();
-    }
-}
-
-#[tokio::test]
-async fn byok_fork_retries_short_burst_before_touching_an_alternate() {
-    use futures::StreamExt;
-    let (provider, server) = openai_mock(vec![
-        ("get /v1/vault/routing ", 200, openai_routing_response()),
-        (
-            "x-jcode-provider: openai\r\n",
-            200,
-            credential(PRIMARY_SECRET),
-        ),
-        (
-            PRIMARY_SECRET,
-            429,
-            r#"{"error":{"message":"Too many requests"},"retry_after_seconds":1}"#.into(),
-        ),
-        (PRIMARY_SECRET, 200, responses_sse("recovered")),
-    ])
-    .await;
-    provider.set_retry_recoverable_rate_limits(true);
-    let fork = provider.fork();
-    provider.set_retry_recoverable_rate_limits(false);
-    let events = fork
-        .complete(&[], &[], "", None)
-        .await
-        .unwrap()
-        .collect::<Vec<_>>()
-        .await;
-    server.await.unwrap();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, Ok(StreamEvent::TextDelta(t)) if t == "recovered"))
-    );
-    assert_eq!(fork.serving_account_key().as_deref(), Some("openai:a"));
-}
-
-#[tokio::test]
-async fn byok_primary_without_rotation_obeys_its_previous_cooldown() {
-    let mut manifest: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
-    manifest["routing"]["failover_enabled"] = false.into();
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, manifest.to_string()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            200,
-            credential(PRIMARY_SECRET),
-        ),
-        (PRIMARY_SECRET, 429, "rate limited".into()),
-        ("get /v1/vault/routing ", 200, manifest.to_string()),
-    ])
-    .await;
-    let first = provider.complete(&[], &[], "", None).await.err().unwrap();
-    assert!(first.to_string().contains("429"));
-    let second = provider
-        .fork()
-        .complete(&[], &[], "", None)
-        .await
-        .err()
-        .unwrap();
-    server.await.unwrap();
-    assert!(second.to_string().contains("cooling down"));
-}
-
 #[path = "serverless_native_retry_tests.rs"]
 mod native_retry;
-
-#[test]
-fn byok_rotation_only_handles_account_specific_failures() {
-    for message in [
-        "429 rate limited",
-        "401 unauthorized",
-        "usage_limit_reached",
-    ] {
-        assert!(byok_error_should_rotate(&anyhow::anyhow!(message)));
-    }
-    for message in [
-        "OpenAI API error 400 Bad Request: invalid parameter rate_limit",
-        "Anthropic API error (404 Not Found): 401 unauthorized",
-        "OpenAI API error 503 Service Unavailable: quota",
-        "413 context length exceeded",
-        "429 context window exceeded",
-        "connection reset",
-        "timeout",
-        "invalid request",
-    ] {
-        assert!(!byok_error_should_rotate(&anyhow::anyhow!(message)));
-    }
-    let transport = reqwest::Client::new().get("http://[").build().unwrap_err();
-    assert!(!byok_error_should_rotate(&anyhow::Error::new(transport)));
-}
 
 fn routing_response() -> String {
     serde_json::json!({
@@ -1137,173 +1004,8 @@ async fn byok_exact_route_forks_own_model_and_account_state() {
     server.await.unwrap();
 }
 
-#[tokio::test]
-async fn byok_429_rotates_to_alternate_and_returns_events() {
-    use futures::StreamExt;
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, routing_response()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            200,
-            credential(PRIMARY_SECRET),
-        ),
-        (PRIMARY_SECRET, 429, "rate limited".to_string()),
-        (
-            "x-jcode-provider: anthropic#2\r\n",
-            200,
-            credential(ALTERNATE_SECRET),
-        ),
-        (
-            ALTERNATE_SECRET,
-            200,
-            serde_json::json!({
-                "content": [{"type": "text", "text": "alternate succeeded"}],
-                "stop_reason": "end_turn"
-            })
-            .to_string(),
-        ),
-    ])
-    .await;
-    let mut events = provider.complete(&[], &[], "", None).await.unwrap();
-    let mut text = String::new();
-    let mut ended = false;
-    let mut connection = false;
-    while let Some(event) = events.next().await {
-        match event.unwrap() {
-            StreamEvent::TextDelta(delta) => text.push_str(&delta),
-            StreamEvent::MessageEnd { stop_reason } => {
-                ended = stop_reason.as_deref() == Some("end_turn")
-            }
-            StreamEvent::ConnectionType { .. } => connection = true,
-            _ => {}
-        }
-    }
-    assert_eq!(text, "alternate succeeded");
-    assert!(ended);
-    assert!(
-        connection,
-        "native connection metadata must not be discarded"
-    );
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn byok_nonretryable_error_does_not_rotate_or_leak_secrets() {
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, routing_response()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            200,
-            credential(PRIMARY_SECRET),
-        ),
-        (
-            PRIMARY_SECRET,
-            400,
-            format!("invalid request {PRIMARY_SECRET} {TEST_GRANT}"),
-        ),
-    ])
-    .await;
-    let error = match provider.complete(&[], &[], "", None).await {
-        Err(error) => format!("{error:#}"),
-        Ok(_) => panic!("expected nonretryable upstream error"),
-    };
-    assert!(error.contains("400"));
-    assert!(error.contains("invalid request"));
-    assert!(!error.contains(PRIMARY_SECRET));
-    assert!(!error.contains(TEST_GRANT));
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn byok_missing_alternate_preserves_last_upstream_error_without_secrets() {
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, routing_response()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            200,
-            credential(PRIMARY_SECRET),
-        ),
-        (
-            PRIMARY_SECRET,
-            429,
-            format!("rate limited {PRIMARY_SECRET} {TEST_GRANT}"),
-        ),
-        (
-            "x-jcode-provider: anthropic#2\r\n",
-            404,
-            format!("missing {ALTERNATE_SECRET} {TEST_GRANT}"),
-        ),
-    ])
-    .await;
-    let error = match provider.complete(&[], &[], "", None).await {
-        Err(error) => format!("{error:#}"),
-        Ok(_) => panic!("expected final upstream error"),
-    };
-    assert!(error.contains("429"));
-    assert!(error.contains("rate limited"));
-    for secret in [PRIMARY_SECRET, ALTERNATE_SECRET, TEST_GRANT] {
-        assert!(!error.contains(secret));
-    }
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn byok_missing_primary_does_not_expose_proxy_body() {
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, routing_response()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            404,
-            format!("{PRIMARY_SECRET} {TEST_GRANT}"),
-        ),
-    ])
-    .await;
-    let error = match provider.complete(&[], &[], "", None).await {
-        Err(error) => format!("{error:#}"),
-        Ok(_) => panic!("expected missing credential"),
-    };
-    assert!(error.contains("404"));
-    assert!(!error.contains(PRIMARY_SECRET));
-    assert!(!error.contains(TEST_GRANT));
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn byok_legacy_manual_disabled_and_unknown_versions_never_guess_alternates() {
-    for policy in [
-        "legacy",
-        "manual-source",
-        "manual-target",
-        "disabled",
-        "version",
-    ] {
-        let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
-        match policy {
-            "manual-source" => snapshot["routing"]["routes"][0]["auto_switch"] = false.into(),
-            "manual-target" => snapshot["routing"]["routes"][1]["auto_switch"] = false.into(),
-            "disabled" => snapshot["routing"]["failover_enabled"] = false.into(),
-            "version" => snapshot["routing"]["version"] = 99.into(),
-            _ => {}
-        }
-        let (provider, server) = byok_mock(vec![
-            (
-                "get /v1/vault/routing ",
-                if policy == "legacy" { 404 } else { 200 },
-                snapshot.to_string(),
-            ),
-            (
-                "x-jcode-provider: anthropic\r\n",
-                200,
-                credential(PRIMARY_SECRET),
-            ),
-            (PRIMARY_SECRET, 429, "rate limited".into()),
-        ])
-        .await;
-        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
-        assert!(error.to_string().contains("429"), "{policy}: {error}");
-        server.await.unwrap();
-    }
-}
+#[path = "serverless_runtime/account_rotation_tests.rs"]
+mod account_rotation_tests;
 
 #[path = "serverless_runtime/live_routes_tests.rs"]
 mod live_routes_tests;
@@ -1313,109 +1015,6 @@ mod renewal_tests;
 
 #[path = "serverless_vault_revision_tests.rs"]
 mod vault_revision;
-
-#[tokio::test]
-async fn byok_retry_hint_survives_sanitized_upstream_error() {
-    let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
-    snapshot["routing"]["routes"][1]["auto_switch"] = false.into();
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, snapshot.to_string()),
-        ("x-jcode-provider: anthropic\r\n", 200, credential(PRIMARY_SECRET)),
-        (PRIMARY_SECRET, 429, serde_json::json!({"retry_after_seconds": 30, "message": format!("rate limited {PRIMARY_SECRET}")}).to_string()),
-    ]).await;
-    let error = provider.complete(&[], &[], "", None).await.err().unwrap();
-    let delay = jcode_provider_core::retry_after::retry_after_from_error(&error).unwrap();
-    assert!(delay > std::time::Duration::from_secs(1));
-    assert!(delay <= std::time::Duration::from_secs(30));
-    assert!(!error.to_string().contains(PRIMARY_SECRET));
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn byok_context_error_never_rotates_even_with_pool_consent() {
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, routing_response()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            200,
-            credential(PRIMARY_SECRET),
-        ),
-        (PRIMARY_SECRET, 413, "context length exceeded".into()),
-    ])
-    .await;
-    assert!(
-        provider
-            .complete(&[], &[], "", None)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("413")
-    );
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn byok_success_and_cooldown_survive_forks_and_slot_reordering() {
-    let mut reordered: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
-    reordered["routing_revision"] = 2.into();
-    reordered["routing"]["routes"][0]["slot"] = "anthropic#2".into();
-    reordered["routing"]["routes"][1]["slot"] = "anthropic".into();
-    let success = serde_json::json!({"content": [], "stop_reason": "end_turn"}).to_string();
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, routing_response()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            200,
-            credential(PRIMARY_SECRET),
-        ),
-        (
-            PRIMARY_SECRET,
-            429,
-            r#"{"retry_after_seconds":30,"message":"rate limited"}"#.into(),
-        ),
-        (
-            "x-jcode-provider: anthropic#2\r\n",
-            200,
-            credential(ALTERNATE_SECRET),
-        ),
-        (ALTERNATE_SECRET, 200, success.clone()),
-        ("get /v1/vault/routing ", 200, reordered.to_string()),
-        (
-            "x-jcode-provider: anthropic\r\n",
-            200,
-            serde_json::json!({"secret": ALTERNATE_SECRET, "routing_revision": 2}).to_string(),
-        ),
-        (ALTERNATE_SECRET, 200, success),
-    ])
-    .await;
-    drop(provider.complete(&[], &[], "", None).await.unwrap());
-    drop(provider.fork().complete(&[], &[], "", None).await.unwrap());
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn byok_priority_and_known_exhaustion_precede_manifest_order() {
-    let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
-    snapshot["routing"]["routes"][0]["known_exhausted"] = true.into();
-    snapshot["routing"]["routes"][1]["priority"] = 0.into();
-    let (provider, server) = byok_mock(vec![
-        ("get /v1/vault/routing ", 200, snapshot.to_string()),
-        (
-            "x-jcode-provider: anthropic#2\r\n",
-            200,
-            credential(ALTERNATE_SECRET),
-        ),
-        (
-            ALTERNATE_SECRET,
-            200,
-            serde_json::json!({"content": [], "stop_reason":"end_turn"}).to_string(),
-        ),
-    ])
-    .await;
-    drop(provider.complete(&[], &[], "", None).await.unwrap());
-    server.await.unwrap();
-}
 
 #[path = "serverless_reverse_worker_tests.rs"]
 mod reverse_worker;

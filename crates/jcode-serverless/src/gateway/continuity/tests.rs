@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
 mod phone;
+mod tool_history;
 
 const ID: &str = "session_finch_1770000000000_cafe000000000000";
 const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
@@ -51,9 +52,70 @@ impl Fixture {
                 Box::pin(async move {
                     ensure!(id == ID && ctx.tenant_id().as_key() == "owner");
                     let mut context = request.context.unwrap();
+                    if request.prompt == "tools" {
+                        let report = live_event_reporter().unwrap();
+                        report(LiveTurnEvent::Text {
+                            text: "Checking".into(),
+                        });
+                        report(LiveTurnEvent::Text {
+                            text: " now.".into(),
+                        });
+                        report(LiveTurnEvent::Reasoning {
+                            text: "private thought".into(),
+                        });
+                        for (id, name) in [("one", "read"), ("two", "bash")] {
+                            report(LiveTurnEvent::ToolStart {
+                                id: id.into(),
+                                name: name.into(),
+                            });
+                            report(LiveTurnEvent::ToolInput {
+                                id: Some(id.into()),
+                                delta: r#"{"command":"private arguments","int"#.into(),
+                            });
+                        }
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("one".into()),
+                            delta: r#"ent":"Read the report"}"#.into(),
+                        });
+                        report(LiveTurnEvent::ToolExec { id: "one".into() });
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("two".into()),
+                            delta: r#"ent":"Run the tests","env":"private"}"#.into(),
+                        });
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::ToolExec { id: "two".into() });
+                        for (id, is_error) in [("two", true), ("one", false)] {
+                            report(LiveTurnEvent::ToolDone {
+                                id: id.into(),
+                                output: "private output".into(),
+                                is_error,
+                            });
+                        }
+                        entered.notify_one();
+                        release.notified().await;
+                        report(LiveTurnEvent::Text {
+                            text: "Continuing.".into(),
+                        });
+                        entered.notify_one();
+                        release.notified().await;
+                        ensure!(
+                            !cancellation::current_progress()
+                                .unwrap()
+                                .snapshot()
+                                .delivery_lost
+                        );
+                    }
                     if request.prompt == "moving" {
                         if let Some(state) = handoff::take_resume() {
                             ensure!(state == json!({"completed": 1}));
+                            live_event_reporter().unwrap()(LiveTurnEvent::Text {
+                                text: "resuming".into(),
+                            });
+                            entered.notify_one();
+                            release.notified().await;
                         } else {
                             entered.notify_one();
                             release.notified().await;
@@ -88,6 +150,25 @@ impl Fixture {
                         report(LiveTurnEvent::Text {
                             text: "still working".into(),
                         });
+                        report(LiveTurnEvent::ToolStart {
+                            id: "check".into(),
+                            name: "read".into(),
+                        });
+                        report(LiveTurnEvent::ToolInput {
+                            id: Some("check".into()),
+                            delta: r#"{"intent":"Check the map","path":"private arguments"}"#
+                                .into(),
+                        });
+                        report(LiveTurnEvent::ToolExec { id: "check".into() });
+                        if request.prompt == "follow" {
+                            // Exceeds the live relay limit. The peer must preserve
+                            // the original UTF-8 size without sending the result.
+                            report(LiveTurnEvent::ToolDone {
+                                id: "other".into(),
+                                output: "private界".repeat(8000),
+                                is_error: false,
+                            });
+                        }
                         let mut inbox = live_interleave_receiver().unwrap();
                         entered.notify_one();
                         let messages = inbox.recv().await;
@@ -149,6 +230,14 @@ impl Fixture {
                         ensure!(context.history[4]["content"][0]["text"] == "local addition");
                     }
                     context.history.push(context.current_message.take().unwrap_or_else(|| json!({"role":"user", "content":[{"type":"text","text":request.prompt}]})));
+                    if request.prompt == "failed-check" {
+                        context.history.push(json!({"role":"assistant", "content":[
+                            {"type":"tool_use", "id":"x", "name":"edit", "input":{"intent":"Check file"}}
+                        ]}));
+                        context.history.push(json!({"role":"user", "content":[
+                            {"type":"tool_result", "tool_use_id":"x", "is_error":true, "content":"Not applied"}
+                        ]}));
+                    }
                     context.history.push(json!({"role":"assistant", "content":[{"type":"text","text":"done on gateway"}]}));
                     Ok(TurnResult {
                         context: Some(context),
@@ -257,10 +346,16 @@ async fn observes_same_turn_after_stream_loss_without_replay() -> Result<()> {
         .await?
         .json()
         .await?;
+    assert!(view["active_turn_started_at_ms"].as_u64().unwrap() > 1_000_000_000_000);
+    assert_eq!(
+        cached["active_turn_started_at_ms"],
+        view["active_turn_started_at_ms"]
+    );
     assert_eq!(cached["cursor"], view["cursor"]);
     assert!(cached.get("history").is_none());
     f.finish.notify_one();
     let final_view = f.wait_for("ready").await?;
+    assert!(final_view.get("active_turn_started_at_ms").is_none());
     assert_ne!(final_view["cursor"], view["cursor"]);
     assert_eq!(final_view["revision"], FIRST);
     assert_eq!(
@@ -458,6 +553,9 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
     let post = || f.desktop(SECOND, "moving").header("x-jcode-handoff", "v1");
     let first = tokio::spawn(post().send());
     tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let original = f.wait_for("active").await?["active_turn_started_at_ms"]
+        .as_u64()
+        .unwrap();
     f.client
         .post(f.url("/v1/admin/drain"))
         .header(ADMIN_TOKEN_HEADER, "drain-test")
@@ -474,7 +572,53 @@ async fn only_a_verified_handoff_can_continue_a_recent_uuid() -> Result<()> {
     let proof = body["handoff"].as_str().unwrap();
     assert_eq!(post().send().await?.status(), 409);
     assert_eq!(resume("invalid")?.await?.status(), 409);
-    assert_eq!(resume(proof)?.await?.status(), 200);
+    let continuing = tokio::spawn(resume(proof)?);
+    tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let resumed = f.wait_for("active").await?;
+    assert_eq!(resumed["active_turn_id"], SECOND);
+    assert_eq!(resumed["active_turn_started_at_ms"], original);
+    let successor = ServerlessGateway::start(
+        "127.0.0.1:0".parse()?,
+        f._root.path().to_owned(),
+        "unused".into(),
+        f.signer.clone(),
+    )
+    .await?;
+    let remote: Value = f
+        .client
+        .get(format!(
+            "http://{}/v1/sessions/{ID}/continuity",
+            successor.addr()
+        ))
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(remote["state"], "active");
+    assert_eq!(remote["active_turn_id"], SECOND);
+    assert!(remote.get("active_turn_started_at_ms").is_none());
+    let cp: TurnCheckpoint = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert!(cp.in_flight && !cp.can_dispatch());
+    assert!(cp.pending_dispatch.is_none() && cp.grant_provider.is_none());
+    assert!(scan_inflight_checkpoints(f._root.path()).is_empty());
+    let progress = f
+        .client
+        .get(f.url(&format!("/v1/sessions/{ID}/turns/{SECOND}/progress")))
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .header("x-jcode-continuity-view", "mobile")
+        .send()
+        .await?;
+    assert_eq!(
+        progress.status(),
+        200,
+        "an active resume must be visible to its owner"
+    );
+    let projected: Value = progress.json().await?;
+    assert!(projected["seq"].is_u64() && projected.get("text").is_none());
+    f.finish.notify_one();
+    assert_eq!(continuing.await??.status(), 200);
     assert_eq!(resume(proof)?.await?.status(), 409);
     assert_eq!(f.desktop(FIRST, "duplicate").send().await?.status(), 409);
     let cp: Value = serde_json::from_slice(&std::fs::read(path)?)?;
@@ -641,7 +785,14 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     f.desktop(FIRST, "hello").send().await?.error_for_status()?;
     assert_eq!(f.phone(SECOND, THIRD).send().await?.status(), 409);
     assert_eq!(f.phone(FIRST, FIRST).send().await?.status(), 409);
-    let ack = f.phone(SECOND, FIRST).send().await?;
+    let ack = f
+        .phone(SECOND, FIRST)
+        .json(
+            &json!({"session_id":ID, "revision":FIRST, "content":"phone",
+            "images":[["image/png", "AQID"], ["image/jpeg", "BAU="]]}),
+        )
+        .send()
+        .await?;
     assert_eq!(ack.status(), 202);
     assert_eq!(
         ack.json::<Value>().await?,
@@ -650,6 +801,11 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     let ready = f.wait_for("ready").await?;
     assert_eq!(ready["revision"], SECOND);
     assert_eq!(ready["history"]["messages"].as_array().unwrap().len(), 4);
+    let images = &ready["history"]["images"];
+    assert_eq!(images[0]["media_type"], "image/png");
+    assert_eq!(images[0]["data"], "AQID");
+    assert_eq!(images[1]["data"], "BAU=");
+    assert_eq!(images[1]["anchor"]["ordinal"], 1);
     assert_eq!(f.phone(THIRD, FIRST).send().await?.status(), 409);
     let desktop: Value = f
         .read(ID)
@@ -706,6 +862,54 @@ async fn explicit_phone_message_reuses_history_and_requires_desktop_reconciliati
     );
     assert_eq!(saved["relay_history"].as_array().unwrap().len(), 5);
     assert_eq!(saved["context"]["history"].as_array().unwrap().len(), 7);
+    // The desktop only supplied a caption. The authoritative history must
+    // still include both original media blocks after the next desktop turn.
+    let blocks = saved["context"]["history"][2]["content"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        blocks
+            .iter()
+            .filter_map(|b| b["data"].as_str())
+            .collect::<Vec<_>>(),
+        ["AQID", "BAU="]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn phone_media_is_all_or_nothing_and_needs_no_typed_caption() -> Result<()> {
+    let f = Fixture::start().await?;
+    f.desktop(FIRST, "hello").send().await?.error_for_status()?;
+    let post = |content: &str, images: Value| {
+        f.phone(SECOND, FIRST).json(&json!({
+            "session_id":ID, "revision":FIRST, "content":content, "images":images
+        }))
+    };
+    for images in [
+        json!([["image/png", "AQID"], ["image/jpeg", "!"]]),
+        json!([["text/html", "AQID"]]),
+        json!([["video/mp4", "AQID"]]),
+        json!(vec![["image/png", "AQID"]; 5]),
+    ] {
+        assert_eq!(
+            post("do not send alone", images).send().await?.status(),
+            400
+        );
+    }
+    assert_eq!(post(" ", json!([])).send().await?.status(), 400);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    let photo = json!([["image/png", "AQID"]]);
+    assert_eq!(post("", photo.clone()).send().await?.status(), 202);
+    let ready = f.wait_for("ready").await?;
+    assert_eq!(ready["revision"], SECOND);
+    assert_eq!(
+        ready["history"]["messages"][2]["content"],
+        "Media attached."
+    );
+    assert_eq!(ready["history"]["images"][0]["data"], "AQID");
+    assert_eq!(post("", photo).send().await?.status(), 409);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
 

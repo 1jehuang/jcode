@@ -113,14 +113,7 @@ impl App {
                 content,
             );
         } else {
-            self.push_display_message(DisplayMessage {
-                role: "system".to_string(),
-                content,
-                tool_calls: Vec::new(),
-                duration_secs: None,
-                title: Some("Connection".to_string()),
-                tool_data: None,
-            });
+            self.push_display_message(DisplayMessage::system(content).with_title("Connection"));
         }
         true
     }
@@ -403,6 +396,7 @@ impl App {
             cloud_recovery_auto_pending: false,
             cloud_recovery_auto_attempted: Default::default(),
             pasted_contents: Vec::new(),
+            pending_clipboard_pastes: Vec::new(),
             pending_images: Vec::new(),
             detached_images: Default::default(),
             prompt_history_backfill: (None, 0),
@@ -634,7 +628,7 @@ impl App {
             typing_scroll_lock: false,
             stashed_input: None,
             hosted_drafts: Vec::new(),
-            legacy_reload_unclassified: false,
+            reload_input_unclassified: false,
             input_undo_stack: Vec::new(),
             input_typing_undo: None,
             history_draft: None,
@@ -951,6 +945,7 @@ impl App {
             cloud_recovery_auto_pending: false,
             cloud_recovery_auto_attempted: Default::default(),
             pasted_contents: Vec::new(),
+            pending_clipboard_pastes: Vec::new(),
             pending_images: Vec::new(),
             detached_images: Default::default(),
             prompt_history_backfill: (None, 0),
@@ -1182,7 +1177,7 @@ impl App {
             typing_scroll_lock: false,
             stashed_input: None,
             hosted_drafts: Vec::new(),
-            legacy_reload_unclassified: false,
+            reload_input_unclassified: false,
             input_undo_stack: Vec::new(),
             input_typing_undo: None,
             history_draft: None,

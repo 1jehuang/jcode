@@ -1,10 +1,10 @@
 use super::{
-    apply_or_defer_subscribe_working_dir, claim_live_target_agent, effective_subscribe_working_dir,
-    handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
-    mark_remote_reload_started, prewarm_idle_agent, remove_detached_source_if_unclaimed,
-    rename_shutdown_signal, rename_swarm_member_session, restored_session_was_interrupted,
-    session_was_interrupted_by_reload, subscribe_should_mark_ready,
-    subscribe_working_dir_replacement,
+    ResumeTarget, apply_or_defer_subscribe_working_dir, claim_live_target_agent,
+    effective_subscribe_working_dir, handle_clear_session, handle_reload, handle_resume_session,
+    handle_subscribe, mark_remote_reload_started, prewarm_idle_agent,
+    remove_detached_source_if_unclaimed, rename_shutdown_signal, rename_swarm_member_session,
+    restored_session_was_interrupted, session_was_interrupted_by_reload,
+    subscribe_should_mark_ready, subscribe_working_dir_replacement,
 };
 use crate::agent::Agent;
 use crate::message::ContentBlock;

@@ -98,7 +98,11 @@ pub fn restore_session_model(
             // override, a healed credential, or a gateway's native provider.
             if allow_account_failover
                 && !model.contains([':', '@'])
-                && let Some(method) = route_api_method
+                && let Some(method) = route_api_method.or_else(|| {
+                    // Older sessions may store the login only in provider_key.
+                    provider_key
+                        .filter(|key| jcode_provider_core::oauth_account_label(key).is_some())
+                })
             {
                 provider.set_account_failover_for(model, method, true);
             }

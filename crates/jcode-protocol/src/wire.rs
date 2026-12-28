@@ -212,6 +212,10 @@ pub enum Request {
         /// Attach only to the named in-memory agent. Never restore or create a session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         require_live: bool,
+        /// Restore only a vacant, witnessed hosted session matching this
+        /// precondition. Never attach an existing owner or create a new chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_handoff: Option<[u8; 32]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_instance_id: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -94,6 +94,7 @@ impl Client {
             selfdev,
             target_session_id,
             require_live: false,
+            relay_handoff: None,
             client_instance_id: None,
             client_has_local_history,
             history_base: None,

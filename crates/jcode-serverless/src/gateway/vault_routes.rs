@@ -58,6 +58,25 @@ impl Drop for VaultLock {
 // on Tokio threads and no detached acquisition on cancellation.
 async fn gate(store: &TenantStore, writer: bool) -> Result<VaultLock> {
     let file = store.scoped_lock_file(format!("{DIRECTORY}/{GATE}"))?;
+    acquire(file, writer).await
+}
+
+impl TenantStore {
+    /// Serialize read-modify-replace across generations, independently of
+    /// import and session ownership. The JSON inode changes on every save.
+    /// Only synchronous metadata work belongs inside this operation.
+    pub async fn with_account_health<T>(
+        &self,
+        writer: bool,
+        op: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let file = self.scoped_lock_file("routing/account-health-v1.lock")?;
+        let _lease = acquire(file, writer).await?;
+        op()
+    }
+}
+
+async fn acquire(file: File, writer: bool) -> Result<VaultLock> {
     let mut delay = Duration::from_millis(2);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

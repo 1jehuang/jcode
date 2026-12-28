@@ -920,6 +920,9 @@ impl Endpoint {
                 .any(|key| state.saved.members[key].detail.as_ref() == Some(&lane)),
             "lane already active"
         );
+        // The coordinator may finish before the spawned task first runs.
+        // Stage its fixed child grant before making the assignment durable.
+        let worker_grant = coordinator.ctx.stage_worker_grant()?;
         let mut todos = crate::todo::load_todos(&room.root)?;
         // A manual retry can name an existing lane after it finished. Linking
         // alone would return its historical tasks even if none are open.
@@ -971,7 +974,6 @@ impl Endpoint {
             crate::logging::warn(&format!("swarm wait persistence failed: {e}"));
         }
         drop(state);
-        let ctx = coordinator.ctx.clone();
         let provider = coordinator.provider.clone();
         // Worker setup can run after the parent agent and its policy are gone.
         let scope = coordinator.tool_scope.clone();
@@ -1028,15 +1030,16 @@ impl Endpoint {
                     .run_once_capture_observed(&input, None, Some(&live))
                     .await
             };
-            let metered = jcode_serverless::gateway::meter_worker(&ctx, work);
+            // The grant enforces its deadline from staging, not from this
+            // task's first poll. A delayed task may already have timed out.
+            let metered = worker_grant.meter(work);
             let (status, report) = tokio::select! {
                 biased;
-                _=token.cancelled()=>("stopped",String::new()),
-                _=tokio::time::sleep(Duration::from_secs(3600))=>("failed","worker timed out".into()),
-                result=std::panic::AssertUnwindSafe(metered).catch_unwind()=>match result {
-                    Ok(Ok(text))=>("completed",text),
-                    Ok(Err(e))=>("failed",e.to_string()),
-                    Err(_)=>("failed","worker panicked".into()),
+                _ = token.cancelled() => ("stopped", String::new()),
+                result = std::panic::AssertUnwindSafe(metered).catch_unwind() => match result {
+                    Ok(Ok(text)) => ("completed", text),
+                    Ok(Err(e)) => ("failed", e.to_string()),
+                    Err(_) => ("failed", "worker panicked".into()),
                 }
             };
             drop(_permit);

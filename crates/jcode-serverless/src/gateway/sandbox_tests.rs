@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "github/delivery/http_tests.rs"]
+mod github_relay;
+
 const TURN: &str = "/v1/sessions/room/turn";
 const BODY: &str = r#"{"prompt":"hello","provider":"openai"}"#;
 const CAPS: &str = "X-Jcode-Capabilities: turns.v1, env.sandbox.v1, turns.stream.v1\r\n";
@@ -58,13 +61,13 @@ impl Fixture {
                     .context
                     .as_ref()
                     .is_some_and(|c| c.tool_scope.is_some());
+                let provider = ctx.grant_provider.as_ref().unwrap();
+                let no_replay = workspace.is_some() || scoped || &checkpoint.provider != provider;
+                assert_eq!(checkpoint.pending_dispatch.is_none(), no_replay);
+                assert_eq!(scan_inflight_checkpoints(&storage).is_empty(), no_replay);
                 assert_eq!(
-                    checkpoint.pending_dispatch.is_none(),
-                    workspace.is_some() || scoped
-                );
-                assert_eq!(
-                    scan_inflight_checkpoints(&storage).is_empty(),
-                    workspace.is_some() || scoped
+                    checkpoint.grant_provider.as_ref(),
+                    (!no_replay).then_some(provider)
                 );
                 Box::pin(async { Ok(Arc::new(()) as Arc<dyn Send + Sync>) })
             })),
@@ -124,6 +127,45 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn live_grants_keep_the_authenticated_slot_not_the_turn_provider() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut f = Fixture::start(|handlers| {
+        let inner = handlers.turn_executor.take().unwrap();
+        handlers.turn_executor = Some(Arc::new(move |ctx, session, request| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                panic!("missing proxy grant")
+            };
+            tx.send(grant.current().unwrap()).unwrap();
+            inner(ctx, session, request)
+        }));
+    })
+    .await;
+    for provider in ["openai", "openai#2", "anthropic"] {
+        let before = now_unix_s();
+        let response = f.post(TURN, provider, "", BODY).await;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        let (ctx, request) = f.executed.try_recv().unwrap();
+        assert_eq!(request.provider, "openai");
+        let token = rx.try_recv().unwrap();
+        let (tenant, scope, expiry) = f.signer.verify_with_expiry(token.expose()).unwrap();
+        assert_eq!((tenant.as_str(), scope.as_str()), ("alice", provider));
+        assert!((before + 300..=now_unix_s() + 300).contains(&expiry));
+        let checkpoint = ctx
+            .store()
+            .read_scoped("sessions/room.checkpoint.json")
+            .unwrap();
+        let checkpoint = String::from_utf8(checkpoint).unwrap();
+        assert!(!checkpoint.contains("grant_provider"));
+        assert!(!format!("{ctx:?}{response}{checkpoint}").contains(token.expose()));
+        let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+            unreachable!()
+        };
+        assert!(grant.current().is_err());
+        assert!(ctx.stage_worker_grant().is_err());
+    }
+}
+
+#[tokio::test]
 async fn health_requires_verifier_and_executor_but_not_mobile_models() {
     for (verify, execute) in [(false, false), (true, false), (false, true), (true, true)] {
         let f = Fixture::start(|handlers| {
@@ -138,6 +180,7 @@ async fn health_requires_verifier_and_executor_but_not_mobile_models() {
         let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
         assert_eq!(health.contains(CAP_ENV_SANDBOX_V1), verify && execute);
         assert!(!health.contains(CAP_MOBILE_CLOUD_V1));
+        assert!(!health.contains(CAP_SANDBOX_GITHUB_RELAY_V1));
         if !verify || !execute {
             let reply = f
                 .post(TURN, "openai", &format!("{CAPS}{AUTH}{ID}"), BODY)
@@ -275,11 +318,16 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     .unwrap();
     let mut f = Fixture::with_proxy(signer, format!("http://{}", proxy.addr()), |handlers| {
         handlers.mobile_models = Some(|_| vec![]);
+        handlers.mobile_oauth = Some(|_, manifest, provider| {
+            assert_eq!(provider, "openai", "must use the selection, not the grant");
+            let selected = manifest.routes.iter().find(|r| r.slot == provider).unwrap();
+            account_oauth_mode(provider, &selected.account_key).map(Some)
+        });
     })
     .await;
     // An old provider is still stored. Its presence doesn't make it the
     // preferred account, even though the phone uses it to discover the vault.
-    let upload = json!({
+    let mut upload = json!({
         "account_token":"account-canary", "provider":"anthropic",
         "credentials":{"anthropic":"old-test-login", "openai":"preferred-test-login"},
         "routing":{"version":1,"failover_enabled":true,"routes":[
@@ -307,13 +355,51 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     assert_eq!(created["execution_environments"], json!([]));
     assert!(!create.contains("preferred") && !create.contains("old-test-login"));
     let id = created["event"]["session"]["session_id"].as_str().unwrap();
-    for req in ["get_runtime_info", "attach_session"] {
+    for (req, model_key) in [
+        ("get_runtime_info", Some("model")),
+        ("list_models", Some("current")),
+        ("attach_session", None),
+    ] {
         let body = json!({"req":req, "session_id":id}).to_string();
-        assert_eq!(
-            decode(&f.post(cloud, "anthropic", "", &body).await)["provider"],
-            "openai"
-        );
+        let reply = decode(&f.post(cloud, "anthropic", "", &body).await);
+        assert_eq!(reply["provider"], "openai");
+        if req == "get_runtime_info" {
+            assert_eq!(reply["event"]["auth_method"], "oauth");
+            assert!(reply.get("auth_method").is_none());
+            assert!(reply.get("served_model").is_none());
+            assert!(reply.get("session_api_cost").is_none());
+            let wire = reply.to_string();
+            assert!(!wire.contains("preferred") && !wire.contains("account_key"));
+        }
+        if let Some(key) = model_key {
+            assert_eq!(
+                reply["event"][key],
+                jcode_provider_core::DEFAULT_OPENAI_MODEL
+            );
+        }
     }
+    // Changing the vault before sending must change the preview on the next
+    // full read, without becoming a pin or a billable inference.
+    upload["routing"]["routes"][1]["account_key"] = "openai-api".into();
+    upload["routing"]["routes"][1]["auto_switch"] = false.into();
+    upload["credentials"]["openai"] = "private-key-canary".into();
+    let exchange = http_call(
+        f.gateway.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &upload.to_string(),
+    )
+    .await;
+    assert!(exchange.starts_with("HTTP/1.1 200"));
+    let full = json!({"req":"get_runtime_info", "session_id":id});
+    let reply = decode(&f.post(cloud, "anthropic", "", &full.to_string()).await);
+    assert_eq!(reply["event"]["auth_method"], "api_key");
+    assert!(reply.get("auth_method").is_none() && reply.get("session_api_cost").is_none());
+    let info = json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]});
+    let passive = decode(&f.post(cloud, "anthropic", "", &info.to_string()).await);
+    assert_eq!(passive["event"]["model"], reply["event"]["model"]);
+    assert!(passive["event"].get("auth_method").is_none());
     assert!(f.executed.try_recv().is_err());
     let body = json!({"req":"send_message","session_id":id,"content":"hello"}).to_string();
     let headers = format!("{ID}{AUTH}X-Jcode-Stream-Turn: 1\r\n");
@@ -329,7 +415,9 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     );
     let (_, req) = f.executed.try_recv().unwrap();
     assert_eq!(req.provider, "openai");
-    assert!(req.context.unwrap().route.is_none());
+    let context = req.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
     assert!(f.executed.try_recv().is_err());
 }
 
