@@ -222,6 +222,18 @@ Normal disconnects still report through `jcode-emacs--display-status'."
       (jcode-emacs-protocol-hello conn))
     conn))
 
+(defun jcode-emacs--enter-dialogue (conn)
+  "Guide an interactive user from CONN to a usable session UI.
+Lists sessions: with existing visible sessions shows the session picker;
+otherwise creates a new session in `default-directory'."
+  (let ((dir default-directory))
+    (jcode-emacs-sessions-list
+     conn nil
+     (lambda (infos)
+       (if (jcode-emacs-sessions-visible infos)
+           (jcode-emacs-session-picker conn)
+         (jcode-emacs-new-session conn dir))))))
+
 ;;;###autoload
 (defun jcode-emacs ()
   "Connect to jcode through the harness API v1.
@@ -230,27 +242,33 @@ reports the server version and capabilities in the message area.  The
 full transcript UI is implemented in later milestones."
   (interactive)
   (jcode-emacs--check-platform)
-  (let ((existing jcode-emacs--connection))
-    (if (and existing
-             (memq (jcode-emacs--connection-status existing) '(connecting ready))
-             (or (not (jcode-emacs--connection-process existing))
-                 (process-live-p (jcode-emacs--connection-process existing))))
-        (progn
-          (jcode-emacs--display-status existing)
-          existing)
-      (when (and (eq jcode-emacs-transport 'stdio)
-                 (not (jcode-emacs--resolve-executable)))
-        (user-error
-         "jcode executable not found: %s (customize `jcode-emacs-jcode-command')"
-         jcode-emacs-jcode-command))
-      (condition-case err
-          (jcode-emacs--connect (current-buffer))
-        (user-error
-         (signal (car err) (cdr err)))
-        (error
-         (user-error "jcode-emacs: %s"
-                     (jcode-emacs--clean-error-message
-                      (error-message-string err))))))))
+  (let* ((interactive-entry (and (not noninteractive)
+                                 (called-interactively-p 'interactive)))
+         (existing jcode-emacs--connection)
+         (conn
+          (if (and existing
+                   (memq (jcode-emacs--connection-status existing) '(connecting ready))
+                   (or (not (jcode-emacs--connection-process existing))
+                       (process-live-p (jcode-emacs--connection-process existing))))
+              (progn
+                (jcode-emacs--display-status existing)
+                existing)
+            (when (and (eq jcode-emacs-transport 'stdio)
+                       (not (jcode-emacs--resolve-executable)))
+              (user-error
+               "jcode executable not found: %s (customize `jcode-emacs-jcode-command')"
+               jcode-emacs-jcode-command))
+            (condition-case err
+                (jcode-emacs--connect (current-buffer))
+              (user-error
+               (signal (car err) (cdr err)))
+              (error
+               (user-error "jcode-emacs: %s"
+                           (jcode-emacs--clean-error-message
+                            (error-message-string err))))))))
+    (when (and interactive-entry conn)
+      (jcode-emacs-protocol-when-ready conn #'jcode-emacs--enter-dialogue))
+    conn))
 
 (provide 'jcode-emacs)
 

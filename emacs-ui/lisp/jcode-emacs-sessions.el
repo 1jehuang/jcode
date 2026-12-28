@@ -343,13 +343,28 @@ Creates missing session state/buffers and returns the session."
         (jcode-emacs-render-refresh-header session))
       session)))
 
+(defun jcode-emacs-sessions--show-input-below (input)
+  "Display INPUT in a window below the selected window and select it.
+Returns the input window."
+  (let ((win (split-window-below)))
+    (set-window-buffer win input)
+    (select-window win)
+    (with-current-buffer input
+      (goto-char (point-max)))
+    win))
+
 (defun jcode-emacs-sessions-show (session)
-  "Show SESSION's transcript buffer and return it.
-In batch mode only returns the buffer without changing windows."
-  (let ((buf (jcode-emacs--session-buffer session)))
+  "Show SESSION's transcript and input buffers and return transcript.
+In interactive use the transcript is shown above and the input buffer
+below with focus in the input buffer.  In batch mode only returns the
+buffer without changing windows."
+  (let ((buf (jcode-emacs--session-buffer session))
+        (input (jcode-emacs--session-input-buffer session)))
     (when (buffer-live-p buf)
       (unless noninteractive
-        (pop-to-buffer buf))
+        (pop-to-buffer buf)
+        (when (buffer-live-p input)
+          (jcode-emacs-sessions--show-input-below input)))
       buf)))
 
 ;;; Requests and replies
