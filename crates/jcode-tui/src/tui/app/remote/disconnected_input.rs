@@ -2,6 +2,7 @@ use super::super::commands_dispatch::dispatch_local_command;
 use super::{App, ctrl_bracket_fallback_to_esc, handle_remote_char_input, input};
 use crate::tui::core::{next_char_boundary, prev_char_boundary};
 use anyhow::Result;
+use crossterm::event::KeyEventKind;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub(super) fn handle_ctrl_kill_to_end(
     app: &mut App,
@@ -55,6 +56,12 @@ fn queue_message_for_reconnect(app: &mut App) {
     }
 
     let prepared = input::take_prepared_input(app);
+    // The watcher may finish before History arrives. Once a receipt was
+    // known to be unresolved, never promote this offline Enter to a send.
+    if let Some(notice) = app.hosted_input_block() {
+        app.hold_deferred_hosted_input(prepared, notice);
+        return;
+    }
     input::stage_queued_input(app, prepared);
     if crate::tui::is_ssh_remote() {
         crate::tui::request_immediate_ssh_reconnect();
@@ -77,10 +84,22 @@ pub(in crate::tui::app) fn handle_disconnected_key(
     handle_disconnected_key_internal(app, code, modifiers, None)
 }
 
+// A receipt can resolve between Ctrl+S and a repeated Enter. Review must
+// require a new key press even after the local witness is gone.
+fn ignore_hosted_enter_repeat(app: &App, event: &KeyEvent) -> bool {
+    event.kind == KeyEventKind::Repeat
+        && (event.code == KeyCode::Enter || input::is_alternate_enter(event.code, event.modifiers))
+        && app.hosted_input_guard()
+        && !crate::tui::is_ssh_remote()
+}
+
 pub(in crate::tui::app) fn handle_disconnected_key_event(
     app: &mut App,
     event: KeyEvent,
 ) -> Result<()> {
+    if ignore_hosted_enter_repeat(app, &event) {
+        return Ok(());
+    }
     handle_disconnected_key_internal(
         app,
         event.code,
@@ -104,6 +123,12 @@ fn handle_disconnected_key_internal(
     }
 
     if input::handle_scroll_overlay_key(app, code)? {
+        return Ok(());
+    }
+
+    // The relay may disappear after it delivered a terminal error. F2
+    // needs only the saved session, not a working connection to that relay.
+    if app.handle_local_resume_key(code, modifiers) {
         return Ok(());
     }
 
