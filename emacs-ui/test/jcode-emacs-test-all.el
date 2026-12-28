@@ -20,7 +20,8 @@
                   "jcode-emacs-test-input"
                   "jcode-emacs-test-tools"
                   "jcode-emacs-test-m3"
-                  "jcode-emacs-test-m4"))
+                  "jcode-emacs-test-m4"
+                  "jcode-emacs-test-exit"))
     (load (expand-file-name file dir) nil 'nomessage)))
 
 (provide 'jcode-emacs-test-all)

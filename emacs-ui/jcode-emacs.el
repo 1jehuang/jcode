@@ -196,8 +196,12 @@ Killing the buffer stops its bridge process.")
     (add-hook 'kill-buffer-hook #'jcode-emacs--kill-buffer-cleanup nil t)))
 
 (defun jcode-emacs--kill-emacs-cleanup ()
-  "Stop any active bridge process when Emacs exits."
+  "Stop any active bridge process when Emacs exits, without status noise.
+Normal disconnects still report through `jcode-emacs--display-status'."
   (when jcode-emacs--connection
+    ;; Exit cleanup must not print `jcode-emacs: disconnected' to the
+    ;; minibuffer/batch output; normal disconnect paths keep the callback.
+    (setf (jcode-emacs--connection-status-callback jcode-emacs--connection) nil)
     (ignore-errors (jcode-emacs-transport-stop jcode-emacs--connection))
     (setq jcode-emacs--connection nil)))
 
