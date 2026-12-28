@@ -1971,8 +1971,9 @@ pub(super) async fn handle_comm_task_control(
 
             let agent_is_idle = match agent_arc.try_lock() {
                 Ok(guard) => {
+                    let busy_turn = guard.server_turn_observer().snapshot().1.is_some();
                     drop(guard);
-                    true
+                    !busy_turn
                 }
                 Err(_) => false,
             };

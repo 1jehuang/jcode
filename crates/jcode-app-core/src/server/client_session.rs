@@ -383,6 +383,16 @@ async fn ensure_client_swarm_member(
             if member_name.is_some() {
                 member.friendly_name = member_name.clone();
             }
+            // A live attachment proves the client connected: the stuck sweep
+            // fails `running` members still carrying the `startup queued`
+            // marker after the launch timeout, and `handle_subscribe` clears
+            // it again near its end, but the sweep can fire in the gap between
+            // registration and that later clear (many awaits apart). Clear it
+            // at registration too so a connected child is never classified as
+            // stuck from the attachment onward (PRRT_kwDOQz8JRs7JkyoD).
+            if member.status == "running" && member.detail.as_deref() == Some("startup queued") {
+                member.detail = None;
+            }
         } else {
             let now = Instant::now();
             members.insert(
