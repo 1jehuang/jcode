@@ -1,8 +1,13 @@
 //! Legacy session upload/download is byte-preserving, not a receipt channel.
-use super::{TcpStream, TenantContext, respond, valid_session_id};
+use super::{TcpStream, TenantContext, respond};
 use anyhow::Result;
 use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
+
+/// Use the same component allowlist for gateway routes and transcript discovery.
+pub fn valid_session_id(id: &str) -> bool {
+    crate::isolation::valid_component(id.as_bytes())
+}
 
 const RECEIPTS: [&str; 3] = [
     "last_response_usage",
