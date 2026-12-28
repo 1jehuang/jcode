@@ -1713,6 +1713,7 @@ fn acp_subscription(
         selfdev: None,
         target_session_id,
         require_live: false,
+        relay_handoff: None,
         client_instance_id: Some("acp".to_string()),
         client_has_local_history: false,
         history_base: None,
