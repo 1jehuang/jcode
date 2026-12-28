@@ -200,7 +200,9 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
         .await
         .unwrap();
 
-    // The external watchdog bounds failures even if all Tokio workers block.
+    // The arm timeout is longer than any healthy run plus the measured
+    // window, so it only fires when the startup poll itself is starved
+    // (both workers blocked), which is exactly the failure to surface.
     // It is armed only once the measured window starts, so the 3s release
     // cannot fire inside that window and hide a genuinely stalled healthy
     // call behind setup and startup-poll time.
@@ -208,7 +210,13 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
     let (arm_tx, arm_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
-        let _ = arm_rx.recv();
+        // Bound the arm wait too: a startup that blocks both Tokio workers
+        // also blocks the poll that would send `arm_tx`, and an unbounded
+        // `recv` would hang the fixture forever instead of failing bounded.
+        let Ok(()) = arm_rx.recv_timeout(Duration::from_secs(20)) else {
+            std::fs::write(release_path, "ready").unwrap();
+            return;
+        };
         let _ = release_rx.recv_timeout(Duration::from_secs(3));
         std::fs::write(release_path, "ready").unwrap();
     });

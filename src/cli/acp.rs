@@ -118,6 +118,10 @@ struct DaemonSession {
     /// Poke controls received while a prompt owns the reader; replayed when
     /// the running turn finishes.
     queued_poke_commands: Mutex<VecDeque<(Value, Option<String>)>>,
+    /// Queued poke controls forwarded mid-stream, keyed by the daemon request
+    /// id used to send them. Their replies are routed by the streaming reader;
+    /// entries never return to the queue.
+    pending_poke_replies: Mutex<HashMap<u64, Value>>,
     /// Set by `session/cancel` while a prompt is running; scoped to that prompt.
     cancel_requested: AtomicBool,
     ui_state: Mutex<SessionUiState>,
@@ -270,6 +274,7 @@ impl DaemonSession {
             active_prompt_id: Mutex::new(None),
             prompt_running: AtomicBool::new(false),
             queued_poke_commands: Mutex::new(VecDeque::new()),
+            pending_poke_replies: Mutex::new(HashMap::new()),
             cancel_requested: AtomicBool::new(false),
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
@@ -1290,8 +1295,21 @@ impl AcpRuntime {
                 }
                 Err(err) => Err(err),
             };
-            cleanup_prompt_state(&session).await;
-            let response = response?;
+            if let Err(err) = response {
+                // A failed command still exits the turn: queued poke
+                // controls were promised a reply once the turn finished, so
+                // settle them now instead of leaving them pending for an
+                // unrelated later prompt.
+                self.write_error_value(rpc_id.clone(), JSONRPC_SERVER_ERROR, format!("{err:#}"))
+                    .await?;
+                self.log_poke_drain_failure(
+                    Box::pin(self.drain_queued_poke_commands(&session)).await,
+                );
+                return Ok(());
+            }
+            let Ok(response) = response else {
+                unreachable!("the error arm returned above");
+            };
             self.write_notification(
                 "session/update",
                 json!({
@@ -1331,6 +1349,9 @@ impl AcpRuntime {
                     format!("Unknown skill: {name}"),
                 )
                 .await?;
+                self.log_poke_drain_failure(
+                    Box::pin(self.drain_queued_poke_commands(&session)).await,
+                );
                 return Ok(());
             };
             let notice = format!("Activated skill: {} - {}", skill.name, skill.description);
@@ -1348,6 +1369,7 @@ impl AcpRuntime {
                 cleanup_prompt_state(&session).await;
                 self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                     .await?;
+                let _ = Box::pin(self.drain_queued_poke_commands(&session)).await;
                 return Ok(());
             }
         }
@@ -1379,15 +1401,19 @@ impl AcpRuntime {
                 cleanup_prompt_state(&session).await;
                 self.write_result(rpc_id, prompt_response("cancelled", &TurnUsage::default()))
                     .await?;
+                let _ = Box::pin(self.drain_queued_poke_commands(&session)).await;
                 return Ok(());
             }
             Err(err) => {
                 cleanup_prompt_state(&session).await;
+                self.log_poke_drain_failure(
+                    Box::pin(self.drain_queued_poke_commands(&session)).await,
+                );
                 return Err(err);
             }
         }
 
-        self.stream_turn_until_done(&session, rpc_id, prompt_id)
+        self.stream_turn_until_done(&session, rpc_id, prompt_id, TurnOutcome::default())
             .await?;
         Ok(())
     }
@@ -1400,11 +1426,17 @@ impl AcpRuntime {
         session: &DaemonSession,
         rpc_id: Value,
         prompt_id: u64,
+        initial_outcome: TurnOutcome,
     ) -> Result<()> {
         let mut mapper = self.event_mapper(session);
-        let mut outcome = TurnOutcome::default();
+        let mut outcome = initial_outcome;
         let mut turn_usage = TurnUsage::new(self.profile);
         loop {
+            // Controls queued while this turn streams take effect between
+            // model turns: forward them now so their daemon reply routes back
+            // through this same reader instead of waiting for the whole
+            // continuation loop to finish.
+            self.forward_queued_poke_controls_mid_stream(session).await;
             let event = match session.read_event().await {
                 Ok(event) => event,
                 Err(err) if is_daemon_disconnect(&err) => {
@@ -1452,6 +1484,26 @@ impl AcpRuntime {
             outcome.observe(&event, prompt_id);
             match event {
                 ServerEvent::Ack { .. } => {}
+                ServerEvent::RuntimeCommandResult {
+                    ref id,
+                    ref data,
+                    ref message,
+                    ..
+                } if self
+                    .settle_mid_stream_poke_reply(session, *id, data.clone(), message.clone())
+                    .await? => {}
+                ServerEvent::Error {
+                    id,
+                    message,
+                    retry_after_secs,
+                } if id != prompt_id => {
+                    let Some(rpc_id) = session.pending_poke_replies.lock().await.remove(&id) else {
+                        continue;
+                    };
+                    let _ = retry_after_secs;
+                    self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
+                        .await?;
+                }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted
                 | ServerEvent::TurnStopped { .. }
@@ -1762,6 +1814,73 @@ impl AcpRuntime {
                 }
             }
         }
+    }
+
+    /// While a turn streams, queued poke controls must not wait for the whole
+    /// continuation loop to finish: `/poke off`, `/pause`, and `/status` are
+    /// cheap, do not start turns, and the user needs them to take effect
+    /// between model turns. Forward each queued control to the daemon under
+    /// its own request id and remember the ACP rpc id; the streaming reader
+    /// then routes the daemon's reply to the client as soon as it arrives.
+    /// The daemon refuses to dispatch a second turn while busy, so nothing
+    /// here competes with the running one.
+    async fn forward_queued_poke_controls_mid_stream(&self, session: &DaemonSession) {
+        loop {
+            let entry = {
+                let mut queue = session.queued_poke_commands.lock().await;
+                queue.pop_front()
+            };
+            let Some((rpc_id, arg)) = entry else {
+                return;
+            };
+            let args = arg.into_iter().collect::<Vec<_>>();
+            let id = session.next_id();
+            let request = Request::RuntimeCommand {
+                id,
+                command: "poke".to_string(),
+                args,
+            };
+            let send = async {
+                let mut writer = session.writer.lock().await;
+                DaemonSession::write_request(&mut writer, &request).await
+            };
+            if let Err(err) = send.await {
+                crate::logging::warn(&format!(
+                    "ACP: forwarding a queued poke control mid-stream failed: {err:#}"
+                ));
+                let _ = self
+                    .write_error_value(rpc_id, JSONRPC_SERVER_ERROR, format!("{err:#}"))
+                    .await;
+                continue;
+            }
+            session.pending_poke_replies.lock().await.insert(id, rpc_id);
+        }
+    }
+
+    /// Route a daemon reply for a poke control forwarded mid-stream. Returns
+    /// true when the event belonged to such a control.
+    async fn settle_mid_stream_poke_reply(
+        &self,
+        session: &DaemonSession,
+        id: u64,
+        data: Value,
+        message: String,
+    ) -> Result<bool> {
+        let Some(rpc_id) = session.pending_poke_replies.lock().await.remove(&id) else {
+            return Ok(false);
+        };
+        self.write_notification(
+            "session/update",
+            json!({
+                "sessionId": session.session_id,
+                "update": agent_message_chunk(message),
+            }),
+        )
+        .await?;
+        self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
+            .await?;
+        let _ = data;
+        Ok(true)
     }
 
     async fn write_config_option_update(&self, session: &DaemonSession) -> Result<()> {

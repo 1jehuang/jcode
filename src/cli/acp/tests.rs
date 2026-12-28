@@ -1713,7 +1713,8 @@ mod poke_reconnect {
                 })
                 .await
                 .unwrap();
-            // The daemon answers the control and starts the follow-up turn.
+            // The daemon answers the control and starts the follow-up turn,
+            // which still emits trailing output before its terminal events.
             conn.write(json!({
                 "type": "runtime_command_result", "id": id,
                 "command": "poke", "data": {"started": true},
@@ -1721,14 +1722,32 @@ mod poke_reconnect {
             }))
             .await;
             conn.serve_cancel_ack().await;
+            conn.write(json!({
+                "type": "text_delta", "id": id, "text": "trailing",
+            }))
+            .await;
+            conn.write(json!({"type": "interrupted", "id": id})).await;
+            conn.write(json!({"type": "done", "id": id})).await;
             conn
         };
         let (result, mut conn) =
             timed(async { tokio::join!(harness.poke(&session, 7, None), daemon) }).await;
         result.expect("a cancelled poke follow-up must complete, not fail");
 
+        // The poke control's message is forwarded, then the follow-up's
+        // trailing output streams through the same reader before the
+        // cancelled response is written.
         let notification = timed(harness.next_output()).await;
         assert_eq!(notification["method"], "session/update");
+        let trailing = timed(harness.next_output()).await;
+        assert_eq!(
+            trailing["params"]["update"]["sessionUpdate"], "agent_message_chunk",
+            "trailing follow-up output must be streamed, not dropped"
+        );
+        assert_eq!(
+            trailing["params"]["update"]["content"],
+            json!({"type": "text", "text": "trailing"})
+        );
         let response = timed(harness.next_output()).await;
         assert_eq!(response["id"], 7);
         assert_eq!(
@@ -1779,7 +1798,9 @@ mod poke_reconnect {
     }
 
     /// Same guarantee for the queued drain path: a queued bare `/poke` that
-    /// starts a turn while a cancel arrives mid-exchange replies cancelled.
+    /// starts a turn while a cancel arrives mid-exchange streams the
+    /// follow-up's remaining output to its terminal event, then replies
+    /// cancelled.
     #[tokio::test]
     async fn cancel_during_queued_poke_exchange_is_honoured() {
         let mut harness = Harness::new();
@@ -1814,9 +1835,13 @@ mod poke_reconnect {
                 "message": "continuing now",
             }))
             .await;
-            // The client's cancel reached the daemon; consume it so the
-            // no-further-data check below sees only turn events.
             conn.serve_cancel_ack().await;
+            conn.write(json!({
+                "type": "text_delta", "id": id, "text": "trailing",
+            }))
+            .await;
+            conn.write(json!({"type": "interrupted", "id": id})).await;
+            conn.write(json!({"type": "done", "id": id})).await;
             conn
         };
         let (result, mut conn) = timed(async {
@@ -1827,6 +1852,11 @@ mod poke_reconnect {
 
         let notification = timed(harness.next_output()).await;
         assert_eq!(notification["method"], "session/update");
+        let trailing = timed(harness.next_output()).await;
+        assert_eq!(
+            trailing["params"]["update"]["sessionUpdate"], "agent_message_chunk",
+            "trailing follow-up output must be streamed, not dropped"
+        );
         let response = timed(harness.next_output()).await;
         assert_eq!(response["id"], 7);
         assert_eq!(
@@ -1847,6 +1877,87 @@ mod poke_reconnect {
             .is_err(),
             "unexpected data after cancel: {line}"
         );
+    }
+
+    /// `/poke off` queued while a turn streams must not wait for the whole
+    /// continuation loop: the stream forwards it to the daemon mid-turn and
+    /// routes the reply back through the same reader, so the control takes
+    /// effect between model turns and the client gets its response early.
+    #[tokio::test]
+    async fn queued_poke_control_is_forwarded_mid_stream() {
+        let mut harness = Harness::new();
+        let (session, mut conn) = harness.session().await;
+
+        session.prompt_running.store(true, Ordering::SeqCst);
+        session
+            .queued_poke_commands
+            .lock()
+            .await
+            .push_back((json!(9), Some("off".into())));
+        *session.active_prompt_id.lock().await = Some(1);
+
+        let daemon = async {
+            // The running turn's first event reaches the reader, then the
+            // stream forwards the queued control before its next read.
+            conn.write(json!({"type": "text_delta", "id": 1, "text": "turn"}))
+                .await;
+            let Request::RuntimeCommand { id, args, .. } = conn.read().await else {
+                panic!("expected the forwarded poke control");
+            };
+            assert_eq!(args, vec!["off".to_string()]);
+            conn.write(json!({
+                "type": "text_delta", "id": 1, "text": " more",
+            }))
+            .await;
+            conn.write(json!({
+                "type": "runtime_command_result", "id": id,
+                "command": "poke", "data": {"started": false},
+                "message": "poke disabled",
+            }))
+            .await;
+            conn.write(json!({"type": "done", "id": 1})).await;
+            conn
+        };
+        let (result, _conn) = timed(async {
+            tokio::join!(
+                harness.runtime.stream_turn_until_done(
+                    &session,
+                    json!(1),
+                    1,
+                    TurnOutcome::default(),
+                ),
+                daemon,
+            )
+        })
+        .await;
+        result.expect("the streamed turn must complete");
+
+        // Turn output still streams, and the control's reply lands as an
+        // update plus its own response before the turn's terminal response.
+        for text in ["turn", " more"] {
+            let chunk = timed(harness.next_output()).await;
+            assert_eq!(
+                chunk["params"]["update"]["sessionUpdate"],
+                "agent_message_chunk"
+            );
+            assert_eq!(
+                chunk["params"]["update"]["content"],
+                json!({"type": "text", "text": text})
+            );
+        }
+        let notice = timed(harness.next_output()).await;
+        assert_eq!(
+            notice["params"]["update"]["content"],
+            json!({"type": "text", "text": "poke disabled"})
+        );
+        let control = timed(harness.next_output()).await;
+        assert_eq!(control["id"], 9);
+        assert_eq!(control["result"]["stopReason"], "end_turn");
+        let response = timed(harness.next_output()).await;
+        assert_eq!(response["id"], 1);
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+        assert!(!session.prompt_running.load(Ordering::SeqCst));
+        assert!(session.queued_poke_commands.lock().await.is_empty());
     }
 
     /// The started=false early return is unchanged: a mid-exchange cancel

@@ -76,27 +76,29 @@ impl AcpRuntime {
     }
 
     /// Stream a follow-up turn the daemon launched for a poke control, under
-    /// the same rpc id and prompt id. A `session/cancel` that arrived while the
-    /// poke exchange owned the reader is preserved here: the daemon already saw
-    /// the cancel, so the pending turn reports cancelled instead of wiping the
-    /// user's request. The flag stays cleared for genuinely new turns, where
-    /// `run_prompt` resets it before sending the prompt.
+    /// the same rpc id and prompt id.
     pub(super) async fn settle_poke_followup(
         &self,
         session: &DaemonSession,
         rpc_id: Value,
         prompt_id: u64,
     ) -> Result<()> {
-        if session.cancel_requested.load(Ordering::SeqCst) {
-            crate::logging::info("ACP: honouring a cancel that arrived during the poke exchange");
-            self.write_result(rpc_id, prompt_response("cancelled", &TurnUsage::default()))
-                .await?;
-            cleanup_prompt_state(session).await;
-            let _ = Box::pin(self.drain_queued_poke_commands(session)).await;
-            return Ok(());
-        }
+        // A `session/cancel` that arrived while the poke exchange owned
+        // the reader is honoured by the stream: it keeps reading the
+        // follow-up's remaining output until the daemon's terminal event,
+        // then reports cancelled, so stale output cannot leak into the next
+        // prompt. `cancel_requested` is reset by `run_prompt` for genuinely
+        // new turns.
         *session.active_prompt_id.lock().await = Some(prompt_id);
-        self.stream_turn_until_done(session, rpc_id, prompt_id)
+        // The poke exchange already consumed the follow-up turn's Ack under
+        // the same request id, and the daemon sends no second Ack: start the
+        // stream with the outcome pre-acknowledged so token snapshots and
+        // final usage are reported for the poke-started turn too.
+        let outcome = TurnOutcome {
+            acked: true,
+            ..TurnOutcome::default()
+        };
+        self.stream_turn_until_done(session, rpc_id, prompt_id, outcome)
             .await
     }
 }
