@@ -3,6 +3,7 @@ use jcode_message_types::{ContentBlock, Role, provider_native::PROVIDER_NATIVE_O
 
 pub(super) const SWITCH_REJECTION: &str =
     "Use a configuration_update to switch to persistent reasoning after the first request.";
+const TOOL_HISTORY_REJECTION: &str = "Tool updates require the full tool history.";
 
 fn astra(oauth: bool) -> TenantOpenAIProvider {
     let mut route = spec(oauth);
@@ -416,6 +417,7 @@ async fn persistent_switch_rejection_preserves_the_concrete_route_history_and_bu
         (true, false, SWITCH_REJECTION.to_string()),
         (false, false, json!({"detail":SWITCH_REJECTION}).to_string()),
         (false, false, json!({"error":{"message":SWITCH_REJECTION,"type":"invalid_request_error","param":"reasoning.experimental.persistent","code":"invalid_value"}}).to_string()),
+        (false, false, json!({"error":{"message":TOOL_HISTORY_REJECTION,"type":"invalid_request_error","param":"input","code":"unsupported_value"}}).to_string()),
         (false, true, json!({"error":{"message":SWITCH_REJECTION,"type":"invalid_request_error","param":"reasoning","code":null}}).to_string()),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -532,6 +534,21 @@ async fn persistent_switch_never_replays_policy_stop_other_errors_or_output() {
     );
     for (effort, status, body) in [
         ("persistent", 400, terminal.clone()),
+        (
+            "persistent",
+            400,
+            json!({"error":{"message":TOOL_HISTORY_REJECTION,"type":"invalid_request_error","param":"tools","code":"unsupported_value"}}).to_string(),
+        ),
+        (
+            "persistent",
+            400,
+            json!({"error":{"message":SWITCH_REJECTION,"type":"invalid_request_error","param":"input","code":"unsupported_value"}}).to_string(),
+        ),
+        (
+            "persistent",
+            400,
+            json!({"error":{"message":TOOL_HISTORY_REJECTION,"type":"content_policy_violation","param":"input","code":"unsupported_value"}}).to_string(),
+        ),
         (
             "persistent",
             400,

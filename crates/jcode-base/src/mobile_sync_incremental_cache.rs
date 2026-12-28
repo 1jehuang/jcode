@@ -193,9 +193,12 @@ pub(super) struct Rendered {
 }
 
 pub(super) fn external_images(messages: &[WireMessage]) -> bool {
-    messages
-        .iter()
-        .any(|message| message.role == "assistant" && message.text.contains("!["))
+    messages.iter().any(|message| {
+        message.role == "assistant"
+            && wire_payload::image_destinations(&message.text)
+                .next()
+                .is_some()
+    })
 }
 
 impl PrefixCache {

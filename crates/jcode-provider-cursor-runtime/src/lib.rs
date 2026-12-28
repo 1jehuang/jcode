@@ -466,10 +466,16 @@ async fn forward_turn(
     }
 }
 
+struct CursorCatalog {
+    models: Vec<String>,
+    default_model: String,
+}
+
 pub struct CursorCliProvider {
     client: reqwest::Client,
-    model: Arc<RwLock<String>>,
-    fetched_models: Arc<RwLock<Vec<String>>>,
+    /// Only unused, unconfigured forks follow the shared catalog default.
+    pinned_model: RwLock<Option<String>>,
+    catalog: Arc<RwLock<CursorCatalog>>,
     /// `/fast` override. `None` keeps the model's own default (Composer runs
     /// Fast, other models run Standard unless their id carries `-fast`).
     fast: Arc<RwLock<Option<bool>>>,
@@ -511,12 +517,39 @@ impl CursorCliProvider {
         }
     }
 
-    fn seed_cached_catalog(&self) {
-        if let Some(catalog) = Self::load_persisted_catalog()
-            && let Ok(mut models) = self.fetched_models.write()
-        {
-            *models = catalog.models;
+    fn apply_catalog(&self, models: Vec<String>) {
+        if models.is_empty() {
+            return;
         }
+        // Cursor's catalogs can lag. Never fall below the shipped or already
+        // discovered default, and leave speed/effort variants to the picker.
+        let mut catalog = self.catalog.write().unwrap_or_else(|err| err.into_inner());
+        let candidates = [DEFAULT_MODEL, catalog.default_model.as_str()]
+            .into_iter()
+            .chain(models.iter().map(|model| model.trim()).filter(|model| {
+                model.strip_prefix("composer-").is_some_and(|version| {
+                    version.split('.').all(|part| {
+                        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                })
+            }))
+            .collect::<Vec<_>>();
+        if let Some(model) =
+            jcode_base::auth::lifecycle::ranked_flagship_for_provider("cursor", &candidates)
+        {
+            catalog.default_model = model;
+        }
+        catalog.models = models;
+    }
+
+    fn model_for_turn(&self) -> (String, Vec<String>) {
+        let mut pinned = self
+            .pinned_model
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        let catalog = self.catalog.read().unwrap_or_else(|err| err.into_inner());
+        let model = pinned.get_or_insert_with(|| catalog.default_model.clone());
+        (model.clone(), catalog.models.clone())
     }
 
     fn ensure_forwarder_loop(&self) {
@@ -538,20 +571,28 @@ impl CursorCliProvider {
     }
 
     pub fn new() -> Self {
-        let model = jcode_env::var("JCODE_CURSOR_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+        let pinned_model = jcode_env::var("JCODE_CURSOR_MODEL")
+            .ok()
+            .map(|model| jcode_provider_core::strip_own_model_prefix(&model, "cursor:").to_owned())
+            .filter(|model| !model.is_empty());
         let multiplexer = ToolResultMultiplexer::new();
         let (result_tx, result_rx) = mpsc::channel::<NativeToolResult>(64);
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
-            model: Arc::new(RwLock::new(model)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
+            pinned_model: RwLock::new(pinned_model),
+            catalog: Arc::new(RwLock::new(CursorCatalog {
+                models: Vec::new(),
+                default_model: DEFAULT_MODEL.to_owned(),
+            })),
             fast: Arc::new(RwLock::new(None)),
             multiplexer,
             result_tx,
             loop_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             result_rx: Arc::new(Mutex::new(Some(result_rx))),
         };
-        provider.seed_cached_catalog();
+        if let Some(catalog) = Self::load_persisted_catalog() {
+            provider.apply_catalog(catalog.models);
+        }
         provider
     }
 }
@@ -571,12 +612,8 @@ impl Provider for CursorCliProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        let (model, model_catalog) = self.model_for_turn();
         let prompt = build_cli_prompt(system, messages);
-        let model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
         let payload = canonical_input_payload(&model, system, &prompt);
         let prompt_items = std::slice::from_ref(
             payload
@@ -611,11 +648,6 @@ impl Provider for CursorCliProvider {
             .fast
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let model_catalog = self
-            .fetched_models
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
 
         tokio::spawn(async move {
             let turn = run_native_text_command(
@@ -643,10 +675,17 @@ impl Provider for CursorCliProvider {
     }
 
     fn model(&self) -> String {
-        self.model
+        self.pinned_model
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+            .unwrap_or_else(|| {
+                self.catalog
+                    .read()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .default_model
+                    .clone()
+            })
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
@@ -657,10 +696,36 @@ impl Provider for CursorCliProvider {
             anyhow::bail!("Cursor model cannot be empty");
         }
         *self
-            .model
+            .pinned_model
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(trimmed.to_string());
         Ok(())
+    }
+
+    fn catalog_default_pending(&self) -> bool {
+        self.pinned_model
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        if jcode_env::var_os("JCODE_CURSOR_MODEL").is_some() {
+            return;
+        }
+        let model = jcode_provider_core::strip_own_model_prefix(model, "cursor:");
+        let mut pinned = self.pinned_model.write().unwrap_or_else(|p| p.into_inner());
+        if pinned.as_deref() == Some(model)
+            && (model == DEFAULT_MODEL
+                || self
+                    .catalog
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .default_model
+                    == model)
+        {
+            *pinned = None;
+        }
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -672,12 +737,9 @@ impl Provider for CursorCliProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
-        let dynamic = self
-            .fetched_models
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        merge_cursor_models(&dynamic, &self.model())
+        let model = self.model();
+        let catalog = self.catalog.read().unwrap_or_else(|err| err.into_inner());
+        merge_cursor_models(&catalog.models, &model)
     }
 
     fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
@@ -734,10 +796,7 @@ impl Provider for CursorCliProvider {
                         models.join(", ")
                     ));
                     Self::persist_catalog(&models);
-                    *self
-                        .fetched_models
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = models;
+                    self.apply_catalog(models);
                 }
             }
             Err(err) => {
@@ -766,8 +825,13 @@ impl Provider for CursorCliProvider {
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             client: self.client.clone(),
-            model: Arc::new(RwLock::new(self.model())),
-            fetched_models: self.fetched_models.clone(),
+            pinned_model: RwLock::new(
+                self.pinned_model
+                    .read()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clone(),
+            ),
+            catalog: self.catalog.clone(),
             fast: Arc::new(RwLock::new(
                 *self
                     .fast

@@ -50,6 +50,83 @@ async fn byok_only_explicit_oauth_get_renewal_failure_can_request_sync() {
 }
 
 #[tokio::test]
+async fn byok_renewal_skip_respects_pins_consent_and_snapshot_boundaries() -> Result<()> {
+    use VaultRouteError::{RenewalUnavailable, RevisionChanged};
+    for (case, expected) in [
+        ("named", Some(RenewalUnavailable)),
+        ("method", Some(RenewalUnavailable)),
+        ("manual", Some(RenewalUnavailable)),
+        ("disabled", Some(RenewalUnavailable)),
+        ("excluded-source", Some(RenewalUnavailable)),
+        ("spent-target", Some(RenewalUnavailable)),
+        ("changed", Some(RevisionChanged)),
+        ("outage", None),
+    ] {
+        let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response())?;
+        let routing = &mut snapshot["routing"];
+        routing["failover_enabled"] = (case != "disabled").into();
+        routing["routes"][0]["auto_switch"] = (case != "excluded-source").into();
+        routing["routes"][1]["known_exhausted"] = (case == "spent-target").into();
+        let failure = if case == "outage" {
+            "proxy down"
+        } else {
+            "credential refresh unavailable"
+        };
+        let mut steps = vec![
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
+            ("x-jcode-provider: anthropic\r\n", 503, failure.into()),
+        ];
+        if case == "changed" {
+            snapshot["routing_revision"] = 2.into();
+        }
+        let probe = ("get /v1/vault/routing ", 200, snapshot.to_string());
+        if case != "outage" {
+            steps.push(probe.clone());
+        }
+        steps.push(probe);
+        let (provider, server) = byok_mock(steps).await;
+        match case {
+            "named" => provider.set_model("claude-oauth@a:claude-sonnet-4-6")?,
+            "method" => provider.set_model("claude-oauth:claude-sonnet-4-6")?,
+            _ => {}
+        }
+        provider.set_automatic_account_failover(case != "manual");
+        let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+        assert_eq!(error.downcast_ref(), expected.as_ref(), "{case}: {error}");
+        assert!(provider.serving_account_key().is_none());
+        provider.fetch_routing().await?;
+        server.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_implicit_pool_skips_only_the_failed_lookup_in_this_turn() -> Result<()> {
+    let policy = ("get /v1/vault/routing ", 200, openai_routing_response());
+    let (provider, server) = openai_mock(vec![
+        policy.clone(),
+        (
+            "x-jcode-provider: openai\r\n",
+            503,
+            "credential refresh unavailable".into(),
+        ),
+        policy,
+        (
+            "x-jcode-provider: openai#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (ALTERNATE_SECRET, 200, responses_sse("ok")),
+    ])
+    .await;
+    provider.set_automatic_account_failover(true);
+    drop(provider.complete(&[], &[], "", None).await?);
+    assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_mid_turn_sync_rechecks_the_original_account_not_the_old_slot() {
     use futures::StreamExt;
     for automatic in [false, true] {

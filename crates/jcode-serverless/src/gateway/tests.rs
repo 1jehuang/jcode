@@ -1,7 +1,11 @@
 use super::*;
 
+#[path = "admin_tests.rs"]
+mod admin;
 #[path = "sandbox_tests.rs"]
 mod sandbox;
+#[path = "upload_tests.rs"]
+mod upload;
 
 #[test]
 fn legacy_turn_context_never_grants_automatic_account_rotation() {
@@ -11,6 +15,13 @@ fn legacy_turn_context_never_grants_automatic_account_rotation() {
     .unwrap();
     assert!(!context.allow_account_failover);
     assert_eq!(context.reasoning_effort, None);
+    assert!(context.account_quota.is_empty());
+    assert!(
+        serde_json::to_value(&context)
+            .unwrap()
+            .get("account_quota")
+            .is_none()
+    );
 }
 
 #[test]
@@ -109,6 +120,206 @@ async fn http_call_with_headers(
     let mut resp = String::new();
     sock.read_to_string(&mut resp).await.unwrap();
     resp
+}
+
+#[tokio::test]
+async fn stable_native_cooldown_preserves_the_stop_and_admin_guidance() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let signer = TenantGrantSigner::new(SecretString::new("cooldown-test"));
+    let grant = signer.issue(&TenantId::remote("fixture")?, "anthropic", 60);
+    let gateway = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse()?,
+        tmp.path().to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer,
+        GatewayHandlers {
+            turn_executor: Some(Arc::new(|_, _, req| {
+                Box::pin(async move {
+                    match req.prompt.as_str() {
+                        "committed" => LiveVaultSync::capture().worker_dispatched(),
+                        "pool" => return Err(VaultRouteError::PoolUnavailable.into()),
+                        "unknown" => anyhow::bail!(
+                            "hosted turn outcome unknown: {}",
+                            VaultRouteError::CoolingDown
+                        ),
+                        _ => {}
+                    }
+                    Err(VaultRouteError::CoolingDown.into())
+                })
+            })),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let release = "1.11.7+release.632b29e76.au";
+    let legacy =
+        "turn execution or persistence failed: selected serverless account is cooling down";
+    let friendly = "The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.";
+    let mut observed = Vec::new();
+    for (index, (version, native, prompt, expected)) in [
+        (release, true, "gate", legacy),
+        ("1.11.7", true, "gate", legacy),
+        ("1.11.70+test", true, "gate", friendly),
+        ("1.11.8", true, "gate", friendly),
+        (
+            "",
+            true,
+            "# Session Context\nJcode version: v1.11.7",
+            friendly,
+        ),
+        (release, false, "gate", friendly),
+        (release, true, "committed", HOSTED_NO_REPLAY),
+        (release, true, "unknown", "hosted turn outcome unknown:"),
+        (
+            release,
+            true,
+            "pool",
+            "None of the accounts enabled for automatic switching",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut headers = format!(
+            "{STREAM_TURN_HEADER}: 1\r\n{TURN_ID_HEADER}: {}\r\n{CAPABILITIES_HEADER}: turns.v1,turns.recovery.v1\r\n",
+            uuid::Uuid::new_v4()
+        );
+        if !version.is_empty() {
+            headers.push_str(&format!("{CLIENT_VERSION_HEADER}: {version}\r\n"));
+        }
+        if native {
+            headers.push_str("x-jcode-handoff: v1\r\n");
+        }
+        let session = format!("session_gate_{index}");
+        let response = http_call_with_headers(
+            gateway.addr(),
+            "POST",
+            &format!("/v1/sessions/{session}/turn"),
+            Some(grant.expose()),
+            &serde_json::json!({"prompt":prompt, "provider":"anthropic", "context":{}}).to_string(),
+            &headers,
+        )
+        .await;
+        let end: serde_json::Value = serde_json::from_str(
+            response
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("data:"))
+                .expect("terminal event"),
+        )?;
+        assert_eq!(end["type"], "end");
+        assert_eq!(
+            end["status"],
+            if prompt == "unknown" {
+                "502 Bad Gateway"
+            } else {
+                "409 Conflict"
+            }
+        );
+        let body = end["body"].as_str().unwrap();
+        if expected == legacy {
+            let rows = session_usage::UsageRecords::load(tmp.path()).snapshot(true);
+            let row = rows.iter().find(|r| r.session_id == session).unwrap();
+            let error = row.last_error.as_ref().unwrap();
+            assert_eq!(error.message, format!("409: {friendly}"));
+            assert!(error.resolution.is_none());
+            observed.push(body.to_owned());
+        } else {
+            assert!(body.contains(expected), "{index}: {body}");
+        }
+    }
+    assert_eq!(observed, [legacy, legacy]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn resolution_requires_configured_admin_and_matches_the_current_disk_occurrence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut usage = session_usage::UsageRecords::load(tmp.path());
+    usage.submitted("tenant", "s", "private", None, None, None);
+    usage.served_error("tenant", "s", "502 Bad Gateway", "reason");
+    let id = usage.snapshot(true)[0]
+        .last_error
+        .as_ref()
+        .unwrap()
+        .occurrence_id
+        .clone();
+    let signer = TenantGrantSigner::new(SecretString::new("signing-only"));
+    let start = |token| {
+        ServerlessGateway::start_with_handlers(
+            "127.0.0.1:0".parse().unwrap(),
+            tmp.path().to_owned(),
+            "http://127.0.0.1:1".into(),
+            signer.clone(),
+            GatewayHandlers {
+                admin_token: token,
+                ..Default::default()
+            },
+        )
+    };
+    let public = start(None).await.unwrap();
+    let admin = start(Some(SecretString::new("operator"))).await.unwrap();
+    let peer = start(Some(SecretString::new("operator"))).await.unwrap();
+    let path = "/v1/admin/error-resolution";
+    let header = format!("{ADMIN_TOKEN_HEADER}: operator\r\n");
+    let mut body = serde_json::json!({"tenant_id":"tenant", "session_id":"s", "occurrence_id":id,
+        "action":{"resolve":"commit abcdef1 verified"}});
+    let post = |addr, data: String, h: String| async move {
+        http_call_with_headers(addr, "POST", path, None, &data, &h).await
+    };
+    for (addr, h) in [
+        (public.addr(), header.clone()),
+        (admin.addr(), String::new()),
+        (admin.addr(), format!("{ADMIN_TOKEN_HEADER}: wrong\r\n")),
+    ] {
+        assert!(
+            post(addr, body.to_string(), h)
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+    }
+    for data in [
+        "{}".into(),
+        "x".repeat(2049),
+        body.to_string().replace("tenant\"", "../invalid\""),
+    ] {
+        assert!(
+            post(admin.addr(), data, header.clone())
+                .await
+                .starts_with("HTTP/1.1 400")
+        );
+    }
+    assert!(
+        post(admin.addr(), body.to_string(), header.clone())
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    let status = "/v1/admin/status";
+    let response = http_call_with_headers(peer.addr(), "GET", status, None, "", &header).await;
+    let snap: GatewayStatusSnapshot =
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let error = snap.session_usage[0].last_error.as_ref().unwrap();
+    assert_eq!(error.occurrence_id, id);
+    let fixed = error.resolution.as_ref().unwrap();
+    assert_eq!(fixed.fix, "commit abcdef1 verified");
+    let public_status = http_call(public.addr(), "GET", status, None, "").await;
+    assert!(public_status.starts_with("HTTP/1.1 200"));
+    for secret in [&id[..], "occurrence_id", "resolution", "abcdef1", "private"] {
+        assert!(!public_status.contains(secret));
+    }
+    body["action"] = serde_json::json!({"reopen":fixed});
+    assert!(
+        post(peer.addr(), body.to_string(), header.clone())
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    usage.served_error("tenant", "s", "502 Bad Gateway", "reason");
+    body["action"] = serde_json::json!({"resolve":"old id"});
+    assert!(
+        post(admin.addr(), body.to_string(), header)
+            .await
+            .starts_with("HTTP/1.1 409")
+    );
 }
 
 #[tokio::test]
@@ -471,6 +682,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         signer.clone(),
         GatewayHandlers {
             mobile_models: None,
+            mobile_oauth: None,
             turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
@@ -804,15 +1016,19 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     let cp = TurnCheckpoint {
+        grant_provider: Some("anthropic".into()),
         context: None,
         tenant_id: tenant.as_key().to_string(),
         session_id: "s-interrupted".to_string(),
         prompt: "finish refactor".to_string(),
         provider: "anthropic".to_string(),
         in_flight: true,
+        turn_clock: None,
         pending_turn_id: Some("original-turn".into()),
         pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
+        continuity: None,
         updated_at_unix_s: now_unix_s(),
+        recent_attempt_ids: vec![],
     };
     ctx.store()
         .write_scoped(
@@ -820,6 +1036,17 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
             &serde_json::to_vec(&cp).unwrap(),
         )
         .unwrap();
+
+    // This older entry sorts first. A request provider alone must not
+    // bootstrap credentials, consume the queue identity, or hide its prompt.
+    let legacy_path = "sessions/a-unproven.checkpoint.json";
+    let legacy = serde_json::to_vec(&TurnCheckpoint {
+        session_id: "a-unproven".into(),
+        grant_provider: None,
+        ..cp.clone()
+    })
+    .unwrap();
+    ctx.store().write_scoped(legacy_path, &legacy).unwrap();
 
     // 2. Boot the new gateway generation; it should detect & resume the checkpoint automatically.
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
@@ -883,6 +1110,17 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     assert!(!cleared.in_flight);
+    assert!(cleared.grant_provider.is_none());
+    assert_eq!(ctx.store().read_scoped(legacy_path).unwrap(), legacy);
+    let held: TurnCheckpoint = serde_json::from_slice(&legacy).unwrap();
+    assert_eq!(held.prompt, cp.prompt);
+    assert!(held.in_flight && !held.can_dispatch());
+    assert!(
+        ctx.store()
+            .read_optional("sessions/a-unproven.json")
+            .unwrap()
+            .is_none()
+    );
 
     // 3. Event-driven POST /v1/admin/reload rejects unauth (401) and accepts valid admin token (202).
     let unauth = http_call(
@@ -911,279 +1149,9 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
 }
 
 #[test]
-fn admin_session_path_rejects_traversal() {
-    let root = std::path::Path::new("/srv");
-    assert_eq!(
-        super::admin_session_path(root, "t-1/session_a_1").unwrap(),
-        (
-            "t-1",
-            "session_a_1",
-            root.join("tenants/t-1/sessions/session_a_1.json")
-        )
-    );
-    for bad in [
-        "t/../x",
-        "../t/s",
-        "t/s/extra",
-        "t/",
-        "/s",
-        "t/s.json",
-        "t%2F/s",
-    ] {
-        assert!(super::admin_session_path(root, bad).is_none(), "{bad}");
-    }
-}
-
-#[tokio::test]
-async fn admin_logs_require_token_and_return_recent_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let gw = ServerlessGateway::start_with_handlers(
-        "127.0.0.1:0".parse().unwrap(),
-        dir.path().to_path_buf(),
-        "http://127.0.0.1:8787".to_string(),
-        TenantGrantSigner::new(SecretString::new("logs-key")),
-        GatewayHandlers {
-            admin_token: Some(SecretString::new("logs-admin")),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    oplog::log("admin-logs-test marker sk-secret");
-    let denied = http_call(gw.addr(), "GET", "/v1/admin/logs", None, "").await;
-    assert!(denied.contains("403"), "{denied}");
-    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
-    let req = format!(
-        "GET /v1/admin/logs?limit=2000 HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: logs-admin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    sock.write_all(req.as_bytes()).await.unwrap();
-    let mut resp = String::new();
-    sock.read_to_string(&mut resp).await.unwrap();
-    assert!(
-        resp.contains("200 OK") && resp.contains("admin-logs-test marker <redacted>"),
-        "{resp}"
-    );
-    assert!(!resp.contains("sk-secret"));
-}
-
-#[test]
-fn admin_replay_masks_both_completed_and_abandoned_key_pastes() {
-    let key = "hf_0123456789abcdefghijklmnop";
-    let saved = serde_json::to_vec(
-        &serde_json::json!({"turns":[{"prompt":format!("line one\n{key}"),"response":"ok"}]}),
-    )
-    .unwrap();
-    let cp = serde_json::to_vec(&serde_json::json!({"prompt":key, "in_flight":false})).unwrap();
-    for view in [
-        admin_transcript_view(("t", "s"), Some(saved), None, None, None),
-        admin_transcript_view(("t", "s"), None, Some(cp), None, None),
-    ] {
-        let text = String::from_utf8(view.unwrap()).unwrap();
-        assert!(!text.contains(key));
-        assert!(text.contains("hf_[redacted]"));
-    }
-}
-
-#[test]
-fn admin_transcript_view_falls_back_to_in_flight_checkpoint() {
-    let scope = ("t", "s");
-    let cp = br#"{"tenant_id":"t","session_id":"s","prompt":"hello","provider":"p","in_flight":true,"updated_at_unix_s":1}"#;
-    let body = admin_transcript_view(
-        scope,
-        None,
-        Some(cp.to_vec()),
-        Some(Default::default()),
-        None,
-    )
-    .expect("view");
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["relay_history"][0]["content"][0]["text"], "hello");
-    assert!(v["live_progress"].is_object());
-    assert_eq!(v["awaiting_admission"], false);
-    assert_eq!(v["turn_started_at"], 1);
-    let abandoned = admin_transcript_view(scope, None, Some(cp.to_vec()), None, None).unwrap();
-    let abandoned: serde_json::Value = serde_json::from_slice(&abandoned).unwrap();
-    assert_eq!(
-        abandoned.get("live_progress"),
-        Some(&serde_json::Value::Null)
-    );
-    assert!(admin_transcript_view(scope, None, None, None, None).is_none());
-    let saved = br#"{"turns":[],"awaiting_admission":true,"pending_dispatch":"fake","pending_turn_id":"fake"}"#;
-    let done = br#"{"tenant_id":"t","session_id":"s","prompt":"x","provider":"p","in_flight":false,"updated_at_unix_s":1}"#;
-    let body = admin_transcript_view(scope, Some(saved.to_vec()), Some(done.to_vec()), None, None)
-        .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!({"turns":[], "awaiting_admission": false})
-    );
-}
-
-fn queued_admin_checkpoint() -> serde_json::Value {
-    serde_json::json!({
-        "tenant_id": "t", "session_id": "s", "provider": "anthropic",
-        "prompt": "hello", "unfinished": true, "updated_at_unix_s": 1,
-        "pending_turn_id": "private-turn", "pending_dispatch": uuid::Uuid::new_v4().to_string(),
-        "context": {"system": "private-system"}
-    })
-}
-
-#[tokio::test]
-async fn client_view_is_tenant_bound_admin_only_and_never_a_reply() {
-    let dir = tempfile::tempdir().unwrap();
-    let signer = TenantGrantSigner::new(SecretString::new("fixture"));
-    let grant = signer.issue(&TenantId::remote("a").unwrap(), "worker", 60);
-    let gw = ServerlessGateway::start_with_handlers(
-        "127.0.0.1:0".parse().unwrap(),
-        dir.path().to_owned(),
-        "http://127.0.0.1:0".into(),
-        signer,
-        GatewayHandlers {
-            admin_token: Some(SecretString::new("view-admin")),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    let path = "/v1/client-view/session_test";
-    let report = serde_json::json!({
-        "writer": 1, "revision": 1, "skipped": 0, "header_seen": true,
-        "frame": {"cols": 150, "rows": 32, "centered": false, "header":"visible", "surface":"chat"},
-        "actions": [{"at_unix_s":1, "action":{"setup":"login_openai"}}, {"at_unix_s":2, "action":{"command":"/model"}}]
-    }).to_string();
-    assert!(
-        http_call(gw.addr(), "POST", path, None, &report)
-            .await
-            .contains("401 Unauthorized")
-    );
-    let post = |body| http_call(gw.addr(), "POST", path, Some(grant.expose()), body);
-    let invalid = report.replace("/model", "/model private");
-    assert!(post(&invalid).await.contains("400 Bad Request"));
-    for _ in 0..2 {
-        assert!(post(&report).await.contains("204 No Content"));
-    }
-    let session = "/v1/admin/session/a/session_test";
-    assert!(
-        http_call(gw.addr(), "GET", session, Some(grant.expose()), "")
-            .await
-            .contains("403 Forbidden")
-    );
-    let request = |tenant| {
-        format!(
-            "GET /v1/admin/session/{tenant}/session_test HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: view-admin\r\n\r\n"
-        )
-    };
-    for tenant in ["a", "b"] {
-        let mut socket = TcpStream::connect(gw.addr()).await.unwrap();
-        socket.write_all(request(tenant).as_bytes()).await.unwrap();
-        let mut response = String::new();
-        socket.read_to_string(&mut response).await.unwrap();
-        if tenant == "b" {
-            assert!(response.contains("404 Not Found"));
-            continue;
-        }
-        let (_, body) = response.split_once("\r\n\r\n").unwrap();
-        let saved: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(saved["client_view"]["frame"]["header"], "visible");
-        assert_eq!(saved["client_view"]["actions"].as_array().unwrap().len(), 2);
-        assert!(!body.contains("writer") && !body.contains("private"));
-    }
-    let snap = onboarding::snapshot_tenant("a", &dir.path().join("tenants/a"));
-    assert_eq!(snap.state, "not_started");
-    assert_eq!(snap.events.len(), 1);
-    assert_eq!(snap.events[0].session_id.as_deref(), Some("session_test"));
-    let forged = br#"{"client_view":{"header_seen":true}}"#.to_vec();
-    let body = admin_transcript_view(("a", "other"), Some(forged), None, None, None).unwrap();
-    assert!(!String::from_utf8(body).unwrap().contains("client_view"));
-}
-
-#[tokio::test]
-async fn admin_transcript_requires_admin_and_hides_queue_identifiers() {
-    let dir = tempfile::tempdir().unwrap();
-    let signer = TenantGrantSigner::new(SecretString::new("test-key"));
-    let grant = signer.issue(&TenantId::remote("t").unwrap(), "gateway", 60);
-    let gw = ServerlessGateway::start_with_handlers(
-        "127.0.0.1:0".parse().unwrap(),
-        dir.path().to_owned(),
-        "http://127.0.0.1:0".into(),
-        signer,
-        GatewayHandlers {
-            admin_token: Some(SecretString::new("test-admin")),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    // A draining gateway may own this turn, with no local progress at all.
-    let sessions = dir.path().join("tenants/t/sessions");
-    std::fs::create_dir_all(&sessions).unwrap();
-    std::fs::write(sessions.join("s.json"), br#"{"turns":[]}"#).unwrap();
-    std::fs::write(
-        sessions.join("s.checkpoint.json"),
-        queued_admin_checkpoint().to_string(),
-    )
-    .unwrap();
-
-    let path = "/v1/admin/session/t/s";
-    let denied = http_call(gw.addr(), "GET", path, Some(grant.expose()), "").await;
-    assert!(denied.starts_with("HTTP/1.1 403"));
-    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: test-admin\r\n\r\n"
-    );
-    sock.write_all(req.as_bytes()).await.unwrap();
-    let mut resp = String::new();
-    sock.read_to_string(&mut resp).await.unwrap();
-    assert!(resp.starts_with("HTTP/1.1 200"));
-    let (_, body) = resp.split_once("\r\n\r\n").unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(body).unwrap(),
-        serde_json::json!({
-            "turns": [], "in_flight": true, "turn_started_at": 1,
-            "awaiting_admission": true, "live_progress": null,
-            "relay_history": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
-        })
-    );
-}
-
-#[test]
-fn admin_transcript_view_reports_only_scoped_durable_admission() {
-    use serde_json::{Value, json};
-
-    let queued = queued_admin_checkpoint();
-    let view = |cp: &Value, progress| {
-        let bytes = serde_json::to_vec(cp).unwrap();
-        let body = admin_transcript_view(("t", "s"), None, Some(bytes), progress, None).unwrap();
-        serde_json::from_slice::<Value>(&body).unwrap()
-    };
-
-    let local = view(&queued, Some(Default::default()));
-    assert_eq!(local["awaiting_admission"], true);
-    assert_eq!(local["live_progress"]["seq"], 0);
-
-    // Worker-bound context precludes crash replay, not a live admission wait.
-    let mut bound = queued.clone();
-    bound["pending_turn_id"] = Value::Null;
-    bound["context"]["worker_handles_tools"] = json!(true);
-    bound["context"]["inference_binding"] = json!("private-binding");
-    let remote = view(&bound, None);
-    assert_eq!(remote["awaiting_admission"], true);
-    assert!(!remote.to_string().contains("private-binding"));
-
-    for (field, value) in [
-        ("pending_dispatch", Value::Null),
-        ("pending_dispatch", json!("invalid")),
-        ("pending_turn_id", json!("bad/id")),
-        ("tenant_id", json!("other")),
-        ("session_id", json!("other")),
-        ("unfinished", json!(false)),
-        ("in_flight", json!(false)),
-        ("provider", json!("worker")),
-        ("updated_at_unix_s", json!("invalid")),
-        ("context", json!("invalid")),
-    ] {
-        let mut cp = queued.clone();
-        cp[field] = value;
-        let idle = view(&cp, Some(Default::default()));
-        assert_eq!(idle["awaiting_admission"], false, "{field}");
-    }
+fn body_read_timeout_scales_with_declared_size() {
+    assert_eq!(body_read_timeout(0), REQUEST_READ_TIMEOUT);
+    // A 4 MiB conversation body on a slow phone uplink gets over a minute.
+    assert!(body_read_timeout(4 * 1024 * 1024) >= Duration::from_secs(75));
+    assert!(body_read_timeout(MAX_BODY_BYTES) <= Duration::from_secs(600));
 }

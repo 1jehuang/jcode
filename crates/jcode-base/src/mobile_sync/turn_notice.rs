@@ -3,7 +3,9 @@
 use super::*;
 use crate::session::{StoredReplayEvent, StoredReplayEventKind};
 use chrono::{DateTime, Utc};
-use jcode_provider_core::recovery::{TurnStop, turn_stop};
+use jcode_provider_core::recovery::{
+    HostedCause, TurnStop, hosted_cause, hosted_turn_status, turn_stop,
+};
 
 /// An explicit saved selection, not authorization to use another account.
 pub fn pinned_hosted_subscription(session: &Session) -> bool {
@@ -34,10 +36,15 @@ pub fn is_account_quota_rejection(error: &str) -> bool {
 enum Notice {
     QuotaRejection,
     Quota,
+    Hosted { cause: HostedCause, committed: bool },
+    HostedOther { status: u16, committed: bool },
     NotReplayable,
+    Cancelled,
+    RetryBudget,
     Unknown,
     Stopped,
     Enabled,
+    VideoPreviewOmitted,
 }
 
 impl Notice {
@@ -45,16 +52,52 @@ impl Notice {
         if is_account_quota_rejection(error) {
             return Self::QuotaRejection;
         }
-        match turn_stop(error) {
-            Some(TurnStop::CommittedWork) => Self::NotReplayable,
-            Some(TurnStop::Unknown) => Self::Unknown,
-            None if jcode_provider_core::is_definitive_usage_exhaustion(error) => Self::Quota,
-            _ => Self::Stopped,
+        // A cause explains the stop, never overrides an uncertain receipt or
+        // authorizes switching accounts. Retain only the shared classification.
+        let committed = match turn_stop(error) {
+            Some(TurnStop::Unknown) => return Self::Unknown,
+            Some(TurnStop::Cancelled) => return Self::Cancelled,
+            Some(TurnStop::RetryBudget) => return Self::RetryBudget,
+            Some(TurnStop::CommittedWork) => true,
+            None => false,
+        };
+        if let Some(cause) = hosted_cause(error) {
+            // An exact legacy pre-work upload refusal carried a no-replay
+            // marker. It is the only exception, not a generic HTTP 408.
+            Self::Hosted {
+                cause,
+                committed: committed && cause != HostedCause::UploadTimeout,
+            }
+        } else if let Some(status) = hosted_turn_status(error) {
+            Self::HostedOther { status, committed }
+        } else if committed {
+            Self::NotReplayable
+        } else if jcode_provider_core::is_definitive_usage_exhaustion(error) {
+            Self::Quota
+        } else {
+            Self::Stopped
         }
     }
 
-    fn text(self, pinned: bool) -> &'static str {
+    fn text(self, pinned: bool) -> String {
         match self {
+            Self::Hosted { cause, committed } => {
+                let mut text = format!("{}\n{}", cause.summary(), cause.action());
+                if committed {
+                    text.push_str("\nJcode stopped to avoid repeating work. Check what finished before continuing.");
+                }
+                return text;
+            }
+            Self::HostedOther { status, committed } => {
+                let advice = if committed {
+                    "Jcode stopped to avoid repeating work. Check the chat and workspace before continuing."
+                } else {
+                    "Check the error on the computer for details before continuing."
+                };
+                return format!("Hosted turn failed (HTTP {status}).\n{advice}");
+            }
+            Self::Cancelled => "Turn cancelled.\nCheck what finished before continuing.",
+            Self::RetryBudget => "Provider retries exhausted.\nCheck completed tools and provider availability before continuing.",
             Self::QuotaRejection if pinned => {
                 "Account quota exhausted.\nFor a pinned login, send /model auto-account to allow switching among approved accounts for this chat, or choose a login with /model on the computer."
             }
@@ -62,15 +105,54 @@ impl Notice {
                 "Account quota exhausted.\nChoose a login with /model on the computer, or wait for quota to reset."
             }
             Self::NotReplayable => {
-                "This turn cannot be replayed.\nCheck the session on the computer."
+                "Jcode stopped to avoid repeating work.\nCheck the chat and workspace on the computer before continuing."
             }
             Self::Unknown => {
-                "Turn outcome unknown.\nCheck the session on the computer before continuing."
+                "Turn outcome unknown. Work may have run.\nCheck the chat and workspace on the computer before continuing."
             }
             Self::Stopped => "Turn stopped.\nCheck the session on the computer for details.",
             Self::Enabled => AUTO_ACCOUNT_ENABLED,
-        }
+            Self::VideoPreviewOmitted => crate::message::video::PREVIEW_OMITTED,
+        }.to_owned()
     }
+}
+
+// Only recheck recent failures on takeover. A user's normal save will
+// project updated guidance even outside this window.
+pub(super) const WATCH_LIMIT: usize = 8;
+const RECENT: Duration = Duration::from_secs(6 * 60 * 60);
+
+// Older executors can win the save-time upload while a newer process owns
+// periodic sync. Remember only already checked ACKs, not errors or transcripts.
+// A changed digest, new account or restart gets a fresh comparison.
+#[derive(Default)]
+pub(super) struct Watch(std::collections::VecDeque<(String, (usize, u64))>);
+
+impl Watch {
+    pub(super) fn pending(&self, id: &str, progress: &SessionProgress) -> bool {
+        progress.turn_notice.is_some_and(|ack| {
+            ack.0 > 0
+                && ack.0 <= progress.uploaded
+                && SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .is_ok_and(|now| {
+                        now.saturating_sub(Duration::from_millis(progress.mtime_ms)) <= RECENT
+                    })
+                && !self.0.iter().any(|(key, old)| key == id && *old == ack)
+        })
+    }
+
+    pub(super) fn remember(&mut self, id: &str, ack: (usize, u64)) {
+        self.0.retain(|(key, _)| key != id);
+        self.0.push_front((id.to_owned(), ack));
+        self.0.truncate(2 * WATCH_LIMIT);
+    }
+}
+
+pub(super) fn digest(row: &WireMessage) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    row.hash(&mut hash);
+    hash.finish()
 }
 
 // Only timestamps, an index and fixed copy survive journal replay. Observe the
@@ -102,11 +184,49 @@ impl Tail {
             let notice = match role.as_str() {
                 "error" => Notice::error(content),
                 "system" if title.is_none() && content == AUTO_ACCOUNT_ENABLED => Notice::Enabled,
+                "system"
+                    if title.is_none() && content == crate::message::video::PREVIEW_OMITTED =>
+                {
+                    Notice::VideoPreviewOmitted
+                }
                 _ => continue,
             };
             self.notice = Some((event.timestamp, notice));
             break;
         }
+    }
+
+    /// Never replace arbitrary (possibly newer) guidance, a real message, or a
+    /// notice from a different turn. Match the old wire row including its time.
+    pub(super) fn upgrade(self, progress: &SessionProgress) -> Option<WireMessage> {
+        let (seq, ack) = progress.turn_notice?;
+        let (last, activity) = self.visible?;
+        let (at, notice) = self.notice?;
+        if seq <= last || seq > progress.uploaded || at <= activity {
+            return None;
+        }
+        let replacement = system(seq, notice.text(self.pinned), Some(at));
+        if digest(&replacement) == ack {
+            return None;
+        }
+        let old_text = match notice {
+            Notice::Unknown => {
+                "Turn outcome unknown.\nCheck the session on the computer before continuing."
+            }
+            Notice::NotReplayable
+            | Notice::Hosted {
+                committed: true, ..
+            }
+            | Notice::HostedOther {
+                committed: true, ..
+            } => "This turn cannot be replayed.\nCheck the session on the computer.",
+            Notice::Hosted { .. }
+            | Notice::HostedOther { .. }
+            | Notice::RetryBudget
+            | Notice::Cancelled => "Turn stopped.\nCheck the session on the computer for details.",
+            _ => return None,
+        };
+        (digest(&system(seq, old_text.into(), Some(at))) == ack).then_some(replacement)
     }
 
     /// Upsert a single provisional row after the latest visible turn. An
@@ -131,9 +251,7 @@ impl Tail {
                 .filter(|&seq| last < seq && seq <= uploaded)
                 .unwrap_or(uploaded);
             let row = system(seq, notice.text(self.pinned), Some(at));
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            row.hash(&mut hash);
-            next = Some((seq, hash.finish()));
+            next = Some((seq, digest(&row)));
             if next == old {
                 return next;
             }
@@ -144,17 +262,17 @@ impl Tail {
         if let Some((seq, _)) = old
             && let Err(index) = messages.binary_search_by_key(&seq, |m| m.seq)
         {
-            messages.insert(index, system(seq, "", None));
+            messages.insert(index, system(seq, String::new(), None));
         }
         next
     }
 }
 
-fn system(seq: usize, text: &'static str, at: Option<DateTime<Utc>>) -> WireMessage {
+fn system(seq: usize, text: String, at: Option<DateTime<Utc>>) -> WireMessage {
     WireMessage {
         seq,
         role: "system",
-        text: text.into(),
+        text,
         display_text: None,
         tool_calls: Vec::new(),
         tool_results: Vec::new(),
@@ -166,6 +284,64 @@ fn system(seq: usize, text: &'static str, at: Option<DateTime<Utc>>) -> WireMess
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_requires_an_exact_legacy_error_after_the_last_visible_row() {
+        let now = Utc::now();
+        let before = now - chrono::Duration::seconds(1);
+        let mut tail = Tail {
+            visible: Some((0, before)),
+            notice: Some((now, Notice::Unknown)),
+            pinned: true,
+        };
+        let legacy = "Turn outcome unknown.\nCheck the session on the computer before continuing.";
+        let progress = |text: &str, at| SessionProgress {
+            uploaded: 4, // later hidden records must not move the notice
+            turn_notice: Some((1, digest(&system(1, text.into(), Some(at))))),
+            ..Default::default()
+        };
+        let old = progress(legacy, now);
+        let row = tail.upgrade(&old).unwrap();
+        assert_eq!(row.seq, 1);
+        assert_eq!(row.text, Notice::Unknown.text(false));
+        for ack in [
+            progress(&row.text, now),
+            progress("future guidance", now),
+            progress(legacy, before),
+        ] {
+            assert!(tail.upgrade(&ack).is_none());
+        }
+        tail.visible = Some((1, before));
+        assert!(tail.upgrade(&old).is_none());
+        tail.visible = Some((0, now));
+        assert!(tail.upgrade(&old).is_none());
+        tail.visible = Some((0, before));
+        tail.notice = Some((now, Notice::Cancelled));
+        assert!(
+            tail.upgrade(&old).is_none(),
+            "never downgrade an uncertain receipt"
+        );
+    }
+
+    #[test]
+    fn watch_only_rechecks_recent_changed_notice_acks() {
+        let mut watch = Watch::default();
+        let mut p = SessionProgress {
+            uploaded: 1,
+            turn_notice: Some((1, 7)),
+            ..Default::default()
+        };
+        assert!(!watch.pending("id", &p));
+        p.mtime_ms = Utc::now().timestamp_millis() as u64;
+        assert!(watch.pending("id", &p));
+        watch.remember("id", (1, 7));
+        assert!(!watch.pending("id", &p));
+        assert!(watch.pending("other", &p));
+        p.turn_notice = Some((1, 8));
+        assert!(watch.pending("id", &p));
+        p.turn_notice = Some((2, 8));
+        assert!(!watch.pending("id", &p));
+    }
 
     #[test]
     fn only_the_latest_failure_after_visible_activity_occupies_a_slot() {
@@ -213,6 +389,97 @@ mod tests {
         assert_eq!(rows[0].role, "user");
         assert_eq!(rows[1].seq, 2);
         assert_eq!(rows[1].text, Notice::Stopped.text(false));
+    }
+
+    #[test]
+    fn committed_causes_explain_the_stop_without_offering_failover() {
+        use jcode_provider_core::recovery::HOSTED_LOGIN_REJECTED;
+
+        for (detail, clue) in [
+            (
+                "selected serverless account has exhausted its usage quota",
+                "quota",
+            ),
+            (HOSTED_LOGIN_REJECTED, "/login"),
+            (
+                "The model provider rate limited the request (HTTP 429). Check the provider's usage limits and reset time.",
+                "limit",
+            ),
+            (
+                "This turn lost access to the model on your device. Check the conversation and workspace for completed work before continuing. Reconnect that device and check /model. If this recurs, update Jcode on that device.",
+                "Reconnect",
+            ),
+        ] {
+            let error = format!(
+                "turn failed (409 Conflict): turn execution or persistence failed: hosted turn not replayable: {detail}"
+            );
+            let text = Notice::error(&error).text(true);
+            assert!(text.contains(clue), "{text}");
+            assert!(text.contains("repeat"));
+            assert!(!text.contains("auto-account"));
+            assert_eq!(
+                Notice::error(&format!("{error} PRIVATE")).text(true),
+                Notice::HostedOther {
+                    status: 409,
+                    committed: true
+                }
+                .text(false)
+            );
+        }
+    }
+
+    #[test]
+    fn hosted_fallback_discloses_only_outer_status_and_respects_unsent_receipts() {
+        let text =
+            Notice::error("turn failed (502 Bad Gateway): PRIVATE 401 failed /secret").text(false);
+        assert!(text.contains("HTTP 502"));
+        for private in ["PRIVATE", "401", "secret", "repeat"] {
+            assert!(!text.contains(private));
+        }
+        let legacy = concat!(
+            "hosted turn not replayable: 408 Request Timeout: body read timeout. ",
+            "Your message did not fully reach the gateway, likely because the network connection dropped. ",
+            "It was not resent, so send it again once you are back online."
+        );
+        let text = Notice::error(legacy).text(true);
+        assert!(text.contains("wasn't sent") && !text.contains("repeat"));
+        let quoted = Notice::error(&format!("hosted turn outcome unknown: {legacy}")).text(true);
+        assert!(!quoted.contains("wasn't sent") && quoted.contains("unknown"));
+    }
+
+    #[test]
+    fn admission_advice_does_not_imply_work_ran_or_offer_failover() {
+        use jcode_provider_core::recovery::{HOSTED_ACCOUNT_COOLDOWN, HOSTED_POOL_UNAVAILABLE};
+
+        for detail in [HOSTED_ACCOUNT_COOLDOWN, HOSTED_POOL_UNAVAILABLE] {
+            let error = format!(
+                "turn failed (409 Conflict): turn execution or persistence failed: {detail}"
+            );
+            let cause = hosted_cause(&error).unwrap();
+            assert_eq!(
+                Notice::error(&error).text(true),
+                format!("{}\n{}", cause.summary(), cause.action())
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_outcome_overrides_cause_and_pinned_account_advice() {
+        for detail in [
+            "selected serverless account has exhausted its usage quota",
+            jcode_provider_core::recovery::HOSTED_LOGIN_REJECTED,
+            "PRIVATE usage_limit_reached",
+        ] {
+            for error in [
+                format!("hosted turn outcome unknown: hosted turn not replayable: {detail}"),
+                format!("hosted turn not replayable: {detail}: tool outcome unknown: PRIVATE"),
+            ] {
+                assert_eq!(
+                    Notice::error(&error).text(true),
+                    Notice::Unknown.text(false)
+                );
+            }
+        }
     }
 
     #[test]

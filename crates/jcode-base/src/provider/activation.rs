@@ -226,8 +226,20 @@ impl ProviderActivation {
 /// Select the provider used when a new multi-provider runtime starts.
 /// Later model switches remain free to select any configured provider.
 pub fn select_initial_runtime_provider_key(provider_key_raw: &str) {
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", provider_key_raw);
-    crate::env::set_var("JCODE_ACTIVE_PROVIDER", provider_key_raw);
+    // Native constructors read their model catalog before the CLI validates
+    // the credential. Pin the runtime key now, but keep the execution slot
+    // bare (e.g. "claude-api" runs in "claude", never in the OAuth catalog).
+    let (runtime, slot) =
+        jcode_provider_core::AuthRoute::parse_explicit_credential_prefix(provider_key_raw)
+            .map(|route| {
+                (
+                    route.runtime_provider_key(),
+                    provider_key(route.active_provider()),
+                )
+            })
+            .unwrap_or((provider_key_raw, provider_key_raw));
+    crate::env::set_var("JCODE_RUNTIME_PROVIDER", runtime);
+    crate::env::set_var("JCODE_ACTIVE_PROVIDER", slot);
     crate::env::set_var("JCODE_INITIAL_PROVIDER_EXPLICIT", "1");
     crate::logging::auth_event(
         "runtime_activation_initial_provider",
@@ -309,6 +321,27 @@ mod tests {
             jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(),
             Ok("custom-provider-key")
         );
+    }
+
+    #[test]
+    fn initial_api_key_selection_binds_credential_and_slot_before_construction() {
+        let _guard = crate::storage::lock_test_env();
+        let _env = EnvGuard::new(&[
+            "JCODE_RUNTIME_PROVIDER",
+            "JCODE_ACTIVE_PROVIDER",
+            "JCODE_INITIAL_PROVIDER_EXPLICIT",
+        ]);
+        for (key, runtime, slot) in [
+            ("anthropic-api", "claude-api", "claude"),
+            ("openai-api-key", "openai-api", "openai"),
+        ] {
+            select_initial_runtime_provider_key(key);
+            assert_eq!(
+                jcode_env::var("JCODE_RUNTIME_PROVIDER").as_deref(),
+                Ok(runtime)
+            );
+            assert_eq!(jcode_env::var("JCODE_ACTIVE_PROVIDER").as_deref(), Ok(slot));
+        }
     }
 
     #[test]

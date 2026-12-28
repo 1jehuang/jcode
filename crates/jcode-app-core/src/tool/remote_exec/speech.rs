@@ -53,6 +53,7 @@ impl Tool for Speech {
         let mut request = client.submit(Frame::Call {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: METHOD.into(),
+            bash_terminal_v1: None,
             input,
             session_id: self.session.clone(),
             message_id: ctx.message_id,

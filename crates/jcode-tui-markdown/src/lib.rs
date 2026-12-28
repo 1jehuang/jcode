@@ -1088,7 +1088,7 @@ pub fn render_markdown(text: &str) -> Vec<Line<'static>> {
 
 #[path = "markdown_text_preprocess.rs"]
 pub(crate) mod text_preprocess;
-pub(crate) use jcode_render_core::escape_currency_dollars;
+pub(crate) use jcode_render_core::preprocess::escape_currency_dollars_cow as escape_currency_dollars;
 pub(crate) use text_preprocess::preserve_line_oriented_softbreaks;
 
 pub fn debug_stats() -> MarkdownDebugStats {
@@ -1154,10 +1154,8 @@ pub fn debug_stats_json() -> Option<serde_json::Value> {
 
 #[path = "display_helpers.rs"]
 mod display_helpers;
-pub use display_helpers::progress_bar;
-pub use display_helpers::progress_line;
-pub use display_helpers::wrap_line;
-pub use display_helpers::wrap_lines;
+pub use display_helpers::{progress_bar, progress_line, wrap_line, wrap_lines};
+pub use wrap::rendered_text_width;
 
 #[cfg(test)]
 #[path = "markdown_tests/mod.rs"]

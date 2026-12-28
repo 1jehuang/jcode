@@ -144,7 +144,7 @@ impl Tool for EnvTool {
                 )))
             }
             "wait" => {
-                let secs = input
+                let requested = input
                     .timeout_seconds
                     .unwrap_or(DEFAULT_WAIT_SECONDS)
                     .clamp(1, MAX_WAIT_SECONDS);
@@ -156,6 +156,9 @@ impl Tool for EnvTool {
                 if remote_exec::list_envs(session).is_empty() && name.is_none() {
                     return Ok(ToolOutput::new(render(session)));
                 }
+                // Apply the script budget after the ordinary one-second minimum:
+                // an exhausted script can only check if the device is online.
+                let secs = super::codemode::cap_wait_seconds(requested);
                 match remote_exec::wait_for_env(session, name, Duration::from_secs(secs)).await {
                     remote_exec::EnvWaitOutcome::Online(env) => {
                         let mut msg = format!("`{}` is online.", env.name);

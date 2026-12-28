@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "github/delivery/http_tests.rs"]
+mod github_relay;
+
 const TURN: &str = "/v1/sessions/room/turn";
 const BODY: &str = r#"{"prompt":"hello","provider":"openai"}"#;
 const CAPS: &str = "X-Jcode-Capabilities: turns.v1, env.sandbox.v1, turns.stream.v1\r\n";
@@ -54,10 +57,17 @@ impl Fixture {
                 let checkpoint: TurnCheckpoint = serde_json::from_slice(&bytes).unwrap();
                 let workspace = ctx.sandbox_workspace(&session);
                 assert!(workspace.is_none_or(MobileWorkspace::is_live));
-                assert_eq!(checkpoint.pending_dispatch.is_none(), workspace.is_some());
+                let scoped = checkpoint
+                    .context
+                    .as_ref()
+                    .is_some_and(|c| c.tool_scope.is_some());
+                let provider = ctx.grant_provider.as_ref().unwrap();
+                let no_replay = workspace.is_some() || scoped || &checkpoint.provider != provider;
+                assert_eq!(checkpoint.pending_dispatch.is_none(), no_replay);
+                assert_eq!(scan_inflight_checkpoints(&storage).is_empty(), no_replay);
                 assert_eq!(
-                    scan_inflight_checkpoints(&storage).is_empty(),
-                    workspace.is_some()
+                    checkpoint.grant_provider.as_ref(),
+                    (!no_replay).then_some(provider)
                 );
                 Box::pin(async { Ok(Arc::new(()) as Arc<dyn Send + Sync>) })
             })),
@@ -117,6 +127,45 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn live_grants_keep_the_authenticated_slot_not_the_turn_provider() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut f = Fixture::start(|handlers| {
+        let inner = handlers.turn_executor.take().unwrap();
+        handlers.turn_executor = Some(Arc::new(move |ctx, session, request| {
+            let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+                panic!("missing proxy grant")
+            };
+            tx.send(grant.current().unwrap()).unwrap();
+            inner(ctx, session, request)
+        }));
+    })
+    .await;
+    for provider in ["openai", "openai#2", "anthropic"] {
+        let before = now_unix_s();
+        let response = f.post(TURN, provider, "", BODY).await;
+        assert!(response.starts_with("HTTP/1.1 200"));
+        let (ctx, request) = f.executed.try_recv().unwrap();
+        assert_eq!(request.provider, "openai");
+        let token = rx.try_recv().unwrap();
+        let (tenant, scope, expiry) = f.signer.verify_with_expiry(token.expose()).unwrap();
+        assert_eq!((tenant.as_str(), scope.as_str()), ("alice", provider));
+        assert!((before + 300..=now_unix_s() + 300).contains(&expiry));
+        let checkpoint = ctx
+            .store()
+            .read_scoped("sessions/room.checkpoint.json")
+            .unwrap();
+        let checkpoint = String::from_utf8(checkpoint).unwrap();
+        assert!(!checkpoint.contains("grant_provider"));
+        assert!(!format!("{ctx:?}{response}{checkpoint}").contains(token.expose()));
+        let crate::CredentialTransport::AuthProxy { grant, .. } = ctx.transport() else {
+            unreachable!()
+        };
+        assert!(grant.current().is_err());
+        assert!(ctx.stage_worker_grant().is_err());
+    }
+}
+
+#[tokio::test]
 async fn health_requires_verifier_and_executor_but_not_mobile_models() {
     for (verify, execute) in [(false, false), (true, false), (false, true), (true, true)] {
         let f = Fixture::start(|handlers| {
@@ -131,6 +180,7 @@ async fn health_requires_verifier_and_executor_but_not_mobile_models() {
         let health = http_call(f.gateway.addr(), "GET", "/health", None, "").await;
         assert_eq!(health.contains(CAP_ENV_SANDBOX_V1), verify && execute);
         assert!(!health.contains(CAP_MOBILE_CLOUD_V1));
+        assert!(!health.contains(CAP_SANDBOX_GITHUB_RELAY_V1));
         if !verify || !execute {
             let reply = f
                 .post(TURN, "openai", &format!("{CAPS}{AUTH}{ID}"), BODY)
@@ -139,6 +189,34 @@ async fn health_requires_verifier_and_executor_but_not_mobile_models() {
             assert_eq!(f.checks.load(Ordering::SeqCst), 0);
         }
     }
+}
+
+#[tokio::test]
+async fn scoped_posts_require_policy_and_never_queue_work_for_a_legacy_gateway() {
+    let mut f = Fixture::start(|_| {}).await;
+    let path = "/v1/sessions/room/scoped-turn";
+    let body = r#"{"prompt":"hello","provider":"openai","context":{"tool_scope":{"only":[]}}}"#;
+    let auth = format!("{CAPS}{AUTH}{ID}");
+    for invalid in [
+        BODY,
+        r#"{"prompt":"hello","provider":"openai","context":{"tool_scope":null}}"#,
+    ] {
+        let response = f.post(path, "openai", &auth, invalid).await;
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    }
+    assert_eq!(f.checks.load(Ordering::SeqCst), 0);
+    assert!(f.executed.try_recv().is_err());
+    for headers in ["", &auth] {
+        let response = f.post(path, "openai", headers, body).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let (ctx, request) = f.executed.try_recv().unwrap();
+        assert_eq!(ctx.sandbox_workspace("room").is_some(), !headers.is_empty());
+        assert_eq!(
+            request.context.unwrap().tool_scope,
+            Some(ToolScope::Only(vec![]))
+        );
+    }
+    assert_eq!(f.checks.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -212,6 +290,16 @@ async fn mobile_keeps_its_private_scope_and_directory() {
     assert_eq!(workspace.session(), ctx.execution_scope(id));
     assert_eq!(workspace.directory(), "/home/jcode/project");
     assert!(!workspace.is_live());
+    let duplicate = f
+        .post(
+            "/v1/mobile/turn",
+            "anthropic",
+            &format!("{ID}{AUTH}"),
+            &body.to_string(),
+        )
+        .await;
+    assert!(duplicate.starts_with("HTTP/1.1 409"), "{duplicate}");
+    assert!(f.executed.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -230,11 +318,16 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     .unwrap();
     let mut f = Fixture::with_proxy(signer, format!("http://{}", proxy.addr()), |handlers| {
         handlers.mobile_models = Some(|_| vec![]);
+        handlers.mobile_oauth = Some(|_, manifest, provider| {
+            assert_eq!(provider, "openai", "must use the selection, not the grant");
+            let selected = manifest.routes.iter().find(|r| r.slot == provider).unwrap();
+            account_oauth_mode(provider, &selected.account_key).map(Some)
+        });
     })
     .await;
     // An old provider is still stored. Its presence doesn't make it the
     // preferred account, even though the phone uses it to discover the vault.
-    let upload = json!({
+    let mut upload = json!({
         "account_token":"account-canary", "provider":"anthropic",
         "credentials":{"anthropic":"old-test-login", "openai":"preferred-test-login"},
         "routing":{"version":1,"failover_enabled":true,"routes":[
@@ -262,13 +355,51 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     assert_eq!(created["execution_environments"], json!([]));
     assert!(!create.contains("preferred") && !create.contains("old-test-login"));
     let id = created["event"]["session"]["session_id"].as_str().unwrap();
-    for req in ["get_runtime_info", "attach_session"] {
+    for (req, model_key) in [
+        ("get_runtime_info", Some("model")),
+        ("list_models", Some("current")),
+        ("attach_session", None),
+    ] {
         let body = json!({"req":req, "session_id":id}).to_string();
-        assert_eq!(
-            decode(&f.post(cloud, "anthropic", "", &body).await)["provider"],
-            "openai"
-        );
+        let reply = decode(&f.post(cloud, "anthropic", "", &body).await);
+        assert_eq!(reply["provider"], "openai");
+        if req == "get_runtime_info" {
+            assert_eq!(reply["event"]["auth_method"], "oauth");
+            assert!(reply.get("auth_method").is_none());
+            assert!(reply.get("served_model").is_none());
+            assert!(reply.get("session_api_cost").is_none());
+            let wire = reply.to_string();
+            assert!(!wire.contains("preferred") && !wire.contains("account_key"));
+        }
+        if let Some(key) = model_key {
+            assert_eq!(
+                reply["event"][key],
+                jcode_provider_core::DEFAULT_OPENAI_MODEL
+            );
+        }
     }
+    // Changing the vault before sending must change the preview on the next
+    // full read, without becoming a pin or a billable inference.
+    upload["routing"]["routes"][1]["account_key"] = "openai-api".into();
+    upload["routing"]["routes"][1]["auto_switch"] = false.into();
+    upload["credentials"]["openai"] = "private-key-canary".into();
+    let exchange = http_call(
+        f.gateway.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &upload.to_string(),
+    )
+    .await;
+    assert!(exchange.starts_with("HTTP/1.1 200"));
+    let full = json!({"req":"get_runtime_info", "session_id":id});
+    let reply = decode(&f.post(cloud, "anthropic", "", &full.to_string()).await);
+    assert_eq!(reply["event"]["auth_method"], "api_key");
+    assert!(reply.get("auth_method").is_none() && reply.get("session_api_cost").is_none());
+    let info = json!({"req":"runtime_command", "session_id":id, "command":"info", "args":[]});
+    let passive = decode(&f.post(cloud, "anthropic", "", &info.to_string()).await);
+    assert_eq!(passive["event"]["model"], reply["event"]["model"]);
+    assert!(passive["event"].get("auth_method").is_none());
     assert!(f.executed.try_recv().is_err());
     let body = json!({"req":"send_message","session_id":id,"content":"hello"}).to_string();
     let headers = format!("{ID}{AUTH}X-Jcode-Stream-Turn: 1\r\n");
@@ -284,8 +415,116 @@ async fn fresh_mobile_chat_chooses_the_pool_default_before_the_first_message() {
     );
     let (_, req) = f.executed.try_recv().unwrap();
     assert_eq!(req.provider, "openai");
-    assert!(req.context.unwrap().route.is_none());
+    let context = req.context.unwrap();
+    assert!(context.route.is_none());
+    assert_eq!(context.allow_model_fallback, Some(true));
     assert!(f.executed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn mobile_cost_is_scoped_and_passive_info_does_not_authorize_or_renew() {
+    use serde_json::{Value, json};
+    use tokio::sync::Notify;
+    let ready = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let f = Fixture::start(|handlers| {
+        handlers.mobile_models = Some(|_| panic!("a passive read must not refresh the catalog"));
+        let (ready, finish) = (ready.clone(), finish.clone());
+        handlers.turn_executor = Some(Arc::new(move |_, _, _| {
+            let (ready, finish) = (ready.clone(), finish.clone());
+            Box::pin(async move {
+                let serving = |key: &str| {
+                    drop(live_serving_reporter(
+                        Some(&jcode_provider_core::VaultAccountRoute {
+                            account_key: key.into(),
+                            ..Default::default()
+                        }),
+                        Some("claude-sonnet-4-5"),
+                    ));
+                };
+                serving("anthropic-api");
+                live_api_cost_reporter().unwrap()(jcode_provider_core::SessionApiCost {
+                    nanos: 12_345_678,
+                    partial: false,
+                });
+                ready.notify_one();
+                finish.notified().await;
+                serving("claude:private-login");
+                Ok(TurnResult {
+                    response: "ok".into(),
+                    context: None,
+                    served_account: None,
+                    usage: None,
+                })
+            })
+        }));
+    })
+    .await;
+    let cloud = async |input: Value| -> Value {
+        let raw = f
+            .post("/v1/mobile/cloud", "anthropic", "", &input.to_string())
+            .await;
+        assert!(!raw.contains("private-login") && !raw.contains("served_account"));
+        serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let create = || cloud(json!({"req":"create_session"}));
+    let id = create().await["event"]["session"]["session_id"].take();
+    let other = create().await["event"]["session"]["session_id"].take();
+    let info = |id: &Value| {
+        cloud(json!({"req":"runtime_command","command":"info","args":[],"session_id":id}))
+    };
+    let expected = json!({"nanos":"12345678","partial":false});
+    let turn = async {
+        let input = json!({"req":"send_message","session_id":id,"content":"test"});
+        let raw = f
+            .post(
+                "/v1/mobile/turn",
+                "anthropic",
+                &format!("{ID}{AUTH}"),
+                &input.to_string(),
+            )
+            .await;
+        let result: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(result["session_api_cost"], expected);
+    };
+    let probe = async {
+        tokio::time::timeout(Duration::from_secs(5), ready.notified())
+            .await
+            .unwrap();
+        let runtime = info(&id).await;
+        assert_eq!(runtime["event"]["ev"], "runtime_info");
+        assert_eq!(runtime["event"]["routes"], json!([]));
+        assert_eq!(runtime["session_api_cost"], expected);
+        assert_eq!(runtime["auth_method"], "api_key");
+        assert!(runtime.get("active_turn_id").is_none());
+        assert!(info(&other).await.get("session_api_cost").is_none());
+        finish.notify_one();
+    };
+    tokio::join!(turn, probe);
+    for out in [
+        info(&id).await,
+        cloud(json!({"req":"attach_session","session_id":id})).await,
+        cloud(json!({"req":"get_history","session_id":id})).await,
+    ] {
+        assert_eq!(out["session_api_cost"], expected);
+        assert_eq!(out["execution_environments"], json!([]));
+        assert_eq!(out["auth_method"], "oauth");
+        assert_eq!(out["served_model"], "claude-sonnet-4-5");
+    }
+    let fork = cloud(json!({"req":"fork_session","session_id":id})).await;
+    assert!(
+        info(&fork["event"]["session"]["session_id"])
+            .await
+            .get("session_api_cost")
+            .is_none()
+    );
+    assert_eq!(
+        cloud(json!({"req":"clear","session_id":id})).await["event"]["ev"],
+        "ok"
+    );
+    let cleared = info(&id).await;
+    assert!(cleared.get("session_api_cost").is_none() && cleared.get("auth_method").is_none());
+    assert_eq!(f.checks.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

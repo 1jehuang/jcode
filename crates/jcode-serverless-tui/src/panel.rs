@@ -17,6 +17,7 @@ impl Panel {
                 "Accounts",
                 "Environments",
                 "History",
+                "Errors",
             ],
             Self::Runtime => &[
                 "AWS Host",

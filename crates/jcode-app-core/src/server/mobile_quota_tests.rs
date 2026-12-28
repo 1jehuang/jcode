@@ -256,6 +256,33 @@ async fn rejected_session() -> Result<Fixture<ServerlessGatewayProvider>> {
 }
 
 #[tokio::test]
+async fn pinned_quota_legacy_active_tail_needs_its_own_reload_marker() -> Result<()> {
+    use crate::server::client_session::restored_session_was_interrupted;
+    use crate::session::SessionStatus;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_DIR", runtime.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let _env = relay_env(&listener, "openai:primary")?;
+    let f = fixture_with(Arc::new(ServerlessGatewayProvider::from_env()?)).await;
+    let mut agent = f.agent.lock().await;
+    agent.set_model(&format!("openai-oauth@primary:{MODEL}"))?;
+    agent.append_user_context_message("Keep going.", vec![])?;
+    // Old relays did not persist the quota rejection after this message.
+    assert!(agent.session_for_history().replay_events.is_empty());
+    let interrupted =
+        || restored_session_was_interrupted(&f.session_id, &SessionStatus::Active, &agent);
+    assert!(!interrupted());
+    crate::server::write_reload_marker();
+    assert!(interrupted());
+    let mut marker = crate::server::recent_reload_state(Duration::from_secs(60)).unwrap();
+    marker.pid = marker.pid.wrapping_add(1);
+    marker.write();
+    assert!(!interrupted());
+    Ok(())
+}
+
+#[tokio::test]
 async fn restore_does_not_resubmit_a_quota_rejected_prompt() -> Result<()> {
     use crate::server::client_session::restored_session_was_interrupted;
     use crate::session::SessionStatus;

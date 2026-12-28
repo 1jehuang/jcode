@@ -213,7 +213,9 @@ impl Hub {
         let endpoint = Endpoint::coordinator(room, ctx.clone(), provider.clone(), queue)?
             .install(registry)
             .await;
-        endpoint.schedule_lanes();
+        if registry.turn_allows("swarm") && registry.turn_allows("todo") {
+            endpoint.schedule_lanes();
+        }
         Ok(endpoint)
     }
 }
@@ -374,6 +376,7 @@ impl Room {
 struct Coordinator {
     ctx: TenantContext,
     provider: Arc<dyn Provider>,
+    tool_scope: Option<Arc<jcode_serverless::gateway::ToolScope>>,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
     // Keep the queue alive until detach, even if the agent was cancelled.
     queue: SoftInterruptQueue,
@@ -519,6 +522,7 @@ impl Endpoint {
             launch: Some(Coordinator {
                 ctx,
                 provider,
+                tool_scope: None,
                 vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
                 queue,
             }),
@@ -698,7 +702,10 @@ impl Endpoint {
             &["list", "message", "status"]
         }
     }
-    async fn install(self, registry: &Registry) -> Arc<Self> {
+    async fn install(mut self, registry: &Registry) -> Arc<Self> {
+        if let Some(root) = &mut self.launch {
+            root.tool_scope = registry.turn_scope();
+        }
         let endpoint = Arc::new(self);
         if let Some(todo) = registry.unregister("todo").await {
             registry
@@ -913,6 +920,9 @@ impl Endpoint {
                 .any(|key| state.saved.members[key].detail.as_ref() == Some(&lane)),
             "lane already active"
         );
+        // The coordinator may finish before the spawned task first runs.
+        // Stage its fixed child grant before making the assignment durable.
+        let worker_grant = coordinator.ctx.stage_worker_grant()?;
         let mut todos = crate::todo::load_todos(&room.root)?;
         // A manual retry can name an existing lane after it finished. Linking
         // alone would return its historical tasks even if none are open.
@@ -964,8 +974,9 @@ impl Endpoint {
             crate::logging::warn(&format!("swarm wait persistence failed: {e}"));
         }
         drop(state);
-        let ctx = coordinator.ctx.clone();
         let provider = coordinator.provider.clone();
+        // Worker setup can run after the parent agent and its policy are gone.
+        let scope = coordinator.tool_scope.clone();
         let id = child.clone();
         tokio::spawn(async move {
             use futures::FutureExt;
@@ -975,7 +986,7 @@ impl Endpoint {
                 // already durable, so a panic must finish this worker, not
                 // strand it as active or cause the scheduler to replay it.
                 let provider = provider.fork();
-                let registry = serverless_registry(provider.clone()).await;
+                let registry = tool_scope::registry(provider.clone(), scope).await;
                 let _endpoint = Endpoint {
                     room: room.clone(),
                     caller: id.clone(),
@@ -1019,15 +1030,16 @@ impl Endpoint {
                     .run_once_capture_observed(&input, None, Some(&live))
                     .await
             };
-            let metered = jcode_serverless::gateway::meter_worker(&ctx, work);
+            // The grant enforces its deadline from staging, not from this
+            // task's first poll. A delayed task may already have timed out.
+            let metered = worker_grant.meter(work);
             let (status, report) = tokio::select! {
                 biased;
-                _=token.cancelled()=>("stopped",String::new()),
-                _=tokio::time::sleep(Duration::from_secs(3600))=>("failed","worker timed out".into()),
-                result=std::panic::AssertUnwindSafe(metered).catch_unwind()=>match result {
-                    Ok(Ok(text))=>("completed",text),
-                    Ok(Err(e))=>("failed",e.to_string()),
-                    Err(_)=>("failed","worker panicked".into()),
+                _ = token.cancelled() => ("stopped", String::new()),
+                result = std::panic::AssertUnwindSafe(metered).catch_unwind() => match result {
+                    Ok(Ok(text)) => ("completed", text),
+                    Ok(Err(e)) => ("failed", e.to_string()),
+                    Err(_) => ("failed", "worker panicked".into()),
                 }
             };
             drop(_permit);

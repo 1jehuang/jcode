@@ -28,21 +28,13 @@ pub(super) fn account_switch_selection(
         // A same-provider account switch must not silently select another model.
         provider.model()
     } else {
-        let routes = provider.model_routes();
-        let models: Vec<_> = routes
-            .iter()
-            .filter(|route| {
-                route.available
-                    && RouteSelection::from_model_route(route).runtime_key == runtime_key
-            })
-            .map(|route| route.model.as_str())
-            .collect();
-        crate::auth::lifecycle::preferred_model_for_provider(provider_id, &models)
-            .or_else(|| models.first().map(|model| (*model).to_string()))
-            .or_else(|| {
-                crate::auth::lifecycle::default_model_for_provider(provider_id).map(str::to_owned)
-            })
-            .ok_or_else(|| anyhow::anyhow!("No OAuth model is available for {provider_label}"))?
+        crate::auth::lifecycle::default_model_for_saved_account(
+            provider_id,
+            account_label,
+            crate::config::config().provider.default_model.as_deref(),
+            &provider.model_routes(),
+        )
+        .ok_or_else(|| anyhow::anyhow!("No OAuth model is available for {provider_label}"))?
     };
     Ok(RouteSelection {
         model,

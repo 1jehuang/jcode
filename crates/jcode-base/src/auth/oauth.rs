@@ -93,10 +93,9 @@ fn ensure_claude_inference_scope(scopes: &[String], action: &str) -> Result<()> 
         return Ok(());
     }
 
+    // Scope strings are provider input, not safe error text for the refresh recorder.
     anyhow::bail!(
-        "Claude OAuth {} returned a token without the required user:inference scope (scopes: {}). Re-run `jcode login --provider claude` so jcode opens the Claude.ai OAuth flow, or import/use a fresh Claude Code login.",
-        action,
-        scopes.join(" ")
+        "Claude OAuth {action} returned a token without the required user:inference scope. Re-run `jcode login --provider claude` so jcode opens the Claude.ai OAuth flow, or import/use a fresh Claude Code login."
     )
 }
 
@@ -735,14 +734,18 @@ struct ClaudeRefreshTokenResponse {
     scope: Option<String>,
 }
 
-fn claude_refresh_error_is_invalid_scope(err: &anyhow::Error) -> bool {
-    let text = format!("{err:#}").to_ascii_lowercase();
-    text.contains("invalid_scope")
-        || text.contains("requested scope is invalid")
-        || text.contains("scope is invalid")
+/// Only this OAuth error can authorize a second request without a scope.
+#[derive(Debug)]
+struct ClaudeInvalidScope;
+
+impl std::fmt::Display for ClaudeInvalidScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Claude token refresh failed: invalid_scope")
+    }
 }
 
 async fn send_claude_refresh_request(
+    token_url: &str,
     refresh_token: &str,
     scope: Option<&'static str>,
 ) -> Result<ClaudeRefreshTokenResponse> {
@@ -755,43 +758,65 @@ async fn send_claude_refresh_request(
 
     let client = crate::provider::shared_http_client();
     let resp = client
-        .post(claude::TOKEN_URL)
+        .post(token_url)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(CLAUDE_TOKEN_TIMEOUT_SECS))
         .json(&payload)
         .send()
-        .await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
 
-    if !resp.status().is_success() {
-        let text = resp.text().await?;
-        let scope_label = scope.unwrap_or("<omitted>");
-        anyhow::bail!(
-            "Token refresh failed with scope '{}': {}",
-            scope_label,
-            text
-        );
+    let status = resp.status();
+    let body = resp.bytes().await.map_err(reqwest::Error::without_url)?;
+    decode_claude_refresh_response(status, &body)
+}
+
+fn decode_claude_refresh_response(
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> Result<ClaudeRefreshTokenResponse> {
+    if !status.is_success() {
+        // The shared recorder classifies the error text. Only emit trusted labels,
+        // never a gateway response, quoted OAuth code, or echoed credential.
+        if let Some(code) =
+            jcode_provider_core::transport::oauth_refresh_rejection(status.as_u16(), body)
+        {
+            anyhow::bail!(
+                "Claude token refresh failed ({status}): {code}. Run `/login claude` to sign in again."
+            );
+        }
+        if matches!(status.as_u16(), 400 | 401 | 403)
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(body)
+            && (value["error"] == "invalid_scope" || value["error"]["code"] == "invalid_scope")
+        {
+            return Err(anyhow::Error::msg(ClaudeInvalidScope));
+        }
+        anyhow::bail!("Claude token refresh failed: {status}");
     }
 
-    Ok(resp.json().await?)
+    // Serde type errors can quote values from the credential response.
+    serde_json::from_slice(body)
+        .map_err(|_| anyhow::anyhow!("Claude token refresh returned malformed JSON"))
 }
 
 async fn refresh_claude_tokens_inner(
+    token_url: &str,
     refresh_token: &str,
     label: Option<&str>,
 ) -> Result<OAuthTokens> {
     let scoped_result =
-        send_claude_refresh_request(refresh_token, Some(claude::REFRESH_SCOPES)).await;
+        send_claude_refresh_request(token_url, refresh_token, Some(claude::REFRESH_SCOPES)).await;
     let tokens = match scoped_result {
         Ok(tokens) => tokens,
-        Err(err) if claude_refresh_error_is_invalid_scope(&err) => {
+        Err(err) if err.is::<ClaudeInvalidScope>() => {
             crate::logging::warn(
                 "Claude token refresh rejected Claude Code scopes; retrying without an explicit scope for legacy token compatibility",
             );
-            match send_claude_refresh_request(refresh_token, None).await {
+            match send_claude_refresh_request(token_url, refresh_token, None).await {
                 Ok(tokens) => tokens,
                 Err(fallback_err) => {
                     anyhow::bail!(
-                        "Claude token refresh fallback without scope failed: {fallback_err:#}; scoped refresh error: {err:#}"
+                        "Claude token refresh fallback without scope failed: {fallback_err}; scoped refresh error: {err}"
                     );
                 }
             }
@@ -857,9 +882,17 @@ pub async fn refresh_claude_tokens_for_account(
     refresh_token: &str,
     label: &str,
 ) -> Result<OAuthTokens> {
+    refresh_claude_tokens_at(claude::TOKEN_URL, refresh_token, label).await
+}
+
+async fn refresh_claude_tokens_at(
+    token_url: &str,
+    refresh_token: &str,
+    label: &str,
+) -> Result<OAuthTokens> {
     let observed_refresh = refresh_token.to_string();
     let label = label.to_string();
-    let result = crate::auth::refresh_coordinator::single_flight(
+    crate::auth::refresh_coordinator::single_flight(
         format!("claude:{label}"),
         {
             let label = label.clone();
@@ -887,16 +920,14 @@ pub async fn refresh_claude_tokens_for_account(
                 &token,
                 "Run `/login claude` to sign in again.",
             )?;
-            refresh_claude_tokens_inner(&token, Some(&label)).await
+            // Cache hits and guard failures are not exchanges. Record only the
+            // selected token, before the next waiter can acquire the lock.
+            let result = refresh_claude_tokens_inner(token_url, &token, Some(&label)).await;
+            crate::auth::refresh_state::record_refresh_outcome("claude", &token, &result);
+            result
         },
     )
-    .await;
-
-    // Shared recorder: permanent rejections become terminal, transient
-    // failures stay retryable. Same policy for every provider.
-    crate::auth::refresh_state::record_refresh_outcome("claude", refresh_token, &result);
-
-    result
+    .await
 }
 
 /// Save OpenAI tokens to auth file
@@ -1301,49 +1332,6 @@ async fn exchange_code_at_url(
         refresh_token: tokens.refresh_token,
         expires_at,
         id_token: tokens.id_token,
-        scopes: Vec::new(),
-    })
-}
-
-/// Refresh tokens against a configurable URL.
-/// Used by tests with a mock server.
-#[cfg(test)]
-async fn refresh_tokens_at_url(token_url: &str, refresh_token: &str) -> Result<OAuthTokens> {
-    let payload = serde_json::json!({
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_token,
-        "client_id": claude::CLIENT_ID,
-        "scope": claude::REFRESH_SCOPES,
-    });
-
-    let client = crate::provider::shared_http_client();
-    let resp = client
-        .post(token_url)
-        .header("Content-Type", "application/json")
-        .json(&payload)
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        let text = resp.text().await?;
-        anyhow::bail!("Token refresh failed: {}", text);
-    }
-
-    #[derive(Deserialize)]
-    struct TokenResponse {
-        access_token: String,
-        refresh_token: String,
-        expires_in: i64,
-    }
-
-    let tokens: TokenResponse = resp.json().await?;
-    let expires_at = chrono::Utc::now().timestamp_millis() + (tokens.expires_in * 1000);
-
-    Ok(OAuthTokens {
-        access_token: tokens.access_token,
-        refresh_token: tokens.refresh_token,
-        expires_at,
-        id_token: None,
         scopes: Vec::new(),
     })
 }

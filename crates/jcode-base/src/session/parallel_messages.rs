@@ -6,9 +6,9 @@
 //! raw records (a fast pass) and then deserializes the
 //! elements on a few threads. The on-disk format is unchanged.
 //!
-//! Raw elements are owned (`Box<RawValue>`) so this works with every
-//! deserializer (`from_str`, readers, `from_value`). Measured on a 35MB
-//! session, the owned scan costs 14-25ms versus 11ms borrowed.
+//! The generic serde path owns one batch of raw records to support readers
+//! and `from_value`. The large snapshot reader lends records directly from
+//! its input buffer. Both paths decode in order and use the same sharing rules.
 
 use jcode_message_types::WeakSharedContent;
 use jcode_session_types::StoredMessage;
@@ -24,7 +24,7 @@ use std::sync::{Mutex, OnceLock};
 const PARALLEL_MIN_MESSAGES: usize = 512;
 const MAX_THREADS: usize = 8;
 // The input file, raw records and decoded strings would otherwise all be
-// resident together. Flush the daemon's raw batch at this many bytes, plus at
+// resident together. Flush the raw batch at this many bytes, plus at
 // most one record. A short final batch still shares with other snapshots.
 const RAW_BATCH_BYTES: usize = 16 * 1024 * 1024;
 const RAW_BATCH_RECORDS: usize = 64 * 1024;
@@ -103,19 +103,19 @@ impl<'de> Visitor<'de> for RawSeqVisitor<'_> {
         while let Some(raw) = seq.next_element::<Box<RawValue>>()? {
             bytes += raw.get().len();
             raws.push(raw);
-            if let Some(index) = self.0 {
-                if contents.is_none() && bytes >= MIN_SHARED_SNAPSHOT_BYTES {
-                    index.prune();
-                    contents = Some(index);
-                }
-                if bytes >= RAW_BATCH_BYTES || raws.len() >= RAW_BATCH_RECORDS {
-                    messages.extend(
-                        parse_raw_messages(&raws, contents, &parallelism)
-                            .map_err(A::Error::custom)?,
-                    );
-                    raws.clear();
-                    bytes = 0;
-                }
+            if let Some(index) = self.0
+                && contents.is_none()
+                && bytes >= MIN_SHARED_SNAPSHOT_BYTES
+            {
+                index.prune();
+                contents = Some(index);
+            }
+            if bytes >= RAW_BATCH_BYTES || raws.len() >= RAW_BATCH_RECORDS {
+                messages.extend(
+                    parse_raw_messages(&raws, contents, &parallelism).map_err(A::Error::custom)?,
+                );
+                raws.clear();
+                bytes = 0;
             }
         }
         let tail = parse_raw_messages(&raws, contents, &parallelism).map_err(A::Error::custom)?;
@@ -131,8 +131,32 @@ fn parse_one(raw: &RawValue) -> Result<StoredMessage, serde_json::Error> {
     serde_json::from_str(raw.get())
 }
 
-fn parse_raw_messages(
-    raws: &[Box<RawValue>],
+/// One per large disk snapshot, not per batch. Metadata-only reads never
+/// create this decoder or touch the daemon's content index.
+pub(super) struct DiskDecoder {
+    contents: Option<&'static SnapshotContents>,
+    parallelism: OnceCell<usize>,
+}
+
+impl DiskDecoder {
+    pub(super) fn new() -> Self {
+        let contents = DAEMON_CONTENTS.get();
+        if let Some(index) = contents {
+            index.prune();
+        }
+        Self {
+            contents,
+            parallelism: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn parse(&self, records: &[&RawValue]) -> serde_json::Result<Vec<StoredMessage>> {
+        parse_raw_messages(records, self.contents, &self.parallelism)
+    }
+}
+
+fn parse_raw_messages<R: std::ops::Deref<Target = RawValue> + Sync>(
+    raws: &[R],
     contents: Option<&SnapshotContents>,
     parallelism: &OnceCell<usize>,
 ) -> Result<Vec<StoredMessage>, serde_json::Error> {

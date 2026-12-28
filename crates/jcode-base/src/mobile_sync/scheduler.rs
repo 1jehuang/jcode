@@ -43,12 +43,19 @@ impl Accepted {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Publish {
+    Transcript,
+    Metadata,
+    Notice,
+}
+
 struct Job {
     id: String,
     path: PathBuf,
     revision: [u64; 4],
     progress: SessionProgress,
-    metadata_only: bool,
+    mode: Publish,
     cursor: Option<journal::Cursor>,
     accepted: Option<Accepted>,
 }
@@ -59,6 +66,7 @@ enum Outcome {
         cursor: Option<Box<journal::Cursor>>,
         sidecars: Option<todo_payload::Sidecars>,
     },
+    CheckedNotice((usize, u64)),
     Skipped(Option<SessionProgress>),
     Failed(Option<Accepted>),
     LoadError,
@@ -73,12 +81,30 @@ struct Finished {
 }
 
 impl Job {
+    // A queued cursor or streaming reader can follow a verified append.
+    // Never pair the new count and fingerprint with the old file revision,
+    // upgrade a metadata-only refresh to a transcript send, or race an ACK
+    // from another daemon that has already covered part of our suffix.
+    fn follow_append(&mut self, observed: [u64; 4], peer: Option<&SessionProgress>) -> bool {
+        if self.mode == Publish::Notice {
+            return false;
+        }
+        if peer.is_some_and(|p| p.wire_version == WIRE_VERSION && p.revision == Some(observed)) {
+            self.mode = Publish::Metadata;
+        } else if self.mode == Publish::Metadata || peer != Some(&self.progress) {
+            return false;
+        }
+        self.revision = observed;
+        true
+    }
+
     async fn run(mut self, target: &Target<'_>) -> Finished {
         let mut timing = SyncTiming::new("upload");
         let mut sent = 0;
         let outcome = self.publish(target, &mut sent).await;
         timing.outcome = match outcome {
             Outcome::Uploaded { .. } => "success",
+            Outcome::CheckedNotice(_) => "skipped_unchanged_notice",
             Outcome::Skipped(_) => "skipped_empty_or_debug",
             Outcome::Failed(_) => "error",
             Outcome::LoadError => "load_error",
@@ -107,9 +133,27 @@ impl Job {
             self.cursor.take(),
         ) {
             Ok(Some(prepared)) => prepared,
-            Ok(None) => return Outcome::Skipped((!self.metadata_only).then_some(next)),
+            Ok(None) => {
+                return Outcome::Skipped((self.mode == Publish::Transcript).then_some(next));
+            }
             Err(_) => return Outcome::LoadError,
         };
+        if let Some(cursor) = &prepared.cursor
+            && cursor.revision != self.revision
+        {
+            let state = load_state_snapshot();
+            if !state.enabled || state.generation != target.generation {
+                return Outcome::Disabled;
+            }
+            let peer = state.sessions.get(&self.id);
+            if !self.follow_append(cursor.revision, peer) {
+                // Reconcile against the new ACK, without consuming the
+                // sidecar change or publishing unconfirmed progress.
+                return Outcome::Skipped(None);
+            }
+            next.revision = Some(self.revision);
+            next.mtime_ms = self.revision[0].max(self.revision[2]) / 1_000_000;
+        }
         let journal::Prepared {
             session,
             mut messages,
@@ -119,19 +163,35 @@ impl Job {
             fingerprint,
             cursor,
         } = prepared;
-        if self.metadata_only {
+        next.uploaded = uploaded;
+        next.fingerprint = Some(fingerprint);
+        if self.mode != Publish::Transcript {
             // Keep canonical title and visibility checks, but never replay an
             // already ACKed transcript because another build hashed it differently.
             if session.id != self.id || session_revision(&self.path) != self.revision {
                 return Outcome::Skipped(None);
             }
             messages = Vec::new();
+            if self.mode == Publish::Notice {
+                let Some(ack) = self.progress.turn_notice else {
+                    return Outcome::Skipped(None);
+                };
+                if target.source != "local" || uploaded != self.progress.uploaded {
+                    return Outcome::Skipped(None);
+                }
+                let Some(row) = tail.upgrade(&self.progress) else {
+                    return Outcome::CheckedNotice(ack);
+                };
+                // Only the digest changes, even if an older client produced
+                // a different fingerprint for the actual conversation.
+                next = self.progress.clone();
+                next.turn_notice = Some((row.seq, turn_notice::digest(&row)));
+                messages.push(row);
+            }
         } else if target.source == "local" && session.id == self.id {
-            commits::observe(&session, uploaded);
+            commits::observe(&session, uploaded, loaded_snapshot);
             next.turn_notice = tail.project(&mut messages, uploaded, &self.progress);
         }
-        next.uploaded = uploaded;
-        next.fingerprint = Some(fingerprint);
         let todos = todo_payload::load(&session);
         let title = synced_session_title(&session, todos.title.as_deref())
             .map(bounded_metadata)
@@ -196,7 +256,17 @@ impl Job {
             chunks.push(&[]);
         }
         for chunk in chunks {
-            if !sync_still_enabled(target.generation) {
+            if self.mode == Publish::Notice {
+                let state = load_state_snapshot();
+                if !state.enabled || state.generation != target.generation {
+                    return Outcome::Disabled;
+                }
+                if state.sessions.get(&self.id) != Some(&self.progress)
+                    || session_revision(&self.path) != self.revision
+                {
+                    return Outcome::Skipped(None);
+                }
+            } else if !sync_still_enabled(target.generation) {
                 return Outcome::Disabled;
             }
             body.messages = chunk;
@@ -223,13 +293,54 @@ impl Job {
             LOCAL_PHONE_SESSION_UPLOADED.notify_one();
         }
         Outcome::Uploaded {
-            transcript: (!self.metadata_only).then_some(next),
+            transcript: (self.mode != Publish::Metadata).then_some(next),
             cursor: cursor.map(Box::new),
             // A long chunked upload still only ACKs the snapshot it sent,
             // not a newer sidecar written while the requests were in flight.
             sidecars: todos.sidecars,
         }
     }
+}
+
+#[test]
+fn appending_during_a_cold_scan_never_races_a_peer_ack_or_upgrades_a_sidecar() {
+    let first = [1, 200, 0, 0];
+    let last = [1, 200, 3, 100];
+    let progress = SessionProgress {
+        wire_version: WIRE_VERSION,
+        revision: Some(first),
+        uploaded: 100,
+        ..Default::default()
+    };
+    let make = |mode| Job {
+        id: "cold".into(),
+        path: PathBuf::new(),
+        revision: first,
+        progress: progress.clone(),
+        mode,
+        cursor: None,
+        accepted: None,
+    };
+    let mut job = make(Publish::Transcript);
+    assert!(job.follow_append(last, Some(&progress)));
+    assert_eq!(job.revision, last);
+    assert_eq!(job.mode, Publish::Transcript);
+    let mut refresh = make(Publish::Metadata);
+    assert!(!refresh.follow_append(last, Some(&progress)));
+    assert_eq!(refresh.mode, Publish::Metadata);
+    let mut peer = progress.clone();
+    peer.revision = Some([1, 200, 2, 50]);
+    let mut raced = make(Publish::Transcript);
+    assert!(!raced.follow_append(last, Some(&peer)));
+    assert_eq!(raced.revision, first);
+    assert!(!raced.follow_append(last, None));
+    peer.revision = Some(last);
+    assert!(raced.follow_append(last, Some(&peer)));
+    assert_eq!(raced.mode, Publish::Metadata);
+    assert_eq!(raced.revision, last);
+    let mut repair = make(Publish::Notice);
+    assert!(!repair.follow_append(last, Some(&peer)));
+    assert_eq!(repair.revision, first);
 }
 
 // Do not consume or lose a notification for the in-flight session. Its later
@@ -267,6 +378,10 @@ pub(super) async fn run(
     // queued manual sync. Any unconsumed hint remains in the dirty set.
     let mut priority_budget = 16;
     let mut todo_budget = todo_payload::WATCH_LIMIT;
+    // At most one extra cold read per tick, independent of how many peers
+    // already ACKed failures. Never re-scan a backlog of dormant sessions.
+    let mut notice_budget = turn_notice::WATCH_LIMIT;
+    let mut notice_scheduled = false;
     loop {
         let (id, path, fresh) = if requests.is_empty() {
             if yielding {
@@ -291,9 +406,16 @@ pub(super) async fn run(
                             }
                             memory.journals.remember(&id, cursor.map(|cursor| *cursor));
                             if let Some(progress) = transcript {
+                                if let Some(ack) = progress.turn_notice {
+                                    memory.notices.remember(&id, ack);
+                                }
                                 updates.insert(id, progress);
                             }
                             report.sessions_uploaded += 1;
+                        }
+                        Outcome::CheckedNotice(ack) => {
+                            memory.failures.remove(&id);
+                            memory.notices.remember(&id, ack);
                         }
                         Outcome::Skipped(progress) => {
                             memory.failures.remove(&id);
@@ -364,6 +486,13 @@ pub(super) async fn run(
         };
         let matches =
             |p: &SessionProgress| p.wire_version == WIRE_VERSION && p.revision == Some(revision);
+        // A fresh save resets failure backoff. Keep the verified prefix first
+        // so an append can reuse it, but a rewritten prefix will still fail its hash.
+        let accepted = memory.failures.get(&id).and_then(|f| f.accepted.clone());
+        if memory.deferred(&id, revision, fresh, Instant::now()) {
+            unchanged_count += 1;
+            continue;
+        }
         let unchanged = |state: &MobileSyncState| {
             !fresh
                 && state
@@ -371,10 +500,22 @@ pub(super) async fn run(
                     .get(&id)
                     .is_some_and(|p| matches(p) && (!refresh || p.uploaded == 0))
         };
-        let accepted = memory.failures.get(&id).and_then(|f| f.accepted.clone());
-        if memory.deferred(&id, revision, fresh, Instant::now()) || unchanged(&state) {
-            unchanged_count += 1;
-            continue;
+        let check_notice = unchanged(&state);
+        if check_notice {
+            let p = &state.sessions[&id];
+            if notice_scheduled
+                || notice_budget == 0
+                || target.source != "local"
+                || p.turn_notice.is_none()
+            {
+                unchanged_count += 1;
+                continue;
+            }
+            notice_budget -= 1;
+            if !memory.notices.pending(&id, p) {
+                unchanged_count += 1;
+                continue;
+            }
         }
         state = load_state_snapshot();
         if !state.enabled || state.generation != target.generation {
@@ -385,7 +526,7 @@ pub(super) async fn run(
             priority_budget = 0;
             continue;
         }
-        if unchanged(&state) {
+        if !check_notice && unchanged(&state) {
             unchanged_count += 1;
             continue;
         }
@@ -393,7 +534,20 @@ pub(super) async fn run(
             .get(&id)
             .or_else(|| state.sessions.get(&id))
             .map_or_else(SessionProgress::default, Clone::clone);
-        let metadata_only = !fresh && matches(&progress);
+        let mode = if check_notice {
+            // A peer can update the state during the inventory scan. Never
+            // turn a notice check into a transcript upload.
+            if !matches(&progress) || !memory.notices.pending(&id, &progress) {
+                unchanged_count += 1;
+                continue;
+            }
+            notice_scheduled = true;
+            Publish::Notice
+        } else if fresh || !matches(&progress) {
+            Publish::Transcript
+        } else {
+            Publish::Metadata
+        };
         // The periodic owner may be a different process from the writer.
         // Let the cursor validate the durable ACK, even without a local hint.
         let cursor = memory.journals.take(&id);
@@ -404,9 +558,13 @@ pub(super) async fn run(
                 path,
                 revision,
                 progress,
-                metadata_only,
+                mode,
                 cursor,
-                accepted,
+                accepted: if mode == Publish::Notice {
+                    None
+                } else {
+                    accepted
+                },
             }
             .run(&target),
         );

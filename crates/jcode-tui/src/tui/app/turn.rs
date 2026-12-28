@@ -215,8 +215,8 @@ impl App {
             let mut call_usage = request.new_usage();
             let store_reasoning_content =
                 crate::provider::stores_reasoning_content_for_context(&request.provider);
-            let mut reasoning_content = String::new();
-            let mut reasoning_signature = String::new();
+            let mut reasoning =
+                crate::message::StreamedReasoning::new(&request.provider, store_reasoning_content);
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
             let mut provider_native_items =
@@ -620,8 +620,7 @@ impl App {
                                 tool_calls.clear();
                                 pending_tools.clear();
                                 generated_image_contexts.clear();
-                                reasoning_content.clear();
-                                reasoning_signature.clear();
+                                reasoning.clear();
                                 provider_native_items.clear();
                                 openai_native_compaction = None;
                                 call_output_tokens_seen = 0;
@@ -658,9 +657,7 @@ impl App {
                                 }
                             }
                             StreamEvent::ThinkingSignatureDelta(signature) => {
-                                if store_reasoning_content {
-                                    reasoning_signature.push_str(&signature);
-                                }
+                                reasoning.push_signature(&signature);
                             }
                             StreamEvent::ThinkingDelta(thinking_text) => {
                                 self.note_output_for_cost(&thinking_text);
@@ -689,7 +686,7 @@ impl App {
                                 // Always capture reasoning text so it can be
                                 // persisted as a history-only trace, regardless
                                 // of provider replay support.
-                                reasoning_content.push_str(&thinking_text);
+                                reasoning.push_text(&thinking_text);
                                 // When reasoning text is hidden, the status flip to
                                 // "thinking…" is the only visible signal, so repaint
                                 // promptly on the first delta.
@@ -698,6 +695,7 @@ impl App {
                                 }
                             }
                             StreamEvent::ThinkingEnd => {
+                                reasoning.end_block(text_content.len(), &mut provider_native_items);
                                 self.pause_streaming_tps(true);
                                 self.thinking_start = None;
                                 self.thinking_buffer.clear();
@@ -980,13 +978,7 @@ impl App {
                     cache_control: None,
                 });
             }
-            crate::message::push_reasoning_blocks(
-                &mut content_blocks,
-                &request.provider,
-                &reasoning_content,
-                Some(&reasoning_signature),
-                store_reasoning_content,
-            );
+            reasoning.append_remaining(&mut content_blocks);
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
             }

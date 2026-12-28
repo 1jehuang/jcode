@@ -1,0 +1,75 @@
+{
+  "before": "v1.11.7",
+  "after": "v1.12.0",
+  "title": "Reopen the original chat",
+  "caption": "A shorter notice tells you where to verify an unfinished turn and confirms nothing was resent.",
+  "alt_before": "A long diagnostic says the last serverless turn could not be verified.",
+  "alt_after": "The message says the last turn is unverified and to reopen the original chat.",
+  "size": [
+    80,
+    24
+  ],
+  "history": {
+    "provider_name": "serverless",
+    "server_name": "hosted",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Build the documentation site."
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll check the links before the build."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "turn_started",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        }
+      }
+    },
+    {
+      "wait": "streaming"
+    },
+    {
+      "event": {
+        "type": "turn_event",
+        "identity": {
+          "runtime_generation": "hosted",
+          "turn_id": 11
+        },
+        "event": {
+          "type": "error",
+          "id": 0,
+          "message": "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent."
+        }
+      }
+    },
+    {
+      "keys": "Preview the home"
+    },
+    {
+      "wait": "Preview the home"
+    },
+    {
+      "keys": " page"
+    },
+    {
+      "wait": "Preview the home page"
+    }
+  ],
+  "ready": "Build the documentation site",
+  "expect": {
+    "before": "hosted turn outcome unknown: Could not verify",
+    "after": "Last turn unverified\\. Reopen the original chat\\. Nothing\\s+resent"
+  },
+  "focus": {
+    "first": "✗",
+    "last": "resent\\."
+  }
+}

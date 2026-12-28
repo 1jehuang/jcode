@@ -267,12 +267,12 @@ fn copy_selection_text_from_raw_lines_base(
         }
         let line_width = line_display_width(text);
         let start_col = if raw_line == start.raw_line {
-            clamp_display_col(text, start.column).max(gutter)
+            start.column.min(line_width).max(gutter)
         } else {
             gutter
         };
         let end_col = if raw_line == end.raw_line {
-            clamp_display_col(text, end.column)
+            end.column.min(line_width)
         } else {
             line_width
         };
@@ -451,12 +451,12 @@ pub(super) fn copy_selection_metrics_from_raw_lines(
         }
         let line_width = line_display_width(text);
         let start_col = if raw_line == start.raw_line {
-            clamp_display_col(text, start.column).max(gutter)
+            start.column.min(line_width).max(gutter)
         } else {
             gutter
         };
         let end_col = if raw_line == end.raw_line {
-            clamp_display_col(text, end.column)
+            end.column.min(line_width)
         } else {
             line_width
         };

@@ -73,11 +73,15 @@ pub(super) async fn complete(
 }
 
 fn retryable_preflight(error: &anyhow::Error) -> bool {
+    use crate::network_retry::{ProviderOverload, provider_overload};
     let message = error.to_string();
     (message == "native provider ended before response events"
         || jcode_provider_core::transport::is_transient_provider_error(&message))
         && (jcode_provider_core::transport::native_http_status(&message).is_some()
             || is_transport_error(error)
+            // A typed overload is not a login failure, even if its prose
+            // contains a status-like number (for example, "after 401ms").
+            || matches!(provider_overload(&message), Some(ProviderOverload::Server))
             || !jcode_provider_core::classify_failover_error_message(&message).should_failover())
 }
 
@@ -158,6 +162,9 @@ pub(super) fn is_setup(event: &StreamEvent) -> bool {
         // Buffer them only until the first real delta, never across a tool.
         StreamEvent::ThinkingStart | StreamEvent::ThinkingEnd => true,
         StreamEvent::ThinkingDelta(text) => text.is_empty(),
+        // A reasoning item can also *finish* with only encrypted replay state.
+        // Keep it for the accepted stream, never for a rejected attempt.
+        StreamEvent::OpenAIReasoning { summary, .. } => summary.iter().all(String::is_empty),
         StreamEvent::ProviderNative { provider, item } => {
             provider == jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI
                 && matches!(
@@ -201,9 +208,10 @@ pub(super) fn sanitized_error(
     error: anyhow::Error,
     redact: &impl Fn(&str) -> String,
 ) -> anyhow::Error {
-    // This unit error contains no upstream detail or credentials. Preserve
-    // its type so a quoted SSE error can never become a model-switch offer.
-    if error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+    // Only bare, fixed unit errors contain no upstream detail or credentials.
+    // Never infer model-switch or draft rollback permission from quoted text.
+    if (error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+        || error.is::<jcode_provider_core::transport::TenantOpenAIHttpsEof>())
         && error.chain().len() == 1
     {
         return error;
@@ -225,6 +233,16 @@ pub(super) fn sanitized_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reasoning(summary: Vec<String>) -> StreamEvent {
+        StreamEvent::OpenAIReasoning {
+            id: "rs_1".into(),
+            summary,
+            encrypted_content: Some("opaque".into()),
+            status: Some("completed".into()),
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Throttled(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -240,6 +258,7 @@ mod tests {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(Box::pin(futures::stream::iter([
                 Ok(StreamEvent::ThinkingStart),
+                Ok(reasoning(vec![])),
                 Ok(StreamEvent::Error {
                     message: "overloaded".into(),
                     retry_after_secs: Some(15),
@@ -287,6 +306,22 @@ mod tests {
     }
 
     #[test]
+    fn overload_does_not_override_account_errors_or_terminal_receipts() {
+        for message in [
+            "Stream error: insufficient_quota (server_is_overloaded): quota exhausted",
+            "Stream error: authentication_error (server_is_overloaded): 401 Unauthorized",
+            "OpenAI API error 429 Too Many Requests: server_is_overloaded",
+            "Stream error: server_is_overloaded: hosted turn explicitly cancelled",
+            "Stream error: server_is_overloaded: tool outcome unknown: connection reset",
+        ] {
+            assert!(
+                !retryable_preflight(&anyhow::Error::msg(message)),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
     fn setup_stops_at_reasoning_content_or_a_native_action() {
         let native = |provider: &str, kind: &str| StreamEvent::ProviderNative {
             provider: provider.into(),
@@ -294,6 +329,8 @@ mod tests {
         };
         assert!(is_setup(&StreamEvent::ThinkingStart));
         assert!(is_setup(&StreamEvent::ThinkingDelta(String::new())));
+        assert!(is_setup(&reasoning(vec![String::new()])));
+        assert!(!is_setup(&reasoning(vec![String::new(), "summary".into()])));
         assert!(is_setup(&native("openai", "current_time_reminder")));
         assert!(is_setup(&native("openai", "reasoning_deadline")));
         assert!(!is_setup(&StreamEvent::ThinkingDelta("summary".into())));
@@ -334,6 +371,7 @@ mod tests {
                     model: "tenant-token-tenant-grant".into(),
                 }),
                 Ok(StreamEvent::ThinkingStart),
+                Ok(reasoning(vec![])),
                 terminal,
             ])))
         }
@@ -397,10 +435,31 @@ mod tests {
             stream.next().await.unwrap().unwrap(),
             StreamEvent::ThinkingStart
         ));
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            StreamEvent::OpenAIReasoning { id, encrypted_content: Some(state), .. }
+                if id == "rs_1" && state == "opaque"));
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
         );
         assert!(stream.next().await.is_none());
+    }
+
+    #[test]
+    fn tenant_https_eof_survives_redaction_only_when_bare() {
+        use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+        let redact = |message: &str| message.replace("tenant-token", "[REDACTED]");
+        let error = sanitized_error(TenantOpenAIHttpsEof.into(), &redact);
+        let error = sanitized_error(error, &redact);
+        assert!(error.is::<TenantOpenAIHttpsEof>());
+        assert_eq!(error.chain().len(), 1);
+        for error in [
+            error.context("hosted turn not replayable: tenant-token"),
+            anyhow::Error::msg(TenantOpenAIHttpsEof.to_string()),
+        ] {
+            let error = sanitized_error(error, &redact);
+            assert!(!error.is::<TenantOpenAIHttpsEof>());
+            assert!(!format!("{error:#?}").contains("tenant-token"));
+        }
     }
 
     #[test]
@@ -421,29 +480,79 @@ mod tests {
     }
 }
 
+type Fallbacks = Arc<std::sync::RwLock<external::TenantNativeFallbacks>>;
+
+/// One entry per turn, including its worker forks (each starts empty). A new
+/// route gets a fresh object, so late completions can only update the old one.
+#[derive(Default)]
+pub(super) struct TurnFallbacks(std::sync::Mutex<Option<([u8; 32], Fallbacks)>>);
+
+impl TurnFallbacks {
+    fn for_route(&self, key: [u8; 32]) -> Fallbacks {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((prior, state)) = &*slot
+            && *prior == key
+        {
+            return state.clone();
+        }
+        let state = Fallbacks::default();
+        *slot = Some((key, state.clone()));
+        state
+    }
+}
+
 pub(super) fn instantiate(
-    provider: &str,
-    model: &str,
+    provider: &super::ByokTenantProvider,
+    credential: &super::TenantCredential,
+    request: &super::byok_request::Completion<'_>,
     allow_model_fallback: bool,
-    token: &str,
-    oauth: bool,
-    account_id: Option<String>,
-    endpoint: Option<String>,
+    effort: Option<&str>,
 ) -> anyhow::Result<Arc<dyn Provider>> {
-    let key = match provider {
+    let key = match provider.provider_name.as_str() {
         "openai" | "openai-api" | "openai-oauth" | "codex" => external::OPENAI_RUNTIME,
         "anthropic" | "claude" | "claude-api" | "claude-oauth" => external::ANTHROPIC_RUNTIME,
-        _ => anyhow::bail!("provider {provider} has no tenant-native transport"),
+        name => anyhow::bail!("provider {name} has no tenant-native transport"),
+    };
+    let fallbacks = if key == external::OPENAI_RUNTIME
+        && !request.messages.iter().any(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, crate::message::ContentBlock::Video { .. }))
+        }) {
+        // Keep re-reading the vault for every inference. A slot may move, a
+        // refresh may replace its token without a new routing revision, and a
+        // previously automatic model can become a pin. Keep only a digest.
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                &provider.native_endpoint,
+                &request.cache_key,
+                request.model,
+                effort,
+                allow_model_fallback,
+                &credential.slot,
+                credential.routing_revision,
+                credential.oauth,
+                &credential.account_id,
+                &credential.secret,
+            ),
+        )?;
+        Some(provider.fallbacks.for_route(hash.finalize().into()))
+    } else {
+        None
     };
     external::instantiate_tenant_native_provider(
         key,
         TenantNativeProviderSpec {
-            model: model.to_owned(),
+            model: request.model.to_owned(),
             allow_model_fallback,
-            access_token: token.to_owned(),
-            oauth,
-            account_id,
-            endpoint,
+            fallbacks,
+            access_token: credential.secret.clone(),
+            oauth: credential.oauth,
+            account_id: credential.account_id.clone(),
+            endpoint: provider.native_endpoint.clone(),
         },
     )
 }

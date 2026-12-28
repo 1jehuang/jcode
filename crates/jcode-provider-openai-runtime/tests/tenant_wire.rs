@@ -53,6 +53,7 @@ async fn turn(token: &str, account: Option<&str>) -> (String, Value) {
     let provider = TenantOpenAIProvider::new(TenantNativeProviderSpec {
         model: "gpt-future-tenant".into(),
         allow_model_fallback: false,
+        fallbacks: Default::default(),
         access_token: token.into(),
         oauth: account.is_some(),
         account_id: account.map(str::to_owned),
@@ -74,7 +75,11 @@ async fn turn(token: &str, account: Option<&str>) -> (String, Value) {
         "lookup",
         json!({"type":"object","properties":{"key":{"type":"string"}}}),
     )];
-    let mut stream = provider
+    // The gateway supplies an opaque, already scoped session key, never a login.
+    provider.set_session_id("test-cache-session");
+    let fork = provider.fork();
+    provider.set_session_id("different-session");
+    let mut stream = fork
         .complete(&messages, &tools, "tenant-specific system", None)
         .await
         .unwrap();
@@ -92,6 +97,13 @@ async fn turn(token: &str, account: Option<&str>) -> (String, Value) {
     let (headers, body) = wire.await.unwrap();
     assert_eq!(body["model"], "gpt-future-tenant");
     assert_eq!(body["stream"], true);
+    assert_eq!(body["prompt_cache_key"], "test-cache-session");
+    let session_header = headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("session-id")
+            .then(|| value.trim())
+    });
+    assert_eq!(session_header, account.map(|_| "test-cache-session"));
     assert_eq!(body["instructions"], "tenant-specific system");
     assert!(
         body["tools"]

@@ -99,12 +99,10 @@ pub(super) async fn fixture() -> Result<Box<dyn Stream>> {
 }
 
 #[test]
-fn broker_requires_one_public_endpoint_and_exact_ed25519_pin() {
-    let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519)
-        .unwrap()
+fn broker_requires_one_public_endpoint_and_exact_ed25519_pin() -> Result<()> {
+    let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519)?
         .public_key()
-        .to_openssh()
-        .unwrap();
+        .to_openssh()?;
     let valid = json!({"address":"1.2.3.4", "user":"jcode", "port":22, "host_keys":[key]});
     let accepts = |v: Value| serde_json::from_value::<Ready>(v).is_ok_and(|r| r.validate().is_ok());
     assert!(accepts(valid.clone()));
@@ -135,14 +133,16 @@ fn broker_requires_one_public_endpoint_and_exact_ed25519_pin() {
         response[field] = value;
         assert!(!accepts(response));
     }
+    Ok(())
 }
+
 #[async_trait]
 impl Connector for Guest {
     async fn open(
         &self,
         workspace: &MobileWorkspace,
         key: Arc<PrivateKey>,
-    ) -> Result<(Box<dyn Stream>, [u8; 32])> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32], std::net::Ipv4Addr)> {
         use sha2::{Digest, Sha256};
         let public = key
             .public_key()
@@ -171,6 +171,8 @@ impl Connector for Guest {
             .map_err(|_| {
                 anyhow::anyhow!("Could not establish a verified connection to the sandbox.")
             })?;
-        Ok((stream, id))
+        // Dedicated public IPv4 is also the task's outbound address. It stays
+        // on this channel and is never copied into a checkpoint or the ledger.
+        Ok((stream, id, *address.ip()))
     }
 }

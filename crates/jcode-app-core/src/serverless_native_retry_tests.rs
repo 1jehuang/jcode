@@ -2,6 +2,105 @@
 use super::*;
 
 #[tokio::test]
+async fn tenant_https_eof_requires_a_nonrotating_account_identity() -> Result<()> {
+    use futures::StreamExt;
+    use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+
+    for (model, automatic, fixed) in [
+        ("openai-oauth@a:gpt-future-native-2077", false, true),
+        ("openai-api-key:gpt-future-native-2077", false, true),
+        ("openai-oauth:gpt-future-native-2077", false, false),
+        ("gpt-future-native-2077", false, false),
+        ("openai-oauth@a:gpt-future-native-2077", true, false),
+    ] {
+        let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response())?;
+        if model.starts_with("openai-api-key:") {
+            snapshot["routing"]["routes"][0]["account_key"] = "openai-api".into();
+        }
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, snapshot.to_string()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                PRIMARY_SECRET,
+                200,
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}\n\n".into(),
+            ),
+        ])
+        .await;
+        provider.set_model(model)?;
+        provider.set_automatic_account_failover(automatic);
+        let mut stream = provider.complete(&[], &[], "", None).await?;
+        let error = loop {
+            if let Err(error) = stream.next().await.expect("missing EOF diagnostic") {
+                break error;
+            }
+        };
+        server.await?;
+        assert_eq!(error.to_string(), TenantOpenAIHttpsEof.to_string());
+        assert_eq!(
+            error.is::<TenantOpenAIHttpsEof>(),
+            fixed,
+            "{model} {automatic}"
+        );
+        assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tenant_https_eof_after_model_denial_never_reopens_the_pool() -> Result<()> {
+    use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response())?;
+    // The denied login outranks the serving one even after sticky affinity.
+    snapshot["routing"]["routes"][0]["priority"] = 0.into();
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, snapshot.to_string()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            PRIMARY_SECRET,
+            403,
+            r#"{"error":{"message":"Your account does not have access to this model"}}"#.into(),
+        ),
+        (
+            "x-jcode-provider: openai#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (
+            ALTERNATE_SECRET,
+            200,
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}\n\n".into(),
+        ),
+    ])
+    .await;
+    let provider = Arc::new(provider);
+    provider.set_model("openai-oauth@a:gpt-future-native-2077")?;
+    provider.set_automatic_account_failover(true);
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    let mut hooks = TestNetworkHooks::from_probe_sequence(vec![true]);
+    hooks.probe = Arc::new(|| panic!("an accepted pool draft must not enter network recovery"));
+    let err = with_test_network_hooks(hooks, agent.run_once_capture("one request"))
+        .await
+        .unwrap_err();
+    server.await?;
+    assert!(
+        format!("{err:#}")
+            .contains(&jcode_provider_core::transport::TenantOpenAIHttpsEof.to_string())
+    );
+    assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn first_hop_dated_quota_skips_the_primary_credential_lookup_entirely() {
     let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
     let primary = &mut snapshot["routing"]["routes"][0];
@@ -46,7 +145,7 @@ async fn first_hop_after_quota_failure_skips_spent_priority_login_until_provider
     server.await.unwrap();
     assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
     let now = routing::now_unix_ms();
-    let state = provider.routing_state.lock().unwrap();
+    let state = provider.routing_state.read().await.unwrap();
     let first = |delay| {
         state.candidates(&manifest, "openai", now + delay).unwrap()[0]
             .account_key
@@ -76,10 +175,10 @@ async fn byok_openai_retries_pre_header_503_on_same_account() {
     server.await.unwrap();
 }
 
-fn openai_overload_after(frames: impl IntoIterator<Item = serde_json::Value>) -> String {
+pub(super) fn openai_overload_after(frames: impl IntoIterator<Item = serde_json::Value>) -> String {
     let error = serde_json::json!({"type":"error", "error":{
         "type":"service_unavailable_error", "code":"server_is_overloaded",
-        "message":"Our servers are currently overloaded. Please try again later."
+        "message":"Our servers are currently overloaded. Upstream connection reset."
     }});
     frames
         .into_iter()
@@ -132,6 +231,9 @@ async fn byok_openai_overload_retries_after_reasoning_start_with_prior_tool_hist
                 json!({"type":"response.output_item.done", "item":{"type":"current_time_reminder",
                     "id":"ctr_1", "current_time":"2026-12-07T14:20:00Z"}}),
                 start,
+                // The item may close with replay state but no displayed summary.
+                json!({"type":"response.output_item.done", "item":{"type":"reasoning",
+                    "id":"rs_1", "summary":[], "encrypted_content":"rejected-state"}}),
             ]),
         ),
     ] {
@@ -159,6 +261,7 @@ async fn byok_openai_overload_retries_after_reasoning_start_with_prior_tool_hist
                 StreamEvent::MessageEnd { .. } => finished = true,
                 event @ (StreamEvent::Error { .. }
                 | StreamEvent::ThinkingStart
+                | StreamEvent::OpenAIReasoning { .. }
                 | StreamEvent::ProviderNative { .. }
                 | StreamEvent::RetryRollback { .. }) => {
                     panic!("{account} rejected attempt leaked: {event:?}")
@@ -171,6 +274,41 @@ async fn byok_openai_overload_retries_after_reasoning_start_with_prior_tool_hist
         assert_eq!(provider.serving_account_key().as_deref(), Some(account));
         server.await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_openai_overload_keeps_one_retry_budget_and_one_login() -> Result<()> {
+    // A duration in the provider diagnostic is not an HTTP authentication error.
+    let error = serde_json::json!({"type":"response.failed", "response":{"error":{
+        "type":"server_error", "code":"server_is_overloaded", "retry_after":0,
+        "message":"Upstream connection reset after 401ms [server_is_overloaded]"
+    }}});
+    let attempt = (PRIMARY_SECRET, 200, format!("data: {error}\n\n"));
+    let routing = ("get /v1/vault/routing ", 200, openai_routing_response());
+    let (provider, server) = openai_mock(vec![
+        routing.clone(),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        attempt.clone(),
+        attempt.clone(),
+        attempt,
+        routing,
+    ])
+    .await;
+    let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        crate::network_retry::HOSTED_RETRIES_EXHAUSTED
+    );
+    assert!(format!("{error:#}").contains("401ms"));
+    assert!(!byok_error_should_rotate(&error));
+    assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+    provider.fetch_routing().await?;
+    server.await?;
     Ok(())
 }
 
@@ -238,6 +376,12 @@ async fn byok_openai_overload_never_replays_visible_summary_text_or_tool_start()
             other => panic!("expected overload after {expected}, got {other:?}"),
         };
         assert!(error.contains("server_is_overloaded"), "{error}");
+        // The outer agent must not undo the provider's post-output boundary.
+        assert!(error.contains("connection reset"), "{error}");
+        assert!(
+            crate::network_retry::classify_message(&error).is_none(),
+            "{error}"
+        );
         assert!(stream.next().await.is_none());
         provider.fetch_routing().await?;
         server.await?;
@@ -337,7 +481,7 @@ async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
     let body = format!(
         "event: content_block_delta\ndata: {}\n\nevent: error\ndata: {}\n\n",
         serde_json::json!({"index":0,"delta":{"type":"text_delta","text":"partial output"}}),
-        serde_json::json!({"type":"overloaded_error","message":format!("429 overloaded {PRIMARY_SECRET} {TEST_GRANT}")}),
+        serde_json::json!({"type":"overloaded_error","message":format!("429 overloaded connection reset {PRIMARY_SECRET} {TEST_GRANT}")}),
     );
     let (provider, server) = byok_mock(vec![
         ("get /v1/vault/routing ", 200, routing_response()),
@@ -360,7 +504,11 @@ async fn byok_anthropic_post_output_error_never_retries_or_rolls_back() {
             .count(),
         1
     );
-    assert!(events.iter().any(Result::is_err));
+    let error = events.iter().find_map(|e| e.as_ref().err()).unwrap();
+    assert!(
+        crate::network_retry::classify_network_interruption(error.as_ref()).is_none(),
+        "{error}"
+    );
     assert!(
         !events
             .iter()

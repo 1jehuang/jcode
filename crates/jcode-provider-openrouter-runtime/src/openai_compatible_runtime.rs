@@ -53,11 +53,14 @@ impl OpenRouterProvider {
         let model = resolved
             .default_model
             .clone()
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
+            .unwrap_or_else(|| placeholder_model(Some(&resolved.id)));
 
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
+            catalog_default: CatalogDefault::new(
+                jcode_base::provider_catalog::profile_uses_catalog_default(&resolved.id),
+            ),
             reasoning_effort: Arc::new(RwLock::new(Self::initial_reasoning_effort(
                 None,
                 Some(&resolved.id),

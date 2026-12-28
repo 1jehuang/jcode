@@ -4,6 +4,8 @@
 //! treated as inline math, so plain currency like `$5` or `$5x$` gets parsed as
 //! math. Both renderers escape `$`-then-digit into `\$` before parsing.
 
+use std::borrow::Cow;
+
 const DISPLAY_MATH_ENVIRONMENTS: &[&str] = &[
     "equation",
     "equation*",
@@ -775,156 +777,92 @@ fn delimited_content_looks_like_prose(rest: &str, close_delimiter: &str) -> bool
 /// are left untouched, and already-escaped `\$` is preserved. Display-math
 /// `$$` runs are passed through unchanged.
 pub fn escape_currency_dollars(text: &str) -> String {
+    escape_currency_dollars_cow(text).into_owned()
+}
+
+/// Escape currency delimiters, borrowing the original text when it needs no edits.
+pub fn escape_currency_dollars_cow(text: &str) -> Cow<'_, str> {
     if !text.contains('$') {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
-    let chars: Vec<char> = text.chars().collect();
-    let len = chars.len();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    let mut code_fence: Option<(char, usize)> = None;
-    let mut inline_code_len: usize = 0;
+
+    // Copy the original UTF-8 slices between edits without scanning code marker runs twice.
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut code_fence = None;
+    let mut inline_code_len = 0;
     let mut at_line_start = true;
     let mut leading_spaces = 0;
-
-    let count_marker = |chars: &[char], start: usize, marker: char| {
-        let mut j = start;
-        while j < chars.len() && chars[j] == marker {
-            j += 1;
-        }
-        j - start
-    };
-
-    let is_escaped = |chars: &[char], pos: usize| {
-        let mut backslashes = 0usize;
-        let mut j = pos;
-        while j > 0 {
-            if chars[j - 1] != '\\' {
-                break;
-            }
-            backslashes += 1;
-            j -= 1;
-        }
-        backslashes % 2 == 1
-    };
-
-    while i < len {
-        let c = chars[i];
-
-        if c == '\n' {
-            at_line_start = true;
-            leading_spaces = 0;
-            out.push('\n');
-            i += 1;
-            continue;
-        }
-
-        if at_line_start && (c == ' ' || c == '\t') {
-            leading_spaces += if c == '\t' { 4 } else { 1 };
-            out.push(c);
-            i += 1;
-            continue;
-        }
-
-        let can_start_fence = inline_code_len == 0 && at_line_start && leading_spaces <= 3;
-        let marker_run =
-            if (can_start_fence && matches!(c, '`' | '~')) || (code_fence.is_none() && c == '`') {
-                count_marker(&chars, i, c)
-            } else {
-                0
-            };
-        if can_start_fence && marker_run >= 3 {
-            let run = marker_run;
-            let line_end = chars[i + run..]
-                .iter()
-                .position(|ch| *ch == '\n')
-                .map(|offset| i + run + offset)
-                .unwrap_or(len);
-            let trailing_is_blank = chars[i + run..line_end].iter().all(|ch| ch.is_whitespace());
-            let is_close = code_fence.is_some_and(|(marker, minimum)| {
-                marker == c && run >= minimum && trailing_is_blank
-            });
-            if code_fence.is_none() || is_close {
-                code_fence = if is_close { None } else { Some((c, run)) };
-            }
-            for _ in 0..run {
-                out.push(c);
-            }
-            i += run;
-            at_line_start = false;
-            leading_spaces = 0;
-            continue;
-        }
-
-        if code_fence.is_some() {
-            out.push(c);
-            i += 1;
-            at_line_start = false;
-            leading_spaces = 0;
-            continue;
-        }
-
-        if c == '`' {
-            let run = marker_run;
-            if inline_code_len > 0 {
-                if run == inline_code_len {
-                    inline_code_len = 0;
-                }
-                for _ in 0..run {
-                    out.push('`');
-                }
-                i += run;
-                at_line_start = false;
+    let mut bytes = text.bytes().enumerate().peekable();
+    while let Some((i, c)) = bytes.next() {
+        let fence_candidate = at_line_start && leading_spaces <= 3 && inline_code_len == 0;
+        match c {
+            b'\n' => {
+                at_line_start = true;
                 leading_spaces = 0;
                 continue;
             }
-
-            inline_code_len = run;
-            for _ in 0..run {
-                out.push('`');
+            b' ' | b'\t' if at_line_start => {
+                leading_spaces += if c == b'\t' { 4 } else { 1 };
+                continue;
             }
-            i += run;
-            at_line_start = false;
-            leading_spaces = 0;
-            continue;
-        }
-
-        if at_line_start {
-            at_line_start = false;
-        }
-
-        if c == ' ' || c == '\t' {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-
-        if inline_code_len > 0 {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-
-        if c == '$' && i + 1 < len && chars[i + 1] == '$' {
-            out.push_str("$$");
-            i += 2;
-            continue;
-        }
-
-        if c == '$' && i + 1 < len && chars[i + 1].is_ascii_digit() {
-            if is_escaped(&chars, i) {
-                out.push('$');
-            } else {
-                out.push_str("\\$");
+            b'`' | b'~' if fence_candidate || (c == b'`' && code_fence.is_none()) => {
+                let mut run = 1;
+                while bytes.next_if(|&(_, byte)| byte == c).is_some() {
+                    run += 1;
+                }
+                if fence_candidate && run >= 3 {
+                    match code_fence {
+                        None => code_fence = Some((c, run)),
+                        Some((marker, minimum))
+                            if c == marker
+                                && run >= minimum
+                                && text[i + run..]
+                                    .split('\n')
+                                    .next()
+                                    .is_some_and(|tail| tail.trim().is_empty()) =>
+                        {
+                            code_fence = None;
+                        }
+                        _ => {}
+                    }
+                } else if c == b'`' && code_fence.is_none() {
+                    if inline_code_len == 0 {
+                        inline_code_len = run;
+                    } else if inline_code_len == run {
+                        inline_code_len = 0;
+                    }
+                }
             }
-            i += 1;
-            continue;
+            b'$' if code_fence.is_none() && inline_code_len == 0 => {
+                // Consume display-math pairs together, even in a run of dollars.
+                if bytes.next_if(|&(_, byte)| byte == b'$').is_none()
+                    && bytes.peek().is_some_and(|(_, byte)| byte.is_ascii_digit())
+                    && text[..i]
+                        .bytes()
+                        .rev()
+                        .take_while(|&byte| byte == b'\\')
+                        .count()
+                        % 2
+                        == 0
+                {
+                    if copied == 0 {
+                        out.reserve(text.len() + 16);
+                    }
+                    out.push_str(&text[copied..i]);
+                    out.push_str("\\$");
+                    copied = i + 1;
+                }
+            }
+            _ => {}
         }
-
-        out.push(c);
-        i += 1;
+        at_line_start = false;
     }
-    out
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 #[cfg(test)]

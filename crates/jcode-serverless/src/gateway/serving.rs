@@ -35,6 +35,8 @@ pub(super) struct ServingIdentity {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServingUpdates {
     generation: u64,
+    // Private session coverage and selection policy never go on the wire.
+    pub(super) session: Option<Box<super::session_cost::Session>>,
     // None for ordinary POST/poll turns, which need only the snapshot.
     pub(super) pending: Option<VecDeque<ServingIdentity>>,
 }

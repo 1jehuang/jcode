@@ -4,7 +4,8 @@
 //! spans lookup, construction/restoration, and publication for one session ID.
 //! Every creation path uses the same gate, including headed and headless work.
 
-use crate::agent::Agent;
+use crate::agent::{Agent, MobileReceipts, TurnObserver};
+use crate::provider::Provider;
 use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
@@ -13,6 +14,24 @@ use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, RwLockReadGuard, mpsc};
 type AgentHandle = Arc<Mutex<Agent>>;
 type AgentMap = HashMap<String, AgentHandle>;
 
+/// Capture out-of-band observations from the published owner, not a
+/// connection's provisional provider. This also covers headless sessions.
+struct SessionObservers {
+    turn: TurnObserver,
+    provider: Weak<dyn Provider>,
+    receipts: MobileReceipts,
+}
+
+impl SessionObservers {
+    fn new(agent: &Agent) -> Self {
+        Self {
+            turn: agent.server_turn_observer(),
+            provider: Arc::downgrade(&agent.provider_handle()),
+            receipts: agent.mobile_receipts(),
+        }
+    }
+}
+
 #[path = "last_turn_failure.rs"]
 mod last_turn_failure;
 pub(super) use last_turn_failure::FailureCategory;
@@ -20,13 +39,14 @@ pub(super) use last_turn_failure::FailureCategory;
 #[derive(Default)]
 pub(crate) struct SessionManager {
     agents: RwLock<AgentMap>,
+    pub(super) mobile_views: super::mobile_local::Views,
     headless_sink: StdMutex<Option<mpsc::WeakUnboundedSender<crate::protocol::ServerEvent>>>,
     reservations: StdMutex<HashMap<String, Weak<Mutex<()>>>>,
     // Removal hides a runtime, but must not grant a second writer while an old
     // client or task still owns a handle. These weak tombstones do not retain
     // idle agents and expire as soon as the last old handle is gone.
     owners: StdMutex<HashMap<String, Weak<Mutex<Agent>>>>,
-    observers: StdMutex<HashMap<String, crate::agent::TurnObserver>>,
+    observers: StdMutex<HashMap<String, SessionObservers>>,
     // Idle EOF removes both the Agent and the swarm member. Keep diagnostics
     // separate from their lifetimes, never from the lifetime of this daemon.
     turn_failures: StdMutex<HashMap<String, last_turn_failure::Record>>,
@@ -110,7 +130,19 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
-            .cloned()
+            .map(|observer| observer.turn.clone())
+    }
+
+    pub(super) fn mobile_observer(
+        &self,
+        session_id: &str,
+    ) -> Option<(Arc<dyn Provider>, MobileReceipts)> {
+        let observers = self
+            .observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let observer = observers.get(session_id)?;
+        Some((observer.provider.upgrade()?, observer.receipts.clone()))
     }
 
     pub(super) async fn read(&self) -> RwLockReadGuard<'_, AgentMap> {
@@ -217,7 +249,7 @@ impl SessionManager {
                 agent
                     .try_lock()
                     .ok()
-                    .map(|owner| (id.clone(), owner.server_turn_observer()))
+                    .map(|owner| (id.clone(), SessionObservers::new(&owner)))
             })
             .collect();
         let owners = agents
@@ -226,6 +258,7 @@ impl SessionManager {
             .collect();
         Self {
             agents: RwLock::new(agents),
+            mobile_views: Default::default(),
             headless_sink: StdMutex::default(),
             reservations: StdMutex::default(),
             owners: StdMutex::new(owners),
@@ -257,6 +290,53 @@ pub(super) struct SessionReservation<'a> {
 }
 
 impl SessionReservation<'_> {
+    /// No refresh or live attach. Keep both the slot and the OS turn lock
+    /// until this daemon has exclusively registered the verified snapshot.
+    pub(super) async fn restore_relay(
+        &self,
+        mut owner: Agent,
+        working_dir: Option<&str>,
+        expected: [u8; 32],
+        selfdev: bool,
+    ) -> Result<(
+        AgentHandle,
+        crate::session::SessionStatus,
+        bool,
+        crate::agent::RuntimeMutationLease,
+    )> {
+        use crate::serverless_client::{UNVERIFIED, continuity::Recovery, daemon_pool};
+        use anyhow::{Context, ensure};
+
+        self.ensure_vacant()?;
+        ensure!(
+            cfg!(target_os = "linux")
+                && self.existing().await.is_none()
+                && owner.provider_handle().name() == "serverless",
+            UNVERIFIED
+        );
+        daemon_pool::launch_provider(&crate::server::socket_path())?;
+        let cwd = std::path::Path::new(working_dir.context(UNVERIFIED)?);
+        let lease = owner.claim_runtime_mutation()?;
+        let (mut reader, session, digest) =
+            super::run_blocking_io(|| Recovery::for_relay_reload(&self.session_id, cwd))?;
+        ensure!(
+            digest == expected && session.is_canary == selfdev,
+            UNVERIFIED
+        );
+        let Ok(Ok(_)) = tokio::time::timeout(
+            std::time::Duration::from_secs(12),
+            reader.authenticate_reload(&session),
+        )
+        .await
+        else {
+            // Neither a timeout nor a failed challenge authorizes restoration.
+            anyhow::bail!(UNVERIFIED);
+        };
+        let previous =
+            super::run_blocking_io(|| owner.restore_relay_snapshot(session, &mut reader))?;
+        Ok((Arc::new(Mutex::new(owner)), previous, selfdev, lease))
+    }
+
     /// Taking an Agent by value prevents restoration through a published Arc.
     pub(super) async fn restore_new(
         &self,
@@ -337,7 +417,7 @@ impl SessionReservation<'_> {
                     self.session_id
                 );
             }
-            owner.server_turn_observer()
+            SessionObservers::new(&owner)
         };
         let mut agents = self.manager.agents.write().await;
         let mut owners = self
