@@ -186,15 +186,6 @@ impl TenantSecretVault {
             .cloned()
     }
 
-    /// Provider slot layout: `anthropic` is the primary account, `anthropic#2`
-    /// a numbered backup of the same provider.
-    pub fn base_provider(provider: &str) -> &str {
-        match provider.split_once('#') {
-            Some((base, _)) => base,
-            None => provider,
-        }
-    }
-
     pub fn providers_for(&self, tenant_key: &str) -> Vec<String> {
         let map = self.state.read().unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<String> = map
@@ -465,13 +456,10 @@ async fn handle_connection(
         client.flush().await?;
         return Ok(());
     }
-    if let Some(req_prov) = requested_provider.as_deref()
-        && TenantSecretVault::base_provider(req_prov) != TenantSecretVault::base_provider(&provider)
-    {
+    let Some(slot) = credential_slot(&provider, requested_provider.as_deref()) else {
         return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
-    }
-    let upstream_slot = requested_provider.as_deref().unwrap_or(&provider);
-    let Ok(secret) = vault.refreshed_secret(&tenant_key, upstream_slot).await else {
+    };
+    let Ok(secret) = vault.refreshed_secret(&tenant_key, slot).await else {
         return write_error(
             &mut client,
             "503 Service Unavailable",
@@ -730,6 +718,58 @@ mod tests {
         // Absent header still yields the granted primary secret.
         let primary = send_credential_request(proxy.addr(), Some(grant.expose()), None).await;
         assert!(primary.contains("ANTHROPIC_PRIMARY"), "{primary}");
+    }
+
+    #[tokio::test]
+    async fn forward_path_keeps_the_slot_rule_for_pinned_grants() {
+        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
+        let vault = TenantSecretVault::new();
+
+        let tenant = TenantId::remote("tenant-a").unwrap();
+        vault.insert(&tenant, "anthropic", SecretString::new("ANTHROPIC_PRIMARY"));
+        vault.insert(
+            &tenant,
+            "anthropic#2",
+            SecretString::new("ANTHROPIC_BACKUP"),
+        );
+        vault.insert(
+            &tenant,
+            "anthropic#3",
+            SecretString::new("ANTHROPIC_SIBLING"),
+        );
+        vault.insert(&tenant, "openai", SecretString::new("OPENAI_SECRET"));
+
+        let proxy = AuthProxyServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            upstream_addr,
+            signer.clone(),
+            vault,
+        )
+        .await
+        .unwrap();
+
+        // A primary grant forwards its numbered backup, never another provider.
+        let primary = signer.issue(&tenant, "anthropic", 60);
+        let backup =
+            send_proxy_request(proxy.addr(), Some(primary.expose()), Some("anthropic#2")).await;
+        assert!(backup.contains("200 OK"), "{backup}");
+        assert!(backup.contains("Bearer ANTHROPIC_BACKUP"), "{backup}");
+        assert!(!backup.contains("ANTHROPIC_PRIMARY"), "{backup}");
+        let cross = send_proxy_request(proxy.addr(), Some(primary.expose()), Some("openai")).await;
+        assert!(cross.contains("403 Forbidden"), "{cross}");
+
+        // A grant pinned to one slot reaches neither the primary nor a sibling.
+        let pinned = signer.issue(&tenant, "anthropic#2", 60);
+        for other in ["anthropic", "anthropic#3", "openai"] {
+            let resp = send_proxy_request(proxy.addr(), Some(pinned.expose()), Some(other)).await;
+            assert!(resp.contains("403 Forbidden"), "{other}: {resp}");
+            assert!(!resp.contains("Bearer "), "{other}: {resp}");
+        }
+        let own =
+            send_proxy_request(proxy.addr(), Some(pinned.expose()), Some("anthropic#2")).await;
+        assert!(own.contains("200 OK"), "{own}");
+        assert!(own.contains("Bearer ANTHROPIC_BACKUP"), "{own}");
     }
 
     #[tokio::test]
