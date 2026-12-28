@@ -588,9 +588,22 @@ acquire_builds_lock() {
   lock_dir="$builds_dir/.install.lock"
   lock_waits=0
   while ! mkdir "$lock_dir" 2>/dev/null; do
-    if [ -n "$(find "$lock_dir" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
-      rm -rf "$lock_dir"
-      continue
+    lock_pid=""
+    [ -f "$lock_dir/pid" ] && lock_pid=$(tr -d '\r\n' < "$lock_dir/pid" 2>/dev/null || true)
+    if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ] && kill -0 "$lock_pid" 2>/dev/null; then
+      # Live owner: keep waiting.
+      :
+    elif [ -n "$lock_pid" ] || [ -n "$(find "$lock_dir" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+      # Stale owner: the recorded process is gone, or no PID was recorded and
+      # the lock is old. Claim it by renaming it out of the way; the rename is
+      # atomic, so of two retries that both see the same stale lock only one
+      # wins, and the loser keeps waiting on the winner's fresh lock instead
+      # of deleting it (Greptile PRRT_kwDOQz8JRs7JkuMk).
+      if mv "$lock_dir" "$lock_dir.stale.$$" 2>/dev/null; then
+        rm -rf "$lock_dir.stale.$$" 2>/dev/null || true
+        continue
+      fi
+      # Another retry claimed the stale lock first; wait on its fresh lock.
     fi
     lock_waits=$((lock_waits + 1))
     if [ "$lock_waits" -ge 120 ]; then

@@ -9,6 +9,59 @@
 # - ~/.local/bin/jcode -> ~/.jcode/builds/current/jcode (launcher)
 set -euo pipefail
 
+builds_dir="$HOME/.jcode/builds"
+
+# The stable-marker and manifest writes below must not interleave with a
+# concurrent scripts/install.sh run: the release installer could set stable to
+# A, then install.sh finishes B and writes its manifest, and this script's
+# later manifest write would name A while the stable marker still names B.
+# Share install.sh's mkdir-based lock protocol so both installers serialize
+# across the whole channel change + manifest write (PRRT_kwDOQz8JRs7JkuMd).
+acquire_builds_lock() {
+  mkdir -p "$builds_dir"
+  lock_dir="$builds_dir/.install.lock"
+  lock_waits=0
+  while ! mkdir "$lock_dir" 2>/dev/null; do
+    lock_pid=""
+    [ -f "$lock_dir/pid" ] && lock_pid=$(tr -d '\r\n' < "$lock_dir/pid" 2>/dev/null || true)
+    if [ -n "$lock_pid" ] && [ "$lock_pid" != "$$" ] && kill -0 "$lock_pid" 2>/dev/null; then
+      # Live owner: keep waiting.
+      :
+    elif [ -n "$lock_pid" ] || [ -n "$(find "$lock_dir" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+      # Stale owner: claim it by renaming it out of the way; the rename is
+      # atomic, so concurrent retries cannot delete each other's fresh lock.
+      if mv "$lock_dir" "$lock_dir.stale.$$" 2>/dev/null; then
+        rm -rf "$lock_dir.stale.$$" 2>/dev/null || true
+        continue
+      fi
+    fi
+    lock_waits=$((lock_waits + 1))
+    if [ "$lock_waits" -ge 120 ]; then
+      echo "Timed out waiting for another jcode install to finish (stale lock: $lock_dir)" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  printf '%s\n' "$$" > "$lock_dir/pid"
+  BUILDS_LOCK_OWNED=1
+}
+
+release_builds_lock() {
+  if [ "${BUILDS_LOCK_OWNED:-0}" = "1" ]; then
+    rm -rf "$builds_dir/.install.lock" 2>/dev/null || true
+    BUILDS_LOCK_OWNED=0
+  fi
+}
+
+install_release_exit() {
+  status=$?
+  trap - EXIT
+  set +e
+  release_builds_lock
+  exit "$status"
+}
+trap install_release_exit EXIT
+
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
 profile="${JCODE_RELEASE_PROFILE:-release-lto}"
@@ -82,11 +135,12 @@ if [[ -n "$git_hash" ]]; then
   fi
 fi
 
-# Install versioned binary into ~/.jcode/builds/versions/<hash>/
 builds_dir="$HOME/.jcode/builds"
 version_dir="$builds_dir/versions/$hash"
 mkdir -p "$version_dir"
 install -m 755 "$bin" "$version_dir/jcode"
+
+acquire_builds_lock
 
 # Update stable symlink
 stable_dir="$builds_dir/stable"
@@ -114,6 +168,8 @@ printf '%s\n' "$hash" > "$builds_dir/current-version"
 install_dir="${JCODE_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$install_dir"
 ln -sfn "$current_dir/jcode" "$install_dir/jcode"
+
+release_builds_lock
 
 echo "Installed: $version_dir/jcode"
 echo "Updated stable symlink: $stable_dir/jcode -> $version_dir/jcode"
