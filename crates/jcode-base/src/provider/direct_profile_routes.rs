@@ -12,7 +12,14 @@ pub(super) fn openai_compatible_profile_catalog_cache_is_stale(cached_at: u64, n
 pub(crate) fn cached_live_models_for_openai_compatible_profile(
     resolved: &crate::provider_catalog::ResolvedOpenAiCompatibleProfile,
 ) -> Option<(Vec<String>, bool)> {
-    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
+    cached_compatible_models_for_endpoint(&resolved.id, &resolved.api_base)
+}
+
+pub(super) fn cached_compatible_models_for_endpoint(
+    namespace: &str,
+    api_base: &str,
+) -> Option<(Vec<String>, bool)> {
+    let cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(namespace)?;
     let cache_is_stale = jcode_provider_openrouter::current_unix_secs()
         .map(|now| openai_compatible_profile_catalog_cache_is_stale(cache.cached_at, now))
         .unwrap_or(false);
@@ -20,7 +27,7 @@ pub(crate) fn cached_live_models_for_openai_compatible_profile(
         .source_api_base
         .as_deref()
         .and_then(crate::provider_catalog::normalize_api_base)?;
-    let expected_api_base = crate::provider_catalog::normalize_api_base(&resolved.api_base)?;
+    let expected_api_base = crate::provider_catalog::normalize_api_base(api_base)?;
     if source_api_base != expected_api_base {
         return None;
     }
