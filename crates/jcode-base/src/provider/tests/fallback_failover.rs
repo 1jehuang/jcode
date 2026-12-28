@@ -132,7 +132,7 @@ fn test_cursor_models_are_included_in_model_routes_when_configured() {
         let routes = provider.model_routes();
         assert!(routes.iter().any(|route| {
             route.model == "composer-2-fast"
-                && route.provider == "Cursor"
+                && route.provider == "Cursor (API)"
                 && route.api_method == "cursor"
                 && route.available
         }));

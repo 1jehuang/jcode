@@ -1,5 +1,3 @@
-use super::*;
-
 struct MixedCatalog;
 
 #[async_trait::async_trait]

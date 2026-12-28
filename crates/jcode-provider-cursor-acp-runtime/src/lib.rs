@@ -421,6 +421,14 @@ impl Drop for AcpProcess {
     fn drop(&mut self) {
         // Backstop: shutdown() does graceful teardown; the try_wait here
         // collects the zombie start_kill would otherwise leave behind.
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            // Match shutdown(): signal the whole group so the parent's death
+            // never leaves a yolo-mode shell command running.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
         let _ = self.child.start_kill();
         let _ = self.child.try_wait();
     }
@@ -535,6 +543,16 @@ impl AcpProcess {
             .await
             .is_err()
         {
+            #[cfg(unix)]
+            if let Some(pid) = self.child.id() {
+                // Escalate to SIGKILL on the whole group: start_kill only
+                // signals the Cursor parent, so a shell command that ignored
+                // SIGTERM would keep running (and mutating files) after
+                // cancellation returned.
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
             let _ = self.child.start_kill();
             let _ = self.child.wait().await;
         }

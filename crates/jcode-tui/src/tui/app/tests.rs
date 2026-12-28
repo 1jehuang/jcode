@@ -22,6 +22,7 @@ mod poke_timing;
 include!("tests/remote_startup_input_01/part_01.rs");
 include!("tests/remote_startup_input_01/part_02.rs");
 include!("tests/remote_startup_input_02/part_01.rs");
+include!("tests/remote_startup_input_02/model_picker_plain_routes.rs");
 include!("tests/remote_startup_input_02/part_02.rs");
 include!("tests/remote_startup_input_03/part_01.rs");
 include!("tests/remote_startup_input_03/part_02.rs");

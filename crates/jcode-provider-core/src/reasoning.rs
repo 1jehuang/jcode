@@ -248,21 +248,14 @@ fn inferred_antigravity_efforts(model: &str) -> Vec<&'static str> {
 pub const CURSOR_ACP_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max"];
 
 /// Effort ladder for a Cursor ACP model when the live catalog is not yet
-/// available (remote clients). Parse the `... [effort=high]` suffix the
-/// runtime's catalog also reads; without a bracket the fixed ladder applies.
-fn cursor_acp_efforts_for_model(model: &str) -> Vec<&'static str> {
-    let ladder = CURSOR_ACP_SELECTABLE_EFFORTS;
-    for marker in ["[effort=", "[reasoning="] {
-        if let Some(start) = model.find(marker)
-            && let Some(end) = model[start + marker.len()..].find(']')
-        {
-            let value = &model[start + marker.len()..start + marker.len() + end];
-            if let Some(index) = ladder.iter().position(|e| e.eq_ignore_ascii_case(value)) {
-                return ladder[..=index].to_vec();
-            }
-        }
-    }
-    ladder.to_vec()
+/// available (remote clients). The `[effort=...]` bracket in the current
+/// model string describes the selected variant, not the capability ceiling:
+/// the catalog may also advertise higher-effort variants of the same base
+/// model, and the runtime rejects unknown variants on its own. Capping the
+/// ladder at the current value would make the remote UI reject `/effort
+/// high` before the server ever sees it.
+fn cursor_acp_efforts_for_model(_model: &str) -> Vec<&'static str> {
+    CURSOR_ACP_SELECTABLE_EFFORTS.to_vec()
 }
 
 /// Convert a provider-advertised OpenAI/OpenRouter effort into the canonical
@@ -395,14 +388,17 @@ mod tests {
     }
 
     #[test]
-    fn cursor_acp_ladder_follows_model_bracket_up_to_advertised_top() {
+    fn cursor_acp_ladder_not_capped_by_current_variant() {
+        // The bracket marks the selected variant, not the ceiling: the catalog
+        // can advertise higher-effort variants of the same base model, and the
+        // runtime validates the final choice itself.
         assert_eq!(
             inferred_reasoning_efforts(Some("cursor-acp"), Some("future[effort=high]")),
-            vec!["none", "low", "medium", "high"]
+            CURSOR_ACP_SELECTABLE_EFFORTS
         );
         assert_eq!(
             inferred_reasoning_efforts(Some("Cursor ACP"), Some("future[reasoning=low]")),
-            vec!["none", "low"]
+            CURSOR_ACP_SELECTABLE_EFFORTS
         );
         assert_eq!(
             inferred_reasoning_efforts(Some("cursor-acp"), Some("future-a-2099[]")),

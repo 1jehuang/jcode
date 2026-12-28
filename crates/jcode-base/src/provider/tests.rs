@@ -868,6 +868,15 @@ fn test_cursor_runtime() -> Arc<dyn Provider> {
     Arc::new(StubExternalRuntime::cursor())
 }
 
+fn test_cursor_acp_runtime() -> Arc<dyn Provider> {
+    Arc::new(StubExternalRuntime::new(
+        "cursor-acp",
+        "Cursor ACP",
+        "cursor-acp",
+        &["future-acp-2099", "gpt-5.3-codex[]"],
+    ))
+}
+
 fn test_antigravity_runtime() -> Arc<dyn Provider> {
     Arc::new(StubExternalRuntime::antigravity())
 }
@@ -1213,4 +1222,129 @@ fn multi_provider_with_cursor_acp_stub(stub: Arc<dyn Provider>) -> MultiProvider
     provider
 }
 
+/// Cursor ACP stub whose catalog surface and compaction capability mirror
+/// the real runtime closely enough for routing and delegation tests.
+struct CursorAcpCatalogStub {
+    refresh_fails: bool,
+    compaction: bool,
+    model: std::sync::Mutex<String>,
+}
+
+#[async_trait::async_trait]
+impl Provider for CursorAcpCatalogStub {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        anyhow::bail!("cursor-acp catalog stub does not stream")
+    }
+    fn name(&self) -> &'static str {
+        "cursor-acp"
+    }
+    fn model(&self) -> String {
+        self.model
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+    fn available_models(&self) -> Vec<&'static str> {
+        vec![
+            "future-acp-2099",
+            "gpt-5.3-codex[]",
+            "claude-opus-5[thinking=true]",
+        ]
+    }
+    fn available_models_display(&self) -> Vec<String> {
+        [
+            "future-acp-2099",
+            "gpt-5.3-codex[]",
+            "claude-opus-5[thinking=true]",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+    }
+    fn available_models_for_switching(&self) -> Vec<String> {
+        self.available_models_display()
+    }
+    fn model_routes(&self) -> Vec<ModelRoute> {
+        [
+            "future-acp-2099",
+            "gpt-5.3-codex[]",
+            "claude-opus-5[thinking=true]",
+        ]
+        .into_iter()
+        .map(|model| ModelRoute {
+            model: model.to_string(),
+            provider: "Cursor ACP".to_string(),
+            api_method: "cursor-acp".to_string(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        })
+        .collect()
+    }
+    async fn refresh_model_catalog(&self) -> anyhow::Result<super::ModelCatalogRefreshSummary> {
+        if self.refresh_fails {
+            anyhow::bail!("cursor-acp catalog refresh failed (stub)");
+        }
+        Ok(Default::default())
+    }
+    fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("cursor-acp model cannot be empty");
+        }
+        if !self
+            .available_models_for_switching()
+            .iter()
+            .any(|m| m == trimmed)
+        {
+            anyhow::bail!("Unsupported Cursor ACP model '{trimmed}'");
+        }
+        *self
+            .model
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.to_string();
+        Ok(())
+    }
+    fn supports_compaction(&self) -> bool {
+        self.compaction
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            refresh_fails: self.refresh_fails,
+            compaction: self.compaction,
+            model: std::sync::Mutex::new(self.model()),
+        })
+    }
+}
+
+/// MultiProvider fixture with only the cursor_acp slot populated by a
+/// compaction-capable stub, so delegation tests follow the external runtime.
+fn test_multi_provider_with_cursor_acp() -> MultiProvider {
+    multi_provider_with_cursor_acp_stub(Arc::new(CursorAcpCatalogStub {
+        refresh_fails: false,
+        compaction: true,
+        model: std::sync::Mutex::new("future-acp-2099".to_string()),
+    }))
+}
+
+/// Cursor ACP stub whose forced catalog refresh always fails, for the
+/// active-runtime refresh-error regression.
+fn test_failing_cursor_acp_runtime() -> Arc<dyn Provider> {
+    Arc::new(CursorAcpCatalogStub {
+        refresh_fails: true,
+        compaction: false,
+        model: std::sync::Mutex::new("future-acp-2099".to_string()),
+    })
+}
+
 include!("tests/cursor_acp_external_tests.rs");
+
+#[path = "tests/catalog_cursor_acp.rs"]
+mod catalog_cursor_acp;

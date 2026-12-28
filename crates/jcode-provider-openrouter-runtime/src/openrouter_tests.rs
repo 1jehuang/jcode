@@ -3887,10 +3887,11 @@ fn named_provider_model_display_name_appears_in_model_routes() {
         OpenRouterProvider::new_named_openai_compatible("custom", &profile).expect("provider");
     let routes = provider.model_routes();
     assert!(
-        routes.iter().any(|r| r.model == "Friendly Name"
+        routes.iter().any(|r| r.model == "raw-model-id"
             && r.provider == "My Custom Provider"
-            && r.api_method == "openai-compatible:custom"),
-        "route should carry display name and provider label; got: {routes:?}"
+            && r.api_method == "openai-compatible:custom"
+            && r.detail.contains("Friendly Name")),
+        "route should keep the raw id with the display name in its detail; got: {routes:?}"
     );
 }
 
@@ -4014,8 +4015,8 @@ fn named_provider_cost_config_converts_to_route_cheapness() {
     let routes = provider.model_routes();
     let route = routes
         .iter()
-        .find(|r| r.model == "Friendly Name")
-        .expect("route with display name should exist");
+        .find(|r| r.model == "raw-model-id")
+        .expect("route with the configured model id should exist");
     // model_routes() on the runtime currently returns cheapness: None; the
     // cost-derived cheapness is attached in catalog_routes. This test
     // verifies the cost config is properly parsed and available in the

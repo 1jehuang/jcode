@@ -601,16 +601,23 @@ impl Provider for OpenRouterProvider {
             return vec![];
         }
         // A configured per-model reasoning map defines the ladder exactly:
-        // only enabled rungs are selectable (opencode per-level mapping). The
-        // swarm sentinels stay appended since they are Jcode UI modes resolved
-        // to the root effort before any map lookup.
+        // only enabled rungs are selectable (opencode per-level mapping). When
+        // any rung is enabled, the swarm sentinels stay appended since they
+        // are Jcode UI modes resolved to the root effort before any map
+        // lookup.
         if let Some(map) = self.model_reasoning_map() {
             let mut efforts: Vec<&'static str> = jcode_base::config::REASONING_EFFORT_MAP_KEYS
                 .iter()
                 .copied()
                 .filter(|rung| map.rung(rung).is_some_and(|config| !config.disabled))
                 .collect();
-            efforts.extend(jcode_provider_core::reasoning::SWARM_EFFORTS);
+            // `swarm` needs an enabled root effort to resolve against the map;
+            // an all-disabled map is unusable, and the remote client already
+            // reports no choices for it. Advertise nothing instead of a swarm
+            // sentinel with no rung behind it.
+            if !efforts.is_empty() {
+                efforts.extend(jcode_provider_core::reasoning::SWARM_EFFORTS);
+            }
             return efforts;
         }
         // No-map ladders come from the shared constants, which predate the
@@ -825,7 +832,12 @@ impl Provider for OpenRouterProvider {
         let static_model_ids: HashSet<String> = self.static_models.iter().cloned().collect();
         let is_direct_profile = self.profile_id.is_some();
 
-        self.available_models_display()
+        // Routes are the selection identity, not a display surface: the raw
+        // upstream id must survive here so an alias whose label collides with
+        // another model's raw id can never redirect a selection. `set_model`
+        // already resolves display names back to raw ids, so routes stay raw
+        // while `available_models_display` keeps showing the labels.
+        self.available_models_for_switching()
             .into_iter()
             .filter(|model| jcode_base::provider::is_listable_model_name(model))
             .map(|model| {
@@ -843,8 +855,7 @@ impl Provider for OpenRouterProvider {
                 } else {
                     detail.clone()
                 };
-                let raw_model_id = self.resolve_display_name_to_id(&model);
-                let raw_model_key = Self::normalized_model_key(&raw_model_id);
+                let raw_model_key = Self::normalized_model_key(&model);
                 let route_detail =
                     if let Some(max_tokens) = self.max_output_tokens_for_key(&raw_model_key) {
                         if route_detail.trim().is_empty() {
@@ -855,6 +866,21 @@ impl Provider for OpenRouterProvider {
                     } else {
                         route_detail
                     };
+                // Show the configured display label alongside the raw id so
+                // users still see the friendly name in picker details.
+                let route_detail = if let Some(display) = self
+                    .static_model_display_names
+                    .get(&model.to_ascii_lowercase())
+                    && display != &model
+                {
+                    if route_detail.trim().is_empty() {
+                        display.clone()
+                    } else {
+                        format!("{} · {}", display, route_detail)
+                    }
+                } else {
+                    route_detail
+                };
                 jcode_provider_core::ModelRoute {
                     model,
                     provider: provider_label.clone(),
