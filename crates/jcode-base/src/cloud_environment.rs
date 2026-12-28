@@ -660,12 +660,12 @@ mod tests {
             Some("opaque-test-value")
         );
         let relative = environment_relative(project.path()).unwrap();
-        replace_private(
-            home.path(),
-            &relative,
-            br#"{"TEST_TOKEN":"bad\u0000value"}"#,
-        )
-        .unwrap();
+        // Direct private-file calls bypass JCODE_HOME, so pass the same
+        // canonical home HomeGuard recorded: a symlinked TMPDIR component
+        // (e.g. /var -> /private/var on macOS) would otherwise be rejected by
+        // the private-state path checks before the invalid value is written.
+        let home = home.path().canonicalize().unwrap();
+        replace_private(&home, &relative, br#"{"TEST_TOKEN":"bad\u0000value"}"#).unwrap();
         assert!(load_environment(&subdirectory).is_err());
     }
     #[test]
