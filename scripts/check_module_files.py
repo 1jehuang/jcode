@@ -135,10 +135,12 @@ class BraceScanner:
         self.in_string = False
         self.raw_hashes: int | None = None
         self.stripped = ""
+        self.masked = ""
 
     def feed(self, line: str) -> int:
         delta = 0
         kept: list[str] = []
+        masked: list[str] = [" "] * len(line)
         index = 0
         length = len(line)
         while index < length:
@@ -200,12 +202,14 @@ class BraceScanner:
                 index = end if end != -1 else index + 1
                 continue
             kept.append(char)
+            masked[index] = char
             if char == "{":
                 delta += 1
             elif char == "}":
                 delta -= 1
             index += 1
         self.stripped = "".join(kept)
+        self.masked = "".join(masked)
         return delta
 
 
@@ -223,65 +227,112 @@ def strip_literals_and_comments(lines: list[str]) -> list[str]:
     return stripped
 
 
-def armed_path_overrides(lines: list[str], stripped_lines: list[str]) -> list[str | None]:
-    """The `#[path]` value in force on each line, or None.
+def mask_literals_and_comments(lines: list[str]) -> list[str]:
+    """Same length as `lines`, with literal and comment characters blanked.
 
-    The attribute sits on the `mod` item, which may be on the next line, and it
-    stops applying once any other code line is reached.
+    Unlike `strip_literals_and_comments` the columns line up with the raw text,
+    so a match found here has the same index it would have on the raw line. The
+    scanner still keeps `#[path]` inside a comment or string out of reach.
     """
-    armed: list[str | None] = []
+    scanner = BraceScanner()
+    masked: list[str] = []
+    for line in lines:
+        scanner.feed(line)
+        masked.append(scanner.masked)
+    return masked
+
+
+def armed_overrides(
+    raw_lines: list[str], masked_lines: list[str]
+) -> list[dict[int, str]]:
+    """Which `#[path]` value belongs to which `mod` item, per line.
+
+    `masked_lines` is `mask_literals_and_comments` output, column-aligned with
+    the raw text but with string, char-literal and comment characters blanked.
+    An attribute is taken from the raw line only where the mask still shows a
+    `#` at that column, so a `#[path]` inside a comment or string arms nothing.
+
+    Each entry maps the char index of an inline module's `{`, or of a `mod x;`
+    declaration, to the path override that item carries. An attribute arms the
+    next item only, so `#[path = "sub"] mod empty {} #[path = "a"] mod tests {`
+    gives each block its own path while a single attribute above
+    `mod empty {} mod tests {` reaches `empty` alone.
+    """
+    per_line: list[dict[int, str]] = []
     pending: str | None = None
-    for line, bare in zip(lines, stripped_lines):
-        attr = PATH_ATTR.search(line) if ATTRIBUTE_START.match(bare) else None
-        if attr:
-            pending = attr.group(1)
-            same_line = (
-                MOD_DECL.match(bare)
-                or MOD_OPEN.search(bare)
-                or MOD_OPEN_DELAYED.fullmatch(bare.strip())
+    for raw, line in zip(raw_lines, masked_lines):
+        overrides: dict[int, str] = {}
+        attrs = [
+            match
+            for match in PATH_ATTR.finditer(raw)
+            if match.start() < len(line) and line[match.start()] == "#"
+        ]
+        items: list[tuple[int, int, int | None]] = [
+            (match.start(), match.end(), match.end() - 1)
+            for match in MOD_OPEN.finditer(line)
+        ]
+        trimmed = line.strip()
+        if MOD_DECL.match(trimmed) or MOD_OPEN_DELAYED.fullmatch(trimmed):
+            items.append(
+                (len(line) - len(line.lstrip()), len(line.rstrip()), None)
             )
-            armed.append(pending if same_line else None)
-            if same_line:
+        items.sort()
+        index = 0
+        for start, _end, brace in items:
+            while index < len(attrs) and attrs[index].end() <= start:
+                pending = attrs[index].group(1)
+                index += 1
+            if pending is not None:
+                overrides[start if brace is None else brace] = pending
                 pending = None
-            continue
-        other = line.strip()
-        if other and not other.startswith(("#", "//", "/*", "*")):
-            armed.append(pending)
+        while index < len(attrs):
+            pending = attrs[index].group(1)
+            index += 1
+        # Any other code on the line stops a pending attribute from reaching a
+        # later item.
+        leftover = line
+        for match in attrs:
+            leftover = (
+                leftover[: match.start()]
+                + " " * (match.end() - match.start())
+                + leftover[match.end() :]
+            )
+        for start, end, _brace in items:
+            leftover = leftover[:start] + " " * (end - start) + leftover[end:]
+        if leftover.strip():
             pending = None
-        else:
-            armed.append(None)
-    return armed
+        per_line.append(overrides)
+    return per_line
 
 
 def inline_scopes(
-    stripped_lines: list[str], armed_paths: list[str | None] | None = None
+    aligned_lines: list[str], overrides: list[dict[int, str]] | None = None
 ) -> list[tuple[tuple[str, str | None], ...]]:
     """Enclosing inline modules for each line, outermost first.
 
-    Takes `strip_literals_and_comments` output; scanning each line twice
-    doubles the gate's cost over a 3000-file tree for no benefit. Each entry
-    keeps the module name and the `#[path]` override it was opened with, since
-    an inline module with a path attribute puts its children under that path.
+    Takes `mask_literals_and_comments` output: literal and comment characters
+    are blanked but columns match the raw text, which is what lets the override
+    keys computed there line up with the braces scanned here. Each entry keeps
+    the module name and the `#[path]` override it was opened with, since an
+    inline module with a path attribute puts its children under that path.
     """
-    if armed_paths is None:
-        armed_paths = [None] * len(stripped_lines)
+    if overrides is None:
+        overrides = [{} for _ in aligned_lines]
     scopes: list[tuple[tuple[str, str | None], ...]] = []
     stack: list[tuple[str, int, str | None]] = []
     depth = 0
     pending: tuple[str, str | None] | None = None
-    for line, armed in zip(stripped_lines, armed_paths):
+    for line, armed in zip(aligned_lines, overrides):
         # The scope of a `mod` runs until depth falls back to its value just
         # before that mod's own `{`, so a same-line `impl F { } mod tests {`
         # opens at depth 0 and `mod a { mod b {` nests correctly. The stack is
         # updated at each brace rather than once per line: a sibling that opens
         # and closes earlier on the line has already been popped by the time the
         # next `mod` opens, so `mod empty {} mod tests {` records `tests` alone.
-        # The attribute belongs to one item. When two `mod` blocks open on the
-        # same line, only the first carries the override: `#[path = "sub"]`
-        # above `mod empty {} mod tests {` describes `empty`, not `tests`.
-        openers: dict[int, tuple[str, str | None]] = {}
-        for position, match in enumerate(MOD_OPEN.finditer(line)):
-            openers[match.end() - 1] = (match.group(1), armed if position == 0 else None)
+        openers: dict[int, tuple[str, str | None]] = {
+            match.end() - 1: (match.group(1), armed.get(match.end() - 1))
+            for match in MOD_OPEN.finditer(line)
+        }
         bare = line.strip()
         # A `mod x;` resolves in the scope that encloses its own position. On a
         # line like `mod child; mod tests {` the `tests` block opens after the
@@ -309,7 +360,10 @@ def inline_scopes(
                     stack.pop()
         delayed = MOD_OPEN_DELAYED.fullmatch(bare)
         if delayed:
-            pending = (delayed.group(1), armed)
+            pending = (
+                delayed.group(1),
+                armed.get(len(line) - len(line.lstrip())),
+            )
         if line_scope is None:
             line_scope = tuple((name, override) for name, _, override in stack)
         scopes.append(line_scope)
@@ -344,8 +398,9 @@ def main() -> int:
             # Most files declare no modules; skip them before the costly pass.
             continue
         stripped = strip_literals_and_comments(lines)
-        armed = armed_path_overrides(lines, stripped)
-        scopes = inline_scopes(stripped, armed)
+        masked = mask_literals_and_comments(lines)
+        overrides = armed_overrides(lines, masked)
+        scopes = inline_scopes(masked, overrides)
         for line, bare, enclosing in zip(lines, stripped, scopes):
             # The string content must come from the raw line, but a `#[path]`
             # inside a comment or string has an empty or non-attribute stripped

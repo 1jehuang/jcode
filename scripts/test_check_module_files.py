@@ -311,6 +311,21 @@ class InlineModuleScopeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, output)
 
+    def test_each_inline_path_attribute_binds_to_its_own_module_on_one_line(self):
+        # rustc gives each block the attribute written in front of it, so both
+        # `empty` and `tests` resolve their children under `sub/`.
+        code, output = self.scan(
+            {
+                "src/lib.rs": (
+                    '#[path = "sub"]\nmod empty {} #[path = "sub"] mod tests {\n'
+                    "    mod child;\n}\n"
+                ),
+                "src/sub/child.rs": "",
+            },
+            ["src/lib.rs", "src/sub/child.rs"],
+        )
+        self.assertEqual(code, 0, output)
+
     def test_inline_path_attribute_still_reports_a_missing_file(self):
         code, output = self.scan(
             {
