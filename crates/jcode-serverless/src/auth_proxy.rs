@@ -498,13 +498,30 @@ mod tests {
 
     /// Mock upstream LLM server that echoes back the `Authorization` header it received.
     async fn start_mock_upstream() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let (addr, handle, _seen) = start_mock_upstream_with_body().await;
+        (addr, handle)
+    }
+
+    /// Mock upstream that also records the exact request body bytes it read,
+    /// so forwarding tests can assert the body arrived intact rather than
+    /// trusting that a body-less request went through.
+    async fn start_mock_upstream_with_body() -> (
+        SocketAddr,
+        tokio::task::JoinHandle<()>,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<u8>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_for_task = std::sync::Arc::clone(&seen);
         let handle = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
+                let seen = std::sync::Arc::clone(&seen_for_task);
                 tokio::spawn(async move {
                     let mut reader = BufReader::new(&mut sock);
                     let mut auth = String::new();
+                    let mut content_length: Option<usize> = None;
                     loop {
                         let mut line = String::new();
                         if reader.read_line(&mut line).await.unwrap_or(0) == 0
@@ -513,11 +530,21 @@ mod tests {
                         {
                             break;
                         }
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.trim().eq_ignore_ascii_case("authorization")
-                        {
-                            auth = v.trim().to_string();
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("authorization") {
+                                auth = v.trim().to_string();
+                            } else if k.trim().eq_ignore_ascii_case("content-length") {
+                                // The proxy normalizes duplicate equal lengths
+                                // to one; any other shape is rejected before
+                                // reaching the upstream.
+                                content_length = Some(v.trim().parse().unwrap());
+                            }
                         }
+                    }
+                    let mut body = vec![0u8; content_length.unwrap_or(0)];
+                    if !body.is_empty() {
+                        reader.read_exact(&mut body).await.unwrap();
+                        seen.lock().unwrap().extend_from_slice(&body);
                     }
                     drop(reader);
                     let resp = format!(
@@ -529,7 +556,7 @@ mod tests {
                 });
             }
         });
-        (addr, handle)
+        (addr, handle, seen)
     }
 
     async fn send_proxy_request(
@@ -548,6 +575,19 @@ mod tests {
         provider: Option<&str>,
         extra_headers: &str,
     ) -> String {
+        send_raw_proxy_request_with_body(proxy, grant, provider, extra_headers, &[]).await
+    }
+
+    /// Same as [`send_raw_proxy_request`], with a request body appended after
+    /// the header block. The caller controls the declared `Content-Length`
+    /// via `extra_headers`, so mismatched framing stays testable.
+    async fn send_raw_proxy_request_with_body(
+        proxy: SocketAddr,
+        grant: Option<&str>,
+        provider: Option<&str>,
+        extra_headers: &str,
+        body: &[u8],
+    ) -> String {
         let mut sock = TcpStream::connect(proxy).await.unwrap();
         let mut req = String::from("POST /v1/messages HTTP/1.1\r\nHost: localhost\r\n");
         if let Some(g) = grant {
@@ -559,6 +599,9 @@ mod tests {
         req.push_str(extra_headers);
         req.push_str("\r\n");
         sock.write_all(req.as_bytes()).await.unwrap();
+        if !body.is_empty() {
+            sock.write_all(body).await.unwrap();
+        }
         sock.flush().await.unwrap();
         let mut resp = String::new();
         sock.read_to_string(&mut resp).await.unwrap();
@@ -860,7 +903,7 @@ mod tests {
 
     #[tokio::test]
     async fn equal_duplicate_content_length_is_forwarded_with_body_intact() {
-        let (upstream_addr, _upstream) = start_mock_upstream().await;
+        let (upstream_addr, _upstream, seen_body) = start_mock_upstream_with_body().await;
         let signer = TenantGrantSigner::new(SecretString::new("proxy-master-signing-key"));
         let vault = TenantSecretVault::new();
         let tenant = TenantId::remote("tenant-a").unwrap();
@@ -876,15 +919,24 @@ mod tests {
         let grant = signer.issue(&tenant, "anthropic", 60);
 
         // Same value twice is a legal if redundant framing; the request goes
-        // through with the body read per the single agreed length.
-        let resp = send_raw_proxy_request(
+        // through with the body read per the single agreed length. A nonempty
+        // body must arrive upstream byte-for-byte, or a forwarding path that
+        // dropped or truncated the body would still pass this test.
+        let body = b"{\"model\":\"claude\",\"prompt\":\"hello\"}";
+        let resp = send_raw_proxy_request_with_body(
             proxy.addr(),
             Some(grant.expose()),
             None,
-            "Content-Length: 0\r\nContent-Length: 0\r\n",
+            "Content-Length: 35\r\nContent-Length: 35\r\n",
+            body,
         )
         .await;
         assert!(resp.contains("200 OK"), "{resp}");
         assert!(resp.contains("Bearer CANARY_SECRET_A"), "{resp}");
+        assert_eq!(
+            seen_body.lock().unwrap().as_slice(),
+            body,
+            "upstream must receive the request body exactly as sent"
+        );
     }
 }
