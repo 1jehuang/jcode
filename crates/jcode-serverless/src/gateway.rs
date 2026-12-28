@@ -254,8 +254,8 @@ pub const PROGRESS_FROM_HEADER: &str = "x-jcode-progress-from";
 
 mod capabilities;
 pub use capabilities::{
-    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1,
-    CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
+    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_ENV_STATUS_V1,
+    CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
     CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
     CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
     CAP_SANDBOX_GITHUB_RELAY_V1, CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1,
@@ -645,7 +645,7 @@ async fn handle_request(
             .filter(|&&cap| match cap {
                 CAP_ENV_SANDBOX_V1 => sandbox,
                 CAP_SANDBOX_GITHUB_RELAY_V1 => sandbox && handlers.mobile_models.is_some(),
-                CAP_TURN_BACKGROUND_V1 => handlers.turn_executor.is_some(),
+                CAP_TURN_BACKGROUND_V1 | CAP_ENV_STATUS_V1 => handlers.turn_executor.is_some(),
                 CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
@@ -1496,6 +1496,7 @@ async fn handle_request(
                     capabilities: WorkerCapabilities {
                         probe: offers(CAP_PROBE_ENV_V1),
                         bash_terminal: offers(CAP_BASH_TERMINAL_V1),
+                        status: offers(CAP_ENV_STATUS_V1),
                     },
                 },
                 attach,

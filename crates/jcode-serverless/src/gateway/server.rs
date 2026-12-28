@@ -31,6 +31,8 @@ pub struct WorkerCapabilities {
     // Preserve the recovery fingerprint for older workers across a roll.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bash_terminal: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub status: bool,
 }
 
 pub type WorkerAttachHandler = Arc<

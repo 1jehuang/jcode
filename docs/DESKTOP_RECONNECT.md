@@ -20,8 +20,11 @@ this chat. Press **Enter** only when you want to submit the draft: Jcode
 checks any still-pending turn first.
 
 An active turn, a missing result or a newer reply keeps your input on hold.
-Reopen the original chat to check for replies. A confirmed unknown tool
-outcome requires [manual review](#acknowledging-a-tool-with-an-unknown-outcome).
+If the gateway confirms the original turn is running or has saved a reply,
+keep this window open. Jcode checks again in the background and shows the
+verified reply here. The held draft is **not** sent when that happens.
+If checks stop or the result is still missing, reopen the original chat.
+A confirmed unknown tool outcome requires [manual review](#acknowledging-a-tool-with-an-unknown-outcome).
 The check never resends the earlier message or acknowledges a tool effect.
 Queued input, automatic retries and key repeats cannot request this check
 after a lost stream.
@@ -41,7 +44,7 @@ original window open while it checks for a reply.
 | What you see | What to do |
 | --- | --- |
 | Still running | Wait. The desktop checks the original turn, not a second submission. |
-| The gateway saved a reply | Reopen the original chat to read the reply before submitting the held message. |
+| The gateway saved a reply | Read the restored reply before submitting the held message. If it does not appear, reopen the original chat. |
 | Could not authenticate the check | Sign in with the original Jcode account and reopen the chat. |
 | The gateway’s record did not match | Reopen the original chat to sync its history. Do not repeat the earlier request. |
 | Restored replies | Read the recovered answer and any newer phone messages in the same chat. Review your draft before sending anything new. |

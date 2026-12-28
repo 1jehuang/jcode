@@ -45,6 +45,8 @@ class APIs(http.server.BaseHTTPRequestHandler):
         elif len(calls) == 2:
             part = {'functionCall': {'name': 'conversation_search',
                                      'args': {'query': 'proof.txt', 'stats': True, 'intent': 'check turn history'}}}
+        elif len(calls) == 3:
+            part = {'functionCall': {'name': 'env', 'args': {'action': 'status', 'intent': 'check worker status'}}}
         else:
             part = {'text': 'CANARY_OK'}
         event = dict(candidates=[dict(content=dict(role='model', parts=[part]), finishReason='STOP')],
@@ -97,7 +99,7 @@ def run(root, binary, expected_revision=None):
         status = json.load(urllib.request.urlopen(request, timeout=5))
         print('CLI exit', result.returncode, 'Gemini requests', len(calls), 'gateway turns', status['recent_turns'])
         assert result.returncode == 0 and 'CANARY_OK' in result.stdout, (result.stdout, result.stderr)
-        assert len(calls) == 3 and proof in json.dumps(calls[1]), str(calls[-1].get('contents'))[-500:]
+        assert len(calls) == 4 and proof in json.dumps(calls[1]), str(calls[-1].get('contents'))[-500:]
         # Check the tool receipt, not the question already in the request.
         history = [p['functionResponse'] for message in calls[2]['contents'] for p in message['parts']
                    if p.get('functionResponse', {}).get('name') == 'conversation_search']
@@ -105,13 +107,20 @@ def run(root, binary, expected_revision=None):
         receipt = json.dumps(history[0]['response'])
         assert 'Read proof.txt using the read tool' in receipt and 'Turn ' in receipt, receipt[:400]
         assert re.search(r'Active messages in context: [1-9]\d*', receipt), receipt[:400]
+        checks = [p['functionResponse'] for message in calls[3]['contents'] for p in message['parts']
+                  if p.get('functionResponse', {}).get('name') == 'env']
+        assert len(checks) == 1, 'no worker status receipt on the hosted turn'
+        report = json.dumps(checks[0]['response'])
+        assert all(label in report for label in ('(active): online', 'Jcode link', 'CPU:', 'RAM:', 'Disk:')), report[:400]
+        assert re.search(r'[1-9]\d*/\d+ replies', report), report[:400]
+        assert not any(s in report for s in (proof, 'proof.txt', str(root))), 'worker status leaked workspace data'
         logs = [p.read_bytes() for p in (root / 'host/.jcode/logs').glob('jcode-*.log')]
         assert logs, 'no gateway log to check for hidden restore failures'
         for marker in (b'Failed to restore session model', b'failed to load session history'):
             assert not any(marker in data for data in logs), marker
         assert status['recent_turns'][0]['ok'] and status['recent_turns'][0]['provider'] == 'worker'
         assert not any(key.encode() in p.read_bytes() for p in (root / 'store').rglob('*') if p.is_file())
-        print('PASS: automatic Gemini selection, remote agent, worker file read, scoped history, streamed answer')
+        print('PASS: automatic Gemini selection, remote agent, worker file read, scoped history, env status, streamed answer')
         calls.clear()
         router = dict(isolated('router'), JCODE_API_KEY='test-account-token',
                       JCODE_OPENAI_COMPAT_API_BASE=base + '/v1', JCODE_OPENAI_COMPAT_API_KEY_NAME='CANARY_API_KEY', CANARY_API_KEY=key)

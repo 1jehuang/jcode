@@ -21,6 +21,8 @@ If the requested computer is unavailable, say so. Do not substitute a guest.
 | `env` tool arguments | Effect |
 | --- | --- |
 | `action=list` | Show available environments and the current selection. |
+| `action=status` | Check recent Jcode link quality and CPU, RAM and disk headroom on all visible environments, without selecting one. |
+| `action=status name=xps14` | Check only this exact listing. Use `owner:laptop` for an owner device in a native chat, or `sandbox` for an attached guest. |
 | `action=sandbox operation=status` | Check this chat's sandbox without starting it or extending its idle timer. |
 | `action=sandbox` | Connect or reuse the account sandbox and select it. `operation=connect` is the default. |
 | `action=sandbox operation=release` | Disconnect this chat's idle channel. Refuse while work is pending. Other chats keep their channels. |
@@ -34,6 +36,31 @@ admission fails, access expires, or the channel closes. Workspace tools then
 fail without running on the laptop or gateway. Explicitly reconnect or switch
 to a device. Retry only calls known not to have run, never a command with an
 unknown outcome.
+
+### Reading environment health
+
+`env action=status` never starts compute, switches workspaces, runs a shell,
+records a visit or extends a sandbox's idle deadline. The worker, not the
+gateway, measures its own resources on request. A Linux computer reports a
+short CPU utilization sample, logical CPUs, 1/5/15-minute load averages,
+available and total RAM, and available and total space on the filesystem
+holding its starting directory. Missing readings are not treated as zero.
+
+The Jcode link is the **application round trip** between the gateway and that
+worker, including queueing. It is not a bandwidth test, Wi-Fi signal reading
+or Internet packet-loss estimate. The report counts replies, shows the latest
+probe's age, median and p95 of successful round trips, and the latest six in
+time order. It retains up to 64 probes from the last 15 minutes in memory on
+that connection only. Reconnecting starts a new history, even with the same name.
+
+Workers offering `env.status.v1` answer a small echo about every 30 seconds
+and on status checks when needed. Attached guests are checked only on demand.
+Echoes and resource requests have separate three-second deadlines and cannot
+authorize or cancel workspace calls. Older workers still appear, with timings
+from existing native liveness probes when available. Update and reconnect the
+worker for full readings. After updating the CLI, launch a new serverless
+window to use the new worker. Existing windows keep their original relay.
+The gateway alone cannot upgrade a pinned laptop.
 
 ### Opt-in GitHub on mobile
 
@@ -337,8 +364,8 @@ jcode server laptop status
 The default name is `laptop` and the default starting directory is your home.
 Use `--workdir /absolute/path` to choose another. The service starts with
 your Linux user session, connects outbound and reconnects after network
-loss or sleep. Status checks local enrollment and systemd, not network
-reachability. To check the connection, ask the agent to list environments.
+loss or sleep. The CLI's `jcode server laptop status` checks local enrollment
+and systemd. To check the link and resources, ask the agent for `env action=status`.
 
 | Turn | Discover and select using the env tool |
 | --- | --- |
@@ -985,7 +1012,11 @@ original tenant and provider to GET `/v1/sessions/<session>/turns/<turn>/result`
 It may renew an expired grant without uploading credentials or changing routes. While
 offline it waits for connectivity without spending the online retry budget.
 It also rechecks the gateway every 20 seconds in case public probes are
-blocked. Stop interrupts the wait.
+blocked. Conversely, public sites can be reachable while the gateway is not.
+While the desktop still owns the original worker and is following the turn,
+transport failures back off to 15 seconds rather than ending supervision.
+Stop interrupts the wait. A result GET allows five seconds for headers and
+between body reads, with a two-minute ceiling for a progressing transfer.
 
 A 202 carries cumulative live progress by default. On a lost stream, a native
 relay can request `X-Jcode-Progress-From: <event-count>:<text-bytes>` on
@@ -995,9 +1026,11 @@ the unread suffix. The worker map and other display state are still complete.
 Old owners and invalid or ambiguous offsets return the full snapshot without
 an echo. Never add that prefix twice or carry offsets across a handoff.
 
-When only the reverse worker disconnects, use `/progress` with
-`X-Jcode-Progress-From: probe` instead. This returns the sequence and, when
-work was observed, `committed: true`, without replaying accumulated events.
+When the reverse worker disconnects, the desktop can check `/progress` with
+`X-Jcode-Progress-From: probe` while streaming or after a result transport
+failure. The failure itself never authorizes a worker upgrade. The probe
+returns the sequence and, when work was observed, `committed: true`, without
+replaying accumulated events.
 The probe neither replaces the original streaming response nor suppresses a
 handoff. A legacy full snapshot is also valid evidence, not new UI events.
 
@@ -1204,8 +1237,9 @@ python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode --exp
 ```
 
 The isolated CLI, reverse worker and gateway must
-return a real file receipt and a search result from the restored conversation,
-with nonzero active history. A final HTTP 200 alone can hide a broken tool.
+return a real file receipt, a search result from the restored conversation
+with nonzero active history, and a worker status report with a successful
+round trip. A final HTTP 200 alone can hide a broken tool.
 The fixture also checks that attaching an already bound worker does not try to
 switch models. It does not exercise real provider credentials or account limits.
 

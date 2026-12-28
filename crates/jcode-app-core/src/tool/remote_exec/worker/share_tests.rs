@@ -92,6 +92,20 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
         ROUTED,
         &["bash", "read", "write", "edit", "apply_patch", "agentgrep"]
     );
+    let metrics = |sid: &str| json!({"type":"env_resources", "id":1, "session_id":sid});
+    assert!(allowed(&device, &json!({"type":"env_ping", "id":1})));
+    assert!(allowed(
+        &device,
+        &metrics(&format!("{OWNER}::mobile::{CHAT}"))
+    ));
+    assert!(!allowed(
+        &device,
+        &metrics("owner-a::mobile::session_exec-other")
+    ));
+    assert!(!allowed(
+        &device,
+        &metrics(&format!("owner-b::mobile::{CHAT}"))
+    ));
     for name in ROUTED {
         request["name"] = json!(name);
         assert!(allowed(&device, &request));
@@ -138,6 +152,11 @@ fn only_six_tools_exact_namespace_and_directory_plus_cancellation() {
         assert!(!allowed(&device, &request));
     }
     device.scope = DeviceScope::Owner;
+    assert!(!allowed(
+        &device,
+        &metrics(&format!("{OWNER}::mobile::{CHAT}"))
+    ));
+    assert!(allowed(&device, &metrics("owner-a::owner::native")));
     for session in [
         "owner-a::owner::native",
         "owner-a::owner::mobile::session_exec-other",

@@ -16,13 +16,13 @@ use reqwest::StatusCode;
 use std::time::Duration;
 
 const MAX_MISSES: u8 = 10;
-/// Transport failures mean this device cannot reach the gateway, not that the
-/// turn failed. The result is durable, so keep waiting far longer (about ten
-/// minutes of capped backoff) and wake early on local network changes.
+/// Bound unattended lookups. A native desktop still supervising its original
+/// worker must not strand a live turn just because other sites are reachable.
 const MAX_TRANSPORT_MISSES: u32 = 60;
 const MAX_TRANSPORT_DELAY: Duration = Duration::from_secs(15);
 const POLL_DELAY: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const RESULT_TRANSFER_LIMIT: Duration = Duration::from_secs(120);
 const OFFLINE_RECHECK: Duration = Duration::from_secs(20);
 const MAX_WORKER_ATTEMPTS: u32 = 7;
 
@@ -58,6 +58,7 @@ enum Lookup {
 pub(super) struct WorkerRepair<'a> {
     worker: PendingWorker<'a>,
     attempts: u32,
+    retry_at: tokio::time::Instant,
     pub(super) observed_work: bool,
 }
 
@@ -74,6 +75,34 @@ impl WorkerRepair<'_> {
             if !error.is::<std::io::Error>() && !error.is::<tokio::time::error::Elapsed>() {
                 self.attempts = MAX_WORKER_ATTEMPTS;
             }
+        }
+    }
+
+    async fn during_lookup(
+        &mut self,
+        turn: &Submission<'_>,
+        client: &reqwest::Client,
+        live_grant: Option<String>,
+    ) {
+        let Some(delay) = Self::backoff(self.attempts) else {
+            return;
+        };
+        if tokio::time::Instant::now() < self.retry_at || !self.worker.disconnected() {
+            return;
+        }
+        // A failed result GET isn't evidence of life. The original device can
+        // still be needed while a large snapshot is repeatedly cut short. Only
+        // a verified 202 or an independent, exact live probe permits repair.
+        let grant = match live_grant {
+            Some(grant) => grant,
+            None => match turn.active_worker_grant(client).await {
+                Ok((grant, _)) => grant,
+                Err(_) => return,
+            },
+        };
+        if turn.check_cancelled().is_ok() {
+            self.reconnect(&grant).await;
+            self.retry_at = tokio::time::Instant::now() + delay;
         }
     }
 
@@ -148,11 +177,17 @@ async fn read_result(
     if let Some(from) = &cursor {
         request = request.header(PROGRESS_FROM_HEADER, from);
     }
-    let response = request
-        .header(GRANT_HEADER, &grant)
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await?;
+    // A long turn's unseen suffix can be several MiB. Keep the short stall
+    // deadline for headers and each read, not for the entire download. The
+    // request limit also bounds a peer that trickles bytes indefinitely.
+    let response = tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        request
+            .header(GRANT_HEADER, &grant)
+            .timeout(RESULT_TRANSFER_LIMIT)
+            .send(),
+    )
+    .await??;
     // The exact result endpoint deliberately has no failure payload. Only a
     // tracked desktop on a capable gateway can verify one via continuity.
     if response.status() == StatusCode::NOT_FOUND
@@ -170,7 +205,7 @@ async fn read_result(
     {
         return Err(UnknownToolOutcome::new("Missing hosted tool receipt").into());
     }
-    let response = response.error_for_status()?;
+    let mut response = response.error_for_status()?;
     let status = response.status();
     ensure!(
         matches!(status, StatusCode::OK | StatusCode::ACCEPTED),
@@ -190,7 +225,10 @@ async fn read_result(
     } else {
         false
     };
-    let bytes = response.bytes().await?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(REQUEST_TIMEOUT, response.chunk()).await?? {
+        bytes.extend_from_slice(&chunk);
+    }
     // Struct deserialization also accepts positional arrays. Require an object
     // and decode the original bytes so duplicate fields cannot be hidden.
     ensure!(
@@ -210,6 +248,9 @@ async fn read_result(
 }
 
 fn lookup_transport_failure(error: &anyhow::Error) -> bool {
+    if error.is::<tokio::time::error::Elapsed>() {
+        return true;
+    }
     if let Some(http) = error.downcast_ref::<reqwest::Error>() {
         return !http.is_builder() && http.status().is_none();
     }
@@ -284,7 +325,7 @@ fn lookup_error(error: anyhow::Error) -> anyhow::Error {
         {
             "access expired or was denied"
         }
-        Some(e) if e.status().is_none() => {
+        _ if lookup_transport_failure(&error) => {
             "this device could not reach the gateway. Check your network connection"
         }
         Some(_) => "the gateway could not return the result",
@@ -341,6 +382,7 @@ impl Submission<'_> {
         Some(WorkerRepair {
             worker,
             attempts: 0,
+            retry_at: tokio::time::Instant::now(),
             observed_work: false,
         })
     }
@@ -436,7 +478,6 @@ impl Submission<'_> {
         let mut transport_misses: u32 = 0;
         let mut changes = crate::network_retry::NetworkChanges::new();
         let mut connected = false;
-        let mut retry_worker_at = tokio::time::Instant::now();
         loop {
             self.check_cancelled()?;
             let result = read_result(
@@ -486,16 +527,8 @@ impl Submission<'_> {
                                 .map_err(|_| anyhow::anyhow!("progress receiver closed"))?;
                         }
                     }
-                    // Only a live 202 can need the submitting device. A GET
-                    // failure, 404 or finished turn never starts a worker.
-                    if let Some(repair) = &mut repair
-                        && let Some(delay) = WorkerRepair::backoff(repair.attempts)
-                        && tokio::time::Instant::now() >= retry_worker_at
-                        && repair.worker.disconnected()
-                    {
-                        self.check_cancelled()?;
-                        repair.reconnect(&grant).await;
-                        retry_worker_at = tokio::time::Instant::now() + delay;
+                    if let Some(repair) = &mut repair {
+                        repair.during_lookup(self, client, Some(grant)).await;
                     }
                     misses = 0;
                     transport_misses = 0;
@@ -511,9 +544,20 @@ impl Submission<'_> {
                         // Probes look online but the gateway is unreachable:
                         // a flaky or captive network. Wait for a network change
                         // or a capped backoff rather than spending the budget.
-                        transport_misses += 1;
-                        if transport_misses >= MAX_TRANSPORT_MISSES {
+                        transport_misses = transport_misses.saturating_add(1);
+                        if transport_misses >= MAX_TRANSPORT_MISSES
+                            && (progress.is_none_or(ProgressSender::is_closed)
+                                || repair.as_ref().is_none_or(|r| !r.worker.still_attached()))
+                        {
                             return Err(error);
+                        }
+                        if transport_misses == MAX_TRANSPORT_MISSES {
+                            crate::logging::info(
+                                "Hosted result still unreachable. Keeping the original desktop turn attached without resending",
+                            );
+                        }
+                        if let Some(repair) = &mut repair {
+                            repair.during_lookup(self, client, None).await;
                         }
                         notify(
                             progress,

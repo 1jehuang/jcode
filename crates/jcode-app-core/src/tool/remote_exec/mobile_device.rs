@@ -19,6 +19,7 @@ pub(crate) struct Inventory {
     pub(crate) rows: String,
     pub(crate) warning: String,
     pub(crate) active: bool,
+    pub(super) targets: Vec<status::Target>,
 }
 
 struct Connection {
@@ -99,6 +100,9 @@ impl Pool {
                 let (client, mut disconnected) =
                     spawn_client_io(reader, writer, None, Some(device.name().to_owned()), None);
                 let client = connection.client.get_or_init(|| client);
+                if device.supports_status() {
+                    client.enable_status();
+                }
                 let _presence = device.presence(&client.alive);
                 pool.changed.notify_waiters();
                 let expiration = tokio::time::sleep(device.remaining());
@@ -152,6 +156,7 @@ impl Pool {
             .filter(|s| s.workspace.same_turn(workspace))
             .and_then(|s| s.connection.as_ref());
         let mut rows = String::new();
+        let mut targets = Vec::new();
         let mut active = false;
         let prefix = if dispatch::native(workspace.session()) {
             OWNER_PREFIX
@@ -159,7 +164,8 @@ impl Pool {
             ""
         };
         for link in visible {
-            let mark = if selected.is_some_and(|s| Arc::ptr_eq(s, &link)) {
+            let is_selected = selected.is_some_and(|s| Arc::ptr_eq(s, &link));
+            let mark = if is_selected {
                 active = true;
                 " (active)"
             } else {
@@ -170,10 +176,18 @@ impl Pool {
             } else {
                 ""
             };
-            rows.push_str(&format!(
-                "\n- {prefix}{}{mark}: online{owner}",
-                link.device.name()
-            ));
+            let name = format!("{prefix}{}", link.device.name());
+            rows.push_str(&format!("\n- {name}{mark}: online{owner}"));
+            if let Some(client) = link.online(workspace)
+                && let Some(session_id) = link.device.frame_session(workspace)
+            {
+                targets.push(status::Target {
+                    name,
+                    active: is_selected,
+                    client: Some(client.clone()),
+                    session_id,
+                });
+            }
         }
         // A lost selection is a warning, not another available device. The
         // same name may already belong to a new, unselected connection.
@@ -188,6 +202,7 @@ impl Pool {
             rows,
             warning,
             active,
+            targets,
         }
     }
 
@@ -242,7 +257,7 @@ impl SessionEnvs {
     }
 }
 
-fn authorized(workspace: &MobileWorkspace) -> bool {
+pub(super) fn authorized(workspace: &MobileWorkspace) -> bool {
     SESSION_ENVS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

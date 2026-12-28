@@ -342,13 +342,19 @@ where
         working_dir: Some(cwd.clone()),
         health_only: false,
     })?;
-    let Frame::EnvInfo { info, .. } = probe.recv(Duration::from_secs(15)).await? else {
+    let Frame::EnvInfo {
+        info, status_v1, ..
+    } = probe.recv(Duration::from_secs(15)).await?
+    else {
         anyhow::bail!("sandbox worker probe failed");
     };
     anyhow::ensure!(
         info.working_dir.as_ref() == Some(&cwd) && info.os == "linux" && client.touch(),
         "sandbox worker is not ready"
     );
+    if status_v1 {
+        client.enable_status();
+    }
     {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.entry(session.clone()).or_default();

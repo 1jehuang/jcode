@@ -449,6 +449,26 @@ where
                 }
                 callbacks.cancel(id);
             }
+            Frame::EnvPing { id } => {
+                if results.send(Frame::EnvPong { id }).is_err() {
+                    anyhow::bail!("execution worker writer disconnected");
+                }
+            }
+            Frame::EnvResources { id, .. } => {
+                // The caller cannot supply paths or commands. Use only the
+                // binding chosen locally at startup, including on a share.
+                let dir = device
+                    .as_ref()
+                    .map(share::Access::directory)
+                    .or_else(|| binding.as_ref().and_then(|(_, dir)| dir.clone()));
+                let results = results.clone();
+                let task = tasks.spawn(async move {
+                    let resources = resources::snapshot(dir).await;
+                    let _ = results.send(Frame::EnvResourcesInfo { id, resources });
+                    id
+                });
+                running.insert(id, (task, None));
+            }
             Frame::ProbeEnv {
                 id,
                 health_only: true,
@@ -463,7 +483,14 @@ where
                     working_dir: None,
                     git_branch: None,
                 };
-                if results.send(Frame::EnvInfo { id, info }).is_err() {
+                if results
+                    .send(Frame::EnvInfo {
+                        id,
+                        info,
+                        status_v1: false,
+                    })
+                    .is_err()
+                {
                     anyhow::bail!("execution worker writer disconnected");
                 }
             }
@@ -477,7 +504,14 @@ where
                     .unwrap_or(working_dir);
                 let task = tasks.spawn(async move {
                     let info = collect_worker_env(working_dir).await;
-                    if results.send(Frame::EnvInfo { id, info }).is_err() {
+                    if results
+                        .send(Frame::EnvInfo {
+                            id,
+                            info,
+                            status_v1: true,
+                        })
+                        .is_err()
+                    {
                         crate::logging::debug("Remote event receiver disconnected before delivery");
                     }
                     id
@@ -892,13 +926,14 @@ where
         String::new()
     };
     let mut req = format!(
-        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{},{}{idle}{terminal}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
         jcode_serverless::auth_proxy::GRANT_HEADER,
         jcode_serverless::gateway::CAPABILITIES_HEADER,
         jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
         jcode_serverless::gateway::CAP_OUTPUT_CHUNK_V1,
         jcode_serverless::gateway::CAP_PROBE_ENV_V1,
         jcode_serverless::gateway::CAP_RUN_HOOK_V1,
+        jcode_serverless::gateway::CAP_ENV_STATUS_V1,
         jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
     );
     req.push_str(&format!(

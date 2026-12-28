@@ -46,7 +46,7 @@ fn legacy_binding_stays_recoverable_but_cannot_add_terminal_support() {
         idle_close: true,
         capabilities: WorkerCapabilities {
             probe: true,
-            bash_terminal: false,
+            ..Default::default()
         },
     };
     assert_eq!(
@@ -55,6 +55,9 @@ fn legacy_binding_stays_recoverable_but_cannot_add_terminal_support() {
     );
     let original = offer.fingerprint();
     offer.capabilities.bash_terminal = true;
+    assert_ne!(offer.fingerprint(), original);
+    offer.capabilities.bash_terminal = false;
+    offer.capabilities.status = true;
     assert_ne!(offer.fingerprint(), original);
 }
 

@@ -236,6 +236,7 @@ async fn assert_reattaches(grants: [&'static str; 2], fresh_turn: bool) {
     let pending = execution
         .pending_worker(&gateway, grants[0], &sid, generation, "turn")
         .unwrap();
+    assert!(pending.still_attached());
     assert!(!pending.disconnected());
     pending.reconnect("refreshed").await.unwrap();
     for (url, grant, session, epoch) in [
@@ -258,6 +259,7 @@ async fn assert_reattaches(grants: [&'static str; 2], fresh_turn: bool) {
     } else {
         execution.ensure_ready(&gateway, grants[1]).await.unwrap();
     }
+    assert!(!pending.still_attached());
     let error = pending.reconnect("refreshed").await.unwrap_err();
     assert!(error.to_string().contains("no longer attached"));
     drop(execution);
