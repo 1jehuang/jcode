@@ -333,6 +333,8 @@ fn serve_json(body: Value) -> (String, std::thread::JoinHandle<String>) {
                 Err(error) => panic!("{error}"),
             }
         };
+        // macOS sockets inherit the listener's nonblocking mode.
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();

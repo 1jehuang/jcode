@@ -19,6 +19,8 @@ fn serve(responses: Vec<(&'static str, String)>) -> (String, std::thread::JoinHa
                     Err(error) => panic!("Fixture accept failed: {error}"),
                 }
             };
+            // macOS sockets inherit the listener's nonblocking mode.
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
             let mut bytes = Vec::new();
             loop {
