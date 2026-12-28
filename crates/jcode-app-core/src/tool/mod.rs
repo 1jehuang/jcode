@@ -535,12 +535,6 @@ impl Registry {
             );
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
-            Self::insert_tool_timed(
-                &mut m,
-                &mut timings,
-                "session_search",
-                session_search::SessionSearchTool::new,
-            );
             Self::insert_tool_timed(&mut m, &mut timings, "memory", memory::MemoryTool::new);
             // Initiative is temporarily unavailable. Keep its implementation and
             // saved data intact so it can be restored without a migration.
@@ -590,7 +584,16 @@ impl Registry {
     }
 
     pub async fn new(provider: Arc<dyn Provider>) -> Self {
-        Self::new_with_turn_scope(provider, None).await
+        let registry = Self::new_with_turn_scope(provider, None).await;
+        // Never put ambient history access in the shared base map. Gateway
+        // registries start without search, even when the turn has no tool mask.
+        registry
+            .register(
+                "session_search".into(),
+                Arc::new(session_search::SessionSearchTool::Local),
+            )
+            .await;
+        registry
     }
 
     pub(crate) async fn new_with_turn_scope(

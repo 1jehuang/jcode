@@ -55,7 +55,10 @@ mod session_cost;
 pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage, SESSION_API_COST_HEADER};
 pub use session_cost::live_api_cost_reporter;
 mod session_file;
+pub use session_file::valid_session_id;
 pub mod session_index;
+mod session_search;
+pub use session_search::{HostedSessionSearch, SearchTranscript};
 mod session_usage;
 pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
@@ -595,11 +598,6 @@ async fn respond(
     stream.write_all(body).await?;
     stream.flush().await?;
     Ok(())
-}
-
-/// Session identifiers accepted by the gateway and safe as local store keys.
-pub fn valid_session_id(id: &str) -> bool {
-    crate::isolation::valid_component(id.as_bytes())
 }
 
 async fn handle_request(

@@ -45,6 +45,8 @@ mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
 mod sandbox;
+#[cfg(test)]
+mod session_search_tests;
 pub(crate) mod swarm;
 mod tool_scope;
 #[path = "serverless_runtime/turn_usage.rs"]
@@ -163,14 +165,7 @@ fn account_verifier_with_storage(
     })
 }
 
-/// Host-privileged tools that must never be exposed to multi-tenant serverless sessions.
-pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "debug_socket"];
-
-/// Build a `Registry` safe for multi-tenant serverless execution (strips host-privileged
-/// tools such as `selfdev`, `desktop_selfdev`, and `debug_socket`).
-pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
-    tool_scope::registry(provider, None).await
-}
+pub use tool_scope::{SERVERLESS_BLOCKED_TOOLS, serverless_registry};
 
 /// Per-tenant BYOK provider that resolves the caller's own credential from the
 /// out-of-process `jcode-auth-proxy` on each turn and calls the upstream model
@@ -1025,6 +1020,9 @@ async fn start_gateway_with(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = tool_scope::for_turn(Arc::clone(&provider), &req).await?;
+            registry
+                .bind_hosted_session_search(&ctx, &session_id)
+                .await?;
             // A signed workspace capability is valid only for this live turn.
             // Registration and selection restoration never provision compute.
             let _sandbox_permit = sandboxes.install(&registry, &ctx, &session_id).await?;
