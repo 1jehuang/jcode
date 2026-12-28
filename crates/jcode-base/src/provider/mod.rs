@@ -2877,13 +2877,9 @@ impl Provider for MultiProvider {
         mark("anthropic", &mut laps);
         let openai = self.openai_provider().map(|p| p.fork());
         mark("openai", &mut laps);
-        let copilot_api = self
-            .copilot_provider()
-            .map(fork_shared_model_runtime);
+        let copilot_api = self.copilot_provider().map(fork_shared_model_runtime);
         let antigravity_provider = self.antigravity_provider().map(|p| p.fork());
-        let gemini_provider = self
-            .gemini_provider()
-            .map(fork_shared_model_runtime);
+        let gemini_provider = self.gemini_provider().map(fork_shared_model_runtime);
         mark("copy", &mut laps);
         let cursor_provider = self.cursor_provider().map(|p| p.fork());
         mark("cursor", &mut laps);
