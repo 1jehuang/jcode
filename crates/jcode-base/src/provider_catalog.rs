@@ -1025,8 +1025,11 @@ pub fn apply_named_provider_profile_env_from_config(
                 })?,
             );
         }
-        let merged_random =
-            merged_provider_random_header_candidates(&config.provider, Some(profile));
+        let merged_random = resolved_provider_random_header_candidates(
+            &config.provider,
+            Some(profile),
+            "[provider]",
+        )?;
         let rotation = effective_random_headers_rotation_requests(&config.provider, Some(profile));
         if merged_random.is_empty() {
             crate::env::remove_var("JCODE_ANTHROPIC_RANDOM_HEADERS");

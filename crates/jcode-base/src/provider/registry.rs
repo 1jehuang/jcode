@@ -78,20 +78,6 @@ impl<'a> ProviderRegistry<'a> {
         self.active_compatible_profile()
             .or_else(|| self.real_openrouter())
     }
-
-    pub(super) fn fork_compatible_profiles(
-        &self,
-    ) -> (HashMap<String, Arc<dyn Provider>>, Option<String>) {
-        let profiles = self
-            .provider
-            .openai_compatible_profiles
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .map(|(k, p)| (k.clone(), p.fork()))
-            .collect();
-        (profiles, self.active_compatible_profile_id())
-    }
 }
 
 /// Serializes `JCODE_ANTHROPIC_*` env bridge writes while instantiating

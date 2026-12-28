@@ -101,12 +101,19 @@ async fn mock_chat_with_headers(
         let client = Client::builder().no_proxy().build().unwrap();
         let pin = Arc::new(Mutex::new(None));
         let can_adjust = can_adjust_default_limit(endpoint, &request);
+        let (header_candidates, header_rotation) = (
+            std::sync::Arc::new(std::collections::BTreeMap::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::new(0),
+            )),
+        );
         if endpoint == DEFAULT_API_BASE {
             if let Err(error) = stream_response(
                 client,
                 base,
                 auth,
                 true,
+                HeaderMap::new(),
                 "test",
                 &mut request,
                 can_adjust,
@@ -128,6 +135,9 @@ async fn mock_chat_with_headers(
                 base,
                 auth,
                 false,
+                HeaderMap::new(),
+                header_candidates,
+                header_rotation,
                 "test".into(),
                 request,
                 false,

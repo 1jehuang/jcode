@@ -57,18 +57,25 @@ pub(crate) fn configured_direct_headers() -> Result<HeaderMap> {
 }
 
 pub(crate) fn configured_direct_random_headers() -> (Arc<BTreeMap<String, Vec<String>>>, String) {
-    // Named-profile bridge wins; otherwise fall back to global config.
+    // Named-profile bridge wins; otherwise fall back to global config. Use
+    // the file-aware resolver so `random_header_files` entries are loaded
+    // and validated like every other runtime, with invalid files surfaced
+    // instead of silently dropping the headers.
     let config_fallback = || {
         let config = jcode_base::config::config();
-        (
-            Arc::new(
-                jcode_base::provider_catalog::merged_provider_random_header_candidates(
-                    &config.provider,
-                    None,
-                ),
-            ),
-            String::new(),
-        )
+        match jcode_base::provider_catalog::resolved_provider_random_header_candidates(
+            &config.provider,
+            None,
+            "[provider]",
+        ) {
+            Ok(candidates) => (Arc::new(candidates), String::new()),
+            Err(err) => {
+                jcode_base::logging::warn(&format!(
+                    "Ignoring invalid provider random header overrides from [provider]: {err}"
+                ));
+                (Arc::new(BTreeMap::new()), String::new())
+            }
+        }
     };
     let Some(raw) = jcode_env::var("JCODE_ANTHROPIC_RANDOM_HEADERS")
         .ok()

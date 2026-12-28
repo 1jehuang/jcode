@@ -119,7 +119,7 @@ pub(super) async fn run_default_command(args: Args, serverless_pending: bool) ->
             &args.provider,
             args.model.as_deref(),
             args.provider_profile.as_deref(),
-        )
+        )?
     } else {
         None
     };

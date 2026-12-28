@@ -414,6 +414,19 @@ pub(super) async fn run_stream_with_retries(
             request["model"].as_str().unwrap_or(&model),
             request["service_tier"].as_str(),
         );
+        // Build this attempt's effective headers: static overrides with the
+        // rotated random candidates layered on top. Built per attempt so each
+        // retry counts as its own request toward the rotation window.
+        let attempt_headers = {
+            let mut rotation = random_header_rotation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            jcode_base::provider_catalog::effective_provider_http_header_overrides(
+                &http_header_overrides,
+                &random_header_candidates,
+                &mut rotation,
+            )
+        };
         let result = stream_response(
             attempt_client,
             api_base.clone(),

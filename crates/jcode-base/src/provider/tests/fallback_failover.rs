@@ -327,6 +327,8 @@ fn failover_provider_without_runtimes(active: ActiveProvider) -> MultiProvider {
         catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        active_external: RwLock::new(None),
+        working_dir: RwLock::new(None),
     }
 }
 

@@ -347,6 +347,18 @@ pub struct MultiProvider {
 }
 
 impl MultiProvider {
+    /// Media capability checks must follow the runtime that will actually
+    /// execute the request, including the external Cursor ACP selection that
+    /// bypasses the `ActiveProvider` failover loop.
+    fn active_media_capability_provider(&self) -> Option<Arc<dyn Provider>> {
+        if self.active_external_provider().is_some() {
+            self.cursor_acp_provider()
+                .or_else(|| self.active_execution_provider())
+        } else {
+            self.active_execution_provider()
+        }
+    }
+
     #[cfg(test)]
     fn same_provider_account_candidates(provider: ActiveProvider) -> Vec<String> {
         account_failover::same_provider_account_candidates(provider)
@@ -2131,12 +2143,12 @@ impl Provider for MultiProvider {
     }
 
     fn supports_video_input(&self) -> bool {
-        self.active_execution_provider()
+        self.active_media_capability_provider()
             .is_some_and(|p| p.supports_video_input())
     }
 
     fn supports_image_input(&self) -> bool {
-        self.active_execution_provider()
+        self.active_media_capability_provider()
             .is_some_and(|p| p.supports_image_input())
     }
 
@@ -3114,6 +3126,9 @@ impl Provider for MultiProvider {
             .map(|(id, p)| (id.clone(), p.fork()))
             .collect();
         let active_profile = ProviderRegistry::new(self).active_compatible_profile_id();
+        // Forks inherit the external selection (e.g. Cursor ACP) so background
+        // work keeps using the same runtime and account as the parent session.
+        let active_external = self.active_external_provider();
 
         mark("openrouter", &mut laps);
         let provider = Self {
@@ -3131,7 +3146,7 @@ impl Provider for MultiProvider {
             session_id: RwLock::new(self.bound_session_id()),
             working_dir: RwLock::new(self.bound_working_dir()),
             active: RwLock::new(active),
-            active_external: RwLock::new(None),
+            active_external: RwLock::new(active_external),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: self.initial_provider,
             catalog_scope: self.catalog_scope,

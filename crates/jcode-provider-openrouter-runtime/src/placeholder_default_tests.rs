@@ -1,5 +1,6 @@
 use super::*;
 use crate::tests::{ENV_LOCK, EnvVarGuard, isolate_openrouter_autodetect_env, make_provider};
+use jcode_provider_openrouter::save_disk_cache_with_source_for_namespace;
 
 const FUTURE: &str = "anthropic/claude-opus-99.1";
 

@@ -1081,12 +1081,9 @@ impl OpenRouterProvider {
         true
     }
 
-    fn profile_supports_reasoning_effort(profile_id: Option<&str>) -> bool {
-        matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("deepseek"))
-    }
-
-    fn profile_supports_openai_reasoning_effort(profile_id: Option<&str>) -> bool {
-        matches!(profile_id, Some(id) if id.eq_ignore_ascii_case("zai"))
+    /// Normalized (trimmed, lowercased) model key for config-map lookups.
+    fn normalized_model_key(model: &str) -> String {
+        model.trim().to_ascii_lowercase()
     }
 
     /// Per-model `reasoning` override from named-provider config.
@@ -1094,10 +1091,6 @@ impl OpenRouterProvider {
     /// capable, `Some(false)` when disabled, and `None` when unspecified (fall
     /// back to the provider-level detection). Mirrors opencode's per-model
     /// `reasoning: bool`.
-    fn normalized_model_key(model: &str) -> String {
-        model.trim().to_ascii_lowercase()
-    }
-
     fn model_reasoning_override_for_key(&self, model_key: &str) -> Option<bool> {
         self.static_model_reasoning.get(model_key).copied()
     }

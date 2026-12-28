@@ -8,6 +8,7 @@
 
 use crate::tests::{ENV_LOCK, EnvVarGuard};
 use crate::*;
+use jcode_provider_openrouter::save_disk_cache_with_source;
 
 #[test]
 fn video_input_respects_live_and_persisted_modalities_across_model_switches() {
