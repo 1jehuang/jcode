@@ -20,7 +20,7 @@ pub enum MobileRuntime {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct LiveSessionContext {
     #[serde(skip_serializing_if = "Option::is_none")]
-    runtime: Option<MobileRuntime>,
+    pub(super) runtime: Option<MobileRuntime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_machine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
