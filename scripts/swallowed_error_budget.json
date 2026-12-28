@@ -3510,6 +3510,16 @@
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/tool/remote_exec/resources.rs": {
+      "dot_ok": 13,
+      "let_underscore": 2,
+      "unwrap_or_default": 2
+    },
+    "crates/jcode-app-core/src/tool/remote_exec/status.rs": {
+      "dot_ok": 2,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     }
   },
   "version": 1

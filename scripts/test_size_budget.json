@@ -56,7 +56,8 @@
     "crates/jcode-tui/src/tui/app/remote/server_events/hosted_input_tests.rs": 1315,
     "crates/jcode-base/src/auth/lifecycle_tests/ranking.rs": 1337,
     "src/cli/provider_init_tests.rs": 1355,
-    "crates/jcode-serverless/src/gateway/continuity/tests.rs": 1216
+    "crates/jcode-serverless/src/gateway/continuity/tests.rs": 1216,
+    "crates/jcode-app-core/src/serverless_client/receipt_tests.rs": 1320
   },
   "version": 1
 }
