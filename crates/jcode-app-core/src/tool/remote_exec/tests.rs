@@ -135,18 +135,12 @@ impl HookFixture {
 
 #[cfg(unix)]
 impl Drop for HookFixture {
-    /// Runs on every exit, including a panic: let the loops finish and kill
-    /// both hook process groups so nothing is reparented to init.
+    /// Runs on every exit, including a panic: let the bounded loops end and
+    /// abort both hooks so their own request groups stop the process groups.
     fn drop(&mut self) {
         let _ = std::fs::write(self.dir.path().join("release"), "");
-        for file in ["leader", "peer_pid"] {
-            if let Ok(text) = std::fs::read_to_string(self.dir.path().join(file))
-                && let Ok(pid) = text.trim().parse::<i32>()
-                && pid > 1
-            {
-                let _ = jcode_sys::kill_group(pid, libc::SIGKILL);
-            }
-        }
+        self.target.abort();
+        self.peer.abort();
     }
 }
 
@@ -196,10 +190,6 @@ async fn dropped_hook_fixture_leaves_no_spinning_shells() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    // Do not leak from the red state either.
-    for pid in &alive {
-        let _ = jcode_sys::kill_group(*pid, libc::SIGKILL);
     }
     assert!(alive.is_empty(), "hook shells outlived the test: {alive:?}");
 }
