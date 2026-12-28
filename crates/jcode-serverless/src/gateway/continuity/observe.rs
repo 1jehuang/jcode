@@ -181,6 +181,24 @@ pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     }
 }
 
+// A dead executor cannot publish its final seal. Only a current-format,
+// non-queued attempt can be identified for review. This is NOT proof that a
+// tool did (or did not) run. In particular, never turn it into `failed`.
+fn review_candidate(cp: &TurnCheckpoint) -> Option<&str> {
+    let turn = match (&cp.pending_turn_id, &cp.continuity) {
+        (Some(turn), None) => turn,
+        (None, Some(seal)) if seal.outcome == Outcome::Executing => &seal.turn_id,
+        _ => return None,
+    };
+    (cp.in_flight
+        && matches!(cp.provider.as_str(), "anthropic" | "openai")
+        && cp.pending_dispatch.is_none()
+        && cp.grant_provider.is_none()
+        && uuid(turn)
+        && cp.recent_attempt_ids.last() == Some(turn))
+    .then_some(turn)
+}
+
 fn snapshot(
     ctx: &TenantContext,
     id: &str,
@@ -190,6 +208,35 @@ fn snapshot(
     peer: Option<LiveTurnProgress>,
 ) -> Result<Vec<u8>> {
     let tenant = ctx.tenant_id().as_key();
+    let local = active.active_turn_id(tenant, id);
+    let pending = pending_turn(&cp);
+    let leased = local.is_none() && cp.in_flight && pending.is_some() && other_owner(ctx, id)?;
+    // The executor may have finished between the initial checkpoint and
+    // observing the unlocked lease. Recheck *after* the owner is gone, then
+    // read the transcript and handoff. A queued dispatch or a continuation
+    // may still start and must never be acknowledged as a lost receipt.
+    let review = if !viewer.mobile
+        && local.is_none()
+        && !leased
+        && let Some(turn) = review_candidate(&cp)
+    {
+        // Pin the recheck and handoff test together. A consumer of an
+        // existing handoff could otherwise start between those two reads.
+        let lock = ctx.store().scoped_reader(format!("handoffs/{id}.lock"))?;
+        lock.try_lock_shared()?;
+        let current = checkpoint(ctx, id)?;
+        ensure!(
+            current.as_ref().is_some_and(
+                |now| now.provider == cp.provider && review_candidate(now) == Some(turn)
+            ),
+            "turn transitioning"
+        );
+        let handoff = ctx.store().read_optional(format!("handoffs/{id}.json"))?;
+        lock.unlock()?;
+        handoff.is_none().then_some(turn)
+    } else {
+        None
+    };
     let mut saved = turns::load_transcript(ctx, id)?;
     let revision = revision(&saved)?;
     let mut reply = json!({"tenant_id":tenant,"session_id":id});
@@ -199,8 +246,6 @@ fn snapshot(
     if matches!(cp.provider.as_str(), "anthropic" | "openai") {
         reply["provider"] = cp.provider.as_str().into();
     }
-    let local = active.active_turn_id(tenant, id);
-    let pending = pending_turn(&cp);
     // Registration can briefly precede checkpoint publication or outlive the
     // commit. Never show the previous attempt as the newly registered turn.
     let running = if let Some(token) = &local {
@@ -209,7 +254,7 @@ fn snapshot(
             "turn transitioning"
         );
         Some(token.as_str())
-    } else if cp.in_flight && pending.is_some() && other_owner(ctx, id)? {
+    } else if leased {
         ensure!(pending != revision, "turn transitioning");
         pending
     } else {
@@ -241,6 +286,15 @@ fn snapshot(
     {
         reply["state"] = "blocked".into();
         reply["reason"] = "handoff".into();
+    } else if let Some(turn) = review
+        && saved.last_turn_id.as_deref() != Some(turn)
+        && !saved.native_commits.iter().any(|c| c.turn_id == turn)
+    {
+        // The desktop still requires a second authenticated read and the
+        // exact local warning code before it will accept a new message.
+        reply["state"] = "blocked".into();
+        reply["reason"] = "unknown_outcome".into();
+        reply["failed_turn_id"] = turn.into();
     } else if let Some(reason) = blocked(&cp, &saved, revision) {
         reply["state"] = "blocked".into();
         reply["reason"] = reason.into();
