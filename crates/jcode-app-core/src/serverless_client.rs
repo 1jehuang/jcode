@@ -1455,6 +1455,8 @@ async fn read_turn_events(
             #[serde(default)]
             silent_video_preview: bool,
             #[serde(default)]
+            video_preview_omitted: bool,
+            #[serde(default)]
             committed: bool,
             #[serde(default)]
             events: Vec<serde_json::Value>,
@@ -1520,6 +1522,7 @@ async fn read_turn_events(
                 seq,
                 vault_sync_requested,
                 silent_video_preview,
+                video_preview_omitted,
                 committed,
                 events,
                 worker_live,
@@ -1537,6 +1540,7 @@ async fn read_turn_events(
                     seq,
                     committed,
                     silent_video_preview,
+                    video_preview_omitted,
                     input_tokens,
                     output_tokens,
                     ..Default::default()

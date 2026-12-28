@@ -402,10 +402,13 @@ pub(super) async fn execute(
                 event = rx.recv() => {
                     let Some(event) = event else { break };
                     if let crate::protocol::ServerEvent::StatusDetail { detail } = &event
-                        && detail == crate::message::video::PREVIEW
                         && let Some(preview) = &preview
                     {
-                        preview();
+                        match detail.as_str() {
+                            crate::message::video::PREVIEW => preview(false),
+                            crate::message::video::PREVIEW_OMITTED => preview(true),
+                            _ => {}
+                        }
                     }
                     if let Some(event) = live_event(event) { report(event); }
                 }
