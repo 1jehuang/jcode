@@ -24,6 +24,10 @@ pub struct RecentSessionMetadata {
     pub updated_at_ms: i64,
     pub last_active_at_ms: Option<i64>,
     pub is_debug: bool,
+    /// False for rows written before the `is_debug` column existed and not
+    /// yet re-verified against their snapshot: the stored `is_debug` value is
+    /// the column default, not real data, so readers must not trust it.
+    pub is_debug_verified: bool,
 }
 
 impl RecentSessionMetadata {
@@ -118,6 +122,12 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
         ("resume_fingerprint", "TEXT"),
         ("resume_updated_at", "TEXT"),
         ("is_debug", "INTEGER NOT NULL DEFAULT 0"),
+        // Rows indexed before `is_debug` existed were backfilled with the
+        // default 0, which is wrong for debug sessions older builds indexed
+        // without the flag. The column is NULL until the migration below has
+        // reread the session snapshot, so `is_debug` stays untrusted until
+        // then.
+        ("is_debug_backfilled", "INTEGER"),
     ] {
         if !columns.contains(column) {
             transaction.execute(
@@ -154,7 +164,8 @@ pub(crate) fn terminal_title(session_id: &str) -> Result<Option<String>> {
 fn recent_with(connection: &Connection, limit: usize) -> Result<Vec<RecentSessionMetadata>> {
     let mut statement = connection.prepare(
         "SELECT session_id, working_dir, generated_title, custom_title,
-                todo_title, saved, updated_at_ms, last_active_at_ms, save_label, is_debug
+                todo_title, saved, updated_at_ms, last_active_at_ms, save_label,
+                is_debug, is_debug_backfilled
          FROM recent_sessions
          ORDER BY COALESCE(last_active_at_ms, updated_at_ms) DESC
          LIMIT ?1",
@@ -172,6 +183,7 @@ fn recent_with(connection: &Connection, limit: usize) -> Result<Vec<RecentSessio
                 last_active_at_ms: row.get(7)?,
                 save_label: row.get(8)?,
                 is_debug: row.get(9)?,
+                is_debug_verified: row.get::<_, Option<i64>>(10)?.is_some_and(|v| v != 0),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -209,6 +221,8 @@ fn index_session(
         updated_at_ms: session.updated_at.timestamp_millis(),
         last_active_at_ms: session.last_active_at.map(|time| time.timestamp_millis()),
         is_debug: session.is_debug,
+        // The runtime value comes from the live session, not a default.
+        is_debug_verified: true,
     };
     let encoded_fingerprint = fingerprint.map(serde_json::to_string).transpose()?;
     with_connection(|connection| {
@@ -262,8 +276,9 @@ fn upsert_with_resume(
         "INSERT INTO recent_sessions (
              session_id, working_dir, generated_title, custom_title, todo_title,
              saved, updated_at_ms, last_active_at_ms, save_label,
-             resume_short_name, resume_fingerprint, resume_updated_at, is_debug
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             resume_short_name, resume_fingerprint, resume_updated_at, is_debug,
+             is_debug_backfilled
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1)
          ON CONFLICT(session_id) DO UPDATE SET
              working_dir = excluded.working_dir,
              generated_title = excluded.generated_title,
@@ -276,7 +291,8 @@ fn upsert_with_resume(
              resume_short_name = excluded.resume_short_name,
              resume_fingerprint = excluded.resume_fingerprint,
              resume_updated_at = excluded.resume_updated_at,
-             is_debug = excluded.is_debug",
+             is_debug = excluded.is_debug,
+             is_debug_backfilled = excluded.is_debug_backfilled",
         params![
             entry.session_id,
             entry.working_dir,
@@ -406,6 +422,80 @@ pub fn backfill_resume_metadata_in_background() {
     }
 }
 
+/// Read one session snapshot's `is_debug` flag without building the whole
+/// session: the field lives in the header, and snapshots can be huge.
+fn snapshot_is_debug(session_id: &str) -> Option<bool> {
+    let path = crate::session::session_path(session_id).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    use serde::de::{IgnoredAny, MapAccess, Visitor};
+    use serde::Deserializer as _;
+    struct IsDebugVisitor;
+    impl<'de> Visitor<'de> for IsDebugVisitor {
+        type Value = Option<bool>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a session snapshot object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut is_debug = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "is_debug" {
+                    is_debug = map.next_value::<Option<bool>>()?;
+                } else {
+                    // Snapshots can be hundreds of megabytes; skip nested
+                    // values (messages, replay_events, ...) without parsing
+                    // their structure.
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(is_debug)
+        }
+    }
+    de.deserialize_map(IsDebugVisitor).ok().flatten()
+}
+
+/// Rows indexed by builds before the `is_debug` column existed carry the
+/// column default, not the real flag, so old debug sessions would list as
+/// normal conversations. Reread each unverified row's snapshot once, off the
+/// request path, and mark it verified either way; a missing snapshot cannot
+/// be verified and is left untrusted for readers to handle.
+pub fn backfill_is_debug_flags_in_background() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("is-debug-backfill".into())
+        .spawn(|| {
+            let result = with_connection(|connection| {
+                let unverified: Vec<String> = {
+                    let mut statement = connection
+                        .prepare("SELECT session_id FROM recent_sessions WHERE is_debug_backfilled IS NULL")?;
+                    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                for session_id in unverified {
+                    let Some(is_debug) = snapshot_is_debug(&session_id) else {
+                        continue;
+                    };
+                    connection.execute(
+                        "UPDATE recent_sessions
+                         SET is_debug = ?2, is_debug_backfilled = 1
+                         WHERE session_id = ?1 AND is_debug_backfilled IS NULL",
+                        params![session_id, is_debug],
+                    )?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                crate::logging::warn(&format!("is_debug backfill failed: {error}"));
+            }
+        });
+    if spawned.is_err() {
+        STARTED.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Refresh only the derived title after the todo or plan file changes.
 pub fn refresh_todo_title(session_id: &str) -> Result<()> {
     with_connection(|connection| refresh_todo_title_with(connection, session_id))
@@ -449,6 +539,7 @@ mod tests {
             updated_at_ms: 1,
             last_active_at_ms: None,
             is_debug: false,
+            is_debug_verified: true,
         };
         assert_eq!(entry.display_title(), Some("Todo goal"));
         entry.custom_title = Some("Renamed".into());
@@ -468,6 +559,7 @@ mod tests {
             updated_at_ms: 1,
             last_active_at_ms: None,
             is_debug: false,
+            is_debug_verified: true,
         };
         assert_eq!(entry.display_title(), Some("yc mcp"));
         entry.custom_title = Some("Renamed".into());

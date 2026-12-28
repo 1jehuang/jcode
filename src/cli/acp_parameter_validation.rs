@@ -99,3 +99,7 @@ pub(super) fn explicit_skill_from_params(params: &Value) -> Option<String> {
         .find(|name| !name.is_empty())
         .map(str::to_string)
 }
+
+#[cfg(test)]
+#[path = "acp_parameter_validation_tests.rs"]
+mod parameter_validation_tests;

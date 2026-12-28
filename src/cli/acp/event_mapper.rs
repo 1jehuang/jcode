@@ -935,3 +935,7 @@ fn tool_text_content(text: &str) -> Value {
 #[cfg(test)]
 #[path = "image_tests.rs"]
 mod image_tests;
+
+#[cfg(test)]
+#[path = "event_mapper_compaction_tests.rs"]
+mod compaction_tests;

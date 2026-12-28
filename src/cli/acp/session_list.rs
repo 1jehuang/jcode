@@ -7,6 +7,14 @@ use crate::recent_session_index::{self, RecentSessionMetadata};
 
 pub(super) const PAGE_SIZE: usize = 50;
 
+/// Upper bound on unindexed snapshots resolved per `session/list` call. The
+/// fallback exists for pre-index installs and broken indexes; a healthy store
+/// resolves a handful per call, but an old install with thousands of large
+/// transcripts would otherwise re-read all of them on every page request.
+/// Later pages pick up the remainder through the cursor as callers page
+/// through, so no session is hidden by the bound.
+pub(super) const SCAN_LIMIT: usize = 256;
+
 pub(super) struct ListedSession {
     pub session_id: String,
     pub working_dir: String,
@@ -97,8 +105,19 @@ fn list_sessions(cwd_filter: Option<&str>) -> Result<Vec<ListedSession>> {
         // load; the internal-session marker is the authoritative flag for
         // those live workers. Debug/test sessions carry is_debug in the
         // index and must never list, even after close removes the runtime
-        // internal marker.
-        if crate::storage::session_is_internal(session_id) || entry.is_debug {
+        // internal marker. Rows indexed before the is_debug column existed
+        // still carry the default until the background migration verifies
+        // them, so distrust an unverified flag and check the snapshot
+        // header instead of surfacing old debug sessions.
+        let snapshot_flags_debug = if entry.is_debug_verified {
+            entry.is_debug
+        } else {
+            crate::session::session_path(session_id)
+                .ok()
+                .and_then(|path| read_session_header(&path))
+                .is_some_and(|header| header.internal)
+        };
+        if crate::storage::session_is_internal(session_id) || snapshot_flags_debug {
             continue;
         }
         let updated_at_ms = last_active_at_ms
@@ -139,7 +158,15 @@ fn scan_session_store(
         return Ok(Vec::new());
     };
     let mut sessions = Vec::new();
+    // Unindexed transcripts are the exception, not the rule: resolve at
+    // most SCAN_LIMIT per call so a legacy store with thousands of large
+    // snapshots cannot block the adapter on one page request. The cursor's
+    // offset walks later entries on subsequent pages.
+    let mut scanned = 0usize;
     for entry in entries.flatten() {
+        if scanned >= SCAN_LIMIT {
+            break;
+        }
         let path = entry.path();
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
@@ -161,6 +188,7 @@ fn scan_session_store(
         if crate::storage::session_is_internal(stem) {
             continue;
         }
+        scanned += 1;
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -357,3 +385,7 @@ fn session_info_json(session: &ListedSession) -> Value {
     );
     Value::Object(info)
 }
+
+#[cfg(test)]
+#[path = "session_list_tests.rs"]
+mod session_list_tests;
