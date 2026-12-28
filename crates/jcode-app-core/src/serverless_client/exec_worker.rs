@@ -102,6 +102,17 @@ impl PendingWorker<'_> {
             .then_some(state.worker.as_ref()?)
     }
 
+    /// A closed socket can still belong to this turn. A rotated attachment
+    /// cannot, even when the session, workspace and grant all stayed the same.
+    pub(super) fn still_attached(self) -> bool {
+        let state = self
+            .execution
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.original(&state).is_some()
+    }
+
     pub(super) fn disconnected(self) -> bool {
         let state = self
             .execution

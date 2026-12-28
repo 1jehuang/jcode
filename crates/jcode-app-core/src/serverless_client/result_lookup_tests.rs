@@ -117,6 +117,42 @@ async fn explicit_stop_wakes_pending_receipt_get_and_cancels_once() {
 }
 
 #[tokio::test]
+async fn progressing_receipt_body_outlives_the_stall_deadline() -> Result<()> {
+    let session = "slow-receipt";
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = async {
+        let id = sever_stream(&listener, session).await;
+        let (mut first, headers) = next_lookup_headers(&listener, session, &id).await;
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "0:3");
+        let body = br#"{"seq":23,"text":"lo"}"#;
+        let head = format!(
+            "HTTP/1.1 202 Accepted\r\nx-jcode-progress-from: 0:3\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        first.get_mut().write_all(head.as_bytes()).await?;
+        for part in body.chunks(8) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            first.get_mut().write_all(part).await?;
+        }
+        let (mut last, headers) = next_lookup_headers(&listener, session, &id).await;
+        assert_eq!(header(&headers, "x-jcode-progress-from"), "0:5");
+        let result = json!({"session_id":session, "turn_id":id, "response":"hello"});
+        reply(&mut last, "application/json", &result.to_string()).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (_, answer) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(
+            server,
+            send_turn(&url, session, "grant", "anthropic", "hello")
+        )
+    })
+    .await??;
+    assert_eq!(answer, "hello");
+    Ok(())
+}
+
+#[tokio::test]
 async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_account() {
     let session = "receipt-body-retry";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

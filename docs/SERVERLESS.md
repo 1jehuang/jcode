@@ -985,7 +985,11 @@ original tenant and provider to GET `/v1/sessions/<session>/turns/<turn>/result`
 It may renew an expired grant without uploading credentials or changing routes. While
 offline it waits for connectivity without spending the online retry budget.
 It also rechecks the gateway every 20 seconds in case public probes are
-blocked. Stop interrupts the wait.
+blocked. Conversely, public sites can be reachable while the gateway is not.
+While the desktop still owns the original worker and is following the turn,
+transport failures back off to 15 seconds rather than ending supervision.
+Stop interrupts the wait. A result GET allows five seconds for headers and
+between body reads, with a two-minute ceiling for a progressing transfer.
 
 A 202 carries cumulative live progress by default. On a lost stream, a native
 relay can request `X-Jcode-Progress-From: <event-count>:<text-bytes>` on
@@ -995,9 +999,11 @@ the unread suffix. The worker map and other display state are still complete.
 Old owners and invalid or ambiguous offsets return the full snapshot without
 an echo. Never add that prefix twice or carry offsets across a handoff.
 
-When only the reverse worker disconnects, use `/progress` with
-`X-Jcode-Progress-From: probe` instead. This returns the sequence and, when
-work was observed, `committed: true`, without replaying accumulated events.
+When the reverse worker disconnects, the desktop can check `/progress` with
+`X-Jcode-Progress-From: probe` while streaming or after a result transport
+failure. The failure itself never authorizes a worker upgrade. The probe
+returns the sequence and, when work was observed, `committed: true`, without
+replaying accumulated events.
 The probe neither replaces the original streaming response nor suppresses a
 handoff. A legacy full snapshot is also valid evidence, not new UI events.
 
