@@ -378,7 +378,7 @@ impl AcpRuntime {
             self.tool_pending_request_ids
                 .lock()
                 .await
-                .insert(id, tool_call_id.to_string());
+                .insert(id.clone(), tool_call_id.to_string());
         }
 
         self.write_value(json!({
@@ -424,6 +424,7 @@ impl AcpRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session_id)
             .unwrap_or_default();
+        let early: Vec<String> = early.into_keys().collect();
         self.cancelled_decisions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

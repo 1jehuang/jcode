@@ -392,7 +392,7 @@ struct AcpRuntime {
     /// Decisions registered at DecisionRequest time whose spawned task has
     /// not opened its elicitation yet; a cancel moves them into
     /// `cancelled_decisions` so the task refuses to open a stale form.
-    pending_decisions: Arc<std::sync::Mutex<HashMap<String, Vec<String>>>>,
+    pending_decisions: Arc<std::sync::Mutex<HashMap<String, HashMap<String, String>>>>,
     /// Decision request ids already retired by a cancel before their
     /// spawned task opened its elicitation.
     cancelled_decisions: Arc<std::sync::Mutex<HashMap<String, Vec<String>>>>,
