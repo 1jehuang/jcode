@@ -562,7 +562,9 @@ before `create_session'."
                          (jcode-emacs-sessions--custom-connection-p source-conn))))
          (params nil))
     (when (and (stringp working-dir) (not (string-empty-p working-dir)))
-      (setq params (list (cons "working_dir" working-dir))))
+      ;; `default-directory' and `read-directory-name' may abbreviate paths
+      ;; under $HOME as "~/..."; the daemon requires an absolute path.
+      (setq params (list (cons "working_dir" (expand-file-name working-dir)))))
     (cond
      (reuse
       (jcode-emacs-sessions--when-ready
