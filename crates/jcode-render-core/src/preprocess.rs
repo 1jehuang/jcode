@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+
 const DISPLAY_MATH_ENVIRONMENTS: &[&str] = &[
     "equation",
     "equation*",
@@ -786,55 +788,53 @@ pub fn escape_currency_dollars_cow(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
 
+    // Let the parser find fence boundaries in containers such as lists and blockquotes.
+    let mut fences = (text.contains("```") || text.contains("~~~"))
+        .then(|| {
+            let options = Options::ENABLE_TABLES
+                | Options::ENABLE_TASKLISTS
+                | Options::ENABLE_FOOTNOTES
+                | Options::ENABLE_GFM
+                | Options::ENABLE_DEFINITION_LIST;
+            Parser::new_ext(text, options)
+                .into_offset_iter()
+                .filter_map(|(event, range)| match event {
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => Some(range),
+                    _ => None,
+                })
+        })
+        .into_iter()
+        .flatten();
+    let mut next_fence = fences.next();
+
     // Copy the original UTF-8 slices between edits without scanning code marker runs twice.
     let mut out = String::new();
     let mut copied = 0;
-    let mut code_fence = None;
     let mut inline_code_len = 0;
-    let mut at_line_start = true;
-    let mut leading_spaces = 0;
     let mut bytes = text.bytes().enumerate().peekable();
     while let Some((i, c)) = bytes.next() {
-        let fence_candidate = at_line_start && leading_spaces <= 3 && inline_code_len == 0;
+        if let Some(fence) = &next_fence
+            && i >= fence.start
+        {
+            while bytes.next_if(|&(offset, _)| offset < fence.end).is_some() {}
+            inline_code_len = 0;
+            next_fence = fences.next();
+            continue;
+        }
+
         match c {
-            b'\n' => {
-                at_line_start = true;
-                leading_spaces = 0;
-                continue;
-            }
-            b' ' | b'\t' if at_line_start => {
-                leading_spaces += if c == b'\t' { 4 } else { 1 };
-                continue;
-            }
-            b'`' | b'~' if fence_candidate || (c == b'`' && code_fence.is_none()) => {
+            b'`' => {
                 let mut run = 1;
-                while bytes.next_if(|&(_, byte)| byte == c).is_some() {
+                while bytes.next_if(|&(_, byte)| byte == b'`').is_some() {
                     run += 1;
                 }
-                if fence_candidate && run >= 3 {
-                    match code_fence {
-                        None => code_fence = Some((c, run)),
-                        Some((marker, minimum))
-                            if c == marker
-                                && run >= minimum
-                                && text[i + run..]
-                                    .split('\n')
-                                    .next()
-                                    .is_some_and(|tail| tail.trim().is_empty()) =>
-                        {
-                            code_fence = None;
-                        }
-                        _ => {}
-                    }
-                } else if c == b'`' && code_fence.is_none() {
-                    if inline_code_len == 0 {
-                        inline_code_len = run;
-                    } else if inline_code_len == run {
-                        inline_code_len = 0;
-                    }
+                if inline_code_len == 0 {
+                    inline_code_len = run;
+                } else if inline_code_len == run {
+                    inline_code_len = 0;
                 }
             }
-            b'$' if code_fence.is_none() && inline_code_len == 0 => {
+            b'$' if inline_code_len == 0 => {
                 // Consume display-math pairs together, even in a run of dollars.
                 if bytes.next_if(|&(_, byte)| byte == b'$').is_none()
                     && bytes.peek().is_some_and(|(_, byte)| byte.is_ascii_digit())
@@ -856,7 +856,6 @@ pub fn escape_currency_dollars_cow(text: &str) -> Cow<'_, str> {
             }
             _ => {}
         }
-        at_line_start = false;
     }
     if copied == 0 {
         return Cow::Borrowed(text);
