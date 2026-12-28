@@ -12,6 +12,7 @@ class ProofTests(unittest.TestCase):
             'unscoped-write', 'wrong-owner', 'name-not-pin', 'implicit-device',
             'omit-turn', 'old-snapshot', 'public-guest', 'untrusted-source',
             'wrong-address', 'old-command', 'stale-liveness',
+            'unbound-search', 'foreign-search', 'stale-search', 'ambient-search',
         ])
         for module, symbol, old, new, goal in verify.FAULTS.values():
             text = (verify.HERE / f'{module}.form').read_text()

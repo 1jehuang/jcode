@@ -24,6 +24,10 @@ examples in the parent directory. Use `--artifacts NEW_DIRECTORY` to keep logs.
 - [Projection](Projection.form) proves that after any finite sequence of
   scoped writes, observing one tenant's row agrees with a solo run skipping
   foreign writes. Both runs start from the same row and see the same own events.
+- [Search](Search.form) requires a binding and exact account and session match.
+  For a fixed query, any report computed over that row agrees with the solo
+  report regardless of host data. This models a scoped read, not filesystem
+  behavior, timing, or a proof that the Rust reader implements that projection.
 - [Workspace](Workspace.form) checks a laptop's explicit selection and dispatch,
   and a private Git command's issuance, admission and forwarding. The upload
   retains the original source but checks liveness again. The proof does not
