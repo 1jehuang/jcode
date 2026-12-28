@@ -50,6 +50,16 @@ original window open while it checks for a reply.
 | Last turn unverified, interrupted or cannot confirm | Restore connectivity, check the account and close competing windows, then reopen the original chat. A missing receipt is not evidence that a command never ran. |
 | Tool outcome unknown | Follow the manual check below. |
 
+### When the gateway stopped before saving a result
+
+If a gateway exits abruptly, a chat can have saved tool results but no final
+answer. A missing answer alone never unlocks the chat. For an identified
+unfinished request with no current owner, queued dispatch or handoff, the
+desktop can now show **Tool outcome unknown** instead of repeatedly asking
+you to reopen. Review the original workspace as described below. This check
+neither restarts the old request nor discards the receipts you already have.
+Older or conflicting records can remain unverified.
+
 ## Reviewing held input
 
 If Jcode shows **Ctrl+S: review held input**, check the original chat and
