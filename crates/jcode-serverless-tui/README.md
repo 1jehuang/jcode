@@ -10,7 +10,7 @@ The interactive dashboard accepts keys while the first status request is pending
 
 While **Loading session** is shown, `Esc` or moving the selection cancels opening the viewer. An in-flight read may still finish, but it will not open the cancelled session. `q` quits without waiting for the read. `--demo` needs no gateway or AWS access.
 
-The dashboard reuses connections for status, History and replay. HTTPS gateways must present a certificate trusted by the platform. Use the final gateway URL, not a redirect. Local HTTP requests bypass proxies.
+The dashboard reuses connections for status, History and replay. A large status snapshot can take up to 60 seconds to transfer as long as each network read makes progress within 8 seconds. The poller waits one second after each result before its next automatic request. HTTPS gateways must present a certificate trusted by the platform. Use the final gateway URL, not a redirect. Local HTTP requests bypass proxies.
 
 To measure frame and refresh costs offline with 500 workers, 5,000 historical sessions and 10,000 onboarding events, run:
 
