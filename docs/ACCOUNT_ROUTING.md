@@ -43,14 +43,38 @@ request in the rendering or routing path:
   and 20x. An explicit `organization.subscription_type`, if provided, wins.
 - OpenAI: `chatgpt_plan_type` in the saved ID token, falling back to the access token.
 
-Known Claude Max and OpenAI Pro/ProMax plans default to P1. Standard subscriptions
-and unknown plans default to P2. Known free plans and metered API keys default to
-P3. These are routing heuristics, not price or remaining-credit estimates. Unknown
-plan names are not treated as premium plans. A plan hint never authorizes billing.
+Automatic routing prefers individual plans, including free plans, over known
+organizational plans. The default tiers, in order, are:
+
+| Tier | Priority (zero-based) | Accounts |
+| --- | --- | --- |
+| P1 | `0` | Claude Max (including 5x and 20x), OpenAI Pro and ProMax |
+| P2 | `1` | Standard plans such as Claude Pro and OpenAI Plus, and unknown or missing plans |
+| P3 | `2` | Free plans |
+| P4 | `3` | Team, Business, Enterprise and Edu (including Claude Education) |
+| P5 | `4` | Metered API keys explicitly added to the pool |
+
+Jcode never infers a plan from an account label, username or email address.
+These tiers do not estimate prices or remaining credits. A plan hint never
+authorizes billing.
 
 Manual priority overrides take precedence over detected subscription metadata.
 Resetting an account's priority to automatic removes only its override, not its
 pool membership. Setting a priority never enrolls an account in automatic routing.
+
+### Mobile new tabs
+
+Direct Cloud previews the first eligible account for the selected provider when
+a blank tab connects or changes models. The preview is not a pin. If health or
+quota changes before sending, the runtime can still choose another account.
+Mobile shows limits only for a unique, fresh match to the provider and masked
+login. The full inventory remains available in the accounts drawer.
+
+Existing serverless vaults receive the new priorities and optional masked login
+on the next routing manifest upload from an updated client. Older manifests
+still work, but may only identify the authentication method.
+
+### Adjusting priorities
 
 In `/account`, select a credential and press `[` for higher priority, `]` for
 lower priority, or `Ctrl+R` to restore automatic plan-based priority. The picker

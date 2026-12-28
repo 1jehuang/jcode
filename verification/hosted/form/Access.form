@@ -1,4 +1,4 @@
-import Projection
+import Search
 import Workspace
 
 # Connect trace induction to both lifecycles. Even with arbitrary interleaved

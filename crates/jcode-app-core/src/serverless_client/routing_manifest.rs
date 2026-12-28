@@ -25,14 +25,29 @@ pub(super) fn collect(
             (slot, key.clone(), is_api)
         })
         .collect();
-    build(
+    let mut routing = build(
         &pool,
         &accounts,
         crate::config::config()
             .provider
             .same_provider_account_failover,
         account_status,
-    )
+    );
+    // Bind the same masked identity as the computer usage report by pool
+    // key, not by slot position. Do not send labels as display fallbacks.
+    for login in crate::auth::account_pool::oauth_logins() {
+        let key = crate::auth::account_pool::account_key(login.provider, Some(&login.label));
+        let mask = crate::auth::account_store::masked_account_name(login.email.as_deref());
+        if jcode_provider_core::account_routing::valid_masked_email(&mask)
+            && let Some(route) = routing
+                .routes
+                .iter_mut()
+                .find(|route| route.account_key == key)
+        {
+            route.masked_email = Some(mask);
+        }
+    }
+    routing
 }
 
 pub(super) fn account_status(key: &str) -> VaultAccountRoute {
@@ -151,6 +166,65 @@ mod tests {
             ("anthropic#2".into(), "claude:b".into(), false),
             ("anthropic#3".into(), "anthropic-api".into(), true),
         ]
+    }
+
+    #[test]
+    fn mobile_masks_follow_the_personal_first_route_not_the_active_upload_slot() {
+        use crate::auth::codex;
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let account = |label: &str, plan: &str, email: &str| {
+            let claims =
+                serde_json::json!({"https://api.openai.com/auth":{"chatgpt_plan_type":plan}});
+            codex::OpenAiAccount {
+                label: label.into(),
+                email: Some(email.into()),
+                id_token: Some(format!(
+                    "header.{}.signature",
+                    URL_SAFE_NO_PAD.encode(claims.to_string())
+                )),
+                access_token: format!("test-{label}"),
+                refresh_token: String::new(),
+                account_id: None,
+                expires_at: None,
+            }
+        };
+        codex::save_auth_file(&codex::JcodeOpenAiAuthFile {
+            active_openai_account: Some("openai-1".into()),
+            openai_accounts: vec![
+                account("openai-1", "enterprise", "work@office.test"),
+                account("openai-2", "plus", "personal@example.test"),
+            ],
+        })
+        .unwrap();
+        let upload = || {
+            collect(
+                &HashMap::from([
+                    ("openai".into(), "first".into()),
+                    ("openai#2".into(), "second".into()),
+                ]),
+                &["openai:openai-1".into(), "openai:openai-2".into()],
+                &Default::default(),
+            )
+        };
+        let mut m = upload();
+        let first = |m: &VaultRoutingManifest| {
+            let route = m.ordered_failover_routes(0)[0];
+            (route.slot.clone(), route.masked_email.clone().unwrap())
+        };
+        assert_eq!(first(&m), ("openai#2".into(), "p***l@example.test".into()));
+        let wire = serde_json::to_string(&m).unwrap();
+        assert!(!wire.contains("personal@") && !wire.contains("work@"));
+        m.routes
+            .iter_mut()
+            .find(|r| r.slot == "openai#2")
+            .unwrap()
+            .known_exhausted = true;
+        assert_eq!(first(&m), ("openai".into(), "w***k@office.test".into()));
+        let mut pool = AccountPool::default();
+        pool.set_priority("openai:openai-1", 0);
+        pool.save().unwrap();
+        assert_eq!(first(&upload()), first(&m));
     }
 
     #[test]

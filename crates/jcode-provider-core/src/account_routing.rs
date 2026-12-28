@@ -25,6 +25,33 @@ pub fn oauth_account_label(method: &str) -> Option<&str> {
 
 pub const VAULT_ROUTING_MANIFEST_VERSION: u32 = 1;
 
+/// The same two redacted forms are allowed on a computer's usage report
+/// and a Cloud preview. A mask is never a routing key or proof of identity.
+pub fn valid_masked_email(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    let visible = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+');
+    value.chars().count() <= 254
+        && !domain.is_empty()
+        && domain
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'))
+        && match local.chars().collect::<Vec<_>>().as_slice() {
+            [first, '*'] => visible(*first),
+            [first, '*', '*', '*', last] => visible(*first) && visible(*last),
+            _ => false,
+        }
+}
+
+fn optional_mask<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value
+        .as_str()
+        .filter(|s| valid_masked_email(s))
+        .map(str::to_owned))
+}
+
 /// Ordered routing metadata, never credential material. Unknown versions must
 /// be rejected by consumers rather than interpreted as permission to fail over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +80,13 @@ pub struct VaultAccountRoute {
     pub slot: String,
     pub account_key: String,
     pub provider: String,
+    /// Optional display hint only. Legacy or malformed hints leave the route usable.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_mask"
+    )]
+    pub masked_email: Option<String>,
     pub priority: u32,
     /// Effective pool membership, including exclusions. False is fail-closed,
     /// especially for metered API keys that require explicit user enrollment.

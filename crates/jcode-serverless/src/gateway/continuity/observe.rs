@@ -318,6 +318,9 @@ fn snapshot(
         // Saved failures use a different role for receipt-aware phones even
         // without a live tail. Never let an old cursor hide that transition.
         let mut hash = Sha256::new();
+        // Older projections omitted native search rows (and earlier ones
+        // omitted compacted prompts) without changing the stored revision.
+        hash.update(b"mobile-history-v2:");
         if viewer.tool_metrics {
             hash.update(b"tool-metrics-v1:");
         }
@@ -366,24 +369,43 @@ fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
 const MAX_INTENT_INPUT: usize = 1024 * 1024;
 
 fn attach_intent(row: &mut HistoryMessage, input: &str) {
-    // Deserialize only the allowlisted field. Struct deserialization also
+    use jcode_message_types::provider_native::{
+        PROVIDER_NATIVE_WEB_SEARCH_TOOL, is_provider_native_tool_id,
+    };
+
+    // Deserialize only allowlisted fields. Struct deserialization also
     // accepts sequences, so require an object explicitly. Nested fields,
     // duplicate intents and incomplete JSON never become display strings.
     #[derive(serde::Deserialize)]
     struct DisplayInput {
-        intent: String,
+        intent: Option<String>,
     }
-    const CHARS: usize = 200;
-    if input.trim_start().starts_with('{')
-        && let Ok(display) = serde_json::from_str::<DisplayInput>(input)
-        && let Some(mut intent) =
-            crate::gateway::session_usage::preview(&display.intent, 4 * (CHARS + 1))
-        && let Some(tool) = &mut row.tool
-    {
-        if let Some((end, _)) = intent.char_indices().nth(CHARS) {
-            intent.truncate(end);
-            intent.push('…');
-        }
+    #[derive(serde::Deserialize)]
+    struct SearchInput {
+        query: String,
+    }
+    let Some(tool) = &mut row.tool else { return };
+    if !input.trim_start().starts_with('{') {
+        return;
+    }
+    let Ok(display) = serde_json::from_str::<DisplayInput>(input) else {
+        return;
+    };
+    let intent = display
+        .intent
+        .as_deref()
+        .and_then(mobile::history::display_intent)
+        .or_else(|| {
+            // Hosted search has no caller-defined schema. The provider adapter
+            // already folds multiple searches and page actions into one query.
+            if tool.name != PROVIDER_NATIVE_WEB_SEARCH_TOOL || !is_provider_native_tool_id(&tool.id)
+            {
+                return None;
+            }
+            let search = serde_json::from_str::<SearchInput>(input).ok()?;
+            mobile::history::search_subject(&search.query)
+        });
+    if let Some(intent) = intent {
         tool.input = json!({"intent":intent});
     }
 }

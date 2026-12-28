@@ -168,6 +168,22 @@ selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
 
+#### Searching previous chats
+
+On an allowed native turn, `session_search` searches completed prompts and
+replies in the authenticated account's hosted transcripts. It excludes the
+current session unless `include_current` is set. It uses transcript update
+times for date filters. Even `exhaustive` is subject to service scan limits.
+Use `conversation_search` for history restored into the active turn instead.
+
+The gateway binds the account store and session before the agent runs and
+checks the exact execution identity again on each search, including nested
+calls. No local session files, todo titles, external imports, search caches,
+checkpoint prompts or raw provider context participate. A missing binding or
+unreadable store never falls back to local search. Cloud phone turns and
+swarm workers do not get this tool. The boundary is the account, not the
+working directory or selected device.
+
 #### Waiting for a long Bash command
 
 Wait on the **gateway** task ID with `bg`. A foreground timeout does not
@@ -207,10 +223,13 @@ its first appearance, even if several calls finish out of order. The roles
 `tool_start`, `tool_running`, `tool` and `tool_failed` mean preparing, executing,
 succeeded and failed. By default these rows contain only the tool name and call ID.
 On a mobile continuity GET, `X-Jcode-Phone-Tool-Intents: 1` also requests the
-stated purpose of each call. Only a complete, keyed JSON object can supply a
-top-level string `intent`. The gateway sends a fresh `tool.input` object with
-just that single-line, redacted field (up to 200 characters plus an ellipsis).
-It never forwards the command, other arguments, output or private reasoning.
+display purpose of each call. Only a complete, keyed JSON object can supply a
+top-level string `intent`. For provider-native `web_search` calls without a
+stated purpose, the gateway uses the provider's normalized `query` as the label
+once it arrives. Page labels omit URL credentials, parameters and fragments.
+The gateway sends a fresh `tool.input` object with just that single-line,
+redacted `intent` (up to 200 characters plus an ellipsis). It never forwards
+the raw arguments, output or private reasoning in live rows.
 An intent-bearing success uses `tool_succeeded`, not the result-bearing `tool`
 role. Missing or invalid descriptions keep the original name-only shape.
 Status and visible intent changes invalidate the history cursor even without
@@ -225,7 +244,9 @@ not input size, provider usage or billing. Only a successful, verified file
 receipt can also carry `changes: [added, removed]`. A missing size (including
 an older owner with a cropped result) is unknown, not zero. Committed failed
 calls use `tool_error` instead of `tool` for these clients. Stored results and
-legacy clients otherwise keep their normal representation.
+legacy clients otherwise keep their normal representation. Completed native
+searches appear in saved history with their display label and search summary,
+not the provider's raw replay item.
 
 After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.
@@ -1238,8 +1259,10 @@ python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode --exp
 
 The isolated CLI, reverse worker and gateway must
 return a real file receipt, a search result from the restored conversation
-with nonzero active history, and a worker status report with a successful
-round trip. A final HTTP 200 alone can hide a broken tool.
+with nonzero active history, a worker status report with a successful round
+trip, and a previous-session result belonging only to the test account.
+The latter uses matching session IDs across accounts plus gateway-local and
+external decoys. A final HTTP 200 alone can hide a broken tool.
 The fixture also checks that attaching an already bound worker does not try to
 switch models. It does not exercise real provider credentials or account limits.
 

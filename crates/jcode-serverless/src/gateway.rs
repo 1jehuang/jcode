@@ -60,7 +60,10 @@ mod session_cost;
 pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage, SESSION_API_COST_HEADER};
 pub use session_cost::live_api_cost_reporter;
 mod session_file;
+pub use session_file::valid_session_id;
 pub mod session_index;
+mod session_search;
+pub use session_search::{HostedSessionSearch, SearchTranscript};
 mod session_usage;
 pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
@@ -268,13 +271,45 @@ pub use capabilities::{
 mod turn_types;
 pub use turn_types::{JarvisMode, ToolScope, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
-/// Called under the tenant's shared account-health lock. Only the credential
-/// kind crosses this boundary, not the name of the selected vault account.
+/// Display preview, never a serving receipt or a credential selection input.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MobileAccountPreview {
+    OAuth(Option<String>),
+    ApiKey,
+}
+
+impl MobileAccountPreview {
+    pub fn for_route(
+        route: &jcode_provider_core::VaultAccountRoute,
+        manifest: &jcode_provider_core::VaultRoutingManifest,
+    ) -> Result<Self> {
+        if !account_oauth_mode(&route.provider, &route.account_key)? {
+            return Ok(Self::ApiKey);
+        }
+        // A second login can share this mask even if only one currently
+        // publishes limits. An ambiguous identity is still an OAuth route.
+        let mask = route.masked_email.as_ref().filter(|mask| {
+            jcode_provider_core::account_routing::valid_masked_email(mask)
+                && manifest
+                    .routes
+                    .iter()
+                    .filter(|other| {
+                        other.provider == route.provider && other.masked_email == route.masked_email
+                    })
+                    .count()
+                    == 1
+        });
+        Ok(Self::OAuth(mask.cloned()))
+    }
+}
+
+/// Called under the tenant's shared account-health lock. Neither the label
+/// nor the selected vault slot crosses this boundary.
 pub type MobileOAuth = fn(
     &crate::TenantStore,
     &jcode_provider_core::VaultRoutingManifest,
     &str,
-) -> Result<Option<bool>>;
+) -> Result<Option<MobileAccountPreview>>;
 
 pub use inventory::scan_inflight_checkpoints;
 
@@ -292,11 +327,6 @@ async fn respond(
     stream.write_all(body).await?;
     stream.flush().await?;
     Ok(())
-}
-
-/// Session identifiers accepted by the gateway and safe as local store keys.
-pub fn valid_session_id(id: &str) -> bool {
-    crate::isolation::valid_component(id.as_bytes())
 }
 
 async fn handle_request(

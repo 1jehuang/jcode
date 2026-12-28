@@ -62,7 +62,8 @@ pub fn subscription_label(key: &str) -> Option<String> {
 /// A conservative routing preference, not a statement about plan prices or
 /// credit balances. Explicit overrides always win over these defaults.
 fn subscription_priority(key: &str, plan: Option<&str>) -> u32 {
-    if key.ends_with("-api")
+    let provider = key.split_once(':').map_or(key, |(provider, _)| provider);
+    if provider.ends_with("-api")
         || (!key.contains(':')
             && key != JCODE_SUBSCRIPTION_KEY
             && crate::provider_catalog::login_providers()
@@ -72,13 +73,19 @@ fn subscription_priority(key: &str, plan: Option<&str>) -> u32 {
                         && login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
                 }))
     {
-        return 2;
+        return 4;
     }
     let plan = plan.unwrap_or("").trim().to_ascii_lowercase();
-    match (key.split(':').next().unwrap_or(key), plan.as_str()) {
-        ("claude", "max" | "max_5x" | "max_20x")
-        | ("openai", "pro" | "promax" | "enterprise" | "edu") => 0,
+    // Claude credentials can contain the raw organization type instead of a short plan name.
+    let plan = match provider {
+        "claude" => plan.strip_prefix("claude_").unwrap_or(&plan),
+        _ => plan.as_str(),
+    };
+    match (provider, plan) {
+        ("claude", "max" | "max_5x" | "max_20x") | ("openai", "pro" | "promax") => 0,
         (_, "free") => 2,
+        ("openai" | "claude", "team" | "business" | "enterprise" | "edu")
+        | ("claude", "education") => 3,
         _ => 1,
     }
 }
@@ -554,17 +561,32 @@ mod tests {
         for plan in ["pro", "promax", " Pro "] {
             assert_eq!(subscription_priority("openai:a", Some(plan)), 0);
         }
-        assert_eq!(subscription_priority("claude:a", Some("max")), 0);
-        for plan in [None, Some("plus"), Some("team"), Some("future-plan")] {
-            assert_eq!(subscription_priority("openai:a", plan), 1);
+        for plan in ["max", "max_5x", "max_20x"] {
+            assert_eq!(subscription_priority("claude:a", Some(plan)), 0);
         }
-        assert_eq!(subscription_priority("openai:a", Some("free")), 2);
-        assert_eq!(subscription_priority("openai-api", Some("pro")), 2);
+        assert_eq!(subscription_priority("openai:work-api", Some("plus")), 1);
+        assert_eq!(subscription_priority("claude:work-api", Some("pro")), 1);
+        for key in ["openai:personal", "claude:personal"] {
+            for plan in [None, Some("future-plan"), Some("team-preview")] {
+                assert_eq!(subscription_priority(key, plan), 1);
+            }
+            assert_eq!(subscription_priority(key, Some("free")), 2);
+            for plan in ["team", "business", " Enterprise ", "edu"] {
+                assert_eq!(subscription_priority(key, Some(plan)), 3, "{key}: {plan}");
+            }
+        }
+        for plan in ["claude_team", "claude_enterprise", "claude_education"] {
+            assert_eq!(subscription_priority("claude:a", Some(plan)), 3);
+        }
+        for key in ["openai-api", "anthropic-api", "openrouter"] {
+            assert_eq!(subscription_priority(key, Some("pro")), 4);
+        }
         let mut pool = AccountPool::default();
         pool.set_priority("openai-api", 0);
         assert_eq!(pool.priority("openai-api"), 0);
         pool.clear_priority("openai-api");
-        assert_eq!(pool.priority("openai-api"), 2);
+        assert_eq!(pool.priority("openai-api"), 4);
+        assert!(!pool.is_member("openai-api", false));
         assert!(!default_member("antigravity", false));
     }
 
