@@ -63,6 +63,81 @@ fn only_a_complete_explicit_intent_can_leave_the_live_call() {
 }
 
 #[test]
+fn native_web_search_previews_only_the_stated_intent_or_normalized_query() {
+    use LiveTurnEvent::*;
+    let show = |id: &str, name: &str, input: &str| {
+        let events = [
+            ToolStart {
+                id: id.into(),
+                name: name.into(),
+            },
+            ToolInput {
+                id: Some(id.into()),
+                delta: input.into(),
+            },
+            ToolExec { id: id.into() },
+        ];
+        let rows = preview(&events, "", true);
+        assert_eq!(rows[0].role, "tool_running");
+        assert!(
+            preview(&events, "", false)[0]
+                .tool
+                .as_ref()
+                .unwrap()
+                .input
+                .is_null()
+        );
+        rows[0].tool.as_ref().unwrap().input.clone()
+    };
+    let input = r#"{"query":"  ferry\n times \u202e sk-testabcdefghijklmno", "sources":[{"title":"private"}]}"#;
+    assert_eq!(
+        show("ws_1", "web_search", input),
+        json!({"intent":"ferry times sk-[redacted]"})
+    );
+    assert_eq!(
+        show(
+            "srvtoolu_1",
+            "web_search",
+            r#"{"intent":"Check departures","query":"private"}"#
+        ),
+        json!({"intent":"Check departures"})
+    );
+    assert_eq!(
+        show(
+            "srvtoolu_2",
+            "web_search",
+            r#"{"intent":"  ","query":"harbor tide"}"#
+        ),
+        json!({"intent":"harbor tide"})
+    );
+    assert_eq!(
+        show(
+            "ws_2",
+            "web_search",
+            r#"{"query":"https://example.org/ferry?key=private#detail"}"#
+        ),
+        json!({"intent":"https://example.org/ferry"})
+    );
+    assert_eq!(show("ws_1", "session_search", input), Value::Null);
+    assert_eq!(show("call_1", "web_search", input), Value::Null);
+    for invalid in [
+        r#"{"query":""}"#,
+        r#"{"query":"private""#,
+        r#"{"query":"duplicate","query":"private"}"#,
+        r#"{"query":"private"}{"query":"other"}"#,
+        r#"{"nested":{"query":"private"}}"#,
+        r#"{"intent":"one","intent":"two","query":"private"}"#,
+        r#"[null,"private"]"#,
+    ] {
+        assert_eq!(
+            show("ws_1", "web_search", invalid),
+            Value::Null,
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
 fn missing_or_reused_call_ids_cannot_inherit_another_intent() {
     use LiveTurnEvent::*;
     let start = || ToolStart {
