@@ -267,7 +267,11 @@ full transcript UI is implemented in later milestones."
                            (jcode-emacs--clean-error-message
                             (error-message-string err))))))))
     (when (and interactive-entry conn)
-      (jcode-emacs-protocol-when-ready conn #'jcode-emacs--enter-dialogue))
+      ;; Avoid queuing duplicate entry callbacks on repeated M-x while
+      ;; the connection is still handshaking.
+      (unless (memq #'jcode-emacs--enter-dialogue
+                    (jcode-emacs--connection-ready-callbacks conn))
+        (jcode-emacs-protocol-when-ready conn #'jcode-emacs--enter-dialogue)))
     conn))
 
 (provide 'jcode-emacs)

@@ -215,6 +215,87 @@
             (should (eq (window-buffer (selected-window)) input))))
       (jcode-emacs-test-ui--cleanup script config))))
 
+(ert-deftest jcode-emacs-test-ui-show-repeated-reuses-windows ()
+  "Showing the same session twice does not duplicate input windows."
+  (let* ((ctx (jcode-emacs-test--new-session-ctx "s-ui-repeat"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (chat (jcode-emacs--session-buffer session))
+         (input (jcode-emacs--session-input-buffer session))
+         (config (current-window-configuration)))
+    (unwind-protect
+        (let ((noninteractive nil))
+          (delete-other-windows)
+          (jcode-emacs-sessions-show session)
+          (let ((initial-count (length (window-list))))
+            (jcode-emacs-sessions-show session)
+            (should (= (length (window-list)) initial-count))
+            (should (= (length
+                        (cl-remove-if-not
+                         (lambda (win) (eq (window-buffer win) input))
+                         (window-list)))
+                       1)))
+          (should (get-buffer-window chat))
+          (should (get-buffer-window input))
+          (should (eq (window-buffer (selected-window)) input)))
+      (set-window-configuration config)
+      (jcode-emacs-test--cleanup ctx))))
+
+(ert-deftest jcode-emacs-test-ui-show-three-sessions-25x80 ()
+  "Showing three sessions in a 25x80 frame keeps two windows and no error."
+  (let* ((frame (selected-frame))
+         (height (frame-height frame))
+         (width (frame-width frame))
+         (ctxs (list (jcode-emacs-test--new-session-ctx "s-ui-three-a")
+                     (jcode-emacs-test--new-session-ctx "s-ui-three-b")
+                     (jcode-emacs-test--new-session-ctx "s-ui-three-c")))
+         (sessions (mapcar #'jcode-emacs-test--ctx-session ctxs))
+         (config (current-window-configuration)))
+    (unwind-protect
+        (let ((noninteractive nil))
+          (ignore-errors (set-frame-width frame 80))
+          (ignore-errors (set-frame-height frame 25))
+          (delete-other-windows)
+          (dolist (session sessions)
+            (should-not (condition-case err
+                            (progn (jcode-emacs-sessions-show session) nil)
+                          (error err))))
+          (let* ((last (car (last sessions)))
+                 (chat (jcode-emacs--session-buffer last))
+                 (input (jcode-emacs--session-input-buffer last)))
+            (should (= (length (window-list)) 2))
+            (should (get-buffer-window chat))
+            (should (get-buffer-window input))
+            (should (eq (window-buffer (selected-window)) input))))
+      (set-window-configuration config)
+      (ignore-errors (set-frame-width frame width))
+      (ignore-errors (set-frame-height frame height))
+      (dolist (ctx ctxs)
+        (jcode-emacs-test--cleanup ctx)))))
+
+(ert-deftest jcode-emacs-test-ui-show-small-frame-no-error ()
+  "Showing a session in a 10-line frame does not signal and shows input."
+  (let* ((frame (selected-frame))
+         (height (frame-height frame))
+         (width (frame-width frame))
+         (ctx (jcode-emacs-test--new-session-ctx "s-ui-small"))
+         (session (jcode-emacs-test--ctx-session ctx))
+         (input (jcode-emacs--session-input-buffer session))
+         (config (current-window-configuration)))
+    (unwind-protect
+        (let ((noninteractive nil))
+          (ignore-errors (set-frame-width frame 80))
+          (ignore-errors (set-frame-height frame 10))
+          (delete-other-windows)
+          (should-not (condition-case err
+                          (progn (jcode-emacs-sessions-show session) nil)
+                        (error err)))
+          (should (get-buffer-window input))
+          (should (eq (window-buffer (selected-window)) input)))
+      (set-window-configuration config)
+      (ignore-errors (set-frame-width frame width))
+      (ignore-errors (set-frame-height frame height))
+      (jcode-emacs-test--cleanup ctx))))
+
 (provide 'jcode-emacs-test-ui)
 
 ;;; jcode-emacs-test-ui.el ends here
