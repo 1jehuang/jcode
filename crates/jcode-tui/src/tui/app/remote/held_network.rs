@@ -49,6 +49,9 @@ impl App {
             self.status = ProcessingStatus::Idle;
             self.status_detail = None;
         }
+        // The configured limit caps the hard-coded baseline: a higher
+        // configured budget must take effect, a lower one must not be blown
+        // through by this default. The with_limit helper applies the same min.
         self.schedule_pending_remote_retry_with_limit(reason, Self::AUTO_RETRY_MAX_ATTEMPTS)
     }
 

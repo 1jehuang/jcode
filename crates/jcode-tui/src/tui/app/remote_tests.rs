@@ -1,5 +1,8 @@
 use super::reconnect;
-use super::{RemoteRunState, handle_post_connect, handle_server_event, process_remote_followups};
+use super::{
+    RemoteRunState, auth_provider_hint_for_login_provider, handle_post_connect,
+    handle_server_event, process_remote_followups,
+};
 use crate::protocol::{
     MemoryActivitySnapshot, MemoryPipelineSnapshot, MemoryStateSnapshot, MemoryStepStatusSnapshot,
     ServerEvent,

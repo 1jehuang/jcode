@@ -169,7 +169,7 @@ pub(in super::super) async fn process_remote_followups(
             // attachments. Slots with data, or markers in the draft, keep
             // the vector stable. (4841029524)
             if !app.input.contains("[image ")
-                && app.pending_images.iter().all(|(_, data)| !data.is_empty())
+                && app.pending_images.iter().all(|(_, data)| data.is_empty())
             {
                 app.pending_images.clear();
             }

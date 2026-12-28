@@ -41,6 +41,12 @@ fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
 }
 
 fn queue_message_for_reconnect(app: &mut App) {
+    // Check before taking the draft: a pasted API key must be rejected here,
+    // not staged into the reconnect queue and sent to the model after
+    // reconnect. Pending-login input submits through the login flow instead.
+    if app.intercept_login_or_chat_key() {
+        return;
+    }
     input::promote_dropped_images(app);
     let trimmed = app.input.trim().to_string();
     if trimmed.is_empty() {
@@ -86,7 +92,7 @@ pub(in crate::tui::app) fn handle_disconnected_key(
 
 // A receipt can resolve between Ctrl+S and a repeated Enter. Review must
 // require a new key press even after the local witness is gone.
-fn ignore_hosted_enter_repeat(app: &App, event: &KeyEvent) -> bool {
+pub(super) fn ignore_hosted_enter_repeat(app: &App, event: &KeyEvent) -> bool {
     event.kind == KeyEventKind::Repeat
         && (event.code == KeyCode::Enter || input::is_alternate_enter(event.code, event.modifiers))
         && app.hosted_input_guard()

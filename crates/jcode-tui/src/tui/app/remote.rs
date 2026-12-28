@@ -72,10 +72,10 @@ use session_persistence::{
 use workspace::{handle_workspace_command, handle_workspace_navigation_key};
 
 // Re-export remote input dispatch helpers for sibling modules/tests.
-use disconnected_input::handle_ctrl_kill_to_end;
 #[cfg(test)]
 pub(in crate::tui::app) use disconnected_input::handle_disconnected_key;
 pub(super) use disconnected_input::handle_disconnected_key_event;
+use disconnected_input::{handle_ctrl_kill_to_end, ignore_hosted_enter_repeat};
 #[allow(unused_imports)]
 pub(super) use input_dispatch::{
     apply_remote_transcript_event, apply_transcript_event, begin_remote_send,
