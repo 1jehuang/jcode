@@ -14,7 +14,7 @@
     "crates/jcode-base/src/live_tests.rs": 3046,
     "crates/jcode-base/src/mobile_runner_local_tests.rs": 1251,
     "crates/jcode-base/src/provider/tests/model_resolution.rs": 2223,
-    "crates/jcode-base/src/provider_catalog_tests.rs": 1220,
+    "crates/jcode-base/src/provider_catalog_tests.rs": 1225,
     "crates/jcode-base/src/session_tests/cases.rs": 3080,
     "crates/jcode-base/src/usage/tests.rs": 1257,
     "crates/jcode-harness-api-server/src/translate_tests.rs": 3829,
