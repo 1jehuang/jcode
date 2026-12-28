@@ -892,7 +892,8 @@ pub struct HooksConfig {
     pub session_end: Option<HookCommands>,
     /// Gate hook before each tool call. Receives TOOL_NAME and the tool input
     /// JSON on stdin (also truncated in TOOL_INPUT). Exit 0 allows, exit 2
-    /// blocks (stderr is fed back to the model), anything else fails open.
+    /// blocks (stderr is fed back to the model), anything else follows
+    /// `pre_tool_fail_mode` (default: fail closed).
     /// Env override: JCODE_HOOK_PRE_TOOL.
     pub pre_tool: Option<HookCommands>,
     /// Runs after each tool call completes.
@@ -908,9 +909,45 @@ pub struct HooksConfig {
     /// Max milliseconds to wait for each post_tool_feedback hook (default:
     /// 10000). Env override: JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS.
     pub post_tool_feedback_timeout_ms: u64,
-    /// Max milliseconds to wait for the pre_tool gate before failing open
+    /// Max milliseconds to wait for the pre_tool gate before timing out
     /// (default: 5000). Env override: JCODE_HOOK_PRE_TOOL_TIMEOUT_MS.
     pub pre_tool_timeout_ms: u64,
+    /// Failure behavior for the pre_tool gate on invalid command, spawn
+    /// failure, wait error, timeout, unexpected exit code, or invalid JSON
+    /// stdout (default: "closed"; "open" is unsafe for policy gates).
+    /// Env override: JCODE_HOOK_PRE_TOOL_FAIL_MODE.
+    pub pre_tool_fail_mode: PreToolFailMode,
+}
+
+/// Failure mode for `pre_tool` gate hooks when the hook fails to produce a
+/// valid allow/block verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreToolFailMode {
+    /// Block the tool call when a `pre_tool` hook fails (default; safe for
+    /// policy gates).
+    #[default]
+    Closed,
+    /// Allow the tool call with a logged warning when a `pre_tool` hook fails
+    /// (unsafe for policy gates).
+    Open,
+}
+
+impl PreToolFailMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Open => "open",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "closed" => Some(Self::Closed),
+            "open" => Some(Self::Open),
+            _ => None,
+        }
+    }
 }
 
 impl Default for HooksConfig {
@@ -927,6 +964,7 @@ impl Default for HooksConfig {
             post_tool_feedback: None,
             post_tool_feedback_timeout_ms: 10_000,
             pre_tool_timeout_ms: 5000,
+            pre_tool_fail_mode: PreToolFailMode::Closed,
         }
     }
 }

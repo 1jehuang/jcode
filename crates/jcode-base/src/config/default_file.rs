@@ -792,6 +792,7 @@ swarm_stall_after_secs = 600
 # All hooks except pre_tool are observers: detached, fire-and-forget, failures
 # only logged. Env overrides: JCODE_HOOK_TURN_START, JCODE_HOOK_TURN_END,
 # JCODE_HOOK_SESSION_START, JCODE_HOOK_SESSION_END, JCODE_HOOK_PRE_TOOL,
+# JCODE_HOOK_PRE_TOOL_TIMEOUT_MS, JCODE_HOOK_PRE_TOOL_FAIL_MODE,
 # JCODE_HOOK_POST_TOOL (set empty to disable a config hook).
 #
 # Runs when an agent turn begins, before the model starts generating and before
@@ -815,11 +816,17 @@ swarm_stall_after_secs = 600
 # Gate hook before every tool call. Receives JCODE_HOOK_TOOL_NAME and the tool
 # input JSON on stdin (truncated copy in JCODE_HOOK_TOOL_INPUT). Exit 0 allows
 # the call; exit 2 blocks it and stderr is shown to the model as the error;
-# any other outcome (other exits, timeout, missing binary) fails open.
+# any other outcome (other exits, timeout, missing binary, invalid JSON stdout)
+# follows pre_tool_fail_mode (default: "closed", refusing the tool call).
 # pre_tool = "~/bin/jcode-tool-policy"
 #
-# Max milliseconds to wait for pre_tool before failing open (default: 5000).
+# Max milliseconds to wait for pre_tool before timing out (default: 5000).
 # pre_tool_timeout_ms = 5000
+#
+# Behavior when pre_tool fails (timeout, crash, unexpected exit, spawn failure,
+# invalid command, or invalid JSON stdout): "closed" (default; blocks the tool
+# call) or "open" (allows the tool call; unsafe for policy gates).
+# pre_tool_fail_mode = "closed"
 #
 # Runs after each tool call. Extra fields: JCODE_HOOK_TOOL_NAME,
 # JCODE_HOOK_TOOL_CALL_ID, JCODE_HOOK_TOOL_INPUT (tool input JSON, 16 KB cap),
