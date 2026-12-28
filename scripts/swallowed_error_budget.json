@@ -1,7 +1,7 @@
 {
-  "total": 3996,
+  "total": 3999,
   "totals_by_pattern": {
-    "dot_ok": 1732,
+    "dot_ok": 1735,
     "let_underscore": 1303,
     "unwrap_or_default": 961
   },
@@ -1547,7 +1547,7 @@
       "unwrap_or_default": 1
     },
     "crates/jcode-core/src/stdin_detect.rs": {
-      "dot_ok": 3,
+      "dot_ok": 4,
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
@@ -2222,7 +2222,7 @@
       "unwrap_or_default": 2
     },
     "crates/jcode-storage/src/active_pids.rs": {
-      "dot_ok": 21,
+      "dot_ok": 23,
       "let_underscore": 9,
       "unwrap_or_default": 0
     },
@@ -3489,6 +3489,26 @@
     "crates/jcode-app-core/src/tool/remote_exec/worker/share_laptop.rs": {
       "dot_ok": 3,
       "let_underscore": 5,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-app-core/src/tool/bash_background.rs": {
+      "dot_ok": 0,
+      "let_underscore": 2,
+      "unwrap_or_default": 1
+    },
+    "crates/jcode-base/src/background/handoff.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/background/reload.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-core/src/provider_block.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
       "unwrap_or_default": 0
     }
   },
