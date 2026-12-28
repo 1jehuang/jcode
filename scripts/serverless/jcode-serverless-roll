@@ -303,6 +303,29 @@ def verify_release(revision):
     require(revision in run(binary, '--no-selfdev', '--no-update', '--version'), 'wrong binary')
 
 
+def require_headroom():
+    # A generation can grow to 500-600 MiB while its predecessors still own
+    # turns. A healthy idle candidate alone does not show that the overlap is
+    # sustainable. Never reclaim a live executor to make room for a release.
+    info = {}
+    for row in (PROC / 'meminfo').read_text().splitlines():
+        key, _, value = row.partition(':')
+        if key in ('MemAvailable', 'SwapFree'):
+            parts = value.split()
+            require(len(parts) == 2 and parts[1] == 'kB' and parts[0].isdigit(),
+                    'unknown host memory counters')
+            info[key] = int(parts[0]) // 1024
+    ram, swap = info.get('MemAvailable', -1), info.get('SwapFree', -1)
+    require(ram >= 768 and swap >= 0 and ram + swap >= 1536,
+            f'insufficient rollout headroom ({ram} MiB available, {swap} MiB free swap); '
+            'let previous generations drain')
+    rows = (PROC / 'pressure/memory').read_text().splitlines()
+    full = next((row for row in rows if row.startswith('full ')), '')
+    samples = dict(pair.split('=', 1) for pair in full.split()[1:])
+    require(all(0 <= float(samples.get(k, '-1')) <= 0.5 for k in ('avg10', 'avg60')),
+            'host experiencing memory stalls; wait for pressure to clear')
+
+
 def roll(previous, revision):
     require(all(re.fullmatch('[0-9a-f]{7,40}', rev) for rev in (previous, revision))
             and previous != revision, 'expected distinct current and target Git revisions')
@@ -316,6 +339,7 @@ def roll(previous, revision):
     require(token, 'missing admin token')
     retained = probe(port, token, previous)
     required = retained | GUARDED_HANDOFF
+    require_headroom()
     verify_release(revision)
     for target in range(port + 1, min(port + 33, 65536)):
         if not run('ss', '-Hlnt', f'sport = :{target}'):
@@ -343,6 +367,7 @@ def roll(previous, revision):
                 'incorrect gateway peer settings')
         probe(target, token, revision, required)
         require(route()[1] == original and pid(old) == before, 'current generation changed')
+        require_headroom()
         ctl('enable', new)
         exposed = True  # The switch can partially succeed even if systemctl returns an error.
         ctl('enable', '--now', switch)

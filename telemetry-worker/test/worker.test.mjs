@@ -649,19 +649,70 @@ test("D1 failure with firehose success degrades to durable:false instead of 500"
   assert.equal(firehose.points.length, 1);
 });
 
-test("SQLITE_FULL-class insert failure schedules an emergency prune", async () => {
-  const db = makeDb({ failInserts: true, failureMessage: "SQLITE_FULL: database or disk is full" });
-  const firehose = makeFirehose();
-  const ctx = makeCtx();
+const HOURLY = { cron: "17 0-3,5-23 * * *" };
+const eventRows = (db) => db.executed.filter(({ sql }) => /INSERT OR IGNORE INTO events/.test(sql));
+const deletesOf = (db) => db.executed.filter(({ sql }) => /^\s*DELETE/i.test(sql));
 
-  await worker.fetch(postRequest(makeBody()), { DB: db, FIREHOSE: firehose }, ctx);
-  // The prune is scheduled via ctx.waitUntil; drain it and check DELETEs ran.
-  await Promise.all(ctx.waited);
+test("no database pressure, full error or scheduled job ever deletes raw telemetry", async () => {
+  for (const plan of [
+    { sizeAfter: 9_999_998_976 },
+    { failInserts: true, failureMessage: "D1_ERROR: Exceeded maximum DB size" },
+  ]) {
+    const env = { DB: makeDb(plan), DB_BULK: makeDb(plan), DB_BULK_2: makeDb(plan), FIREHOSE: makeFirehose() };
+    const ctx = makeCtx();
+    for (const event of ["turn_end", "prompt_submitted", "session_end"]) {
+      await worker.fetch(postRequest(makeBody({ event, event_id: `keep-${event}` })), env, ctx);
+    }
+    await worker.scheduled(HOURLY, env, ctx);
+    await Promise.all(ctx.waited);
+    for (const name of ["DB", "DB_BULK", "DB_BULK_2"]) {
+      assert.deepEqual(deletesOf(env[name]), [], `${name} keeps every row`);
+    }
+  }
+});
 
-  assert.ok(
-    db.executed.some(({ sql }) => /DELETE FROM events/.test(sql)),
-    "emergency prune should issue DELETEs after a full-database failure",
-  );
+test("new bulk rows skip the full database and move on as each shard fills", async () => {
+  const env = {
+    DB: makeDb(), DB_BULK: makeDb({ sizeAfter: 9_999_998_976 }),
+    DB_BULK_2: makeDb({ sizeAfter: 8_100_000_000 }), DB_BULK_3: makeDb(),
+  };
+  const send = (id) => worker.fetch(postRequest(makeBody({ event: "prompt_submitted", event_id: id })), env, makeCtx());
+  await send("shard-1");
+  await send("shard-2");
+  assert.equal(eventRows(env.DB_BULK).length, 0, "the full database gets no writes");
+  assert.equal(eventRows(env.DB_BULK_2).length, 1, "first row reveals that shard 2 passed the soft limit");
+  assert.equal(eventRows(env.DB_BULK_3).length, 1);
+  assert.equal(eventRows(env.DB).length, 0);
+});
+
+test("a full error stores the row and its details in the next shard", async () => {
+  const env = {
+    DB: makeDb(), DB_BULK_2: makeDb({ failInserts: true, failureMessage: "D1_ERROR: Exceeded maximum DB size" }),
+    DB_BULK_3: makeDb(),
+  };
+  const response = await worker.fetch(postRequest(makeTodoSessionBody()), env, makeCtx());
+  assert.equal((await response.json()).durable, true);
+  assert.equal(eventRows(env.DB_BULK_3).length, 1);
+  await worker.fetch(postRequest(makeTodoSessionBody({ event_id: "todo-2" })), env, makeCtx());
+  assert.equal(eventRows(env.DB_BULK_2).length, 1, "a shard known to be full is not tried first again");
+});
+
+test("an error other than full does not duplicate the row in another shard", async () => {
+  const env = { DB: makeDb(), DB_BULK_2: makeDb({ failInserts: true }), DB_BULK_3: makeDb(), FIREHOSE: makeFirehose() };
+  const response = await worker.fetch(postRequest(makeBody({ event: "prompt_submitted", event_id: "x" })), env, makeCtx());
+  assert.equal((await response.json()).durable, false);
+  assert.equal(eventRows(env.DB_BULK_3).length, 0);
+});
+
+test("a crowded main database spills only high-volume families, with rollups still in main", async () => {
+  const env = { DB: makeDb({ sizeAfter: 8_100_000_000 }), DB_BULK_2: makeDb() };
+  await worker.fetch(new Request(HEALTH_URL), env, makeCtx());
+  await worker.fetch(postRequest(makeBody({ event: "turn_end", event_id: "spill" })), env, makeCtx());
+  await worker.fetch(postRequest(makeBody({ event: "session_end", event_id: "stay" })), env, makeCtx());
+  assert.equal(eventRows(env.DB_BULK_2).length, 1);
+  assert.equal(eventRows(env.DB).length, 1);
+  assert.ok(env.DB.executed.some(({ sql }) => /INSERT INTO daily_active_users/.test(sql)));
+  assert.ok(!env.DB_BULK_2.executed.some(({ sql }) => /daily_active_users/.test(sql)));
 });
 
 test("D1 failure without firehose binding still returns 500", async () => {
@@ -670,37 +721,6 @@ test("D1 failure without firehose binding still returns 500", async () => {
 
   const response = await worker.fetch(postRequest(makeBody()), { DB: db }, ctx);
   assert.equal(response.status, 500);
-});
-
-test("bulk size pressure prunes bulk independently of main cooldown", async () => {
-  const db = makeDb({ sizeAfter: 8_100_000_000 });
-  const bulk = makeDb({ sizeAfter: 8_200_000_000 });
-  const env = { DB: db, DB_BULK: bulk };
-  const mainCtx = makeCtx();
-  await worker.fetch(postRequest(makeBody()), env, mainCtx);
-  await Promise.all(mainCtx.waited);
-  const mainDeletes = db.executed.filter(({ sql }) => /DELETE FROM events/.test(sql)).length;
-  assert.ok(mainDeletes > 0);
-
-  const bulkCtx = makeCtx();
-  await worker.fetch(postRequest(makeBody({ event: "prompt_submitted", event_id: "pressure-bulk" })), env, bulkCtx);
-  await Promise.all(bulkCtx.waited);
-  assert.ok(bulk.executed.some(({ sql }) => /DELETE FROM events/.test(sql)));
-  assert.equal(db.executed.filter(({ sql }) => /DELETE FROM events/.test(sql)).length, mainDeletes);
-  const repeated = makeCtx();
-  await worker.fetch(postRequest(makeBody({ event: "prompt_submitted", event_id: "pressure-bulk-2" })), env, repeated);
-  assert.equal(repeated.waited.length, 0, "bulk cooldown prevents repeated emergency pruning");
-});
-
-test("bulk SQLITE_FULL prunes only bulk even below the guardrail", async () => {
-  const db = makeDb();
-  const bulk = makeDb({ failInserts: true, failureMessage: "SQLITE_FULL: database or disk is full" });
-  const ctx = makeCtx();
-  await worker.fetch(postRequest(makeBody({ event: "prompt_submitted", event_id: "full-bulk" })),
-    { DB: db, DB_BULK: bulk, FIREHOSE: makeFirehose() }, ctx);
-  await Promise.all(ctx.waited);
-  assert.ok(bulk.executed.some(({ sql }) => /DELETE FROM events/.test(sql)));
-  assert.ok(!db.executed.some(({ sql }) => /DELETE FROM events/.test(sql)));
 });
 
 test("health distinguishes hard cap, guardrail and independent bulk pressure", async () => {
@@ -716,36 +736,7 @@ test("health distinguishes hard cap, guardrail and independent bulk pressure", a
   assert.equal(json.bulk_db_hard_limit_bytes, 10_000_000_000);
   assert.equal(json.bulk_db_soft_limit_bytes, 8_000_000_000);
   assert.equal(json.bulk_over_soft_limit, true);
-  assert.equal(json.bulk_last_emergency_prune_at_ms, null);
-});
-
-test("hourly retention gives every event family its own bounded budget", async () => {
-  const db = makeDb({ deleteChanges: 10000 });
-  const bulk = makeDb();
-  const ctx = makeCtx();
-  await worker.scheduled({ cron: "17 0-3,5-23 * * *" }, { DB: db, DB_BULK: bulk }, ctx);
-  await Promise.all(ctx.waited);
-  const deletes = db.executed.filter(({ sql }) => /DELETE FROM events/.test(sql));
-  const counts = new Map();
-  for (const { values } of deletes) counts.set(values[0], (counts.get(values[0]) || 0) + 1);
-  for (const family of ["turn_end", "session_start", "onboarding_step", "prompt_submitted"]) {
-    assert.equal(counts.get(family), 2, `${family} gets an independent bounded budget`);
-  }
-  assert.ok(bulk.executed.some(({ sql }) => /DELETE FROM events/.test(sql)));
-  assert.ok(!db.executed.some(({ sql }) => /oauth_accounts|usage_report_ledger|model_prices|INSERT OR IGNORE INTO daily_active_users/.test(sql)));
-});
-
-test("hourly retention escalates bulk pressure without shortening main windows", async () => {
-  const db = makeDb();
-  const bulk = makeDb({ sizeAfter: 8_100_000_000 });
-  const ctx = makeCtx();
-  await worker.scheduled({ cron: "17 0-3,5-23 * * *" }, { DB: db, DB_BULK: bulk }, ctx);
-  await Promise.all(ctx.waited);
-  const windows = (store) => store.executed
-    .filter(({ sql, values }) => /DELETE FROM events/.test(sql) && values[0] === "turn_end")
-    .map(({ values }) => values[1]);
-  assert.deepEqual(windows(db), ["-30 days"]);
-  assert.deepEqual(windows(bulk), ["-30 days", "-15 days"]);
+  assert.deepEqual(json.shards, [{ binding: "DB_BULK", size_bytes: 8_100_000_000, accepts_new_rows: true }]);
 });
 
 test("attribution redaction uses bounded detail-driven indexed lookups on the real schema", async () => {
@@ -781,22 +772,13 @@ test("attribution redaction uses bounded detail-driven indexed lookups on the re
         "conversion", "fresh attribution remains intact");
       assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 4, "redaction does not delete details");
     }
-    for (const { sql, values } of mock.executed.filter(({ sql, values }) => /^DELETE FROM (events|turn_details|session_details)/.test(sql)
-      && values[0] === "turn_end")) {
-      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values).map(({ detail }) => detail);
-      assert.ok(plan.some((detail) => /SEARCH events USING (COVERING )?INDEX idx_events_event_created_telemetry/.test(detail)), plan.join("\n"));
-      assert.ok(!plan.some((detail) => /^SCAN events/.test(detail)), plan.join("\n"));
-      console.log(`retention delete query plan: ${plan.join(" | ")}`);
-    }
   } finally {
     db.close();
   }
 });
 
 test("cron retention retries overload once after eleven seconds for every statement kind", async (t) => {
-  for (const prefix of ["UPDATE web_details", "UPDATE install_details", "DELETE FROM web_details",
-    "DELETE FROM install_details", "DELETE FROM desktop_update_details", "DELETE FROM todo_session_details",
-    "DELETE FROM turn_details", "DELETE FROM session_details", "DELETE FROM events"]) {
+  for (const prefix of ["UPDATE web_details", "UPDATE install_details"]) {
     await t.test(prefix, async (t) => {
       t.mock.timers.enable({ apis: ["setTimeout"] });
       let attempts = 0;
@@ -819,8 +801,6 @@ test("cron retention retries overload once after eleven seconds for every statem
       t.mock.timers.tick(1);
       await Promise.all(ctx.waited);
       assert.equal(attempts, 2, "only the failing statement is retried");
-      assert.ok(db.executed.some(({ sql, values }) => sql.startsWith("DELETE FROM events")
-        && values[0] === "desktop_update"), "later retention families still run");
     });
   }
 });
@@ -850,52 +830,6 @@ test("retention retry is bounded and excludes non-overload failures", async (t) 
       await Promise.all(ctx.waited);
       assert.equal(attempts, expected);
     });
-  }
-});
-
-test("split main skips bulk-only todo details but keeps parent and legacy retention", async () => {
-  const db = makeDb();
-  const bulk = makeDb();
-  const splitCtx = makeCtx();
-  await worker.scheduled({ cron: "17 0-3,5-23 * * *" }, { DB: db, DB_BULK: bulk }, splitCtx);
-  await Promise.all(splitCtx.waited);
-  const todoDetails = (store) => store.executed.filter(({ sql }) => /DELETE FROM todo_session_details/.test(sql));
-  const todoParents = (store) => store.executed.filter(({ sql, values }) => /DELETE FROM events/.test(sql)
-    && values[0] === "todo_session");
-  assert.equal(todoDetails(db).length, 0, "split main has no optional todo detail table");
-  assert.equal(todoDetails(bulk).length, 1, "bulk still cleans detail children");
-  assert.equal(todoParents(db).length, 1, "split main still cleans raw parent rows");
-  assert.equal(todoParents(bulk).length, 1);
-
-  const legacy = makeDb();
-  const legacyCtx = makeCtx();
-  await worker.scheduled({ cron: "17 0-3,5-23 * * *" }, { DB: legacy }, legacyCtx);
-  await Promise.all(legacyCtx.waited);
-  assert.equal(todoDetails(legacy).length, 1, "unsplit legacy still cleans detail children");
-  assert.equal(todoParents(legacy).length, 1);
-});
-
-test("missing waitUntil does not consume the database emergency cooldown", async () => {
-  const env = { DB: makeDb({ sizeAfter: 8_100_000_000 }) };
-  await worker.fetch(postRequest(makeBody()), env);
-  const ctx = makeCtx();
-  await worker.fetch(postRequest(makeBody()), env, ctx);
-  await Promise.all(ctx.waited);
-  assert.ok(env.DB.executed.some(({ sql }) => /DELETE FROM events/.test(sql)));
-});
-
-test("backlogged main and bulk plus emergency passes stay below 1000 D1 calls", async () => {
-  const db = makeDb({ deleteChanges: 10000, sizeAfter: 8_100_000_000 });
-  const bulk = makeDb({ deleteChanges: 10000, sizeAfter: 8_200_000_000 });
-  const ctx = makeCtx();
-  await worker.scheduled({ cron: "17 0-3,5-23 * * *" }, { DB: db, DB_BULK: bulk }, ctx);
-  await Promise.all(ctx.waited);
-  const calls = db.executed.length + bulk.executed.length;
-  assert.ok(calls < 1000, `hourly maintenance used ${calls} D1 calls`);
-  for (const store of [db, bulk]) {
-    const deletes = store.executed.filter(({ sql, values }) => /DELETE FROM events/.test(sql)
-      && values[0] === "desktop_update");
-    assert.equal(deletes.length, 4, "last family receives normal and emergency budgets");
   }
 });
 
@@ -1285,22 +1219,16 @@ test("web_error stores only an allowed coarse classification", async () => {
   assert.equal(rejected.status, 400);
 });
 
-test("scheduled retention prunes funnel events and redacts conversion joins after 90 days", async () => {
+test("scheduled job unlinks conversion joins after 90 days and keeps every row", async () => {
   const db = makeDb();
   const ctx = makeCtx();
   await worker.scheduled({}, { DB: db }, ctx);
   await Promise.all(ctx.waited);
 
-  const eventDeletes = db.executed.filter(({ sql }) => /DELETE FROM events WHERE id IN/.test(sql));
-  assert.ok(eventDeletes.some(({ values }) => values[0] === "web_vital" && values[1] === "-30 days"));
-  assert.ok(eventDeletes.some(({ values }) => values[0] === "web_error" && values[1] === "-90 days"));
-  assert.ok(eventDeletes.some(({ values }) => values[0] === "install_funnel" && values[1] === "-90 days"));
+  assert.deepEqual(deletesOf(db), []);
   const redactions = db.executed.filter(({ sql }) => /UPDATE (web_details|install_details) SET conversion_id = NULL/.test(sql));
   assert.equal(redactions.length, 2);
   assert.ok(redactions.every(({ values }) => values[0] === "-90 days"));
-  assert.ok(db.executed.some(({ sql, values }) =>
-    /DELETE FROM install_details WHERE event_id IN/.test(sql) && values[0] === "install_funnel"
-  ));
 });
 
 // ---------------------------------------------------------------------------

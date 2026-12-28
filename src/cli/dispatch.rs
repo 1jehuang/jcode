@@ -767,7 +767,20 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 json,
                 ndjson,
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if !json
+                    && !ndjson
+                    && let Some(notice) = crate::output_style::terminal_provider_block(
+                        None,
+                        &crate::util::format_error_chain(&error),
+                        std::io::stderr().is_terminal(),
+                    )
+                {
+                    return anyhow::anyhow!(notice);
+                }
+                error
+            })?;
         }
         Some(Command::Login {
             provider: login_provider,

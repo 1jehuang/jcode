@@ -103,7 +103,7 @@ Events are dual-written to two stores with different jobs:
    ```
 2. **D1** (`jcode-telemetry` database): the durable relational store for
    identity anchors (`install`, `feedback`), auth/lifecycle events, the
-   `daily_active_users` rollup, and a retention-pruned raw tail of the
+   `daily_active_users` rollup, and raw rows of the
    high-volume events (see `RETENTION_DAYS`). All the dashboard SQL in this
    repo (`users.sql`, `dau.sql`, `geo.sql`, `health.sql`) reads D1.
 
@@ -150,23 +150,34 @@ for explicit deletion requests.
 D1 hard-caps databases at 10 GB on Workers Paid (500 MB on Free). The first
 5 GB of account-wide paid storage is included, and storage beyond that is
 billed pay-as-you-go. The worker uses an 8 GB soft limit, leaving 2 GB of
-headroom for pruning to catch up before the 10 GB hard cap. At the old free-plan cap every insert failed and
+headroom below the 10 GB hard cap. At the old free-plan cap every insert failed and
 telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
 
-- The worker observes `meta.size_after` on event writes and scheduled size
-  checks. Past the soft budget limit (`D1_SOFT_LIMIT_BYTES`) it
-  triggers an **emergency prune** (halved retention windows, rate-limited to
-  one per 10 minutes per isolate) instead of waiting for the hourly cron.
-- A recognized SQLITE_FULL-class error can also trigger an emergency event
-  prune. This does not free space held by old usage receipts.
-- Hourly retention gives each event family its own bounded deletion budget,
-  so a busy `turn_end` family cannot starve `session_start` or later families.
-  Each family gets two 2,000-row batches per hour (up to 96,000 expired rows
-  per day), about four times the busiest raw family's measured 24,199 daily
-  events on November 13, 2026. This is measured headroom, not unlimited scaling.
-  Attribution expiry uses bounded detail-driven indexed lookups instead of
-  materializing old IDs from the entire event history.
-  The separate 04:17 UTC nightly job still performs account expiry, activity
+- **Raw events are never deleted.** `jcode-telemetry-bulk` is full and kept as
+  is. New `session_concurrency`, `todo_session` and `prompt_submitted` rows go to
+  the first of `jcode-telemetry-bulk-2` to `-5` that is under the 8 GB soft limit
+  (`BULK_SHARDS`). The size comes from `meta.size_after`, and a full error moves
+  the same row to the next database.
+- If the main database passes 8 GB, new `turn_end`, `session_start` and
+  `onboarding_step` rows go to the shards too, so usage reports and rollups
+  always have room in main. `prompt-users` and the 24h tiers of `dau` add those
+  users back from `daily_active_users`, which always stays in main. Event totals
+  and `release_users_sofar*` read raw main rows only, and the dashboard runner
+  prints how many rows have spilled.
+- `jcode-telemetry-bulk` dropped most new rows from about 16:00 UTC on 2026-12-23
+  until 15:29 UTC on 2026-12-26. 283,741 were restored into
+  `jcode-telemetry-bulk-2` from Analytics Engine, giving about 89% of the
+  estimated originals for that period. Another 253 rows lost from main around
+  15:54 UTC on 2026-12-26 were restored the same way. Restored rows have
+  `schema_version IS NULL`. Fields the copy lacks are missing, including todo
+  progress, or hold column defaults, so do not read them as measured zeros.
+- `GET /v1/health` lists every shard and `bulk_free_bytes`. Add a database when
+  that gets low: create it, apply the bulk schema, bind it in `wrangler.toml` and
+  append the binding to `BULK_SHARDS`.
+- Queries over these families must cover every shard. Dashboards with a
+  `-- db: bulk` line do this through `scripts/run-dashboard.mjs`.
+- The hourly job only unlinks website attribution older than 90 days. The
+  separate 04:17 UTC nightly job performs account expiry, activity
   repair and model-price synchronization once per day.
 - Every five minutes a separate job expires only main-database usage receipts
   older than eight days, beyond the seven-day client replay window. It uses
@@ -179,9 +190,6 @@ telemetry silently stopped (June 2026: ~3 days lost). Defenses, in order:
   `SELECT datetime(min(created_at), 'unixepoch') FROM usage_report_ledger`.
   Deploy the handler before adding its trigger. Remove that trigger before
   rolling back to a version that treats every tick as event maintenance.
-- Both the main and bulk databases are independently observed and protected.
-  Scheduled retention re-checks both sizes and escalates a pressured database
-  using its existing emergency policy.
 - Ordinary events can return `{ok, durable:false, firehose:true}` when D1
   fails. Usage reports instead return 503 until storage confirms the receipt.
   A firehose write alone cannot release a client's durable outbox entry.
@@ -205,32 +213,6 @@ SELECT count(*) AS receipts FROM (
 Compare the oldest receipt, new receipts, `/v2/usage` 503s and the gateway's
 pending file count together. An advancing oldest timestamp alone does not mean
 the backlog is draining. Do not run a second cleanup job against a busy store.
-
-**Raw event retention**, from `telemetry-worker/`:
-
-```sh
-# Read-only live health, no credentials required.
-node scripts/run-retention.mjs
-# Writes to both stores. Can trigger emergency (halved) event windows.
-# This hourly pass does NOT run usage receipt expiry.
-# Uses CLOUDFLARE_API_TOKEN or the current Wrangler OAuth login.
-node scripts/run-retention.mjs --apply
-```
-
-The catch-up runner reuses the worker's scheduled handler instead of keeping a
-second deletion policy. It backs off on D1 overload (code 7429) and circuit-breaks
-an exhausted database after bounded retries rather than flooding it. Its summary
-reports changed rows, failures and retries, and failures produce a nonzero exit.
-It does not migrate databases or delete permanent lifecycle anchors.
-Check failures and the oldest retained events before considering another pass.
-A stable reported size immediately after cleanup is not by itself evidence of
-failure. Verify expired-row counts, continued ingestion, and subsequent size
-observations together.
-
-Do not rely on manual `VACUUM` to recover capacity. If retention can no longer
-keep up or durable history approaches the budget, plan a verified migration or
-new shard (create the database, copy and verify live rows, then update bindings).
-Do not repoint a binding before its schema and required data are ready.
 
 ## Setup
 
@@ -451,9 +433,7 @@ if neither its detail nor complete firehose point succeeds, even when the parent
 row was saved. Legacy lifecycle events do not fail over their concurrency detail.
 Numeric copies are directly queryable with Analytics Engine SQL. Raw blob10 is
 for audit, not a dependency on JSON-extraction support in that API.
-Dedicated event rows are retained for 365
-days (halved during emergency pruning), and their detail rows cascade on parent
-deletion. Lifecycle detail rows follow their existing parent retention.
+Event and detail rows are not deleted.
 
 ## Token value dashboards and source semantics
 
@@ -650,8 +630,8 @@ node --test test/token-value.test.mjs test/model-pricing.test.mjs
 `npm run prompt-users` uses the strict product definition requested for user
 metrics: one distinct non-CI machine that ran at least one prompt. It reports
 rolling prompt DAU and WAU from the union of `turn_end` and prompted lifecycle
-rows, including in-flight or unclosed sessions. Since raw `turn_end` rows have
-30-day retention, monthly growth and the all-time lower bound use durable
+rows, including in-flight or unclosed sessions. Since raw `turn_end` rows were
+kept for only 30 days before 2026-12-26, monthly growth and the all-time lower bound use durable
 `session_end` / `session_crash` rows with `had_user_prompt > 0` so both monthly
 windows have equivalent coverage.
 
@@ -710,10 +690,10 @@ like `session_details`/`turn_details`) because `events` is near D1's
 - `web_vital`: `path`, `visitor_id`, standard `metric_name` (`CLS`, `FCP`,
   `INP`, `LCP`, or `TTFB`), finite nonnegative `metric_value`, and `rating`
   (`good`, `needs-improvement`, or `poor`). Values are capped at 10 for CLS
-  and 300000 ms for the other metrics. D1 retention is 30 days.
+  and 300000 ms for the other metrics. D1 rows are not deleted.
 - `web_error`: `path`, `visitor_id`, and coarse `error_kind` (`script`,
   `promise`, or `resource`). Error messages, stacks, filenames, and URLs are
-  never stored. D1 retention is 90 days.
+  never stored. D1 rows are not deleted.
 
 ### Install conversion funnel (migration 0020)
 
@@ -774,10 +754,10 @@ wrangler d1 execute jcode-telemetry --remote --command "SELECT COALESCE(last_cou
 # Total installs (raw, and excluding CI runners which mint a fresh id per job)
 wrangler d1 execute jcode-telemetry --command "SELECT COUNT(DISTINCT telemetry_id) AS raw_installs, COUNT(DISTINCT CASE WHEN is_ci = 0 THEN telemetry_id END) AS installs_noci FROM events WHERE event = 'install'"
 
-# Web vitals by route and rating over the retained 30-day D1 window
+# Web vitals by route and rating over the last 30 days
 wrangler d1 execute jcode-telemetry --command "SELECT w.path, w.metric_name, w.rating, COUNT(*) AS samples, AVG(w.metric_value) AS avg_value FROM events e JOIN web_details w USING (event_id) WHERE e.event = 'web_vital' AND e.created_at > datetime('now', '-30 days') GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"
 
-# Classified web errors by route over the retained 90-day D1 window
+# Classified web errors by route over the last 90 days
 wrangler d1 execute jcode-telemetry --command "SELECT w.path, w.error_kind, COUNT(*) AS errors FROM events e JOIN web_details w USING (event_id) WHERE e.event = 'web_error' AND e.created_at > datetime('now', '-90 days') GROUP BY 1, 2 ORDER BY errors DESC"
 
 # Analytics Engine web-vital sample counts (append-only positions from 0018)
@@ -911,7 +891,7 @@ wrangler d1 execute jcode-telemetry --command "WITH links AS (SELECT DISTINCT te
 - Use `meaningful_release_active` for headline product usage. It excludes local/dev/git-checkout traffic and open/close sessions with no meaningful lifecycle activity.
 - For the cleanest headline numbers, prefer the `*_noci` columns, which additionally exclude `is_ci = 1` traffic. Ephemeral CI runners mint a fresh `telemetry_id` per job, so unfiltered they look like brand-new users and installs, inflating active-user/install counts and depressing retention. The client also skips the `install` event under CI, so historical CI installs (before that ships) are the main residual source; the rollup's `last_is_ci` flag lets dashboards filter the rest. Raw events stay tagged (not dropped) so CI crash/error signal is still queryable.
 - Meaningful activity is derived from `session_end`/`session_crash` **and** `turn_end` events. A `turn_end` only fires after a real user turn completes, so counting it keeps the metric accurate for users whose `session_end` is lost (process killed, machine shutdown, dropped final flush, or a session still open at UTC midnight).
-- **Retention pruning**: D1 hard-caps databases at 10 GB on Workers Paid (500 MB on Free). When the cap is hit, every insert fails with HTTP 500 and telemetry silently stops being recorded (this happened in June 2026; ~3 days of events were lost). The worker now runs hourly bounded retention (`scheduled` handler, see `RETENTION_DAYS` in `src/worker.js`) that prunes high-volume raw rows: `turn_end`/`session_start`/`onboarding_step` after 30 days, `upgrade` after 60, `auth_success` after 180, `session_end`/`session_crash` after 365, `web_pageview`/`subscription_router_error` after 90, `web_cta_click`/`subscription_budget_exhausted` after 365, `subscription_login` after 180. `install`, `feedback`, `subscription_activated`, and `account_linked` rows are never pruned.  Because of this, **historical user/DAU queries must read `daily_active_users`, not raw `events`** - the rollup is backfilled across full history (migration 0014) and maintained at insert time.
+- **No event deletion**: raw events are kept. When a D1 database nears its 10 GB cap, new rows go to the next shard. See the storage notes above and check `bulk_free_bytes` in `npm run health:size`. High-volume rows before 2026-12-26 were already pruned, so historical user/DAU queries must read `daily_active_users`, not raw `events`.
 - **D1 100-column cap**: production `events` has 98 columns after migration 0016 and D1 refuses `ALTER TABLE ADD COLUMN` past 100 (`too many columns`). Migration 0005's per-turn/session-cadence columns never applied to production `events`; migration 0013 moved those fields into `turn_details`/`session_details`, and migration 0016 put the web beacon fields in `web_details` for the same reason. Do not add new columns to `events`; add them to the detail tables.
 - Raw events remain the source of truth within their retention windows. The `daily_active_users` table is an ingest-time rollup for cheap dashboard queries and is the durable record beyond those windows.
 - The worker uses `INSERT OR IGNORE` keyed by `event_id`; rollups and detail rows are updated only when the canonical raw event insert succeeds, so client retries do not inflate counts.

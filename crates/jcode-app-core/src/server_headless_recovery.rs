@@ -3,6 +3,37 @@
 use super::*;
 
 impl Server {
+    /// A session that was missing from the saved swarm state still needs an
+    /// entry, or its status and progress would be invisible after recovery.
+    async fn ensure_recovered_member(&self, session: &crate::session::Session) {
+        let now = Instant::now();
+        let mut members = self.swarm_state.members.write().await;
+        members
+            .entry(session.id.clone())
+            .or_insert_with(|| SwarmMember {
+                session_id: session.id.clone(),
+                event_tx: self.sessions.headless_event_sink(),
+                event_txs: HashMap::new(),
+                working_dir: session.working_dir.as_ref().map(std::path::PathBuf::from),
+                swarm_id: None,
+                swarm_enabled: false,
+                status: "crashed".to_string(),
+                detail: None,
+                task_label: None,
+                friendly_name: crate::id::extract_session_name(&session.id).map(str::to_string),
+                report_back_to_session_id: None,
+                latest_completion_report: None,
+                role: "agent".to_string(),
+                joined_at: now,
+                last_status_change: now,
+                is_headless: true,
+                output_tail: None,
+                todo_progress: None,
+                todo_items: Vec::new(),
+                runtime: crate::protocol::SwarmMemberRuntime::default(),
+            });
+    }
+
     pub(super) async fn recover_headless_sessions_on_startup(&self) {
         // Relays share JCODE_HOME with local daemons but never resume their
         // workers. Leave transcripts and pending intents to the owning daemon
@@ -11,7 +42,7 @@ impl Server {
             return;
         }
 
-        let sessions_to_restore = {
+        let mut sessions_to_restore = {
             let members = self.swarm_state.members.read().await;
             members
                 .values()
@@ -26,6 +57,30 @@ impl Server {
                 .map(|member| member.session_id.clone())
                 .collect::<Vec<_>>()
         };
+        {
+            // Members were already judged above. In particular, one with a
+            // window is resumed when that window reconnects.
+            let members = self.swarm_state.members.read().await;
+            sessions_to_restore.extend(
+                reload_recovery::pending_headless_of_this_server()
+                    .into_iter()
+                    .filter(|session_id| !members.contains_key(session_id)),
+            );
+        }
+        // Every server loads the same swarm files, so this list can name the
+        // workers of another live server. Restoring one would run its session
+        // twice, in the same files.
+        sessions_to_restore.retain(|session_id| {
+            match crate::storage::session_owned_elsewhere(session_id) {
+                Some(owner) => {
+                    crate::logging::info(&format!(
+                        "Not recovering headless session {session_id}: server {owner} is running it"
+                    ));
+                    false
+                }
+                None => true,
+            }
+        });
 
         if sessions_to_restore.is_empty() {
             return;
@@ -91,6 +146,7 @@ impl Server {
                 }
             };
 
+            self.ensure_recovered_member(&session).await;
             let previous_status = session.status.clone();
             let hosted = session.has_serverless_route();
             let provider = self.provider.fork();
@@ -118,6 +174,7 @@ impl Server {
                 continue;
             }
             drop(runtime_slot);
+            background_tasks::redeliver_after_reload(&session_id);
 
             {
                 let agent_guard = agent.lock().await;

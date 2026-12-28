@@ -34,7 +34,11 @@ const RAW_BATCH_RECORDS: usize = 64 * 1024;
 // index substantial records and keep neither message IDs nor payloads alive.
 const MIN_SHARED_RECORD_BYTES: usize = 512;
 const MIN_SHARED_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SHARED_RECORDS: usize = 64 * 1024;
+// One long session can hold over 65,000 substantial records, so a cap near that
+// let whichever fork loaded first shut every other one out. An entry is a hash
+// and a weak pointer: a full index is tens of MiB, but only while the live
+// transcripts it deduplicates are many times larger.
+const MAX_SHARED_RECORDS: usize = 1024 * 1024;
 static DAEMON_CONTENTS: OnceLock<SnapshotContents> = OnceLock::new();
 
 /// Opt in only in the local daemon, not in short-lived tools or hosted runtimes.
@@ -50,10 +54,12 @@ struct SnapshotContents {
 
 impl SnapshotContents {
     fn prune(&self) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, content| content.is_live());
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|_, content| content.is_live());
+        // `retain` keeps the table. Release it once most sessions have closed.
+        if entries.capacity() / 4 > entries.len() {
+            entries.shrink_to_fit();
+        }
     }
 
     fn share(&self, message: &mut StoredMessage) {
@@ -63,7 +69,8 @@ impl SnapshotContents {
             if let Some(entry) = entries.get(&key).filter(|entry| entry.is_live()) {
                 entry.clone()
             } else {
-                if entries.len() < MAX_SHARED_RECORDS {
+                // Replacing a dead entry never grows a full index.
+                if entries.len() < MAX_SHARED_RECORDS || entries.contains_key(&key) {
                     entries.insert(key, message.content.downgrade());
                 }
                 return;
@@ -305,6 +312,51 @@ mod tests {
         assert_eq!(pool.entries.lock().unwrap().len(), MAX_SHARED_RECORDS);
         drop(parsed);
         assert!(!weak.is_live());
+    }
+
+    #[test]
+    fn a_full_pool_replaces_dead_entries_and_releases_its_table() {
+        let pool = SnapshotContents::default();
+        let record = message_json(0).replace("hello", &"x".repeat(MIN_SHARED_RECORD_BYTES));
+        let parse = || serde_json::from_str::<StoredMessage>(&record).unwrap();
+        let (mut closed, mut live, mut fork) = (parse(), parse(), parse());
+        pool.share(&mut closed);
+        let weak = closed.content.downgrade();
+        drop(closed);
+        pool.entries
+            .lock()
+            .unwrap()
+            .extend((0..MAX_SHARED_RECORDS as u64 - 1).map(|i| (i, weak.clone())));
+        // The first load of this record is gone, but forks must still share.
+        pool.share(&mut live);
+        pool.share(&mut fork);
+        assert!(live.content.shares_storage_with(&fork.content));
+        pool.prune();
+        let entries = pool.entries.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries.capacity() < 64);
+    }
+
+    #[test]
+    fn one_long_session_does_not_stop_later_forks_from_sharing() {
+        // Observed live: 67,740 substantial records in a single transcript.
+        const LONG_SESSION: usize = 70_000;
+        let pool = SnapshotContents::default();
+        let record = |i: usize| {
+            let raw = message_json(i).replace("hello", &"x".repeat(MIN_SHARED_RECORD_BYTES));
+            serde_json::from_str::<StoredMessage>(&raw).unwrap()
+        };
+        let _long: Vec<_> = (0..LONG_SESSION)
+            .map(|i| {
+                let mut message = record(i);
+                pool.share(&mut message);
+                message
+            })
+            .collect();
+        let (mut parent, mut fork) = (record(LONG_SESSION), record(LONG_SESSION));
+        pool.share(&mut parent);
+        pool.share(&mut fork);
+        assert!(parent.content.shares_storage_with(&fork.content));
     }
 
     #[test]

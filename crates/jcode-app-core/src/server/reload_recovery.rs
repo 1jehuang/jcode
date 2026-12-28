@@ -42,6 +42,9 @@ pub(super) struct ReloadRecoveryRecord {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<String>,
+    /// The server that was running the session. A reload keeps this PID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_pid: Option<u32>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -199,6 +202,7 @@ pub(super) fn persist_intent(
         reason: reason.into(),
         created_at: chrono::Utc::now().to_rfc3339(),
         delivered_at: None,
+        server_pid: Some(std::process::id()),
     };
     let path = path_for_session(session_id)?;
     crate::storage::write_json(&path, &record)?;
@@ -218,6 +222,47 @@ pub(super) fn peek_for_session(session_id: &str) -> Result<Option<ReloadRecovery
         return Ok(None);
     }
     crate::storage::read_json(&path).map(Some)
+}
+
+/// Headless sessions this server interrupted by its own reload. Swarm state
+/// cannot list them all: a session that never joined a swarm is not saved
+/// there, and no client will reconnect to resume it.
+pub(super) fn pending_headless_of_this_server() -> Vec<String> {
+    let entries = match recovery_dir().and_then(|dir| Ok(std::fs::read_dir(dir)?)) {
+        Ok(entries) => entries,
+        Err(error) => {
+            crate::logging::debug(&format!("No reload intents to recover: {error}"));
+            return Vec::new();
+        }
+    };
+    let now = SystemTime::now();
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .filter_map(
+            |path| match crate::storage::read_json::<ReloadRecoveryRecord>(&path) {
+                Ok(record) => Some(record),
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Cannot read reload intent {}: {error}",
+                        path.display()
+                    ));
+                    None
+                }
+            },
+        )
+        .filter(|record| {
+            record.server_pid == Some(std::process::id())
+                && record.role == ReloadRecoveryRole::Headless
+                && record.status == ReloadRecoveryStatus::Pending
+                && pending_record_is_expired(record, now) == Some(false)
+        })
+        .map(|record| record.session_id)
+        .collect()
 }
 
 pub(super) fn has_pending_for_session(session_id: &str) -> bool {
@@ -569,6 +614,7 @@ mod tests {
                 reason: "delivered".to_string(),
                 created_at: chrono::Utc::now().to_rfc3339(),
                 delivered_at: Some(chrono::Utc::now().to_rfc3339()),
+                server_pid: None,
             },
             ReloadRecoveryRecord {
                 reload_id: "reload-stale".to_string(),
@@ -579,6 +625,7 @@ mod tests {
                 reason: "stale".to_string(),
                 created_at: old.to_rfc3339(),
                 delivered_at: None,
+                server_pid: None,
             },
             ReloadRecoveryRecord {
                 reload_id: "reload-fresh".to_string(),
@@ -589,6 +636,7 @@ mod tests {
                 reason: "fresh".to_string(),
                 created_at: chrono::Utc::now().to_rfc3339(),
                 delivered_at: None,
+                server_pid: None,
             },
         ];
         for record in &records {
@@ -628,6 +676,7 @@ mod tests {
             reason: "invalid timestamp".to_string(),
             created_at: "not-an-rfc3339-timestamp".to_string(),
             delivered_at: None,
+            server_pid: None,
         };
         crate::storage::write_json(&path_for_session(&malformed.session_id)?, &malformed)?;
 

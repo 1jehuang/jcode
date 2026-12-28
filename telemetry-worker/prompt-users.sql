@@ -11,14 +11,32 @@
 --   * a turn_end row (fires only after a real user turn completes), or
 --   * a session_end/session_crash row with had_user_prompt > 0.
 --
--- prompt_submitted and turn_end are retained in D1 for 30 days. They capture
+-- turn_end was retained for only 30 days before 2026-12-26. These events capture
 -- in-flight and unclosed sessions, so observable_mau is the accurate current
 -- product metric. The lifecycle-only MAU comparison remains alongside it for a
 -- retention-equivalent month-over-month trend. All-time is a durable lower bound.
 --
 -- telemetry_id is per-machine, opt-outs are absent, and old rows written before
 -- is_ci existed can be misclassified because they default to non-CI.
-WITH recent AS (
+-- Once the main database passes 8 GB, new turn_end and session_start rows go to
+-- the bulk databases. daily_active_users always stays here and counts them per
+-- user and UTC day, so spilled users are added from it (by last_seen_at).
+WITH prompt_activity AS (
+    SELECT telemetry_id, created_at
+    FROM events
+    WHERE is_ci = 0
+      AND created_at >= datetime('now', '-30 days')
+      AND (
+        event IN ('prompt_submitted', 'turn_end')
+        OR (event IN ('session_end', 'session_crash') AND had_user_prompt > 0)
+      )
+    UNION ALL
+    SELECT telemetry_id, last_seen_at
+    FROM daily_active_users
+    WHERE last_is_ci = 0
+      AND turn_end_count > 0
+      AND activity_date >= date('now', '-30 days')
+), recent AS (
     SELECT
         COUNT(DISTINCT CASE WHEN created_at >= datetime('now', '-1 day')
             THEN telemetry_id END) AS dau_24h,
@@ -38,22 +56,12 @@ WITH recent AS (
             WHEN created_at >= datetime('now', '-14 days')
              AND created_at < datetime('now', '-7 days')
             THEN telemetry_id END) AS wau_previous
-    FROM events
-    WHERE is_ci = 0
-      AND created_at >= datetime('now', '-14 days')
-      AND (
-        event IN ('prompt_submitted', 'turn_end')
-        OR (event IN ('session_end', 'session_crash') AND had_user_prompt > 0)
-      )
+    FROM prompt_activity
+    WHERE created_at >= datetime('now', '-14 days')
 ), observable AS (
     SELECT COUNT(DISTINCT telemetry_id) AS mau_observable
-    FROM events
-    WHERE is_ci = 0
-      AND created_at >= datetime('now', '-30 days')
-      AND (
-        event IN ('prompt_submitted', 'turn_end')
-        OR (event IN ('session_end', 'session_crash') AND had_user_prompt > 0)
-      )
+    FROM prompt_activity
+    WHERE created_at >= datetime('now', '-30 days')
 ), durable AS (
     SELECT
         COUNT(DISTINCT CASE WHEN created_at >= datetime('now', '-30 days')

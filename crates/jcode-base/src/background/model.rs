@@ -276,6 +276,8 @@ pub(super) struct RunningTask {
     pub(super) started_at_rfc3339: String,
     pub(super) delivery_flags: watch::Sender<(bool, bool)>,
     pub(super) handle: JoinHandle<Result<TaskResult>>,
+    /// Present when the task can pass its command to the next process image.
+    pub(super) handoff: Option<super::handoff::HandoffHandle>,
 }
 
 /// Result from a background task execution

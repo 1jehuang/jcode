@@ -4,6 +4,13 @@
 
 - Jcode Desktop is in a separate repository.
 
+## Formal modeling and verification
+
+- **Use Form Lang for all formal modeling and formal verification.** Write or
+  update the specification and proofs in native Form (`.form`) first. Use
+  tools such as Kani, TLC, and Z3 to supplement Form, not replace it. See the
+  [tenant access example](verification/hosted/form/README.md).
+
 ## TUI style
 
 - UI chrome must not wrap: startup headers, account rows, status labels, and

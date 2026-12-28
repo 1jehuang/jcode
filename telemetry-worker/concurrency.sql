@@ -1,6 +1,7 @@
 -- Reliable concurrency, last 30 days by SERVER RECEIPT time (UTC).
--- db: jcode-telemetry-bulk
--- session_concurrency rows live in the bulk DB since the 2026-10 split.
+-- db: bulk
+-- session_concurrency rows live in the bulk databases since the 2026-10 split.
+-- Each database is reported separately. Do not add up installations across them.
 -- session_start/end concurrency rows stay in jcode-telemetry, so the
 -- coverage_by_source panel here shows session_concurrency only.
 -- Run: npm run concurrency [-- --json]. Requires migration 0026.

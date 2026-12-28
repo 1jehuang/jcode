@@ -24,6 +24,7 @@ use crate::tui::app::remote::input_dispatch::restore_pending_startup_prompt_echo
 use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
+use jcode_core::provider_block::ProviderBlock;
 
 #[path = "release_comparison.rs"]
 mod release_comparison;
@@ -718,6 +719,21 @@ fn handle_server_event_inner(
             }
             auto_poked
         }
+        ServerEvent::TurnStopped {
+            reason:
+                crate::protocol::TurnStopReason::ProviderGuardrail
+                | crate::protocol::TurnStopReason::Failure,
+            provider_stop_reason,
+            message,
+        } if let Some(block) =
+            ProviderBlock::from_stop(provider_stop_reason.as_deref(), &message) =>
+        {
+            // This is a projection, not a new failure or reroute. The following
+            // Error/Done still owns the turn's state and recovery decisions.
+            app.commit_pending_streaming_assistant_message();
+            app.push_provider_guardrail(block, &message);
+            true
+        }
         ServerEvent::ProviderGuardrail {
             stop_reason,
             message,
@@ -726,18 +742,20 @@ fn handle_server_event_inner(
                 "PROVIDER_GUARDRAIL_EVENT session={:?} stop_reason={:?}",
                 app.remote_session_id, stop_reason
             ));
-            let label = stop_reason
-                .as_deref()
-                .filter(|r| !r.trim().is_empty())
-                .unwrap_or("guardrail");
-            // Mark the turn so the Done handler can count consecutive
-            // guardrail stops and stop auto-poke/overnight loops that would
-            // otherwise re-send the refused request forever.
+            // Keep the existing loop breaker for *all* guardrail events. A
+            // server can also use this event for an empty stream, which must
+            // not get a content warning or a refusal-specific reroute offer.
             app.turn_guardrail_stopped = true;
-            // Plain text prefix: U+1F6E1 shield renders poorly in some
-            // terminals (kitty shows a narrow monochrome glyph).
-            app.push_display_message(DisplayMessage::system(format!("[guardrail] {}", message)));
-            app.set_status_notice(format!("Provider guardrail: {}", label));
+            let Some(block) = ProviderBlock::from_stop(stop_reason.as_deref(), &message) else {
+                app.push_display_message(DisplayMessage::system(message));
+                app.set_status_notice("Provider response stopped");
+                return true;
+            };
+            // Done still owns turn cleanup. Commit any partial answer first
+            // so it doesn't appear below the notice when Done arrives.
+            app.commit_pending_streaming_assistant_message();
+            app.push_provider_guardrail(block, &message);
+            app.set_status_notice(ProviderBlock::TITLE);
             // Guardrail refusals are model-side policy stops: retrying the
             // same model usually refuses again, but a stronger model often
             // handles the same legitimate request. Offer a one-keypress
@@ -1115,7 +1133,10 @@ fn handle_server_event_inner(
             }
             if policy_stop {
                 app.stop_turn_resend();
-                app.set_status_notice("Auto-poke stopped for this turn: cyber_policy");
+                app.set_status_notice(format!(
+                    "{}: auto-poke stopped for this turn",
+                    ProviderBlock::TITLE
+                ));
                 return false;
             }
             if request_rejection.is_some() {

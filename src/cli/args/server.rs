@@ -101,7 +101,10 @@ pub(crate) enum ServerCommand {
     ///
     /// This is the preferred way to pick up an upgrade: the daemon hands its
     /// live sessions off to a freshly exec'd server (the same path `/reload`
-    /// uses), so headless/swarm work is preserved instead of being killed. If
+    /// uses), so headless/swarm work is preserved instead of being killed. It
+    /// does not wait for idle: running turns are interrupted and resumed, and
+    /// Bash commands keep running. A hosted relay is the exception. It reloads
+    /// once idle, because nothing else can reattach to its running turns. If
     /// no server is running, this is a no-op. Use `server stop --force` only
     /// when you need to hard-retire a wedged daemon.
     Reload {

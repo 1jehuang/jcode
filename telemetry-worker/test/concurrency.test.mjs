@@ -324,14 +324,14 @@ test("empty clean dataset reports unknown peak and coverage, not zero concurrenc
   db.close();
 });
 
-test("nightly retention removes expired concurrency details and preserves fresh observations", async () => {
+test("scheduled jobs keep old and fresh concurrency details", async () => {
   const db = dbWithSchema();
   const old = body(); insertFixture(db, old, { age: "-366 days" });
   const fresh = body(); insertFixture(db, fresh);
   const waited = [];
   await worker.scheduled({}, { DB: d1(db) }, { waitUntil(promise) { waited.push(promise); } });
   await Promise.all(waited);
-  assert.equal(stored(db, old), undefined);
+  assert.equal(stored(db, old).quality, "trusted");
   assert.equal(stored(db, fresh).quality, "trusted");
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   db.close();

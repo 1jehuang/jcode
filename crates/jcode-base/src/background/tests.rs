@@ -1185,3 +1185,36 @@ async fn reload_grace_does_not_wait_for_selfdev_tasks() -> Result<()> {
     assert!(started.elapsed() < Duration::from_secs(10));
     Ok(())
 }
+
+/// Every server shares the task directory. If another one reported the exit,
+/// the waiting session would never hear of it and the child stays a zombie.
+#[cfg(unix)]
+#[tokio::test]
+async fn detached_exit_is_left_to_the_server_that_started_it() -> Result<()> {
+    let tmp = tempdir()?;
+    let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    let mut child = std::process::Command::new("true").spawn()?;
+    let info = manager.reserve_task_info();
+    let started = Utc::now().to_rfc3339();
+    manager
+        .register_detached_task(&info, "bash", None, "s", child.id(), &started, true, true)
+        .await;
+    child.wait()?;
+
+    let path = manager.status_path_for(&info.task_id);
+    let mut status = manager.read_status_file(&path).await.unwrap();
+    assert_eq!(status.owner_pid, Some(std::process::id()));
+    // PID 1 stands in for another live server.
+    status.owner_pid = Some(1);
+    BackgroundTaskManager::write_status_file(&path, &status).await;
+    manager.sweep().await;
+    let seen = manager.status(&info.task_id).await.unwrap();
+    assert_eq!(seen.status, BackgroundTaskStatus::Running);
+
+    // Once that server is gone, anyone may report it.
+    status.owner_pid = Some(u32::MAX >> 1);
+    BackgroundTaskManager::write_status_file(&path, &status).await;
+    let seen = manager.status(&info.task_id).await.unwrap();
+    assert_eq!(seen.status, BackgroundTaskStatus::Failed);
+    Ok(())
+}

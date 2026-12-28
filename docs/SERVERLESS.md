@@ -602,6 +602,17 @@ session state written to durable storage so it can stop between turns.
    component of a shared EC2 runtime's running-hour price, not the cost of a
    user's sandbox, builds, or model calls.
 
+### Memory headroom for a gateway roll
+
+Draining processes still own live turns and can keep using memory after the
+switch. The Linux rollout helper checks headroom before starting the next
+process and again before switching traffic. It requires at least 768 MiB of
+available RAM, 1,536 MiB of available RAM plus free swap, and no more than
+0.5% full memory stalls over either 10 or 60 seconds. Missing counters block
+the roll. A failed second check removes only the unexposed candidate. Wait
+for the older processes to drain or add capacity. Never stop a live owner to
+make room for a rollout.
+
 ### Last error in the Sessions dashboard
 
 **Last error** shows when the gateway last sent a turn error for that session,
