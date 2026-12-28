@@ -58,6 +58,7 @@ async fn sdk_dispatch_cannot_be_backgrounded_before_its_receipt() {
         tool_call_id: "sdk-budget".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::AgentTurn,
     };
@@ -362,6 +363,7 @@ async fn check_bash_handoff(explicit: bool, persist: bool) {
         tool_call_id: "command".into(),
         working_dir: Some(dir.path().to_owned()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: persist.then(InterruptSignal::new),
         execution_mode: ToolExecutionMode::AgentTurn,
     };
@@ -456,6 +458,7 @@ async fn asap_hands_off_live_work_and_leaves_input_for_injection() {
         tool_call_id: "live-probe".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -515,6 +518,7 @@ async fn asap_already_queued_releases_wait_without_nesting_a_task() {
         tool_call_id: "wait-probe".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };

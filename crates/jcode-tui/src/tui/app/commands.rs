@@ -3306,9 +3306,15 @@ fn handle_settings_command(app: &mut App, trimmed: &str) -> bool {
         ));
         msg.push_str(&format!("Saved default: {}s\n", decision_timeout_saved));
         if let Some(env) = &timeout_env {
+            let recognized = env.trim().parse::<u64>().is_ok();
             msg.push_str(&format!(
-                "Env override (JCODE_DECISION_TIMEOUT_SECS={}): active\n",
-                env
+                "Env override (JCODE_DECISION_TIMEOUT_SECS={}): {}\n",
+                env,
+                if recognized {
+                    "active"
+                } else {
+                    "ignored (unparseable value)"
+                }
             ));
         }
 

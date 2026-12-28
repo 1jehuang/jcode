@@ -133,8 +133,12 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
     // Splitting on single spaces drops the rest of a leading run, so an
     // indented paste renders flat here while the composer sends it verbatim.
     // Keep runs intact and treat only a single space between words as a
-    // break candidate, so leading indentation survives the wrap.
-    let mut pending_spaces = paragraph.len() - paragraph.trim_start_matches(' ').len();
+    // break candidate, so leading indentation survives the wrap. Count the
+    // indentation once here: the per-word loop consumes the same run again
+    // through its empty-item entries, so the pending count starts at zero
+    // and only fresh separator runs add to it.
+    let indent_len = paragraph.len() - paragraph.trim_start_matches(' ').len();
+    let mut pending_spaces = 0usize;
     let mut row = String::new();
     let mut row_width = 0usize;
     for word in paragraph.split(' ') {
@@ -154,7 +158,10 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
             row_width = 0;
         }
         // Fresh row. Pending spaces the split consumed belong here, clamped
-        // by the row budget so a huge indent cannot push the tail out. A word
+        // by the row budget so a huge indent cannot push the tail out. The
+        // paragraph's own leading indentation joins the pending count, also
+        // clamped, so an indented paste keeps its indent without doubling it
+        // or exceeding the row budget. A word
         // wider than the remaining budget hard-splits at the exact column
         // limit, like the composer. Splitting walks grapheme clusters once
         // and measures each with the same width function as the row budget:
@@ -162,9 +169,10 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
         // raw chars, so per-char bookkeeping used to stop early and leave an
         // oversized final row. One forward pass keeps huge pastes linear here
         // in both the height pass and the draw pass.
-        row.push_str(&" ".repeat(pending_spaces));
-        row_width = pending_spaces;
-        let tail_budget = width.saturating_sub(pending_spaces);
+        let indent_spaces = (pending_spaces + indent_len).min(width);
+        row.push_str(&" ".repeat(indent_spaces));
+        row_width = indent_spaces;
+        let tail_budget = width.saturating_sub(indent_spaces);
         pending_spaces = 0;
         let mut row_tail = String::new();
         let mut row_tail_width = 0usize;

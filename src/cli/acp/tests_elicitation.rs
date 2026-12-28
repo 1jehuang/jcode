@@ -651,3 +651,62 @@ async fn duplicate_labels_stay_submittable() {
         .unwrap()
         .unwrap();
 }
+
+/// A literal `label (2)` option must not collide with the suffixed const of
+/// a repeated `label` option: consts stay unique and each suffixed answer
+/// maps back to the option it was generated for.
+#[cfg(unix)]
+#[tokio::test]
+async fn literal_suffixed_label_does_not_collide() {
+    let mut rig = rig();
+    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+
+    let options = vec![
+        DecisionOption {
+            label: "Deploy".into(),
+            detail: None,
+        },
+        DecisionOption {
+            label: "Deploy".into(),
+            detail: None,
+        },
+        DecisionOption {
+            label: "Deploy (2)".into(),
+            detail: None,
+        },
+    ];
+    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Option { index: 3 });
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+
+    let runtime = rig.runtime.clone();
+    let epoch = runtime.session_cancel_epoch("session-1").await;
+    let forward = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Which deploy?".into(),
+                options,
+                epoch,
+            )
+            .await
+    });
+
+    let elicitation = rig.await_elicitation_for("session-1").await;
+    let answer = &elicitation["params"]["requestedSchema"]["properties"]["answer"];
+    assert_eq!(answer["oneOf"][0]["const"], "Deploy");
+    assert_eq!(answer["oneOf"][1]["const"], "Deploy (2)");
+    assert_eq!(answer["oneOf"][2]["const"], "Deploy (2) (2)");
+
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{},"result":{{"action":"accept","content":{{"answer":"Deploy (2) (2)"}}}}}}"#,
+        elicitation["id"]
+    ))
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("decision forwarding timed out")
+        .unwrap()
+        .unwrap();
+}

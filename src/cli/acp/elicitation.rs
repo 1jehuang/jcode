@@ -101,23 +101,25 @@ fn choice_from_elicitation(
     else {
         return crate::protocol::DecisionChoice::Dismissed;
     };
+    // Rebuild the exact const sequence the schema used: same label-count
+    // walk, same taken-set, same suffix loop, so a suffixed answer maps back
+    // to the one option whose const it is.
     let mut label_counts: HashMap<&str, usize> = HashMap::new();
-    let occurrences: Vec<usize> = options
+    let mut taken_consts: HashSet<String> = HashSet::new();
+    let mut consts: Vec<String> = Vec::with_capacity(options.len());
+    for option in options {
+        let occurrence = label_counts.entry(option.label.as_str()).or_insert(0);
+        *occurrence += 1;
+        let option_const = unique_option_const(option, *occurrence, &taken_consts);
+        taken_consts.insert(option_const.clone());
+        consts.push(option_const);
+    }
+    match consts
         .iter()
-        .map(|option| {
-            let occurrence = label_counts.entry(option.label.as_str()).or_insert(0);
-            *occurrence += 1;
-            *occurrence
-        })
-        .collect();
-    match options
-        .iter()
-        .zip(&occurrences)
-        .position(|(option, occurrence)| {
-            option.label == answer || disambiguated_label(option, *occurrence) == answer
-        }) {
-        // Duplicate labels reached the client as "label (n)"; a suffixed
-        // answer maps back to the n-th option with that label.
+        .position(|option_const| *option_const == answer)
+    {
+        // Schema consts are `label` or a suffixed variant; an accepted
+        // answer maps back to the option that const was generated for.
         Some(index) => crate::protocol::DecisionChoice::Option {
             index: index as u32 + 1,
         },
@@ -125,15 +127,30 @@ fn choice_from_elicitation(
     }
 }
 
-/// Schema value for one option: the plain label, or `label (n)` when an
-/// earlier option already used that label, so each oneOf branch is unique
-/// and a client can submit either of two identically labelled choices.
+/// Schema value for one option: the plain label, or a suffix that no other
+/// option's plain label or suffixed label already uses, so each oneOf branch
+/// is unique, clients can submit any branch, and answers map back to exactly
+/// one option.
 fn disambiguated_label(option: &crate::protocol::DecisionOption, occurrence: usize) -> String {
     if occurrence == 1 {
         option.label.clone()
     } else {
         format!("{} ({})", option.label, occurrence)
     }
+}
+
+fn unique_option_const(
+    option: &crate::protocol::DecisionOption,
+    occurrence: usize,
+    taken: &HashSet<String>,
+) -> String {
+    let mut candidate = disambiguated_label(option, occurrence);
+    let mut suffix = occurrence;
+    while taken.contains(&candidate) {
+        suffix += 1;
+        candidate = format!("{} ({})", option.label, suffix);
+    }
+    candidate
 }
 
 impl AcpRuntime {
@@ -167,14 +184,17 @@ impl AcpRuntime {
         // Single flat schema: one required "answer" property whose oneOf
         // entries map to the offered options. Clients translate const/title
         // and description; no x- prefixed keys. Options that share a label
-        // get `label (n)` consts so every branch is unique and submittable.
+        // get suffixed consts so every branch is unique and submittable.
         let mut label_counts: HashMap<&str, usize> = HashMap::new();
+        let mut taken_consts: HashSet<String> = HashSet::new();
         let mut one_of: Vec<Value> = Vec::with_capacity(options.len() + 1);
         for option in &options {
             let occurrence = label_counts.entry(option.label.as_str()).or_insert(0);
             *occurrence += 1;
+            let option_const = unique_option_const(option, *occurrence, &taken_consts);
+            taken_consts.insert(option_const.clone());
             let mut entry = json!({
-                "const": disambiguated_label(&option, *occurrence),
+                "const": option_const,
                 "title": option.label,
             });
             if let Some(detail) = &option.detail {

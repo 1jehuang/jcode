@@ -595,4 +595,13 @@ fn wrap_preserves_leading_indentation() {
     let rows = crate::tui::ui::inline_ui::wrap_decision_answer_draft(&"x".repeat(80), 14);
     assert!(rows.iter().all(|row| row.len() <= 14));
     assert_eq!(rows.iter().map(|row| row.len()).sum::<usize>(), 80);
+    // Indentation wider than the row budget is clamped, not doubled: the
+    // indent lands once and the text stays inside the budget.
+    let rows =
+        crate::tui::ui::inline_ui::wrap_decision_answer_draft(&format!("{}x", " ".repeat(12)), 10);
+    assert_eq!(
+        rows,
+        vec![format!("{}x", " ".repeat(10))],
+        "over-wide indent must clamp to the budget without doubling: {rows:?}"
+    );
 }

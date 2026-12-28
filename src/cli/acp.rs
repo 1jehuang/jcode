@@ -4,7 +4,7 @@ use crate::protocol::{Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1367,6 +1367,9 @@ impl AcpRuntime {
                     // turn ran or its user message was persisted is unknown,
                     // so never resend it. Reattach so the session keeps
                     // working, and let the client decide whether to resend.
+                    // Retire any forwarded elicitation first so its spawned
+                    // waiter cannot outlive this failed prompt.
+                    self.cancel_pending_requests(&session.session_id).await;
                     let reattach = self.reconnect_session(&session).await;
                     cleanup_prompt_state(&session).await;
                     return Err(match reattach {
@@ -1381,6 +1384,7 @@ impl AcpRuntime {
                     });
                 }
                 Err(err) => {
+                    self.cancel_pending_requests(&session.session_id).await;
                     cleanup_prompt_state(&session).await;
                     return Err(err);
                 }
