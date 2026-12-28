@@ -115,6 +115,26 @@ fn grapheme_selection_breaks_long_words_only_between_display_cells() {
 }
 
 #[test]
+fn quoted_words_wrap_to_the_width_after_the_gutter() {
+    let cases: [(_, _, &[_]); 5] = [
+        ("> abcdefghij", 10, &["│ abcdefgh", "│ ij"]),
+        ("> ok abcdefghij", 10, &["│ ok ", "│ abcdefgh", "│ ij"]),
+        ("> 東京", 4, &["│ 東", "│ 京"]),
+        ("> abc", 3, &["│ a", "│ b", "│ c"]),
+        ("> ab", 2, &["│ ", "ab"]),
+    ];
+    for (markdown, width, expected) in cases {
+        let rows = wrap_lines(render_markdown(markdown), width);
+        assert_eq!(
+            rows.iter().map(line_to_string).collect::<Vec<_>>(),
+            expected,
+            "{markdown} at width {width}"
+        );
+        assert!(rows.iter().all(|row| row.width() <= width));
+    }
+}
+
+#[test]
 fn wrap_preserves_styled_whitespace_across_unicode_span_boundaries() {
     let bold = Style::default().bold();
     let italic = Style::default().italic();
