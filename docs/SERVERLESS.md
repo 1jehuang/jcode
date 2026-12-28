@@ -186,10 +186,13 @@ its first appearance, even if several calls finish out of order. The roles
 `tool_start`, `tool_running`, `tool` and `tool_failed` mean preparing, executing,
 succeeded and failed. By default these rows contain only the tool name and call ID.
 On a mobile continuity GET, `X-Jcode-Phone-Tool-Intents: 1` also requests the
-stated purpose of each call. Only a complete, keyed JSON object can supply a
-top-level string `intent`. The gateway sends a fresh `tool.input` object with
-just that single-line, redacted field (up to 200 characters plus an ellipsis).
-It never forwards the command, other arguments, output or private reasoning.
+display purpose of each call. Only a complete, keyed JSON object can supply a
+top-level string `intent`. For provider-native `web_search` calls without a
+stated purpose, the gateway uses the provider's normalized `query` as the label
+once it arrives. Page labels omit URL credentials, parameters and fragments.
+The gateway sends a fresh `tool.input` object with just that single-line,
+redacted `intent` (up to 200 characters plus an ellipsis). It never forwards
+the raw arguments, output or private reasoning in live rows.
 An intent-bearing success uses `tool_succeeded`, not the result-bearing `tool`
 role. Missing or invalid descriptions keep the original name-only shape.
 Status and visible intent changes invalidate the history cursor even without
@@ -204,7 +207,9 @@ not input size, provider usage or billing. Only a successful, verified file
 receipt can also carry `changes: [added, removed]`. A missing size (including
 an older owner with a cropped result) is unknown, not zero. Committed failed
 calls use `tool_error` instead of `tool` for these clients. Stored results and
-legacy clients otherwise keep their normal representation.
+legacy clients otherwise keep their normal representation. Completed native
+searches appear in saved history with their display label and search summary,
+not the provider's raw replay item.
 
 After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.

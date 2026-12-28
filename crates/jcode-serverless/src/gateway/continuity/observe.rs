@@ -318,9 +318,9 @@ fn snapshot(
         // Saved failures use a different role for receipt-aware phones even
         // without a live tail. Never let an old cursor hide that transition.
         let mut hash = Sha256::new();
-        // Older projections could start in the middle of a compacted turn,
-        // omitting its prompt even though the committed revision is unchanged.
-        hash.update(b"compacted-prompts-v1:");
+        // Older projections omitted native search rows (and earlier ones
+        // omitted compacted prompts) without changing the stored revision.
+        hash.update(b"mobile-history-v2:");
         if viewer.tool_metrics {
             hash.update(b"tool-metrics-v1:");
         }
@@ -369,24 +369,43 @@ fn append_active_prompt(saved: &mut StoredTranscript, cp: &mut TurnCheckpoint) {
 const MAX_INTENT_INPUT: usize = 1024 * 1024;
 
 fn attach_intent(row: &mut HistoryMessage, input: &str) {
-    // Deserialize only the allowlisted field. Struct deserialization also
+    use jcode_message_types::provider_native::{
+        PROVIDER_NATIVE_WEB_SEARCH_TOOL, is_provider_native_tool_id,
+    };
+
+    // Deserialize only allowlisted fields. Struct deserialization also
     // accepts sequences, so require an object explicitly. Nested fields,
     // duplicate intents and incomplete JSON never become display strings.
     #[derive(serde::Deserialize)]
     struct DisplayInput {
-        intent: String,
+        intent: Option<String>,
     }
-    const CHARS: usize = 200;
-    if input.trim_start().starts_with('{')
-        && let Ok(display) = serde_json::from_str::<DisplayInput>(input)
-        && let Some(mut intent) =
-            crate::gateway::session_usage::preview(&display.intent, 4 * (CHARS + 1))
-        && let Some(tool) = &mut row.tool
-    {
-        if let Some((end, _)) = intent.char_indices().nth(CHARS) {
-            intent.truncate(end);
-            intent.push('…');
-        }
+    #[derive(serde::Deserialize)]
+    struct SearchInput {
+        query: String,
+    }
+    let Some(tool) = &mut row.tool else { return };
+    if !input.trim_start().starts_with('{') {
+        return;
+    }
+    let Ok(display) = serde_json::from_str::<DisplayInput>(input) else {
+        return;
+    };
+    let intent = display
+        .intent
+        .as_deref()
+        .and_then(mobile::history::display_intent)
+        .or_else(|| {
+            // Hosted search has no caller-defined schema. The provider adapter
+            // already folds multiple searches and page actions into one query.
+            if tool.name != PROVIDER_NATIVE_WEB_SEARCH_TOOL || !is_provider_native_tool_id(&tool.id)
+            {
+                return None;
+            }
+            let search = serde_json::from_str::<SearchInput>(input).ok()?;
+            mobile::history::search_subject(&search.query)
+        });
+    if let Some(intent) = intent {
         tool.input = json!({"intent":intent});
     }
 }
@@ -582,6 +601,81 @@ fn only_a_complete_explicit_intent_can_leave_the_live_call() {
         project(&[&long]),
         json!({"intent":format!("{}…", "🗺".repeat(200))})
     );
+}
+
+#[test]
+fn native_web_search_previews_only_the_stated_intent_or_normalized_query() {
+    use LiveTurnEvent::*;
+    let show = |id: &str, name: &str, input: &str| {
+        let events = [
+            ToolStart {
+                id: id.into(),
+                name: name.into(),
+            },
+            ToolInput {
+                id: Some(id.into()),
+                delta: input.into(),
+            },
+            ToolExec { id: id.into() },
+        ];
+        let rows = preview(&events, "", true);
+        assert_eq!(rows[0].role, "tool_running");
+        assert!(
+            preview(&events, "", false)[0]
+                .tool
+                .as_ref()
+                .unwrap()
+                .input
+                .is_null()
+        );
+        rows[0].tool.as_ref().unwrap().input.clone()
+    };
+    let input = r#"{"query":"  ferry\n times \u202e sk-testabcdefghijklmno", "sources":[{"title":"private"}]}"#;
+    assert_eq!(
+        show("ws_1", "web_search", input),
+        json!({"intent":"ferry times sk-[redacted]"})
+    );
+    assert_eq!(
+        show(
+            "srvtoolu_1",
+            "web_search",
+            r#"{"intent":"Check departures","query":"private"}"#
+        ),
+        json!({"intent":"Check departures"})
+    );
+    assert_eq!(
+        show(
+            "srvtoolu_2",
+            "web_search",
+            r#"{"intent":"  ","query":"harbor tide"}"#
+        ),
+        json!({"intent":"harbor tide"})
+    );
+    assert_eq!(
+        show(
+            "ws_2",
+            "web_search",
+            r#"{"query":"https://example.org/ferry?key=private#detail"}"#
+        ),
+        json!({"intent":"https://example.org/ferry"})
+    );
+    assert_eq!(show("ws_1", "session_search", input), Value::Null);
+    assert_eq!(show("call_1", "web_search", input), Value::Null);
+    for invalid in [
+        r#"{"query":""}"#,
+        r#"{"query":"private""#,
+        r#"{"query":"duplicate","query":"private"}"#,
+        r#"{"query":"private"}{"query":"other"}"#,
+        r#"{"nested":{"query":"private"}}"#,
+        r#"{"intent":"one","intent":"two","query":"private"}"#,
+        r#"[null,"private"]"#,
+    ] {
+        assert_eq!(
+            show("ws_1", "web_search", invalid),
+            Value::Null,
+            "{invalid}"
+        );
+    }
 }
 
 #[test]
