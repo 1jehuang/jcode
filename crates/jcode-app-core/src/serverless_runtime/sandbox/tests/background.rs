@@ -64,6 +64,7 @@ async fn pending_managed_bash_defers_idle_retirement_until_its_reply() -> Result
         tool_call_id: "pending".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
     };

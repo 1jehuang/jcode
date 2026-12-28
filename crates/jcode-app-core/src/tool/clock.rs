@@ -54,6 +54,7 @@ async fn persistent_clock_bounds_waits_and_reports_utc() {
         tool_call_id: "time".into(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: super::ToolExecutionMode::Direct,
     };

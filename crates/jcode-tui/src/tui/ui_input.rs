@@ -78,7 +78,11 @@ fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
 /// Whether the command palette is active for the current composer state.
 fn command_suggestions_active(app: &dyn TuiState, suggestions: &[(String, &'static str)]) -> bool {
     let mode = composer_mode(app.input(), app.is_remote_mode());
-    !suggestions.is_empty()
+    // A pending decision owns the keyboard: typing goes to the chooser's
+    // answer row, so a stale slash draft must not float the palette over
+    // the question and swallow Enter.
+    app.pending_decision().is_none()
+        && !suggestions.is_empty()
         && matches!(mode, ComposerMode::SlashCommand | ComposerMode::Chat)
         && (matches!(mode, ComposerMode::SlashCommand) || !app.is_processing())
 }
@@ -92,6 +96,12 @@ pub(super) fn draw_prompt_history_search_overlay(
     app: &dyn TuiState,
     area: Rect,
 ) {
+    // A pending decision owns the keyboard: the chooser gate sends Enter and
+    // digits to the chooser while this overlay would still draw on top and
+    // could hide the question, so a history entry would silently answer it.
+    if app.pending_decision().is_some() {
+        return;
+    }
     let Some(view) = app.prompt_history_search() else {
         return;
     };

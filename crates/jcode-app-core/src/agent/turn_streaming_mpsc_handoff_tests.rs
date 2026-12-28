@@ -363,6 +363,7 @@ async fn check_bash_handoff(explicit: bool, persist: bool) {
         tool_call_id: "command".into(),
         working_dir: Some(dir.path().to_owned()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: persist.then(InterruptSignal::new),
         execution_mode: ToolExecutionMode::AgentTurn,
     };

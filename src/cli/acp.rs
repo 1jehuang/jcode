@@ -386,6 +386,16 @@ struct AcpRuntime {
     elicitation_form: Arc<AtomicBool>,
     /// Outbound request ids -> waiters; entries live only while expected.
     pending_requests: PendingRequestMap,
+    /// Outbound elicitation ids -> the daemon `tool_call_id` they were
+    /// opened for, so a finished tool can close only its own forms.
+    tool_pending_request_ids: Arc<Mutex<HashMap<Value, String>>>,
+    /// Decisions registered at DecisionRequest time whose spawned task has
+    /// not opened its elicitation yet; a cancel moves them into
+    /// `cancelled_decisions` so the task refuses to open a stale form.
+    pending_decisions: Arc<std::sync::Mutex<HashMap<String, Vec<String>>>>,
+    /// Decision request ids already retired by a cancel before their
+    /// spawned task opened its elicitation.
+    cancelled_decisions: Arc<std::sync::Mutex<HashMap<String, Vec<String>>>>,
     next_request_id: Arc<AtomicU64>,
 }
 
@@ -407,6 +417,9 @@ impl AcpRuntime {
             socket_override: None,
             elicitation_form: Arc::new(AtomicBool::new(false)),
             pending_requests: Arc::new(Mutex::new(HashMap::new())),
+            tool_pending_request_ids: Arc::new(Mutex::new(HashMap::new())),
+            pending_decisions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            cancelled_decisions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             next_request_id: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -1391,6 +1404,14 @@ impl AcpRuntime {
             outcome.observe(&event, prompt_id);
             match event {
                 ServerEvent::Ack { .. } => {}
+                ServerEvent::ToolDone { id, .. } => {
+                    // The ask_user tool finished (a decision timeout can end
+                    // it while the client form is still open). Close only the
+                    // forms opened for this tool so an expired question
+                    // cannot collect a stale answer.
+                    self.cancel_pending_requests_for_tool(&session.session_id, &id)
+                        .await;
+                }
                 ServerEvent::DecisionRequest {
                     request_id,
                     question,

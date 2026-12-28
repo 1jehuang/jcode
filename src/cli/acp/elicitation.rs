@@ -109,7 +109,10 @@ impl AcpRuntime {
     /// loop keeps reading daemon events (a decision timeout or turn end must
     /// not wait on the client), and turn teardown cancels the pending
     /// elicitation via `cancel_pending_requests`, which answers the daemon
-    /// decision as dismissed so the turn never hangs.
+    /// decision as dismissed so the turn never hangs. The pending entry is
+    /// registered here, before the spawn: a cancel that lands between the
+    /// DecisionRequest and the spawned task's own registration must find it,
+    /// or the task would open a stale form after its turn already ended.
     pub(super) fn spawn_decision_forwarding(
         &self,
         session: Arc<DaemonSession>,
@@ -118,6 +121,7 @@ impl AcpRuntime {
         tool_call_id: String,
         options: Vec<crate::protocol::DecisionOption>,
     ) {
+        self.register_pending_decision(&session.session_id, &request_id, &tool_call_id);
         let runtime = self.clone();
         tokio::spawn(async move {
             if let Err(err) = runtime
@@ -129,6 +133,58 @@ impl AcpRuntime {
                 ));
             }
         });
+    }
+
+    /// Record that a decision for `tool_call_id` is being forwarded, so a
+    /// cancel that arrives before the spawned task opens its elicitation
+    /// still retires the request and the task refuses to open a stale form.
+    fn register_pending_decision(&self, session_id: &str, request_id: &str, tool_call_id: &str) {
+        self.pending_decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(session_id.to_string())
+            .or_default()
+            .insert(request_id.to_string(), tool_call_id.to_string());
+    }
+
+    /// Remove one decision's early registration: the spawned task is about to
+    /// open its elicitation, or the decision is already resolved.
+    fn unregister_pending_decision(&self, session_id: &str, request_id: &str) {
+        let mut pending = self
+            .pending_decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(requests) = pending.get_mut(session_id) {
+            requests.remove(request_id);
+            if requests.is_empty() {
+                pending.remove(session_id);
+            }
+        }
+    }
+
+    /// Take the request ids a cancel already retired before their spawned
+    /// task opened its elicitation: those tasks must refuse to open a stale
+    /// form and answer the daemon dismissed instead.
+    pub(super) fn take_cancelled_decisions(&self, session_id: &str) -> Vec<String> {
+        self.cancelled_decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id)
+            .unwrap_or_default()
+    }
+
+    /// Clear one cancelled decision id once its task has answered dismissed.
+    fn clear_cancelled_decision(&self, session_id: &str, request_id: &str) {
+        let mut cancelled = self
+            .cancelled_decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(requests) = cancelled.get_mut(session_id) {
+            requests.retain(|cancelled_id| cancelled_id != request_id);
+            if requests.is_empty() {
+                cancelled.remove(session_id);
+            }
+        }
     }
 
     /// Forward an `ask_user` decision as an ACP `elicitation/create` form
@@ -143,6 +199,25 @@ impl AcpRuntime {
         tool_call_id: String,
         options: Vec<crate::protocol::DecisionOption>,
     ) -> Result<()> {
+        // A cancel landed between the DecisionRequest and this task: never
+        // open a stale form for a request the turn already retired.
+        if self
+            .cancelled_decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&session.session_id)
+            .is_some_and(|cancelled| cancelled.contains(&request_id))
+        {
+            self.clear_cancelled_decision(&session.session_id, &request_id);
+            self.send_decision_response(
+                session,
+                &request_id,
+                crate::protocol::DecisionChoice::Dismissed,
+            )
+            .await?;
+            return Ok(());
+        }
+        self.unregister_pending_decision(&session.session_id, &request_id);
         if !self.elicitation_form() {
             self.send_decision_response(
                 session,
@@ -267,6 +342,7 @@ impl AcpRuntime {
             return false;
         };
         let sender = self.pending_requests.lock().await.remove(id);
+        self.tool_pending_request_ids.lock().await.remove(id);
         let Some((_, sender)) = sender else {
             // A late answer to a request we already cancelled: consumed
             // silently, no error to the client. Ids we never issued stay a
@@ -296,6 +372,14 @@ impl AcpRuntime {
             .lock()
             .await
             .insert(id.clone(), (session_id.to_string(), tx));
+        if method == "elicitation/create"
+            && let Some(tool_call_id) = params.get("toolCallId").and_then(Value::as_str)
+        {
+            self.tool_pending_request_ids
+                .lock()
+                .await
+                .insert(id, tool_call_id.to_string());
+        }
 
         self.write_value(json!({
             "jsonrpc": "2.0",
@@ -311,15 +395,19 @@ impl AcpRuntime {
     /// answer its daemon decision; used on session/cancel, session/close and
     /// turn teardown so a client that never replies cannot hang the turn.
     /// Each cancellation is announced with `$/cancel_request` so the client
-    /// can dismiss its elicitation UI.
+    /// can dismiss its elicitation UI. Decisions registered but not yet
+    /// opened are marked cancelled so their spawned task refuses to open a
+    /// stale form.
     pub(super) async fn cancel_pending_requests(&self, session_id: &str) {
         const JSONRPC_REQUEST_CANCELLED_BY_TURN: i64 = -32800;
         // Retain other sessions' entries: only the target session's
         // elicitations are cancelled, each to its own waiter.
         let mut cancelled: Vec<(Value, oneshot::Sender<PendingResponse>)> = Vec::new();
         let mut pending = self.pending_requests.lock().await;
+        let mut tool_pending_ids = self.tool_pending_request_ids.lock().await;
         pending.retain(|id, (pending_session, sender)| {
             if pending_session == session_id {
+                tool_pending_ids.remove(id);
                 cancelled.push((id.clone(), std::mem::replace(sender, oneshot::channel().0)));
                 false
             } else {
@@ -327,6 +415,19 @@ impl AcpRuntime {
             }
         });
         drop(pending);
+        drop(tool_pending_ids);
+        // Registrations still waiting for their spawned task: retire them so
+        // the task sees the cancel and answers the daemon dismissed.
+        let early = self
+            .pending_decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id)
+            .unwrap_or_default();
+        self.cancelled_decisions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.to_string(), early);
         for (id, sender) in cancelled {
             if self
                 .write_notification("$/cancel_request", json!({"requestId": id}))
@@ -345,6 +446,42 @@ impl AcpRuntime {
                 // The waiter is gone; its turn loop already exited.
                 crate::logging::warn("Cancelled elicitation waiter already gone");
             }
+        }
+    }
+
+    /// Cancel only the elicitations opened for `tool_call_id`. Used when the
+    /// matching tool finishes (a decision timeout can answer the daemon
+    /// while the form is still open), so an expired question closes instead
+    /// of staying open to collect an answer the agent already moved past.
+    pub(super) async fn cancel_pending_requests_for_tool(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+    ) {
+        const JSONRPC_REQUEST_CANCELLED_BY_TOOL: i64 = -32800;
+        let mut cancelled: Vec<(Value, oneshot::Sender<PendingResponse>)> = Vec::new();
+        let mut pending = self.pending_requests.lock().await;
+        let mut tool_pending_ids = self.tool_pending_request_ids.lock().await;
+        pending.retain(|id, (pending_session, sender)| {
+            if pending_session == session_id
+                && tool_pending_ids
+                    .get(id)
+                    .is_some_and(|pending_tool| pending_tool == tool_call_id)
+            {
+                tool_pending_ids.remove(id);
+                cancelled.push((id.clone(), std::mem::replace(sender, oneshot::channel().0)));
+                false
+            } else {
+                true
+            }
+        });
+        drop(pending);
+        drop(tool_pending_ids);
+        for (_, sender) in cancelled {
+            let _ = sender.send(Err((
+                JSONRPC_REQUEST_CANCELLED_BY_TOOL,
+                "cancelled".to_string(),
+            )));
         }
     }
 }
