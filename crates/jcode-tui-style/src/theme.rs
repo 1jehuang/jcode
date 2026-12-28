@@ -591,6 +591,14 @@ fn light_theme() -> Theme {
     theme
         .colors
         .insert(ThemeColor::Background, rgb(252, 252, 252));
+    // Force input text to a dark ink so it is readable on the light
+    // background. `Color::Reset` inherits the terminal default fg, which may
+    // be white or light on some terminals, hiding typed text.
+    theme.colors.insert(ThemeColor::InputText, rgb(30, 30, 36));
+    // Force an explicit light input background too, mirroring the dark
+    // theme: a dark terminal default background would make the dark input
+    // ink invisible without it.
+    theme.colors.insert(ThemeColor::InputBg, rgb(252, 252, 252));
     theme
 }
 

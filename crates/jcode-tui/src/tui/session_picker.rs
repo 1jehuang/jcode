@@ -2426,6 +2426,12 @@ impl SessionPicker {
         }
         // Detect light/dark terminal background before raw mode (OSC 11 query).
         super::theme_detect::init_theme_mode();
+        // `init_theme_mode` only sets the light/dark mode and the `[display.colors]`
+        // overrides. The configured named theme is installed separately (App
+        // constructors do this), so without this call the picker would draw
+        // with the default system theme, ignoring saved custom themes and
+        // forced backgrounds.
+        super::theme_detect::apply_configured_palette();
         let mut terminal = jcode_tui_style::init_terminal().map_err(|error| {
             anyhow::anyhow!("failed to initialize session picker terminal: {error}")
         })?;
