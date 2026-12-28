@@ -70,11 +70,11 @@
     "crates/jcode-telemetry-core/src/lib.rs": 2622,
     "crates/jcode-terminal-launch/src/lib.rs": 1648,
     "crates/jcode-tui-markdown/src/markdown_render_full.rs": 1276,
-    "crates/jcode-tui-mermaid/src/lib.rs": 1610,
+    "crates/jcode-tui-mermaid/src/lib.rs": 1484,
     "crates/jcode-tui-mermaid/src/mermaid_cache_render.rs": 1561,
     "crates/jcode-tui-mermaid/src/mermaid_viewport.rs": 2031,
     "crates/jcode-tui-render/src/swarm_gallery.rs": 2026,
-    "crates/jcode-tui/src/tui/app.rs": 2655,
+    "crates/jcode-tui/src/tui/app.rs": 2657,
     "crates/jcode-tui/src/tui/app/auth.rs": 3975,
     "crates/jcode-tui/src/tui/app/auth_account_commands.rs": 1256,
     "crates/jcode-tui/src/tui/app/auth_account_picker.rs": 1203,
@@ -95,7 +95,7 @@
     "crates/jcode-tui/src/tui/app/state_ui.rs": 2081,
     "crates/jcode-tui/src/tui/app/state_ui_input_helpers.rs": 1444,
     "crates/jcode-tui/src/tui/app/state_ui_messages.rs": 1232,
-    "crates/jcode-tui/src/tui/app/tui_lifecycle.rs": 1456,
+    "crates/jcode-tui/src/tui/app/tui_lifecycle.rs": 1453,
     "crates/jcode-tui/src/tui/app/tui_state.rs": 2761,
     "crates/jcode-tui/src/tui/app/turn.rs": 1282,
     "crates/jcode-tui/src/tui/backend.rs": 1620,
@@ -120,7 +120,8 @@
     "src/cli/dispatch.rs": 1574,
     "src/cli/provider_init.rs": 1879,
     "src/cli/ssh_transport.rs": 1278,
-    "crates/jcode-app-core/src/tool/remote_exec.rs": 1411
+    "crates/jcode-app-core/src/tool/remote_exec.rs": 1411,
+    "crates/jcode-tui/src/tui/terminal_events.rs": 1871
   },
   "version": 1
 }
